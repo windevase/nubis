@@ -272,6 +272,8 @@ public partial class MainWindow : Window
             // 업로드 실패는 SFTP 패널이 알림 창으로 알린다 — 그 창을 사용자가 닫기 전에 주 창을 닫으면 알림이 함께 사라진다
             await Task.Delay(150);
             while (OwnedWindows.OfType<MessageDialog>().Any()) await Task.Delay(200);
+            // 실패 창을 읽는 동안 10초가 지났어도 그 사이 나머지가 끝났으면 시간 초과로 알리지 않는다
+            done = done || flushing.All(t => t.IsCompleted);
             if (!done)
                 Dialog.Show(this, L.T("SFTP 로 편집한 파일을 시간 안에 서버에 올리지 못했습니다. 편집한 파일은 이 PC 의 임시 폴더에 7일 동안 남아 있습니다."),
                     L.T("편집 업로드"), MessageBoxButton.OK, MessageBoxImage.Warning,
