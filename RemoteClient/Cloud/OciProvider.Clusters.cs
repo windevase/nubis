@@ -203,6 +203,7 @@ public sealed partial class OciProvider
             try { text = JsonSerializer.Deserialize<string>(text) ?? ""; }
             catch (JsonException) { }
         }
+        YamlGuard.Check(text);
         var stream = new YamlStream();
         try { stream.Load(new StringReader(text)); }
         catch (YamlException ex) { throw new FormatException(L.F("kubeconfig 를 읽지 못했습니다: {0}", ex.Message)); }
