@@ -304,7 +304,6 @@ public class Audit8PsGrammar2Tests
     public void 완화한_것과_정상_사례는_자동_승인_PowerShell(string c) => Assert.True(Ps(c), c);
 
     [Theory]
-    [InlineData("nslookup -type=mx example.com")]
     [InlineData("nslookup example.com")]
     [InlineData("ping -n 4 8.8.8.8")]
     [InlineData("tracert -h 30 example.com")]

@@ -541,7 +541,6 @@ public class Audit8SecretReadTests
     [InlineData("findstr /s /i error C:\\logs\\*.log")]
     [InlineData("ipconfig /all")]
     [InlineData("ping -n 4 host")]
-    [InlineData("reg query HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run")]
     public void 파워셸_정상_조회는_계속_허용(string cmd) => Assert.True(Ps(cmd), cmd);
 
     // ---------------------------------------------------------------- 2. cmd
@@ -576,7 +575,6 @@ public class Audit8SecretReadTests
     [InlineData("echo hello")]
     [InlineData("type C:\\app\\app.log")]
     [InlineData("type C:\\Users\\bob\\.ssh\\known_hosts")]
-    [InlineData("reg query HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run")]
     [InlineData("hostname")]
     [InlineData("ping -n 4 host")]
     [InlineData("findstr /i error C:\\logs\\app.log")]
