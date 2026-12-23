@@ -38,23 +38,132 @@ public static class SshExec
         IReadOnlyDictionary<Guid, (SshClient Client, string User)>? shared = null)
     {
         using var gate = new SemaphoreSlim(10);
-        var tasks = hosts.Select(async h =>
-        {
-            await gate.WaitAsync(ct);
-            try
+        var list = hosts.ToList();
+        // 같은 계정(사용자명 + 비밀번호/키)으로 여러 서버에 동시에 접속하면 비밀번호가 틀렸을 때 서버 수만큼 한꺼번에 실패해 계정이 잠긴다 —
+        // 같은 계정 묶음은 한 대를 먼저 실행해 인증을 확인한 뒤 나머지를 (성공이면 병렬로, 실패면 건너뜀) 처리한다.
+        // 열린 탭의 연결로 실행하는 서버는 인증을 하지 않으므로 묶지 않는다
+        var results = await RunGroupsAsync(list,
+            h => shared != null && shared.ContainsKey(h.Id) ? null : CredentialKey(h),
+            async h =>
             {
-                return await Task.Run(() =>
+                await gate.WaitAsync(ct);
+                try
                 {
-                    if (shared == null || !shared.TryGetValue(h.Id, out var s)) return RunOne(h, command, timeoutSec, ct);
-                    if (RunShared(h, s.Client, s.User, command, timeoutSec, ct) is { } r) return r;
-                    // 승인 창에는 '열린 탭의 연결로 실행' 으로 보였으므로, 그사이 탭 연결이 끊겨 새로 접속했다는 것을 결과에 밝힌다
-                    var fresh = RunOne(h, command, timeoutSec, ct);
-                    return fresh with { Note = "열린 터미널 탭의 연결이 그사이 끊겨 새 연결(호스트 설정 계정)로 실행" };
-                }, ct);
+                    return await Task.Run(() =>
+                    {
+                        var outcome = new AuthOutcome();
+                        if (shared == null || !shared.TryGetValue(h.Id, out var s)) return (RunOne(h, command, timeoutSec, ct, outcome), outcome.Value);
+                        if (RunShared(h, s.Client, s.User, command, timeoutSec, ct) is { } r) return (r, AuthVerdict.Unknown);
+                        // 탭 계정과 호스트 설정 계정이 다르면 새 연결로 대신 실행하지 않는다 — 승인한 계정(탭)과 다른 계정으로 실행되고,
+                        // 설정 계정의 인증이 예고 없이 나간다
+                        if (!string.Equals(s.User, h.Username, StringComparison.Ordinal))
+                            return (new ExecResult(h, false, null, "",
+                                $"탭 연결이 끊겨 실행하지 않음 — 다시 연결 후 재시도하세요 (탭 계정 {s.User} 과 호스트 설정 계정 {h.Username} 이 달라 새 연결로 대신 실행하지 않음).", 0,
+                                $"열린 터미널 탭의 연결이 그사이 끊김 — 계정 {s.User}"), AuthVerdict.Unknown);
+                        // 승인 창에는 '열린 탭의 연결로 실행' 으로 보였으므로, 그사이 탭 연결이 끊겨 새로 접속했다는 것을 결과에 밝힌다
+                        var fresh = RunOne(h, command, timeoutSec, ct, outcome);
+                        return (fresh with { Note = "열린 터미널 탭의 연결이 그사이 끊겨 새 연결(호스트 설정 계정)로 실행" }, outcome.Value);
+                    }, ct);
+                }
+                finally { gate.Release(); }
+            });
+        return results.ToList();
+    }
+
+    /// <summary>인증을 시도한 결과 — 같은 계정 묶음의 나머지 서버를 이어서 실행할지 정한다</summary>
+    internal enum AuthVerdict
+    {
+        /// <summary>인증까지 가지 못함 (연결 실패·호스트키 거부·계정 정보 없음 등) — 계정이 맞는지 알 수 없다</summary>
+        Unknown,
+        /// <summary>인증에 성공함</summary>
+        Accepted,
+        /// <summary>서버가 인증을 거부했거나 인증 단계에서 실패함 (인증 실패·키 입력 필요·시도 횟수 초과·인증 중 끊김)</summary>
+        Rejected,
+    }
+
+    /// <summary>RunOne 이 인증 결과를 알려 주는 상자</summary>
+    internal sealed class AuthOutcome
+    {
+        public AuthVerdict Value;
+    }
+
+    /// <summary>같은 계정 묶음에서 인증 결과를 알아볼 때까지 차례로 먼저 실행해 보는 서버 수의 상한 (앞선 서버가 연결 자체에 실패한 경우)</summary>
+    internal const int MaxPilots = 3;
+
+    /// <summary>
+    /// 접속 계정 식별 키 (사용자명 + 비밀번호 + 키 파일·내용·암호의 해시). 계정 정보가 없으면 null (묶지 않음).
+    /// 같은 값이면 같은 계정으로 서버에 인증하는 것이다. 비밀번호가 문자열로 남지 않게 해시로만 보관한다
+    /// </summary>
+    internal static string? CredentialKey(HostEntry h)
+    {
+        if (string.IsNullOrWhiteSpace(h.Username)) return null;
+        var raw = string.Join("\0", h.Username, h.Password ?? "", h.KeyPath ?? "", h.KeyMaterial ?? "", h.KeyPassphrase ?? "");
+        return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(raw)));
+    }
+
+    /// <summary>
+    /// 같은 계정(groupKey)의 서버는 먼저 한 대를 실행해 인증 결과를 본 뒤, 거부됐으면 나머지는 건너뛰고(같은 계정으로 더 보내지 않음),
+    /// 성공(또는 인증까지 가지 못한 채 상한을 넘김)이면 나머지를 병렬로 실행한다. groupKey 가 null 이면 묶지 않는다. 결과는 입력 순서대로
+    /// </summary>
+    internal static async Task<ExecResult[]> RunGroupsAsync(IReadOnlyList<HostEntry> hosts, Func<HostEntry, string?> groupKey,
+        Func<HostEntry, Task<(ExecResult Result, AuthVerdict Verdict)>> run)
+    {
+        var results = new ExecResult[hosts.Count];
+        var groups = new List<List<int>>();
+        var byKey = new Dictionary<string, List<int>>(StringComparer.Ordinal);
+        for (var i = 0; i < hosts.Count; i++)
+        {
+            var key = groupKey(hosts[i]);
+            if (key == null) { groups.Add([i]); continue; }
+            if (!byKey.TryGetValue(key, out var g)) { g = []; byKey[key] = g; groups.Add(g); }
+            g.Add(i);
+        }
+        await Task.WhenAll(groups.Select(async g =>
+        {
+            var next = 0;
+            var verdict = AuthVerdict.Unknown;
+            HostEntry? pilot = null;
+            if (g.Count > 1)
+            {
+                for (var n = 0; n < MaxPilots && next < g.Count && verdict == AuthVerdict.Unknown; n++)
+                {
+                    var i = g[next++];
+                    var (r, v) = await run(hosts[i]).ConfigureAwait(false);
+                    results[i] = r;
+                    verdict = v;
+                    pilot = hosts[i];
+                }
             }
-            finally { gate.Release(); }
-        });
-        return (await Task.WhenAll(tasks)).ToList();
+            var rest = g.Skip(next).ToList();
+            if (verdict == AuthVerdict.Rejected)
+            {
+                foreach (var i in rest)
+                    results[i] = new ExecResult(hosts[i], false, null, "",
+                        $"같은 계정 인증 실패로 건너뜀 — {pilot!.DisplayName} 에서 이 계정(사용자명·비밀번호/키)의 인증이 거부돼, 계정 잠금을 막으려고 같은 계정의 나머지 서버에는 보내지 않았습니다. 계정 정보를 확인한 뒤 다시 실행하세요.", 0);
+            }
+            else
+            {
+                await Task.WhenAll(rest.Select(async i => { results[i] = (await run(hosts[i]).ConfigureAwait(false)).Result; })).ConfigureAwait(false);
+            }
+        })).ConfigureAwait(false);
+        return results;
+    }
+
+    /// <summary>
+    /// 접속 주소 시도 순서: 기본은 사설 → 공인, 호스트가 "공인 IP 사용"(UsePublicIp)이고 공인 IP 가 있으면 공인 → 사설.
+    /// 연결이 안 될 때만 다음 주소로 넘어간다 (인증 실패·호스트키 불일치는 바로 중단)
+    /// </summary>
+    public static List<string> AddressOrder(HostEntry h)
+    {
+        var list = h.AddressCandidates();
+        if (h.UsePublicIp && h.HasPublicIp && list.Count > 1 &&
+            list.FindIndex(a => string.Equals(a, h.PublicIp, StringComparison.OrdinalIgnoreCase)) is > 0 and var idx)
+        {
+            var pub = list[idx];
+            list.RemoveAt(idx);
+            list.Insert(0, pub);
+        }
+        return list;
     }
 
     /// <summary>
@@ -90,7 +199,7 @@ public static class SshExec
         }
     }
 
-    private static ExecResult RunOne(HostEntry h, string command, int timeoutSec, CancellationToken ct)
+    private static ExecResult RunOne(HostEntry h, string command, int timeoutSec, CancellationToken ct, AuthOutcome? outcome = null)
     {
         var sw = Stopwatch.StartNew();
         try
@@ -101,11 +210,11 @@ public static class SshExec
             // 점프 서버(ProxyJump)를 거치면 터널로 사설 주소에만 (비대화형 — 점프 서버가 OTP 를 요구하면 실패)
             using var tunnel = h.Jump is { } jump ? JumpTunnel.Open(jump, h.Address, h.Port, null, SshAuth.VerifyAcceptNew) : null;
 
-            // 시도 순서: 사설 IP → 공인 IP. 연결이 안 될 때만 다음 주소로 (인증 실패·호스트키 불일치는 바로 중단)
+            // 시도 순서: 사설 IP → 공인 IP (호스트가 공인 IP 사용이면 반대). 연결이 안 될 때만 다음 주소로 (인증 실패·호스트키 불일치는 바로 중단)
             SshClient? client = null;
             var errors = new List<string>();
             string usedAddress = "";
-            foreach (var addr in tunnel != null ? [h.Address] : h.AddressCandidates())
+            foreach (var addr in tunnel != null ? [h.Address] : AddressOrder(h))
             {
                 // 취소됐으면 다음 주소로 접속하지 않는다
                 if (ct.IsCancellationRequested) return new ExecResult(h, false, null, "", "취소되어 실행하지 않았습니다.", sw.ElapsedMilliseconds);
@@ -119,6 +228,7 @@ public static class SshExec
                 try
                 {
                     c.Connect();
+                    if (outcome != null) outcome.Value = AuthVerdict.Accepted;
                     SshServerOs.Report(h, c);
                     client = c;
                     usedAddress = addr;
@@ -130,10 +240,17 @@ public static class SshExec
                     if (reachedAuth) SshServerOs.Report(h, c);
                     c.Dispose();
                     if (hostKeyError != null) return new ExecResult(h, false, null, "", $"{addr}: {hostKeyError}", sw.ElapsedMilliseconds);
-                    if (ex is SshAuthenticationException) return new ExecResult(h, false, null, "", $"{addr}: 인증 실패 — {ex.Message}", sw.ElapsedMilliseconds);
-                    // 호스트키를 받은 뒤(인증 단계)의 시간 초과·끊김은 다른 주소로 다시 시도하지 않는다 — 같은 계정으로 인증이 한 번 더 나가 잠금 위험
+                    if (ex is SshAuthenticationException)
+                    {
+                        if (outcome != null) outcome.Value = AuthVerdict.Rejected;
+                        return new ExecResult(h, false, null, "", $"{addr}: 인증 실패 — {ex.Message}", sw.ElapsedMilliseconds);
+                    }
+                    // 호스트키를 받은 뒤(인증 단계)의 시간 초과·끊김(인증 시도 횟수 초과 포함)은 다른 주소로 다시 시도하지 않는다 — 같은 계정으로 인증이 한 번 더 나가 잠금 위험
                     if (SshFailure.IsPermanent(ex, reachedAuth))
+                    {
+                        if (outcome != null) outcome.Value = AuthVerdict.Rejected;
                         return new ExecResult(h, false, null, "", $"{addr}: 인증 단계에서 실패 — {ex.Message} (다른 주소로 재시도하지 않음)", sw.ElapsedMilliseconds);
+                    }
                     errors.Add($"{addr} {ex.Message}");
                 }
             }
@@ -230,7 +347,7 @@ public static class SshExec
         var errors = new List<string>();
         // 점프 서버를 거치면 터널을 SFTP 클라이언트가 닫힐 때 함께 닫는다
         var tunnel = h.Jump is { } jump ? JumpTunnel.Open(jump, h.Address, h.Port, null, SshAuth.VerifyAcceptNew) : null;
-        foreach (var addr in tunnel != null ? [h.Address] : h.AddressCandidates())
+        foreach (var addr in tunnel != null ? [h.Address] : AddressOrder(h))
         {
             var target = h.Clone();
             target.Address = addr;

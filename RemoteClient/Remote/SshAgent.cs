@@ -94,7 +94,12 @@ public static class SshAgent
         return algs.Count == 0 ? null : new AgentKeySource(algs);
     }
 
-    /// <summary>키 형식별로 서버에 내밀 서명 알고리즘. RSA 는 SHA-2 만 (ssh-rsa = SHA-1 은 OpenSSH 도 기본으로 끔)</summary>
+    /// <summary>
+    /// 키 형식별로 서버에 내밀 서명 알고리즘. RSA 는 SHA-2 만 (ssh-rsa = SHA-1 은 OpenSSH 도 기본으로 끔).
+    /// RSA 키 하나가 알고리즘 2개(512·256)로 서버에 두 번 물어 인가되지 않은 키면 실패 횟수(MaxAuthTries)를 2씩 쓴다. 서버가 512 를 아는지는
+    /// SSH.NET 이 server-sig-algs(EXT_INFO)를 처리하지 않아 알 수 없고, 256 만 허용하는 서버가 있어 하나로 줄이지 않았다 —
+    /// 횟수 초과로 끊기면 SshFailure.IsTooManyAuthFailures 로 알아보고 반복 시도하지 않는다
+    /// </summary>
     public static IEnumerable<(string Name, uint Flags)> SignatureAlgorithms(string keyType) => keyType switch
     {
         "ssh-rsa" => [("rsa-sha2-512", RsaSha512), ("rsa-sha2-256", RsaSha256)],

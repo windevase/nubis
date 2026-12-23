@@ -101,17 +101,73 @@ public sealed class JumpTunnel : IDisposable
     internal static readonly System.Reflection.FieldInfo? ListenerField =
         typeof(ForwardedPortLocal).GetField("_listener", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
 
+    /// <summary>ForwardedPortLocal 의 상태 필드 (SSH.NET 내부 ForwardedPortStatus, 업그레이드 시 Review2SshAuthTests 가 확인)</summary>
+    internal static readonly System.Reflection.FieldInfo? StatusField =
+        typeof(ForwardedPortLocal).GetField("_status", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+
+    private static object? StatusValue(string name) =>
+        StatusField?.FieldType.GetField(name, System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic)?.GetValue(null);
+
+    private static readonly object? StatusStarted = StatusValue("Started");
+    private static readonly object? StatusStopping = StatusValue("Stopping");
+    private static readonly object? StatusStopped = StatusValue("Stopped");
+
+    /// <summary>상태 필드를 쓸 수 있다 (SSH.NET 내부가 예상과 같음)</summary>
+    internal static bool CanReadStatus => StatusField != null && StatusStarted != null && StatusStopping != null && StatusStopped != null;
+
+    /// <summary>포트가 멈추는 중이거나 멈췄다 (Stopping·Stopped) — 못 읽으면 false</summary>
+    internal static bool IsStoppingOrStopped(ForwardedPortLocal forward)
+    {
+        if (!CanReadStatus) return false;
+        var cur = StatusField!.GetValue(forward);
+        return ReferenceEquals(cur, StatusStopping) || ReferenceEquals(cur, StatusStopped);
+    }
+
     /// <summary>
     /// 리스너만 닫는다 — 이미 받은 연결(채널)은 그대로 둔다. Stop() 은 열린 채널까지 닫으므로 쓰지 않는다.
-    /// 대기 중인 Accept 는 OperationAborted 로 끝나고 SSH.NET 이 조용히 멈춘다. 필드를 못 찾으면 예전처럼 열어 둔다
+    /// 포트 상태가 Started 인 채로 리스너 소켓만 Dispose 하면, 이미 완료돼 큐에 있던 Accept 의 다음 StartAccept 가
+    /// ObjectDisposedException 을 (상태가 Started 라 무시되지 않고) 스레드 풀에서 던져 프로세스가 종료될 수 있다 (업스트림 StartAccept).
+    /// 그래서 먼저 상태를 Stopping 으로 바꾼다 — StartAccept 는 IsStarted 가 아니면 아무것도 하지 않고, 이미 받은 연결의 ProcessAccept 는
+    /// 닫는다. 대기 중인 Accept 는 OperationAborted 로 끝나 조용히 멈춘다. 이 포트의 Stop() 은 더는 하지 않는다(이미 Stopping 이라
+    /// 아무 일도 하지 않음) — 터널은 SshClient 를 닫을 때 정리된다. 필드를 못 찾으면 예전처럼 열어 둔다 (크래시 위험을 만들지 않음)
     /// </summary>
     internal static void CloseListener(ForwardedPortLocal forward)
     {
-        try { (ListenerField?.GetValue(forward) as System.Net.Sockets.Socket)?.Dispose(); }
+        if (!CanReadStatus || ListenerField == null) return;
+        try
+        {
+            // Started 일 때만 바꾼다 (다른 스레드의 Stop 이 이미 Stopping·Stopped 로 보낸 상태를 되돌리지 않게)
+            if (ReferenceEquals(StatusField!.GetValue(forward), StatusStarted)) StatusField.SetValue(forward, StatusStopping);
+            if (!IsStoppingOrStopped(forward)) return;
+            (ListenerField.GetValue(forward) as System.Net.Sockets.Socket)?.Dispose();
+        }
         catch { }
     }
 
-    public bool IsAlive => _client.IsConnected && _forward.IsStarted;
+    /// <summary>
+    /// 곧 Stop() 이 (다른 스레드에서) 상태를 Stopping 으로 바꿀 포트의 리스너를 Stop 이 끝나기 전에 미리 닫는다 —
+    /// 곧바로 같은 로컬 포트를 다시 열어도 겹치지 않게. 상태가 Stopping 이 된 것을 확인한 뒤에만 닫는다(그 전에 닫으면 CloseListener 의 크래시 경합).
+    /// Stop 이 아직 시작하지 못했으면 waitMs 까지만 기다리고 포기한다 (Stop 이 리스너를 닫는다)
+    /// </summary>
+    internal static void CloseListenerAfterStopStarted(ForwardedPortLocal forward, int waitMs = 200)
+    {
+        if (!CanReadStatus || ListenerField == null) return;
+        try
+        {
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            var spin = new System.Threading.SpinWait();
+            while (!IsStoppingOrStopped(forward))
+            {
+                if (sw.ElapsedMilliseconds >= waitMs) return;
+                if (spin.NextSpinWillYield) System.Threading.Thread.Sleep(1); else spin.SpinOnce();
+            }
+            (ListenerField.GetValue(forward) as System.Net.Sockets.Socket)?.Dispose();
+        }
+        catch { }
+    }
+
+    /// <summary>터널이 살아 있는가 — 리스너를 닫은 뒤에도(첫 연결을 받은 뒤) 연결이 이어지는 동안은 살아 있다</summary>
+    public bool IsAlive => _client.IsConnected;
 
     public void Dispose()
     {

@@ -309,12 +309,15 @@ public sealed partial class SshSessionView
         }
         catch (Exception ex) when (SshFailure.IsPermanent(ex, prompter.AuthStarted))
         {
+            // (인증 시도 횟수 초과 "Too many authentication failures" 는 비밀번호를 보내기 전이라도 여기로 온다 — 다시 해도 같다)
             // 비밀번호·OTP 답을 실제로 보낸 뒤(인증 중·인증 뒤)의 끊김·시간 초과 — OTP·Push 승인 대기 초과, 서버의 LoginGraceTime·MaxAuthTries 등.
             // 네트워크 오류로 보고 공인 IP 재시도·자동 재연결을 하면 비밀번호와 새 Push·OTP 요청이 또 나가 계정이 잠길 수 있다.
             // 공개키만 써 본 시도(재부팅 중 pam_nologin, VPN 순단)는 여기로 오지 않고 아래에서 네트워크 실패로 다시 시도한다
             _term.Info(L.F("연결 실패: {0}", ex.Message.Split('\n')[0]), "31");
             if (!authenticated)
-                _term.Info(L.T("인증 중 또는 인증 뒤에 연결이 끊기거나 시간이 초과되었습니다 (OTP·Push 승인 대기 시간 초과, 서버의 인증 시도 횟수 제한 등)."), "33");
+                _term.Info(SshFailure.IsTooManyAuthFailures(ex)
+                    ? L.T("서버의 인증 시도 횟수 제한(MaxAuthTries)에 걸려 끊겼습니다. ssh-agent·~/.ssh 의 키가 많으면 비밀번호를 보내기 전에 시도 횟수를 다 씁니다 — 호스트·Vault 에 쓸 키를 지정하거나 에이전트에 올린 키를 줄이세요.")
+                    : L.T("인증 중 또는 인증 뒤에 연결이 끊기거나 시간이 초과되었습니다 (OTP·Push 승인 대기 시간 초과, 서버의 인증 시도 횟수 제한 등)."), "33");
             _term.Info(L.T("비밀번호·OTP 가 다시 전송되지 않도록 자동으로 다시 연결하지 않습니다. Enter 키를 누르면 다시 연결합니다."), "33");
             DisposeSsh();
             SetStatus(SessionStatus.Disconnected);
