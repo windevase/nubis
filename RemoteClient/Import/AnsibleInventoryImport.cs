@@ -21,6 +21,8 @@ public static partial class AnsibleInventoryImport
 {
     /// <summary>가져올 최대 호스트 수 (범위 확장 폭주 방지)</summary>
     public const int MaxHosts = 5000;
+    /// <summary>범위 패턴(web[1:100])을 펼쳐 만드는 이름의 전체 한도 (패턴 수만 개 × MaxHosts 번 펼치는 폭주 방지)</summary>
+    public const int MaxExpansions = 50000;
     /// <summary>group_vars · host_vars 변수 파일 한 개 최대 크기 / 읽을 최대 파일 수</summary>
     private const long MaxVarsFileBytes = 1024 * 1024;
     private const int MaxVarsFiles = 2000;
@@ -180,8 +182,8 @@ public static partial class AnsibleInventoryImport
     private static void ParseYaml(string text, Inventory inv)
     {
         var stream = new YamlStream();
-        try { stream.Load(new StringReader(text)); }
-        catch (Exception ex) when (ex is YamlException or ArgumentException or InvalidOperationException)
+        try { CheckYamlDepth(text); stream.Load(new StringReader(text)); }
+        catch (Exception ex) when (ex is YamlException or ArgumentException or InvalidOperationException or FormatException)
         {
             inv.Warn(L.F("YAML 인벤토리를 읽지 못했습니다: {0}", ex.Message));
             return;
@@ -240,9 +242,38 @@ public static partial class AnsibleInventoryImport
 
     private static void ReadYamlVars(Inventory inv, YamlMappingNode map, Dictionary<string, VarValue> target)
     {
+        var budget = MaxMergeReads;
+        ReadYamlVars(inv, map, target, 0, ref budget);
+    }
+
+    /// <summary>병합 키 중첩 한도 / 변수 매핑 하나를 읽을 때 병합된 매핑을 읽는 전체 횟수 한도 (별칭을 겹쳐 지수로 늘리는 입력 방지)</summary>
+    private const int MaxMergeDepth = 8;
+    private const int MaxMergeReads = 256;
+
+    private static void ReadYamlVars(Inventory inv, YamlMappingNode map, Dictionary<string, VarValue> target, int mergeDepth, ref int budget)
+    {
+        // YAML 병합 키 `<<: *anchor` (또는 매핑 목록) — 병합된 변수를 먼저 읽고, 같은 매핑의 명시 키가 덮어쓴다
+        if (mergeDepth < MaxMergeDepth)
+            foreach (var kv in map.Children)
+            {
+                if (kv.Key is not YamlScalarNode { Value: "<<" }) continue;
+                if (kv.Value is YamlMappingNode merged)
+                {
+                    if (--budget < 0) return;
+                    ReadYamlVars(inv, merged, target, mergeDepth + 1, ref budget);
+                }
+                else if (kv.Value is YamlSequenceNode seq)
+                    // 목록은 앞의 매핑이 우선 (YAML 병합 규칙) — 뒤에서부터 읽어 앞이 덮어쓰게
+                    foreach (var m in seq.Children.Reverse().OfType<YamlMappingNode>())
+                    {
+                        if (--budget < 0) return;
+                        ReadYamlVars(inv, m, target, mergeDepth + 1, ref budget);
+                    }
+            }
         foreach (var kv in map.Children)
         {
             if (kv.Key is not YamlScalarNode { Value: { } key }) continue;
+            if (key == "<<") continue;
             if (kv.Value is not YamlScalarNode scalar) continue; // 목록 · 매핑 값은 쓰지 않는다
             // !vault 등 태그가 붙은 값(암호화 값)은 해석하지 않는다
             bool tagged = !scalar.Tag.IsEmpty && scalar.Tag.Value is not ("!" or "?")

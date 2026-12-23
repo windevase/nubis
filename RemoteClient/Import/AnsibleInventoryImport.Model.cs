@@ -41,7 +41,9 @@ public static partial class AnsibleInventoryImport
         private readonly List<HostInfo> _hostOrder = new();
         private readonly List<string> _warnings = new();
         private readonly HashSet<string> _warned = new(StringComparer.Ordinal);
-        private bool _secretSeen, _limitHit;
+        private bool _secretSeen, _limitHit, _expansionLimitHit;
+        /// <summary>범위 패턴을 펼쳐 만든 이름 수 (전체 합 — MaxExpansions 한도)</summary>
+        private int _expanded;
 
         public void Warn(string message)
         {
@@ -90,8 +92,20 @@ public static partial class AnsibleInventoryImport
         {
             GetGroup(group);
             // 한 패턴은 최대 MaxHosts 개까지만 펼치고, 새 호스트는 전체 한도 안에서만 받는다 (이미 있는 호스트는 다시 세지 않음)
-            var (names, port, truncated) = ExpandHostPattern(pattern, MaxHosts);
-            if (truncated) _limitHit = true;
+            // 범위가 있는 패턴은 전체 펼침 횟수(MaxExpansions)를 넘으면 더 펼치지 않고, 호스트 한도에 이미 닿았으면 새 범위는 건너뛴다
+            // (범위 수만 개 × 5000 번 펼치느라 멈추지 않게). 범위 없는 패턴은 이름 하나라 그대로 처리
+            var hasRange = RangePattern.IsMatch(pattern);
+            var limit = MaxHosts;
+            if (hasRange)
+            {
+                if (_hostOrder.Count >= MaxHosts) { _limitHit = true; return; }
+                var remaining = MaxExpansions - _expanded;
+                if (remaining <= 0) { _expansionLimitHit = true; return; }
+                limit = Math.Min(MaxHosts, remaining);
+            }
+            var (names, port, truncated) = ExpandHostPattern(pattern, limit);
+            if (hasRange) _expanded += names.Count;
+            if (truncated) { if (limit < MaxHosts) _expansionLimitHit = true; else _limitHit = true; }
             foreach (var name in names)
             {
                 if (!_hosts.TryGetValue(name, out var h))
@@ -252,6 +266,7 @@ public static partial class AnsibleInventoryImport
             if (unresolvedKeys.Count > 0) warnings.Add(L.F("Jinja 템플릿이나 암호화된 값은 해석하지 않고 건너뛰었습니다: {0}", string.Join(", ", unresolvedKeys)));
             if (skippedConn > 0) warnings.Add(L.F("SSH · WinRM 이 아닌 연결 방식(local · docker 등)의 호스트 {0}개는 건너뛰었습니다.", skippedConn));
             if (multiHop) warnings.Add(L.T("다단계 ProxyJump 는 첫 번째 점프 서버만 가져왔습니다."));
+            if (_expansionLimitHit) warnings.Add(L.F("호스트 범위 패턴을 펼친 횟수가 {0}개를 넘어 나머지 범위는 건너뛰었습니다.", MaxExpansions));
             if (_limitHit) warnings.Add(L.F("호스트가 {0}개를 넘어 나머지는 가져오지 않았습니다.", MaxHosts));
             warnings.AddRange(_warnings);
             result.Warnings.AddRange(warnings);
