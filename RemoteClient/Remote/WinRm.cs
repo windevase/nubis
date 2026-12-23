@@ -26,6 +26,11 @@ public static class WinRm
     public const int HttpsPort = 5986;
     public const int HttpPort = 5985;
     private const int MaxOutput = 8000;
+    /// <summary>Receive 한 번이 서버에서 기다리는 최대 시간(초). 남은 제한 시간이 이보다 짧으면 그만큼만</summary>
+    internal const int MaxReceiveWaitSec = 20;
+    /// <summary>셸 삭제 한 번(재시도 포함 각각)의 제한 시간</summary>
+    private static readonly TimeSpan DeleteTimeout = TimeSpan.FromSeconds(10);
+    internal const string ShellCleanupFailedNote = "원격 셸 정리 실패(유휴 제한까지 남을 수 있음)";
 
     /// <summary>
     /// 응답 하나를 메모리에 받는 최대 크기. 정상 응답은 MaxEnvelopeSize(512000) 안이다 —
@@ -74,13 +79,16 @@ public static class WinRm
             }
             Transport? t = null;
             var shellCreated = false;
+            var cleanupFailed = false;
+            // 셸 삭제까지 실패했으면 결과 끝에 알린다 (서버에 유휴 제한까지 셸이 남을 수 있음)
+            string CleanupNote() => cleanupFailed ? "\n" + ShellCleanupFailedNote : "";
             try
             {
                 t = https ? new HttpsTransport(addr, cred) : new HttpEncryptedTransport(addr, cred);
                 await t.ConnectAsync(ct);
-                var (code, stdout, stderr) = await ExecuteAsync(t, command, powershell, timeoutSec, () => shellCreated = true, ct);
+                var (code, stdout, stderr) = await ExecuteAsync(t, command, powershell, timeoutSec, () => shellCreated = true, () => cleanupFailed = true, ct);
                 var note = errors.Count > 0 ? $"[{where} 로 실행 — 앞선 시도 실패: {string.Join(" / ", errors)}]\n" : "";
-                return new ExecResult(h, code == 0, code, Trim(stdout), Trim(note + stderr).Trim(), sw.ElapsedMilliseconds);
+                return new ExecResult(h, code == 0, code, Trim(stdout), Trim(note + stderr + CleanupNote()).Trim(), sw.ElapsedMilliseconds);
             }
             catch (Exception ex) when (StopRetrying(ex, shellCreated, ct))
             {
@@ -93,8 +101,8 @@ public static class WinRm
                 var note = errors.Count > 0 ? $" [앞선 시도 실패: {string.Join(" / ", errors)}]" : "";
                 // 시간 초과·출력 한도로 멈췄으면 그때까지 받은 출력은 stdout 으로 (오류 메시지에 섞지 않는다)
                 if (ex is WinRmStoppedException stopped && !ct.IsCancellationRequested)
-                    return new ExecResult(h, false, null, stopped.Stdout, Trim(($"{where}: {msg}{note}\n" + stopped.Stderr).Trim()), sw.ElapsedMilliseconds);
-                return new ExecResult(h, false, null, "", $"{where}: {msg}{note}", sw.ElapsedMilliseconds);
+                    return new ExecResult(h, false, null, stopped.Stdout, Trim(($"{where}: {msg}{note}\n" + stopped.Stderr + CleanupNote()).Trim()), sw.ElapsedMilliseconds);
+                return new ExecResult(h, false, null, "", $"{where}: {msg}{note}{CleanupNote()}", sw.ElapsedMilliseconds);
             }
             catch (Exception ex)
             {
@@ -117,7 +125,13 @@ public static class WinRm
         shellCreated || ct.IsCancellationRequested || ex is WinRmFatalException;   // Cert·Auth·Fault 는 모두 WinRmFatalException
 
     /// <summary>이 주소의 WinRM HTTPS 인증서 지문이 저장돼 있다 (거부 표시 포함)</summary>
-    private static bool HttpsPinned(string addr) => KnownHostStore.Get($"winrm:{addr}:{HttpsPort}") != null;
+    internal static bool HttpsPinned(string addr) => KnownHostStore.Get($"winrm:{addr}:{HttpsPort}") != null;
+
+    /// <summary>WinRM 응답으로 확인된 인증서 지문을 저장한다. 그 사이 다른 곳에서 저장했으면 덮어쓰지 않는다</summary>
+    internal static void CommitPin(string id, string fingerprint)
+    {
+        if (KnownHostStore.Get(id) == null) KnownHostStore.Set(id, fingerprint);
+    }
 
     /// <summary>URL 에 넣을 호스트: IPv6 리터럴은 [ ] 로 감싼다 (영역 ID "%12" 는 .NET Uri 가 그대로 받아들임)</summary>
     internal static string UrlHost(string host) =>
@@ -160,7 +174,7 @@ public static class WinRm
     // WS-Management 셸: Create → Command → Receive(반복) → Signal → Delete
     // ------------------------------------------------------------------
     private static async Task<(int code, string stdout, string stderr)> ExecuteAsync(
-        Transport t, string command, bool powershell, int timeoutSec, Action onShellCreated, CancellationToken ct)
+        Transport t, string command, bool powershell, int timeoutSec, Action onShellCreated, Action onCleanupFailed, CancellationToken ct)
     {
         var (exe, arguments, skipCmdShell) = BuildCommand(command, powershell);
 
@@ -202,8 +216,10 @@ public static class WinRm
                 XDocument recv;
                 try
                 {
+                    // 서버 대기 시간도 남은 제한 시간을 넘기지 않게 (고정 20초면 제한이 짧을 때 최대 20초 더 걸린다)
                     recv = await t.SendAsync(Envelope(t.Url, "http://schemas.microsoft.com/wbem/wsman/1/windows/shell/Receive", shellId, null,
-                        $"<rsp:Receive><rsp:DesiredStream CommandId=\"{commandId}\">stdout stderr</rsp:DesiredStream></rsp:Receive>"), ct);
+                        $"<rsp:Receive><rsp:DesiredStream CommandId=\"{commandId}\">stdout stderr</rsp:DesiredStream></rsp:Receive>",
+                        ReceiveWaitSec(deadline - DateTime.UtcNow)), ct);
                 }
                 catch (WinRmFaultException f) when (f.IsOperationTimeout) { continue; }   // 아직 출력 없음
 
@@ -222,13 +238,44 @@ public static class WinRm
         }
         finally
         {
-            // 4) 셸 삭제 (실패해도 무시 — 서버가 유휴 시간 후 정리)
+            // 4) 셸 삭제 (실패해도 오류로 올리지 않는다 — 서버가 유휴 시간 후 정리. 실패는 결과에 표시)
+            if (!await DeleteShellAsync(t, shellId)) onCleanupFailed();
+        }
+    }
+
+    /// <summary>Receive 의 서버 대기 시간(초): 남은 제한 시간 올림, 1 ~ MaxReceiveWaitSec</summary>
+    internal static int ReceiveWaitSec(TimeSpan remaining) =>
+        (int)Math.Clamp(Math.Ceiling(remaining.TotalSeconds), 1, MaxReceiveWaitSec);
+
+    /// <summary>
+    /// 셸 삭제. 취소·HTTP 시간 초과 뒤에는 5985 의 NTLM 연결(연결 단위 인증)이 끊겨 있어 401·연결 오류가 나므로,
+    /// 새로 인증하고 한 번 더 시도한다. WS-Man 오류(셸이 이미 없음 등)는 서버가 답한 것이라 다시 시도하지 않는다.
+    /// 성공 여부만 돌려준다 (예외를 던지지 않음)
+    /// </summary>
+    private static Task<bool> DeleteShellAsync(Transport t, string shellId) =>
+        DeleteWithRenewAsync(
+            ct => t.SendAsync(Envelope(t.Url, "http://schemas.xmlsoap.org/ws/2004/09/transfer/Delete", shellId, null, ""), ct),
+            t.RenewAsync, DeleteTimeout);
+
+    /// <summary>
+    /// <see cref="DeleteShellAsync"/> 의 시도·재시도 로직. <paramref name="send"/> 가 401·연결 오류·시간 초과로 실패하면
+    /// <paramref name="renew"/>(새 인증) 뒤 한 번 더 보낸다. WS-Man 오류는 다시 시도하지 않고 실패로 본다. 예외를 던지지 않는다
+    /// </summary>
+    internal static async Task<bool> DeleteWithRenewAsync(Func<CancellationToken, Task> send, Func<CancellationToken, Task<bool>> renew, TimeSpan attemptTimeout)
+    {
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
             try
             {
-                await t.SendAsync(Envelope(t.Url, "http://schemas.xmlsoap.org/ws/2004/09/transfer/Delete", shellId, null, ""), CancellationToken.None);
+                using var cts = new CancellationTokenSource(attemptTimeout);
+                if (attempt > 0) await renew(cts.Token);   // HTTPS 는 갱신할 것 없음 — 같은 전송으로 한 번 더
+                await send(cts.Token);
+                return true;
             }
-            catch { }
+            catch (WinRmFaultException) { return false; }
+            catch { /* 401·연결 오류·시간 초과 — 다음 시도 */ }
         }
+        return false;
     }
 
     /// <summary>CreateProcess 명령줄 최대 길이(32767)에서 실행 파일 이름 등 여유를 뺀 값</summary>
@@ -261,7 +308,7 @@ public static class WinRm
 
     private static string Xml(string s) => System.Security.SecurityElement.Escape(s) ?? "";
 
-    internal static string Envelope(string url, string action, string? shellId, string? options, string body) =>
+    internal static string Envelope(string url, string action, string? shellId, string? options, string body, int operationTimeoutSec = MaxReceiveWaitSec) =>
         "<s:Envelope xmlns:s=\"http://www.w3.org/2003/05/soap-envelope\" " +
         "xmlns:a=\"http://schemas.xmlsoap.org/ws/2004/08/addressing\" " +
         "xmlns:w=\"http://schemas.dmtf.org/wbem/wsman/1/wsman.xsd\" " +
@@ -276,7 +323,7 @@ public static class WinRm
         $"<a:MessageID>uuid:{Guid.NewGuid().ToString().ToUpperInvariant()}</a:MessageID>" +
         "<w:Locale xml:lang=\"en-US\" s:mustUnderstand=\"false\"/>" +
         "<p:DataLocale xml:lang=\"en-US\" s:mustUnderstand=\"false\"/>" +
-        "<w:OperationTimeout>PT20S</w:OperationTimeout>" +
+        $"<w:OperationTimeout>PT{operationTimeoutSec}S</w:OperationTimeout>" +
         (shellId != null ? $"<w:SelectorSet><w:Selector Name=\"ShellId\">{shellId}</w:Selector></w:SelectorSet>" : "") +
         (options ?? "") +
         "</s:Header>" +
@@ -302,6 +349,14 @@ public static class WinRm
         public abstract Task ConnectAsync(CancellationToken ct);
         protected abstract Task<(HttpStatusCode code, string body)> PostAsync(string soap, CancellationToken ct);
 
+        /// <summary>
+        /// 연결이 끊긴 뒤(취소·시간 초과) 다시 보내기 전에 인증 상태를 새로 만든다. 갱신할 것이 없으면 false (HTTPS 는 HttpClient 가 알아서 인증)
+        /// </summary>
+        public virtual Task<bool> RenewAsync(CancellationToken ct) => Task.FromResult(false);
+
+        /// <summary>서버가 정상 WS-Man(SOAP) 응답을 돌려줬을 때 한 번 부른다 (401·해석 불가 응답에는 부르지 않음)</summary>
+        protected virtual void OnWsManVerified() { }
+
         public async Task<XDocument> SendAsync(string soap, CancellationToken ct)
         {
             var (code, body) = await PostAsync(soap, ct);
@@ -310,6 +365,7 @@ public static class WinRm
             try { doc = XDocument.Parse(body); }
             // WinRM 이 아닌 응답(다른 서비스·프록시 오류 페이지 등)은 연결 실패처럼 다음 포트로 넘어갈 수 있게 Fatal 이 아닌 예외로
             catch { throw new InvalidOperationException($"HTTP {(int)code}: 응답을 해석할 수 없습니다. {CloudProviders_FirstLine(body)}"); }
+            OnWsManVerified();
             var fault = doc.Descendants(S + "Fault").FirstOrDefault();
             if (fault != null) throw new WinRmFaultException(fault);
             return doc;
@@ -323,6 +379,8 @@ public static class WinRm
     {
         private readonly HttpClient _http;
         private readonly string _host;
+        /// <summary>처음 본 인증서 지문 — WinRM 응답으로 확인된 뒤에야 저장한다 (WinRM 이 아닌 TLS 리스너가 5985 폴백을 영구 차단하지 않게)</summary>
+        private volatile string? _pendingFingerprint;
         /// <summary>저장된 지문과 다른 인증서를 받았으면 (저장된 지문, 받은 지문)</summary>
         private (string Known, string Got)? _certMismatch;
         public override string Url { get; }
@@ -335,6 +393,7 @@ public static class WinRm
             {
                 ConnectTimeout = TimeSpan.FromSeconds(5),
                 Credentials = new CredentialCache { { new Uri(Url), "Negotiate", cred }, { new Uri(Url), "NTLM", cred } },
+                UseProxy = false,   // TCP 확인은 직접 연결이므로 SOAP 도 시스템 프록시를 타지 않게
                 PreAuthenticate = true,
                 MaxConnectionsPerServer = 1,
                 // WinRM HTTPS 리스너는 자체 서명 인증서가 일반적이라 CA 검증 대신 SSH 처럼 지문을 고정한다:
@@ -353,11 +412,19 @@ public static class WinRm
             var id = $"winrm:{host}:{HttpsPort}";
             var fp = "x509 SHA256:" + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(cert.GetRawCertData()));
             var known = KnownHostStore.Get(id);
-            if (known == null) { KnownHostStore.Set(id, fp); return true; }
+            if (known == null) { _pendingFingerprint = fp; return true; }   // 저장은 WinRM 응답 확인 후 (OnWsManVerified)
             if (known == fp) return true;
             // 바뀌었으면(또는 사용자가 거부한 키면) 거부 → PostAsync 에서 WinRmCertException 으로 바꿔 5985 로 넘어가지 않게 한다
             _certMismatch = (known, fp);
             return false;
+        }
+
+        protected override void OnWsManVerified()
+        {
+            var fp = _pendingFingerprint;
+            if (fp == null) return;
+            _pendingFingerprint = null;
+            CommitPin($"winrm:{_host}:{HttpsPort}", fp);
         }
 
         public override async Task ConnectAsync(CancellationToken ct)
@@ -397,27 +464,52 @@ public static class WinRm
     {
         private const string Boundary = "Encrypted Boundary";
         private const string Protocol = "application/HTTP-SPNEGO-session-encrypted";
-        private readonly HttpClient _http;
-        private readonly NegotiateAuthentication _auth;
+        private readonly string _host;
+        private readonly NetworkCredential _cred;
+        private HttpClient _http;
+        private NegotiateAuthentication _auth;
         public override string Url { get; }
 
         public HttpEncryptedTransport(string host, NetworkCredential cred)
         {
+            _host = host;
+            _cred = cred;
             Url = $"http://{UrlHost(host)}:{HttpPort}/wsman";
-            _http = new HttpClient(new SocketsHttpHandler
-            {
-                ConnectTimeout = TimeSpan.FromSeconds(5),
-                MaxConnectionsPerServer = 1,
-                PooledConnectionIdleTimeout = TimeSpan.FromMinutes(5),
-                UseCookies = false,
-            }) { Timeout = TimeSpan.FromSeconds(60), MaxResponseContentBufferSize = MaxResponseBytes };
-            _auth = new NegotiateAuthentication(new NegotiateAuthenticationClientOptions
-            {
-                Package = "NTLM",
-                Credential = cred,
-                TargetName = $"HTTP/{host}",
-                RequiredProtectionLevel = ProtectionLevel.EncryptAndSign,
-            });
+            _http = NewHttp();
+            _auth = NewAuth();
+        }
+
+        private static HttpClient NewHttp() => new(new SocketsHttpHandler
+        {
+            ConnectTimeout = TimeSpan.FromSeconds(5),
+            MaxConnectionsPerServer = 1,
+            PooledConnectionIdleTimeout = TimeSpan.FromMinutes(5),
+            UseCookies = false,
+            UseProxy = false,   // TCP 확인은 직접 연결이므로 SOAP 도 시스템 프록시를 타지 않게
+        }) { Timeout = TimeSpan.FromSeconds(60), MaxResponseContentBufferSize = MaxResponseBytes };
+
+        private NegotiateAuthentication NewAuth() => new(new NegotiateAuthenticationClientOptions
+        {
+            Package = "NTLM",
+            Credential = _cred,
+            TargetName = $"HTTP/{_host}",
+            RequiredProtectionLevel = ProtectionLevel.EncryptAndSign,
+        });
+
+        /// <summary>
+        /// 새 HTTP 연결 + 새 NTLM 핸드셰이크. NTLM 은 연결 하나에만 인증되므로 요청이 취소·시간 초과로 끊기면
+        /// 다음 요청이 나가는 새 연결은 인증이 안 돼 401 이 된다 (셸 삭제가 이 경우)
+        /// </summary>
+        public override async Task<bool> RenewAsync(CancellationToken ct)
+        {
+            var oldHttp = _http;
+            var oldAuth = _auth;
+            _http = NewHttp();
+            _auth = NewAuth();
+            oldHttp.Dispose();
+            oldAuth.Dispose();
+            await ConnectAsync(ct);
+            return true;
         }
 
         public override async Task ConnectAsync(CancellationToken ct)
