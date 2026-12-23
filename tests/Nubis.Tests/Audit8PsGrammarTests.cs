@@ -275,7 +275,7 @@ public class Audit8PsGrammarTests
     [InlineData("Get-Process | Select-String -Pattern")]
     [InlineData("Select-String -Path C:\\x.log -Pattern err")]
     [InlineData("Select-String err C:\\x.log")]
-    [InlineData("Get-Process | Out-String -Stream")]
+    // (-Stream 은 Audit8PsGrammar2Tests 에서 허용으로 바뀜 — 줄 단위 출력일 뿐)
     [InlineData("Get-Process | Out-String -NoNewline")]
     [InlineData("Get-Process | Out-String -Str")]
     [InlineData("Get-Process | Out-String -Width")]

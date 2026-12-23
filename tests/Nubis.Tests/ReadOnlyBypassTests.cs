@@ -732,7 +732,7 @@ public class ReadOnlyBypassTests
     [InlineData("type C:\\x.txt")]
     [InlineData("ipconfig /all")]
     [InlineData("schtasks /query /fo LIST")]
-    [InlineData("wmic os get caption /format:list")]
+    [InlineData("systeminfo")]   // (wmic 은 Audit8PsGrammar2Tests 에서 허용 목록 제거로 승인 창으로)
     [InlineData("route print")]
     [InlineData("net user bob")]
     [InlineData("dir C:\\ >nul")]
