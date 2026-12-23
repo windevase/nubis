@@ -280,8 +280,8 @@ public class Audit8McpFix2Tests
     public void PowerShell_파일을_쓰거나_외부로_인증하는_Get_Select_는_거부(string cmd) => Assert.False(Ps(cmd));
 
     [Theory]
-    [InlineData("Get-Content -Path C:\\Windows\\win.ini")]
-    [InlineData("Get-Content C:\\x.txt -TotalCount 20")]
+    [InlineData("Get-Content -Path C:\\Windows\\Logs\\x.log")]
+    [InlineData("Get-Content C:\\x.log -TotalCount 20")]
     [InlineData("Get-ChildItem -Path C:\\ -Recurse")]
     [InlineData("Get-ChildItem -Path C:\\Windows -Filter *.log")]
     [InlineData("Get-Item -Path C:\\Windows")]

@@ -337,7 +337,7 @@ public class ReadOnlyCommandTests
     [InlineData("awk '{print $1}' /var/log/nginx/access.log | sort | uniq -c")]
     [InlineData("crontab -l")]
     [InlineData("tail -n 100 /var/log/messages; date")]
-    [InlineData("grep 'a;b > c' file.txt")]
+    [InlineData("grep 'a;b > c' file.log")]
     public void 리눅스_조회_명령은_읽기_전용(string cmd) => Assert.True(ReadOnlyCommands.IsReadOnly(cmd, CommandShell.Sh));
 
     [Theory]
