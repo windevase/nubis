@@ -346,9 +346,14 @@ public class Audit8McpFix2Tests
     [InlineData("echo %ERRORLEVEL%")]
     [InlineData("echo %RANDOM%")]
     [InlineData("echo %DATE% %TIME%")]
-    [InlineData("echo %CD%")]
     [InlineData("echo %COMPUTERNAME%")]
     public void cmd_숫자_날짜_변수는_허용(string cmd) => Assert.True(Cmd(cmd));
+
+    [Theory]
+    [InlineData("echo %CD%")]
+    [InlineData("dir %APPDATA%")]
+    [InlineData("dir %LOCALAPPDATA%")]
+    public void cmd_폴더_사용자_이름이_들어가는_변수는_승인(string cmd) => Assert.False(Cmd(cmd));
 
     [Theory]
     [InlineData("echo %PATH%")]

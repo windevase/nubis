@@ -35,7 +35,7 @@ public class Audit8ReadOnlyTests
     [Theory]
     [InlineData("echo %COMPUTERNAME% %USERDOMAIN%")]
     [InlineData("echo \"%COMPUTERNAME%\"")]
-    [InlineData("echo %ERRORLEVEL% %RANDOM% %DATE% %TIME% %CD%")]
+    [InlineData("echo %ERRORLEVEL% %RANDOM% %DATE% %TIME%")]
     [InlineData("echo %SystemRoot%")]
     [InlineData("dir %WINDIR%")]
     [InlineData("echo %PROCESSOR_ARCHITECTURE%")]

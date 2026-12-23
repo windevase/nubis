@@ -877,13 +877,13 @@ public static class ReadOnlyCommands
     /// <summary>
     /// cmd 에서 %이름% 으로 써도 되는 환경 변수 (값에 큰따옴표·&amp;·|·&lt;·&gt; 가 들어갈 수 없는 시스템 변수·동적 변수).
     /// 사용자가 값을 정할 수 있는 PATH · TEMP · TMP · USERPROFILE · HOMEPATH · USERNAME 과 CMDCMDLINE · CMDEXTVERSION · 사용자 정의 변수는 제외
-    /// (ERRORLEVEL · RANDOM 은 숫자, DATE · TIME 은 날짜·시간 형식. CD 는 현재 폴더 — 이 판정기가 보지 못하는 폴더 이름의 &amp; 는 가정 밖)
+    /// (ERRORLEVEL · RANDOM 은 숫자, DATE · TIME 은 날짜·시간 형식. CD · APPDATA · LOCALAPPDATA 처럼 폴더 · 사용자 이름이 들어가 &amp; · 공백을 담을 수 있는 변수는 넣지 않는다)
     /// </summary>
     private static readonly HashSet<string> CmdSafeVars = new(StringComparer.OrdinalIgnoreCase)
     {
         "COMPUTERNAME", "USERDOMAIN", "OS", "PROCESSOR_ARCHITECTURE", "NUMBER_OF_PROCESSORS", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR",
-        "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMDATA", "PATHEXT", "HOMEDRIVE", "APPDATA", "LOCALAPPDATA",
-        "ERRORLEVEL", "RANDOM", "DATE", "TIME", "CD",
+        "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMDATA", "PATHEXT", "HOMEDRIVE",
+        "ERRORLEVEL", "RANDOM", "DATE", "TIME",
     };
 
     private static bool CheckCmd(string command, out string reason)
