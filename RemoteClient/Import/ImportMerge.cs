@@ -263,6 +263,8 @@ public static partial class ImportMerge
             }
         }
         SshLookup? existingSsh = null;
+        var keptJump = new HashSet<object>(ReferenceEqualityComparer.Instance);    // 점프가 남는 가져온 줄
+        var usedAsJump = new HashSet<object>(ReferenceEqualityComparer.Instance);  // 다른 줄의 점프 서버가 된 호스트
         foreach (var e in existing.Where(x => x.Protocol == Protocol.Ssh))
         {
             if (!string.IsNullOrWhiteSpace(e.Label)) names.Add(e.Label.Trim());
@@ -292,14 +294,14 @@ public static partial class ImportMerge
 
             var host = ToHostEntry(h, d);
             var notes = new List<string>();
+            var jumpCandidate = false;
             if (McpHelpers.HasInvisibleChars(h.Name) || McpHelpers.HasInvisibleChars(h.Group ?? "") || McpHelpers.HasInvisibleChars(h.Username ?? ""))
                 notes.Add(L.T("이름·그룹·사용자명의 제어 문자·보이지 않는 문자를 지웠습니다."));
             if (!string.IsNullOrWhiteSpace(h.JumpHost))
             {
                 if (host.Protocol != Protocol.Ssh) notes.Add(L.T("RDP 는 점프 서버를 쓰지 않아 무시합니다."));
                 else if (!CanResolveJump(h.JumpHost, names, addrs)) notes.Add(L.F("점프 서버 '{0}' 를 찾지 못해 비워 둡니다.", h.JumpHost.Trim()));
-                else if (JumpTargetHasJump(h.JumpHost, importedJump, ref existingSsh, existing))
-                    notes.Add(L.F("점프 서버 '{0}' 도 점프 서버를 거쳐 접속합니다. 점프 서버는 한 단계만 지원해 비워 둡니다.", h.JumpHost.Trim()));
+                else jumpCandidate = true;
             }
 
             if (!seen.Add(Key(host.Protocol, host.Address, host.Port)))
@@ -316,6 +318,24 @@ public static partial class ImportMerge
                     : L.F("목록의 '{0}' 와 같습니다.", match.DisplayName));
                 rows.Add(new ImportRow(h, ImportStatus.Existing, host, match, string.Join(" ", notes)));
                 continue;
+            }
+            // 점프 한 단계 규칙을 Apply 와 같은 순서(줄 순서, 먼저 연결한 쪽이 남음)로 미리 계산한다 — 새로 추가될 줄만
+            if (jumpCandidate)
+            {
+                var target = ResolveJumpTarget(h.JumpHost!, importedJump, ref existingSsh, existing);
+                var targetHasJump = target switch
+                {
+                    ImportedHost ih => keptJump.Contains(ih),
+                    HostEntry he => he.JumpHostId != null,
+                    _ => false,
+                };
+                if (targetHasJump || usedAsJump.Contains(h))
+                    notes.Add(L.F("점프 서버는 한 단계만 지원합니다. 줄 순서상 먼저 연결된 쪽이 남고 {0} 의 점프 설정은 비웁니다.", host.DisplayName));
+                else if (target != null)
+                {
+                    keptJump.Add(h);
+                    usedAsJump.Add(target);
+                }
             }
             rows.Add(new ImportRow(h, ImportStatus.New, host, null, string.Join(" ", notes)));
         }
@@ -467,8 +487,8 @@ public static partial class ImportMerge
         return (s, null);
     }
 
-    /// <summary>점프 서버로 쓸 호스트(가져온 것 · 기존 목록)가 이미 다른 점프 서버를 거치는가 — 미리보기 안내용</summary>
-    private static bool JumpTargetHasJump(string spec, Dictionary<string, ImportedHost> imported, ref SshLookup? existingSsh, IReadOnlyList<HostEntry> existing)
+    /// <summary>점프 서버로 쓸 호스트(가져온 ImportedHost · 기존 HostEntry)를 찾는다 — 미리보기 안내용. 못 찾으면 null</summary>
+    private static object? ResolveJumpTarget(string spec, Dictionary<string, ImportedHost> imported, ref SshLookup? existingSsh, IReadOnlyList<HostEntry> existing)
     {
         spec = spec.Trim();
         ImportedHost? t = null;
@@ -481,9 +501,9 @@ public static partial class ImportMerge
                 imported.TryGetValue(key, out t);
             }
         }
-        if (t != null) return !string.IsNullOrWhiteSpace(t.JumpHost);
+        if (t != null) return t;
         existingSsh ??= new SshLookup(existing);
-        return ResolveJump(spec, new Dictionary<string, HostEntry>(), existingSsh)?.JumpHostId != null;
+        return ResolveJump(spec, new Dictionary<string, HostEntry>(), existingSsh);
     }
 
     private static bool CanResolveJump(string spec, HashSet<string> names, JumpAddressSet addrs)

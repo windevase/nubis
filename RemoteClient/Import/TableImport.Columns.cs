@@ -34,14 +34,14 @@ public static partial class TableImport
         // 흔한 변형: "서버 IP", "관리 IP", "SSH 포트", "접속 계정"
         // 접미사("ip" · "port" · "계정" 등)만 보면 Relationship · Support · Transport · Membership 같은 낱말이 걸린다 —
         // 접미사 앞이 비었거나 허용한 수식어("서버" · "관리" · "ssh" 등)의 연속일 때만 인정한다 (단어 경계)
-        if (SuffixWithQualifiers(n, "ip", "ip주소", "아이피"))
+        if (SuffixWithQualifiers(n, "ip", "ip주소", "아이피") || SuffixLoose(header, "ip", "ip주소", "아이피"))
             return Field.Address;
         // "IP(사설)" · "IP 공인" 처럼 IP 가 앞에 오는 형태
         if (n.StartsWith("ip", StringComparison.Ordinal) && (n.Contains("사설") || n.Contains("공인") || n.Contains("내부") || n.Contains("외부")
             || n.EndsWith("private", StringComparison.Ordinal) || n.EndsWith("public", StringComparison.Ordinal)))
             return Field.Address;
-        if (SuffixWithQualifiers(n, "port", "포트") || PrefixWithQualifiers(n, "port", "포트")) return Field.Port;
-        if (SuffixWithQualifiers(n, "username", "계정", "계정명")) return Field.User;
+        if (SuffixWithQualifiers(n, "port", "포트") || SuffixLoose(header, "port", "포트") || PrefixWithQualifiers(n, "port", "포트")) return Field.Port;
+        if (SuffixWithQualifiers(n, "username", "계정", "계정명") || SuffixLoose(header, "username", "계정", "계정명")) return Field.User;
         return null;
     }
 
@@ -60,6 +60,29 @@ public static partial class TableImport
         foreach (var suf in suffixes)
             if (text.EndsWith(suf, StringComparison.Ordinal) && OnlyQualifiers(text.AsSpan(0, text.Length - suf.Length)))
                 return true;
+        return false;
+    }
+
+    /// <summary>접미사 바로 앞에 영문 낱말 한 개가 붙은 경우(Relationship · Support · Transport · Passport · Membership)만 거부하고,
+    /// 공백·구분자로 떨어진 수식어("DB IP" · "WAS IP") · 한글 수식어("웹서버 IP") · 흔한 약어(EIP · VIP)는 인정한다</summary>
+    private static bool SuffixLoose(string header, params string[] suffixes)
+    {
+        var raw = header.Trim().ToLowerInvariant();
+        if (raw.Length == 0 || raw.Length > 48) return false;
+        foreach (var suf in suffixes)
+        {
+            if (!raw.EndsWith(suf, StringComparison.Ordinal)) continue;
+            var head = raw.Substring(0, raw.Length - suf.Length);
+            if (head.Length == 0) return true;
+            var last = head[head.Length - 1];
+            bool lastAsciiLetter = last is >= 'a' and <= 'z';
+            if (!lastAsciiLetter) return true;              // 공백 · 구분자 · 숫자 · 한글 등으로 떨어진 수식어
+            bool oneWord = true;
+            foreach (var ch in head) if (ch is not (>= 'a' and <= 'z')) { oneWord = false; break; }
+            if (!oneWord) return true;                       // "웹server ip" 처럼 섞인 형태
+            if (head is "e" or "v" or "nat" or "s" or "w") return true;   // EIP · VIP · NAT IP 같은 약어
+            // 영문 한 낱말 안에 접미사가 박힌 경우 (Relationship …) — 거부
+        }
         return false;
     }
 

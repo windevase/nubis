@@ -92,13 +92,12 @@ public static partial class AnsibleInventoryImport
         {
             GetGroup(group);
             // 한 패턴은 최대 MaxHosts 개까지만 펼치고, 새 호스트는 전체 한도 안에서만 받는다 (이미 있는 호스트는 다시 세지 않음)
-            // 범위가 있는 패턴은 전체 펼침 횟수(MaxExpansions)를 넘으면 더 펼치지 않고, 호스트 한도에 이미 닿았으면 새 범위는 건너뛴다
-            // (범위 수만 개 × 5000 번 펼치느라 멈추지 않게). 범위 없는 패턴은 이름 하나라 그대로 처리
+            // 범위가 있는 패턴은 전체 펼침 횟수(MaxExpansions)를 넘으면 더 펼치지 않고, 호스트 한도에 닿은 뒤에도 펼치되 새 호스트는 만들지 않고
+            // 이미 있는 호스트만 그룹에 넣는다 (범위 수만 개 × 5000 번 펼치느라 멈추지 않게 MaxExpansions 가 막는다). 범위 없는 패턴은 이름 하나라 그대로 처리
             var hasRange = RangePattern.IsMatch(pattern);
             var limit = MaxHosts;
             if (hasRange)
             {
-                if (_hostOrder.Count >= MaxHosts) { _limitHit = true; return; }
                 var remaining = MaxExpansions - _expanded;
                 if (remaining <= 0) { _expansionLimitHit = true; return; }
                 limit = Math.Min(MaxHosts, remaining);
