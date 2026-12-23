@@ -139,17 +139,17 @@ public class Audit8YamlTests
         Assert.Throws<FormatException>(() => Kubeconfig.Load("a: " + Repeat("{b: ", 5000)));
     }
 
-    // GHSA-r5w3-c3gf-w53h: 16.3.0 은 자기 참조 별칭을 매핑 키로 쓰면 GetHashCode 무한 재귀로 프로세스가 죽었다. 18.1.2 는 죽지 않아야 한다
+    // GHSA-r5w3-c3gf-w53h: 16.3.0 은 자기 참조 별칭을 매핑 키로 쓰면 GetHashCode 무한 재귀로 프로세스가 죽었다.
+    // 이 입력들은 이제 YamlGuard 가 컬렉션·별칭 키로 먼저 거부한다. 가드를 거치지 않고 YamlDotNet(18.1.2)에 직접 넘겨도 프로세스가 죽지 않는지는 따로 확인한다
     [Theory]
     [InlineData("&a [*a]: x")]
     [InlineData("&a {*a : 1}: x")]
     [InlineData("&a [*a, *a]: &b [*b]")]
-    public void 자기_참조_별칭_키는_프로세스를_죽이지_않는다(string yaml)
+    public void 자기_참조_별칭_키는_가드가_거부하고_YamlDotNet_도_죽지_않는다(string yaml)
     {
-        YamlGuard.Check(yaml);
+        Assert.Throws<FormatException>(() => YamlGuard.Check(yaml));
         // 예외가 나거나 읽히거나 둘 다 괜찮다 — StackOverflow 로 테스트 프로세스가 죽지만 않으면 된다
         _ = Record.Exception(() => new YamlDotNet.RepresentationModel.YamlStream().Load(new System.IO.StringReader(yaml)));
-        _ = Record.Exception(() => Kubeconfig.Load(yaml));
     }
 
     // 18.1.2 자체 깊이 제한(InvalidOperationException)은 YamlException 이 아니라 호출부 catch 에 안 걸린다 → YamlGuard 가 먼저 막아야 한다

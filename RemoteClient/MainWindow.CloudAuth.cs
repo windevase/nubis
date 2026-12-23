@@ -106,11 +106,14 @@ public partial class MainWindow
         {
             // 반환된 Process 는 쓰지 않으므로 바로 Dispose (핸들을 남기지 않는다 — cmd 창은 계속 실행된다)
             // 작업 폴더를 사용자 폴더로, cmd 는 전체 경로로 — 현재 폴더의 oci.bat 등이 먼저 실행되지 않게
+            // 환경 변수를 정하려면 UseShellExecute=false 여야 한다 (콘솔 프로그램이라 새 콘솔 창이 그대로 뜬다).
+            // NoDefaultCurrentDirectoryInExePath=1: cmd 가 현재 폴더를 PATH 보다 먼저 검색하지 않게
             var psi = new System.Diagnostics.ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "cmd.exe"), $"/k {cmd}")
             {
-                UseShellExecute = true,
+                UseShellExecute = false,
                 WorkingDirectory = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
             };
+            psi.Environment["NoDefaultCurrentDirectoryInExePath"] = "1";
             using (System.Diagnostics.Process.Start(psi)) { }
             started = true;
             return L.F("새 창에서 '{0}' 를 실행했습니다. 로그인을 마친 뒤 동기화하세요.", cmd);

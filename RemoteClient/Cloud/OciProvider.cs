@@ -97,6 +97,9 @@ public sealed partial class OciProvider : ICloudProvider
 
         var tasks = instances.Select(async inst =>
         {
+            // ID 가 빈 항목은 CloudSync 가 조용히 건너뛰어 그 호스트를 지울 수 있다 → 이 범위를 실패(부분 결과)로
+            if (inst.Str("id").Length == 0)
+                throw new InvalidOperationException(L.T("인스턴스 ID 가 비어 있는 항목이 있어 이 범위 조회를 실패로 처리했습니다"));
             var (priv, pub) = await PrimaryIpsAsync(ctx, iaas, attachments.GetValueOrDefault(inst.Str("id")), ct);
             var imageId = ImageIdOf(inst);
             // 부트 볼륨에서 만든 인스턴스는 이미지 ID 가 없다 — 부트 볼륨의 원본 이미지로 OS 를 찾는다 (Windows 를 SSH 로 등록하지 않게)
@@ -269,6 +272,7 @@ public sealed partial class OciProvider : ICloudProvider
             };
             // oci 는 설치 방식에 따라 oci.exe / oci.cmd 등이라 cmd 로 찾게 한다 (프로필 이름은 위에서 검증)
             foreach (var a in new[] { "/d", "/c", "oci", "session", "refresh", "--profile", profile }) psi.ArgumentList.Add(a);
+            psi.Environment["NoDefaultCurrentDirectoryInExePath"] = "1";   // cmd 가 현재 폴더를 PATH 보다 먼저 검색하지 않게
             psi.Environment["OCI_CLI_CONFIG_FILE"] = OciConfig.ConfigPath;
             psi.Environment["OCI_CLI_SUPPRESS_FILE_PERMISSIONS_WARNING"] = "True";
             proc = Process.Start(psi);
