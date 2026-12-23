@@ -299,12 +299,14 @@ public partial class MainWindow
         if (Has(a, "label")) { label = VisibleArg(a, "label"); if (label.Length == 0) label = null; }
         if (Has(a, "group")) group = VisibleArg(a, "group");
         var (copy, note) = MakeDuplicate(src, label, group);
-        var vaultShown = copy.VaultId != null && VaultStore.Get(copy.VaultId) != null;   // 요청 때 이미 없던 Vault 지정(원본의 끊긴 지정)은 예전처럼 복제
         // group="" 은 "그룹 없음" — 클라우드 원본은 DetachFromCloud 가 빈 그룹을 프로필 이름으로 채우므로 다시 비운다
         if (group is { Length: 0 }) copy.Group = "";
         // update_host 와 같은 항목을 복사본에 적용 (같은 ApplyHostArgs — 검사·프로토콜 전용 값 정리·지우기 규칙이 같다).
         // 원본 지정(host)과 이름·그룹(label·group, 위 MakeDuplicate 에서 처리)은 뺀다
         var changes = ApplyHostArgs(copy, McpHostParity.Without(a, "host", "label", "group"), isNew: false);
+        // 승인 창에 보이는 최종 Vault 지정 (vault 인자 반영 뒤 — "none" 이면 null, 새로 지정했으면 그 계정).
+        // 요청 때 이미 없던 Vault 지정(원본의 끊긴 지정)은 예전처럼 복제
+        var vaultShown = copy.VaultId != null && VaultStore.Get(copy.VaultId) != null;
         // 주소를 바꾼 복사본은 다른 서버 — update_host·편집 창과 같게 사설 IP 를 새 주소로 맞추고(접속은 PrimaryAddress = 사설 IP 우선),
         // 원본 서버의 SSH 배너·OS 판별은 지운다 (새 서버를 sh 로 잘못 보고 읽기 전용 자동 승인하지 않게)
         if (!string.Equals(copy.Address, src.Address, StringComparison.OrdinalIgnoreCase))
@@ -350,7 +352,7 @@ public partial class MainWindow
             throw new McpToolException(jumpErr);
         }
         // 승인 창에 보인 Vault 계정이 그사이 지워졌으면 저장하지 않는다
-        if (vaultShown && VaultStore.Get(copy.VaultId) == null)
+        if (vaultShown && copy.VaultId != null && VaultStore.Get(copy.VaultId) == null)
         {
             AuditLog.Write("duplicate_host", new[] { srcLabel }, summary, "승인 후 취소 (대기 중 Vault 계정이 지워짐)");
             throw new McpToolException("승인을 기다리는 동안 Vault 계정이 지워져 복제하지 않았습니다.");

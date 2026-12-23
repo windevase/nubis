@@ -729,7 +729,7 @@ public class ReadOnlyBypassTests
     public void 파워셸_정상_조회는_허용(string cmd) => Assert.True(Ps(cmd));
 
     [Theory]
-    [InlineData("echo %USERNAME%")]
+    [InlineData("echo %COMPUTERNAME%")]
     [InlineData("dir \"C:\\Program Files\"")]
     [InlineData("type C:\\x.txt")]
     [InlineData("ipconfig /all")]

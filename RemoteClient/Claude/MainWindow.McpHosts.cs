@@ -303,6 +303,7 @@ public partial class MainWindow
     {
         var h = ResolveOneHost(Arg(a, "host"));
         var copy = h.Clone();
+        var snapshot = h.Clone();   // 요청 시점의 원본 — 승인 대기 중 같은 필드가 바뀌었는지 비교
         var tagsBefore = copy.Tags == null ? null : new Dictionary<string, string>(copy.Tags, StringComparer.OrdinalIgnoreCase);
         var (pwBefore, keyBefore) = (h.ProtectedPassword, h.KeyPath);
         var kept = new List<string>();
@@ -343,6 +344,12 @@ public partial class MainWindow
             AuditLog.Write("update_host", new[] { h.DisplayName }, text, "승인 후 취소 (대기 중 호스트가 지워짐)");
             throw new McpToolException("승인을 기다리는 동안 호스트가 목록에서 지워져 바꾸지 않았습니다.");
         }
+        // 승인 창에 보인 "이전 → 이후" 의 이전 값이 그사이 달라졌으면(다른 승인·클라우드 동기화·편집 창이 같은 필드를 바꿈) 옛 값 기준 변경을 덮어쓰지 않는다
+        if (McpHostRules.StaleFields(snapshot, h, changes) is { Count: > 0 } stale)
+        {
+            AuditLog.Write("update_host", new[] { h.DisplayName }, text, $"승인 후 취소 (대기 중 바뀜: {string.Join(", ", stale)})");
+            throw new McpToolException($"승인을 기다리는 동안 {string.Join(", ", stale)} 이(가) 바뀌어 적용하지 않았습니다. 현재 값을 확인한 뒤 다시 요청하세요.");
+        }
         // 새로 고른 Vault 계정이 그사이 지워졌으면 반영하지 않는다 (지워진 계정 id 가 호스트에 남지 않게)
         if (!favoriteOnly && changes.Any(c => c.StartsWith("Vault 계정:", StringComparison.Ordinal)) && copy.VaultId != null && VaultStore.Get(copy.VaultId) == null)
         {
@@ -360,51 +367,8 @@ public partial class MainWindow
             h.Favorite = copy.Favorite;
         else
         {
-            // 요청에서 실제로 바뀐 필드만 원본에 반영 — 승인을 기다리는 동안 다른 경로(병렬 update·클라우드 동기화·편집 창)가 바꾼 값을 옛 값으로 덮어쓰지 않게
-            bool Changed(string label) => changes.Any(c => c.StartsWith(label + ":", StringComparison.Ordinal));
-            // 주소·포트·프로토콜은 접속 대상을 정하는 한 묶음 — 하나라도 바뀌었으면 셋을 함께 (한쪽만 옛 값이면 엉뚱한 서버·포트로 이어질 수 있음)
-            if (Changed("프로토콜") || Changed("주소") || Changed("포트"))
-            {
-                if (h.Address != copy.Address) { h.SshBannerOs = null; h.OsDistro = null; SshServerOs.ForgetProbes(h.Id); }   // 다른 서버일 수 있어 다음 접속 때 다시 판별
-                else if (h.Port != copy.Port) { h.OsDistro = null; SshServerOs.ForgetProbes(h.Id); }   // 같은 주소의 다른 포트 (NAT 뒤 다른 서버일 수 있음)
-                h.Protocol = copy.Protocol; h.Address = copy.Address; h.Port = copy.Port;
-            }
-            if (Changed("이름")) h.Label = copy.Label;
-            if (Changed("그룹")) h.Group = copy.Group;
-            if (Changed("사용자명")) h.Username = copy.Username;
-            if (Changed("공인 IP")) h.PublicIp = copy.PublicIp;
-            if (Changed("공인 IP 로 접속")) h.UsePublicIp = copy.UsePublicIp;
-            if (Changed("Vault 계정")) h.VaultId = copy.VaultId;
-            // 위에서 반영한 프로토콜이 SSH 가 아니면 포트 포워딩 규칙도 지운다 (편집 창과 같음). 승인 창에 보인 개수와 달라도
-            // (대기 중 편집 창에서 규칙을 바꿈) SSH 가 아닌 호스트의 규칙은 쓰이지 않으므로 같이 지운다
-            McpHostRules.ClearForwardsIfNotSsh(h);
-            // 태그는 요청에서 바뀐 키만 원본에 반영 (대기 중 다른 경로로 바뀐 다른 키는 유지)
-            var tagKeys = McpHostRules.ChangedTagKeys(tagsBefore, copy.Tags);
-            if (tagKeys.Count > 0)
-            {
-                var merged = h.Tags == null ? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) : new Dictionary<string, string>(h.Tags, StringComparer.OrdinalIgnoreCase);
-                foreach (var key in tagKeys)
-                {
-                    if (copy.Tags != null && copy.Tags.TryGetValue(key, out var v)) merged[key] = v;
-                    else merged.Remove(key);
-                }
-                h.Tags = merged.Count > 0 ? merged : null;
-            }
-            // 기억한 답 지우기는 승인 시점의 답 전체를 지운다 (대기 중 새로 기억한 답 포함 — 사용자가 지우기를 승인했으므로)
-            if (copy.PromptAnswers == null && changes.Any(c => c.StartsWith(McpHostRules.AnswersLabel, StringComparison.Ordinal))) h.PromptAnswers = null;
-            // 비밀번호 · 키 파일 경로는 승인한 지우기만. 승인을 기다리는 동안 사용자가 새로 저장한 값(접속 때 입력·편집 창)은
-            // 승인 창에 보인 값이 아니므로 지우지 않는다
-            if (Changed(McpHostParity.PasswordLabel))
-            {
-                if (h.ProtectedPassword == pwBefore) h.ProtectedPassword = null;
-                else kept.Add("대기 중 새로 저장된 비밀번호는 지우지 않았습니다.");
-            }
-            if (Changed(McpHostParity.KeyPathLabel))
-            {
-                if (h.KeyPath == keyBefore) h.KeyPath = null;
-                else kept.Add("대기 중 새로 저장된 키 파일 경로는 지우지 않았습니다.");
-            }
-            if (h.PrivateIp != null && !h.IsCloud) h.PrivateIp = h.Address;
+            // 요청에서 실제로 바뀐 항목만 원본에 반영 (changes 의 모든 라벨이 반영됨 — 테스트로 고정: Audit8McpHostsTests)
+            kept.AddRange(McpHostRules.ApplyChanges(h, copy, changes, tagsBefore, pwBefore, keyBefore));
         }
         SaveHosts();
         RefreshHosts();
