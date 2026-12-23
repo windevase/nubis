@@ -1,0 +1,108 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Text.RegularExpressions;
+
+namespace Nubis;
+
+/// <summary>
+/// kubeconfig 가 가리키는 로컬 파일(tokenFile · client-key · certificate-authority 등) 검사와 확인 문구 (화면 무관, Audit8KubeFileRefTests).
+/// 악성 kubeconfig 가 `tokenFile: ~/.ssh/id_rsa` 처럼 비밀 파일을 가리키고 server 를 공격자 주소로 두면 kubectl 이 그 내용을 서버로 보낸다 —
+/// 그래서 민감한 경로는 가져오기를 거부하고, 거부되지 않은 파일 참조도 가져오기 전에 사용자에게 보이고 확인받는다
+/// </summary>
+public static class KubeFileGuard
+{
+    /// <summary>환경 변수 표기: %X% · $X · ${X} · $(X). 풀지 않고 거부한다 (검사한 경로와 실제로 읽는 경로가 어긋나지 않게)</summary>
+    private static readonly Regex EnvNotation = new(@"%[^%\\/\s]+%|\$[A-Za-z_{(]", RegexOptions.CultureInvariant);
+
+    private static readonly HashSet<string> SecretDirs = new(StringComparer.OrdinalIgnoreCase) { ".ssh", ".aws", ".azure", ".oci" };
+    private static readonly HashSet<string> KeyFileNames = new(StringComparer.OrdinalIgnoreCase) { "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519" };
+    private static readonly HashSet<string> SecretFileNames = new(StringComparer.OrdinalIgnoreCase) { ".vault-token", ".git-credentials", ".netrc", "_netrc" };
+
+    public static bool HasEnvNotation(string path) => EnvNotation.IsMatch(path);
+
+    /// <summary>
+    /// 파일 참조 하나 검사. raw 는 kubeconfig 원문, path 는 ~ · 상대 경로를 푼 경로. 읽으면 안 되는 이유(화면 문구) 또는 null.
+    /// 거부: 환경 변수 표기 · UNC·장치 경로 · 상대 경로(기준 폴더 모름) · Nubis 데이터 폴더 · .ssh/.aws/.azure/.oci 폴더 · .config\gcloud · .docker\config.json ·
+    /// id_rsa 등 개인키 이름 · .vault-token · .git-credentials · .netrc · Windows 자격 증명 저장소(Microsoft\Credentials · Protect).
+    /// Windows 경로라 대소문자는 구분하지 않는다. 링크·단축 이름은 최종 경로(FinalPath)로도 본다
+    /// </summary>
+    public static string? Blocked(string raw, string path, string dataDir, string? rootDir)
+    {
+        if (HasEnvNotation(raw) || HasEnvNotation(path))
+            return L.T("환경 변수 표기(%X% · $X)가 든 경로는 읽지 않습니다. 실제 경로로 바꿔 주세요.");
+        var sshDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".ssh");
+        // UNC·장치 경로 · 상대 경로 · 데이터 폴더 · ~/.ssh — MCP 가져오기와 같은 기본 검사 (여는 순간 접속이 일어나지 않게 FinalPath 보다 먼저)
+        if (McpK8sRules.BlockedReferencedFile(path, dataDir, rootDir, sshDir) is { } basic) return Localize(basic);
+        string full;
+        try { full = Path.GetFullPath(path.Trim()); }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { return L.T("잘못된 경로입니다."); }
+        var final = McpHelpers.FinalPath(full);
+        return SegmentReason(full) ?? (final.Equals(full, StringComparison.OrdinalIgnoreCase) ? null : SegmentReason(final));
+    }
+
+    /// <summary>경로 조각으로 보는 민감 위치 검사 (디렉터리 · 파일 이름 · 연속 조각)</summary>
+    private static string? SegmentReason(string p)
+    {
+        // Windows 는 조각 끝의 점·공백을 무시한다 (".ssh." 도 .ssh)
+        var seg = p.Split(new[] { '\\', '/' }, StringSplitOptions.RemoveEmptyEntries).Select(s => s.TrimEnd(' ', '.')).ToArray();
+        if (seg.Length == 0) return null;
+        var name = seg[^1];
+        foreach (var s in seg)
+            if (SecretDirs.Contains(s)) return L.F("{0} 폴더의 파일은 인증 파일로 읽지 않습니다.", s);
+        if (KeyFileNames.Contains(name)) return L.T("SSH 개인키 파일은 인증 파일로 읽지 않습니다.");
+        if (SecretFileNames.Contains(name)) return L.F("{0} 파일은 인증 파일로 읽지 않습니다.", name);
+        for (var i = 0; i + 1 < seg.Length; i++)
+        {
+            var a = seg[i];
+            var b = seg[i + 1];
+            if (a.Equals(".config", StringComparison.OrdinalIgnoreCase) && b.Equals("gcloud", StringComparison.OrdinalIgnoreCase))
+                return L.T(".config\\gcloud 폴더(클라우드 자격 증명)의 파일은 인증 파일로 읽지 않습니다.");
+            if (a.Equals("roaming", StringComparison.OrdinalIgnoreCase) && b.Equals("gcloud", StringComparison.OrdinalIgnoreCase) &&
+                i > 0 && seg[i - 1].Equals("appdata", StringComparison.OrdinalIgnoreCase))
+                return L.T(".config\\gcloud 폴더(클라우드 자격 증명)의 파일은 인증 파일로 읽지 않습니다.");
+            if (a.Equals(".docker", StringComparison.OrdinalIgnoreCase) && b.Equals("config.json", StringComparison.OrdinalIgnoreCase) && i + 2 == seg.Length)
+                return L.T(".docker\\config.json(레지스트리 자격 증명)은 인증 파일로 읽지 않습니다.");
+            if (a.Equals("Microsoft", StringComparison.OrdinalIgnoreCase) &&
+                (b.Equals("Credentials", StringComparison.OrdinalIgnoreCase) || b.Equals("Protect", StringComparison.OrdinalIgnoreCase)))
+                return L.T("Windows 자격 증명 저장소(Microsoft\\Credentials · Protect)의 파일은 인증 파일로 읽지 않습니다.");
+        }
+        return null;
+    }
+
+    /// <summary>McpK8sRules.BlockedReferencedFile 의 이유(Claude 용 한국어)를 화면 문구로 (번역 대상)</summary>
+    private static string Localize(string why) => why switch
+    {
+        "네트워크 경로(UNC)·장치 경로의 인증 파일은 읽지 않습니다." => L.T("네트워크 경로(UNC)·장치 경로의 인증 파일은 읽지 않습니다."),
+        "상대 경로 인증 파일은 kubeconfig 파일 위치를 알 때만 읽습니다." => L.T("상대 경로 인증 파일은 kubeconfig 파일 위치를 알 때만 읽습니다."),
+        "잘못된 경로입니다." => L.T("잘못된 경로입니다."),
+        "네트워크 경로(UNC)의 인증 파일은 읽지 않습니다." => L.T("네트워크 경로(UNC)의 인증 파일은 읽지 않습니다."),
+        "네트워크 경로로 이어지는 링크는 읽지 않습니다." => L.T("네트워크 경로로 이어지는 링크는 읽지 않습니다."),
+        "Nubis 데이터 폴더(계정·Vault·설정)의 파일은 인증 파일로 읽지 않습니다." => L.T("Nubis 데이터 폴더(계정·Vault·설정)의 파일은 인증 파일로 읽지 않습니다."),
+        "~/.ssh 폴더(개인키)의 파일은 인증 파일로 읽지 않습니다." => L.T("~/.ssh 폴더(개인키)의 파일은 인증 파일로 읽지 않습니다."),
+        _ => why,
+    };
+
+    /// <summary>가져오기 확인 머리글 — 파일 참조가 있을 때 (UI 확인 창 · MCP 승인 창 공용)</summary>
+    public static string ConfirmHeader() =>
+        L.T("⚠ 이 kubeconfig 는 다음 로컬 파일을 읽어 해당 클러스터 서버로 보냅니다 (tokenFile 의 내용은 토큰으로 그대로 전송됩니다). 서버 주소와 파일이 모두 아는 것인지 확인하세요.");
+
+    /// <summary>확인 문구의 파일 한 줄: "context · 필드: 경로 → 서버". 보이지 않는 문자는 드러낸다</summary>
+    public static string ConfirmLine(KubeFileRef r)
+    {
+        static string One(string v) => McpHelpers.VisibleControlChars(v).Replace("\n", "\\n").Replace("\t", "\\t");
+        return $"{One(r.Context)} · {r.Field}: {One(r.Path)} → {(r.Server is { Length: > 0 } s ? One(s) : "?")}";
+    }
+
+    /// <summary>확인 문구 본문: 머리글 + 파일 줄들 (max 개에서 자른다). 참조가 없으면 빈 문자열</summary>
+    public static string ConfirmText(IReadOnlyList<KubeFileRef> refs, int max = 20)
+    {
+        if (refs.Count == 0) return "";
+        var sb = new StringBuilder(ConfirmHeader());
+        foreach (var r in refs.Take(max)) sb.Append('\n').Append(ConfirmLine(r));
+        if (refs.Count > max) sb.Append('\n').Append(L.F("… 외 {0}개", refs.Count - max));
+        return sb.ToString();
+    }
+}

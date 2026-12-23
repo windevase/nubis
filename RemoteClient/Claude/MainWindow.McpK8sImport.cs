@@ -50,8 +50,8 @@ public partial class MainWindow
         if (unknown.Count > 0)
             throw new McpToolException($"이 kubeconfig 에 없는 context: {string.Join(", ", unknown.Select(McpHelpers.VisibleControlChars))}\n" +
                                        $"있는 context: {string.Join(", ", infos.Select(i => McpHelpers.VisibleControlChars(i.Context.Name)))}");
-        var files = infos.ToDictionary(i => i.Context.Name, i => Kubeconfig.ReferencedFiles(doc, i.Context.Name, src.BaseDir), StringComparer.Ordinal);
-        var counts = files.ToDictionary(kv => kv.Key, kv => kv.Value.Count, StringComparer.Ordinal);
+        var fileRefs = infos.ToDictionary(i => i.Context.Name, i => Kubeconfig.FileReferences(doc, i.Context.Name, src.BaseDir), StringComparer.Ordinal);
+        var counts = fileRefs.ToDictionary(kv => kv.Key, kv => kv.Value.Count, StringComparer.Ordinal);
         var preview = McpK8sRules.FormatPreview(label, infos, selected, counts);
         var importable = selected.Where(i => !i.AlreadyImported).ToList();
         var auditTargets = importable.Select(i => $"{McpHelpers.VisibleControlChars(i.Context.Name)} ({McpHelpers.VisibleControlChars(i.Context.Server ?? "-")})").ToList();
@@ -68,9 +68,9 @@ public partial class MainWindow
         string? CheckFiles()
         {
             foreach (var i in importable)
-                foreach (var f in files[i.Context.Name])
-                    if (McpK8sRules.BlockedReferencedFile(f, AppPaths.DataDir, AppPaths.RootDir, sshDir) is { } why)
-                        return $"context '{McpHelpers.VisibleControlChars(i.Context.Name)}' 의 인증 파일 {McpHelpers.VisibleControlChars(f)}: {why}";
+                foreach (var r in fileRefs[i.Context.Name])
+                    if (KubeFileGuard.Blocked(r.RawPath, r.Path, AppPaths.DataDir, AppPaths.RootDir) is { } why)
+                        return $"context '{McpHelpers.VisibleControlChars(i.Context.Name)}' 의 인증 파일 {McpHelpers.VisibleControlChars(r.Path)}: {why}";
             return null;
         }
         if (await Task.Run(CheckFiles) is { } blocked) throw new McpToolException(blocked);
@@ -82,13 +82,15 @@ public partial class MainWindow
             lines.Add($"{McpHelpers.VisibleControlChars(i.Context.Name)} → {McpHelpers.VisibleControlChars(i.Context.Server ?? "-")} · {new K8sCluster { AuthKind = i.Auth }.AuthBadge}" +
                       (i.ExecCommand is { } cmd ? $" · exec 명령: {McpHelpers.VisibleControlChars(cmd)}" : "") +
                       (i.AuthProvider is { } ap ? $" · auth-provider: {McpHelpers.VisibleControlChars(ap)}" : ""));
-            foreach (var f in files[i.Context.Name]) lines.Add($"    인증 파일: {McpHelpers.VisibleControlChars(f)}");
+            foreach (var r in fileRefs[i.Context.Name]) lines.Add($"    인증 파일: {McpHelpers.VisibleControlChars(r.Path)}");
         }
         var command = string.Join("\n", lines);
         var description = L.T("kubeconfig 의 context 를 Nubis 쿠버네티스 클러스터로 등록합니다. 인증(토큰·인증서·키)은 이 PC 에 암호화해 저장하고 Claude 에게 보내지 않습니다.") +
                           "\n" + L.F("출처: {0}", McpHelpers.VisibleControlChars(label)) +
                           (execs.Count > 0 ? "\n" + McpK8sRules.AuthConfirmHeader(execs.Any(i => i.ExecCommand != null), execs.Any(i => i.AuthProvider != null)) +
-                                             "\n" + ExecDetailText(execs) : "");
+                                             "\n" + ExecDetailText(execs) : "") +
+                          // 파일 참조: 어느 파일을 어느 서버로 보내는지 (UI 가져오기 확인과 같은 문구)
+                          (importable.SelectMany(i => fileRefs[i.Context.Name]).ToList() is { Count: > 0 } allRefs ? "\n\n" + KubeFileGuard.ConfirmText(allRefs) : "");
         // exec 인자 · 환경 변수 이름은 사용자가 실행될 내용을 판단하도록 승인 창 설명에만 넣는다 — 인자에 값(토큰 등)이 있을 수 있어
         // 명령 칸(요청 취소 때 감사 로그에 기록됨)·감사 로그·Claude 에게 돌려주는 결과에는 넣지 않는다. 길면 줄·개수를 자른다
         string ExecDetailText(List<KubeconfigImport.ContextInfo> list)
