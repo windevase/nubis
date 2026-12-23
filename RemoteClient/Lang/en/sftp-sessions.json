@@ -215,5 +215,11 @@
   "링크 열기": "Open link",
   "링크를 열지 못했습니다.\n{0}": "Could not open the link.\n{0}",
   "붙여넣을 텍스트에 터미널 제어 문자(ESC 등)가 들어 있어 제거했습니다.\n제거한 내용으로 붙여넣을까요?": "The pasted text contained terminal control characters (ESC, etc.), which were removed.\nPaste the cleaned text?",
-  "제어 문자가 포함된 붙여넣기": "Paste with control characters"
+  "제어 문자가 포함된 붙여넣기": "Paste with control characters",
+  "Ctrl+클릭: 열기 · Ctrl+Shift+클릭: 주소 복사": "Ctrl+click: open · Ctrl+Shift+click: copy address",
+  "Ctrl+클릭: 열기 (열기 전에 주소 확인)": "Ctrl+click: open (confirm the address first)",
+  "Ctrl+클릭: SFTP 패널에서 보기": "Ctrl+click: show in the SFTP panel",
+  "주소를 복사했습니다": "Address copied",
+  "경로를 확인하지 못했습니다: {0}\n{1}": "Could not check the path: {0}\n{1}",
+  "경로가 없습니다: {0}": "Path not found: {0}"
 }

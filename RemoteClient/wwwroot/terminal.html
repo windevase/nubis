@@ -76,11 +76,18 @@
                   font: 600 12px var(--ui-font); transition: background-color .1s; }
   #reconnectBtn:hover { background: var(--accent-hover); }
   #reconnectBtn:active { background: var(--accent-pressed); }
+  /* 링크 툴팁: 주소·경로 위에 마우스를 잠시 두면 마우스 아래에 (도메인/경로 + 사용법) */
+  #linkTip { position: fixed; z-index: 20; display: none; max-width: min(560px, calc(100% - 24px)); box-sizing: border-box;
+             background: var(--overlay); border: 1px solid var(--stroke); border-radius: 6px; padding: 5px 9px;
+             font: 12px var(--ui-font); color: var(--text2); box-shadow: 0 6px 20px rgba(0,0,0,.32); pointer-events: none; }
+  #linkTip b { display: block; font-weight: 600; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #linkTip.done b { color: var(--accent); }
   #reconnectBtn kbd { font: 600 10.5px var(--ui-font); padding: 2px 6px; border-radius: 999px; background: rgba(4,36,28,.16); }
 </style>
 </head>
 <body>
 <div id="t"></div>
+<div id="linkTip" role="tooltip"><b id="linkTipHead"></b><span id="linkTipHint"></span></div>
 <div id="find" role="search"><span class="field"><input id="findText" spellcheck="false" placeholder="화면에서 찾기" aria-label="화면에서 찾기"></span><span id="findCount"></span><span class="sep"></span><button id="findPrev" class="ib" title="이전 결과 (Shift+Enter)">&#xE70E;</button><button id="findNext" class="ib" title="다음 결과 (Enter)">&#xE70D;</button><button id="findClose" class="ib" title="닫기 (Esc)">&#xE711;</button></div>
 <div id="reconnect" role="status"><span class="dot"></span><span id="reconnectMsg">세션이 종료되었습니다</span><button id="reconnectBtn" title="Enter 키로도 할 수 있습니다"><span id="reconnectLabel"></span><kbd>Enter</kbd></button></div>
 <script src="xterm.js"></script>
@@ -94,7 +101,13 @@
     scrollback: 10000,
     allowProposedApi: true,
     // OSC 8 링크: 기본 동작(confirm + window.open → 앱 안 팝업) 대신 앱에 넘겨 확인 후 기본 브라우저로 연다 (http/https 만)
-    linkHandler: { activate: (ev, uri) => post({ t: 'link', d: uri }), allowNonHttpProtocols: false },
+    // 화면 글자 속 주소와 같게 Ctrl+클릭으로만 연다 (그냥 클릭은 선택). 마우스를 올리면 실제 주소를 툴팁으로 보여 준다
+    linkHandler: {
+      activate: (ev, uri) => { if (ev.ctrlKey) post({ t: 'link', d: uri }); },
+      hover: (ev, uri) => linkTipShow(ev, 'osc', uri),
+      leave: () => linkTipHide(),
+      allowNonHttpProtocols: false
+    },
     theme: {
       background: '#161925', foreground: '#E6E8F0', cursor: '#20C5A0', cursorAccent: '#161925',
       selectionBackground: '#3A4A6A',
@@ -224,6 +237,162 @@
     if (s) { post({ t: 'copy', d: s }); term.clearSelection(); }
     else requestPaste();
   });
+
+  // ===================== 링크: 주소·경로 Ctrl+클릭 =====================
+  // 화면 글자에서 http(s) 주소를 찾아 Ctrl+클릭으로 연다 (확인 없이 — 보이는 글자가 곧 주소), Ctrl+Shift+클릭은 복사.
+  // 긴 주소가 화면 폭에서 접혀(isWrapped) 여러 줄에 걸쳐도 한 주소로 본다 — aws sso login 의 로그인 URL 등.
+  // SSH 탭(pathLinks)은 "/..." 절대 경로도 Ctrl+클릭하면 앱이 SFTP 패널로 보여 준다.
+  const URL_RE = /https?:\/\/[^\s"'`<>{}|\\^]+/gi;
+  // 경로: 줄 처음이나 공백·따옴표·=·(·[·<·:·, 뒤의 "/" 또는 "~/" — URL 의 "//" 와 "1/2" 같은 글자 중간은 제외. 뒤의 :줄:열 포함
+  const PATH_RE = /(^|[\s'"`=(\[<:,])((?:~(?=\/))?\/(?!\/)[\p{L}\p{N}._@%+~\-\/]*[\p{L}\p{N}_@%+~\-\/](?::\d+){0,2})/gu;
+  const LINK_MAX_ROWS = 40;   // 한 논리 줄로 이어 볼 최대 화면 줄 (주소 약 8천 자)
+  let pathLinks = false;
+  let ctrlDown = false;
+  let hoverLink = null;
+
+  // 주소 끝에 붙은 문장 부호를 뗀다 — 괄호는 주소 안에서 짝이 맞지 않을 때만 (위키 주소의 "(...)" 는 남김)
+  function trimUrl(u) {
+    for (;;) {
+      const c = u[u.length - 1];
+      if ('.,;:!?\'"'.includes(c)) { u = u.slice(0, -1); continue; }
+      if (c === ')' || c === ']') {
+        const o = c === ')' ? '(' : '[';
+        if (u.split(o).length < u.split(c).length) { u = u.slice(0, -1); continue; }
+      }
+      return u;
+    }
+  }
+
+  // 버퍼 y 줄이 속한 논리 줄(접힌 줄을 이은 것): 글자와 글자별 칸 위치 [x, y, 폭]
+  // 숨김 속성(SGR 8) 칸은 공백으로 본다 — 보이지 않는 글자로 주소 뒤를 바꿔치지 못하게
+  function logicalLine(y0) {
+    const b = term.buffer.active;
+    let s = y0;
+    while (s > 0 && y0 - s < LINK_MAX_ROWS) { const l = b.getLine(s); if (!l || !l.isWrapped) break; s--; }
+    let e = y0;
+    while (e - s < LINK_MAX_ROWS) { const n = b.getLine(e + 1); if (!n || !n.isWrapped) break; e++; }
+    const cell = scratchCell();
+    let text = '';
+    const pos = [];
+    for (let y = s; y <= e; y++) {
+      const line = b.getLine(y);
+      if (!line) break;
+      for (let x = 0; x < line.length; x++) {
+        line.getCell(x, cell);
+        const w = cell.getWidth();
+        if (w === 0) continue;   // 넓은 글자의 뒤 칸
+        const ch = cell.isInvisible() ? ' ' : (cell.getChars() || ' ');
+        for (let k = 0; k < ch.length; k++) pos.push(x, y, w);
+        text += ch;
+      }
+    }
+    return { text, pos };
+  }
+
+  function rangeOf(ll, i, len) {
+    const j = i + len - 1;
+    return {
+      start: { x: ll.pos[i * 3] + 1, y: ll.pos[i * 3 + 1] + 1 },
+      end: { x: ll.pos[j * 3] + ll.pos[j * 3 + 2], y: ll.pos[j * 3 + 1] + 1 }
+    };
+  }
+
+  function makeLink(kind, range, text) {
+    const link = {
+      range, text,
+      decorations: { underline: true, pointerCursor: ctrlDown },
+      activate(ev, t) {
+        if (!ev.ctrlKey) return;
+        if (ev.shiftKey) { post({ t: 'copy', d: t }); linkTipDone(ev); return; }
+        linkTipHide();
+        post({ t: kind, d: t });
+      },
+      hover(ev, t) { hoverLink = link; linkTipShow(ev, kind, t); },
+      leave() { if (hoverLink === link) hoverLink = null; linkTipHide(); }
+    };
+    return link;
+  }
+
+  term.registerLinkProvider({
+    provideLinks(lineNo, cb) {
+      const y0 = lineNo - 1;
+      const ll = logicalLine(y0);
+      const links = [];
+      const taken = [];
+      let m;
+      URL_RE.lastIndex = 0;
+      while ((m = URL_RE.exec(ll.text))) {
+        const u = trimUrl(m[0]);
+        if (u.length < 10) continue;
+        taken.push([m.index, m.index + u.length]);
+        const r = rangeOf(ll, m.index, u.length);
+        if (r.start.y - 1 <= y0 && y0 <= r.end.y - 1) links.push(makeLink('url', r, u));
+      }
+      if (pathLinks) {
+        PATH_RE.lastIndex = 0;
+        while ((m = PATH_RE.exec(ll.text))) {
+          const p = m[2];
+          const i = m.index + m[1].length;
+          if (p.length < 2 || taken.some(([a, b]) => i < b && a < i + p.length)) continue;
+          const r = rangeOf(ll, i, p.length);
+          if (r.start.y - 1 <= y0 && y0 <= r.end.y - 1) links.push(makeLink('path', r, p));
+        }
+      }
+      cb(links.length ? links : undefined);
+    }
+  });
+
+  // Ctrl 을 누르고 있을 때만 손가락 커서 — 누르고 떼는 순간 올려 둔 링크에 바로 반영
+  function setCtrl(v) {
+    if (v === ctrlDown) return;
+    ctrlDown = v;
+    if (hoverLink && hoverLink.decorations) hoverLink.decorations.pointerCursor = v;
+  }
+  window.addEventListener('keydown', e => setCtrl(e.ctrlKey), true);
+  window.addEventListener('keyup', e => setCtrl(e.ctrlKey), true);
+  window.addEventListener('blur', () => setCtrl(false));
+  el.addEventListener('mousemove', e => setCtrl(e.ctrlKey), { passive: true });
+
+  // 툴팁: 잠시(350ms) 머물면 보인다. 주소는 도메인을 앞에 — 긴 주소에서 실제로 어디로 가는지 보이게
+  const linkTip = document.getElementById('linkTip');
+  const linkTipHead = document.getElementById('linkTipHead');
+  const linkTipHint = document.getElementById('linkTipHint');
+  const tipTexts = { url: 'Ctrl+클릭: 열기 · Ctrl+Shift+클릭: 주소 복사', osc: 'Ctrl+클릭: 열기 (열기 전에 주소 확인)',
+                     path: 'Ctrl+클릭: SFTP 패널에서 보기', copied: '주소를 복사했습니다' };
+  let tipTimer = 0;
+  function placeTip(ev) {
+    const w = linkTip.offsetWidth, h = linkTip.offsetHeight;
+    let x = ev.clientX + 12, y = ev.clientY + 20;
+    if (x + w > innerWidth - 8) x = Math.max(8, innerWidth - 8 - w);
+    if (y + h > innerHeight - 8) y = Math.max(8, ev.clientY - 12 - h);
+    linkTip.style.left = x + 'px';
+    linkTip.style.top = y + 'px';
+  }
+  function linkTipShow(ev, kind, text) {
+    clearTimeout(tipTimer);
+    const at = { clientX: ev.clientX, clientY: ev.clientY };
+    tipTimer = setTimeout(() => {
+      let head = text;
+      if (kind !== 'path') { try { head = new URL(text).host || text; } catch (e) { } }
+      linkTipHead.textContent = head;
+      linkTipHint.textContent = tipTexts[kind] || '';
+      linkTip.classList.remove('done');
+      linkTip.style.display = 'block';
+      placeTip(at);
+    }, 350);
+  }
+  function linkTipHide() { clearTimeout(tipTimer); linkTip.style.display = 'none'; }
+  function linkTipDone(ev) {
+    clearTimeout(tipTimer);
+    linkTipHead.textContent = tipTexts.copied;
+    linkTipHint.textContent = '';
+    linkTip.classList.add('done');
+    linkTip.style.display = 'block';
+    placeTip(ev);
+    tipTimer = setTimeout(linkTipHide, 1200);
+  }
+  el.addEventListener('mousedown', () => { if (!linkTip.classList.contains('done')) linkTipHide(); }, true);
+  el.addEventListener('wheel', linkTipHide, { passive: true });
 
   // ===================== 화면 내용 찾기 =====================
   const findBox = document.getElementById('find');
@@ -468,6 +637,8 @@
     set('findClose', 'title', u.findClose);
     set('reconnectMsg', 'textContent', u.offline);
     set('reconnectBtn', 'title', u.reconnectHint);
+    for (const [k, v] of [['url', u.linkOpen], ['osc', u.linkOpenConfirm], ['path', u.pathOpen], ['copied', u.linkCopied]])
+      if (typeof v === 'string' && v) tipTexts[k] = v;
   }
 
   // 테마/글꼴 적용. minimumContrastRatio 로 배경과 대비가 낮은 글자색(밝은 테마의 흰 글자 등)을 자동 보정
@@ -482,6 +653,7 @@
     term.options.minimumContrastRatio = s.autoContrast ? 4.5 : 1;
     document.body.style.background = s.theme.background;
     document.body.classList.toggle('light', !!s.light);
+    pathLinks = !!s.pathLinks;
     applyUiTexts(s.ui);
     try { fit.fit(); } catch (e) { }
 

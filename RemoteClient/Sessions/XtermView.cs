@@ -48,6 +48,10 @@ public sealed class XtermView : UserControl
     public event Action<string, string>? CwdChanged;
     /// <summary>WatchPrompt 이후 출력이 그려질 때마다: Enter 친 줄부터 커서 줄까지의 화면</summary>
     public event Action<string>? PromptScreen;
+    /// <summary>화면의 절대 경로를 Ctrl+클릭함 (클릭한 글자 그대로 — 받는 쪽이 TerminalLinks.NormalizeRemotePath 로 정리). PathLinks 가 켜진 터미널만</summary>
+    public event Action<string>? PathClicked;
+    /// <summary>화면의 "/..." 경로를 Ctrl+클릭할 수 있게 (SSH 탭 — SFTP 패널로 보여 줌). 처음 화면이 준비되기 전에 정한다</summary>
+    public bool PathLinks { get; set; }
 
     /// <summary>지금 커서 줄(Enter 친 명령 줄)부터 출력을 지켜보며 PromptScreen 을 올린다 (ms 동안)</summary>
     public void WatchPrompt(int ms = 10000) => Post(new { t = "watch", ms });
@@ -305,11 +309,14 @@ public sealed class XtermView : UserControl
         Dispatcher.BeginInvoke(new Action(() => OpenLink(uri)));
     }
 
-    private void OpenLink(string? uri)
+    /// <param name="confirm">
+    /// OSC 8 링크는 보이는 글자와 실제 주소가 다를 수 있어 확인을 받는다. 화면 글자에서 찾은 주소(Ctrl+클릭)는 보이는 글자가 곧 주소라 바로 연다
+    /// </param>
+    private void OpenLink(string? uri, bool confirm = true)
     {
         if (_closed || WebLink(uri) is not { } link) return;
         var owner = Window.GetWindow(this);
-        if (Dialog.Show(owner, L.T("터미널의 링크를 기본 브라우저로 열까요?\n아래 주소가 맞는지 확인하세요."), L.T("링크 열기"),
+        if (confirm && Dialog.Show(owner, L.T("터미널의 링크를 기본 브라우저로 열까요?\n아래 주소가 맞는지 확인하세요."), L.T("링크 열기"),
                 MessageBoxButton.YesNo, MessageBoxImage.Question, link) != MessageBoxResult.Yes)
         {
             FocusTerminal();
@@ -371,6 +378,19 @@ public sealed class XtermView : UserControl
                 Dispatcher.BeginInvoke(new Action(() => OpenLink(uri)));
                 break;
             }
+
+            case "url":
+            {
+                // 화면 글자 속 주소를 Ctrl+클릭 — 확인 없이 기본 브라우저로 (http/https 만, WebLink 가 다시 확인)
+                var uri = m.TryGetProperty("d", out var d) ? d.GetString() : null;
+                Dispatcher.BeginInvoke(new Action(() => OpenLink(uri, confirm: false)));
+                break;
+            }
+
+            case "path":
+                if (PathLinks && m.TryGetProperty("d", out var pd) && pd.GetString() is { Length: > 0 and <= 4096 } clicked)
+                    Dispatcher.BeginInvoke(new Action(() => { if (!_closed) PathClicked?.Invoke(clicked); }));
+                break;
 
             case "resize":
                 Cols = m.GetProperty("cols").GetUInt32();
@@ -485,6 +505,7 @@ public sealed class XtermView : UserControl
             zoom = includeZoom ? _zoom : (int?)null,
             // 페이지 크롬(찾기 상자·끊김 카드·스크롤바)용 — 밝은 테마면 스크롤바를 어둡게, 문구는 앱 언어로 (없으면 페이지 기본값)
             light = theme.IsLight,
+            pathLinks = PathLinks,
             ui = new
             {
                 findPlaceholder = L.T("화면에서 찾기"),
@@ -493,6 +514,10 @@ public sealed class XtermView : UserControl
                 findClose = L.T("닫기 (Esc)"),
                 offline = L.T("세션이 종료되었습니다"),
                 reconnectHint = L.T("Enter 키로도 할 수 있습니다"),
+                linkOpen = L.T("Ctrl+클릭: 열기 · Ctrl+Shift+클릭: 주소 복사"),
+                linkOpenConfirm = L.T("Ctrl+클릭: 열기 (열기 전에 주소 확인)"),
+                pathOpen = L.T("Ctrl+클릭: SFTP 패널에서 보기"),
+                linkCopied = L.T("주소를 복사했습니다"),
             },
         });
     }

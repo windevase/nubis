@@ -14,6 +14,13 @@ public sealed partial class SshSessionView
     private async System.Threading.Tasks.Task OpenSftpAsync(SftpPanel panel)
     {
         await panel.OpenAsync();
+        // 패널이 열리기 전에 터미널에서 Ctrl+클릭한 경로가 있으면 현재 폴더 대신 그 경로로
+        if (_pendingReveal is { } reveal)
+        {
+            _pendingReveal = null;
+            await RevealPathAsync(panel, reveal);
+            return;
+        }
         if (!SettingsStore.Current.SftpFollowTerminal) return;
         // 터미널이 이미 다른 사용자(sudo su -)로 전환된 뒤에 패널을 연 경우
         if (FollowPromptUser(await _term.ReadBufferAsync(8))) return;
@@ -28,6 +35,24 @@ public sealed partial class SshSessionView
     {
         await panel.RefreshAsync();
         await panel.FollowAsync(panel.Home);
+    }
+
+    /// <summary>패널이 열리는 중에 Ctrl+클릭한 경로 — 열린 뒤 보여 준다 (UI 스레드에서만)</summary>
+    private string? _pendingReveal;
+
+    /// <summary>터미널에서 경로를 Ctrl+클릭함: SFTP 패널을 열고(닫혀 있으면) 그 경로를 보여 준다</summary>
+    private void OnPathClicked(string clicked)
+    {
+        if (_closed) return;
+        if (_sftp is { IsVisible: true, IsOpen: true } panel) { _ = RevealPathAsync(panel, clicked); return; }
+        _pendingReveal = clicked;   // 홈 폴더(~ 경로)를 알려면 패널이 열려 있어야 한다 — 열린 뒤 OpenSftpAsync 가 이어서
+        if (_sftp is not { IsVisible: true }) ToggleSftp(true);
+    }
+
+    private static async System.Threading.Tasks.Task RevealPathAsync(SftpPanel panel, string clicked)
+    {
+        if (!panel.IsOpen || TerminalLinks.NormalizeRemotePath(clicked, panel.Home) is not { } path) return;
+        await panel.RevealAsync(path);
     }
 
     /// <summary>터미널 현재 폴더: OSC 7 로 받은 값, 없으면 화면 프롬프트에서 읽기</summary>
