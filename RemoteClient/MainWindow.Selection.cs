@@ -134,7 +134,29 @@ public partial class MainWindow
     }
 
     // ----- 선택 막대 버튼 -----
-    private void OnSelectionConnect(object sender, RoutedEventArgs e) => ConnectMany(SelectedHosts(), L.T("선택한 호스트"));
+    private void OnSelectionConnect(object sender, RoutedEventArgs e) => ConnectSelected(SelectedHosts());
+
+    /// <summary>선택한 호스트 중 지금 검색·필터로 목록에 보이지 않는 것의 수 (선택은 검색어를 바꿔도 유지된다)</summary>
+    private int HiddenSelectedCount(IReadOnlyList<HostEntry> hosts)
+    {
+        var shown = _groups.SelectMany(g => g.Hosts).ToHashSet();
+        return hosts.Count(h => !shown.Contains(h));
+    }
+
+    /// <summary>보이지 않는 선택 호스트가 있으면 알리고 계속할지 묻는다 (없으면 바로 true)</summary>
+    private bool ConfirmHiddenSelection(IReadOnlyList<HostEntry> hosts, string title)
+    {
+        var hidden = HiddenSelectedCount(hosts);
+        if (hidden == 0) return true;
+        return Dialog.Show(this, L.F("선택한 {0}개 중 {1}개는 지금 검색·필터 때문에 목록에 보이지 않는 호스트입니다. 이 호스트도 함께 처리됩니다. 계속할까요?", hosts.Count, hidden),
+            title, MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes;
+    }
+
+    private void ConnectSelected(IReadOnlyList<HostEntry> hosts)
+    {
+        if (!ConfirmHiddenSelection(hosts.Where(h => !h.IsStopped).ToList(), L.T("모두 연결"))) return;
+        ConnectMany(hosts, L.T("선택한 호스트"));
+    }
     private void OnSelectionEdit(object sender, RoutedEventArgs e) => BulkEditSelected();
     private void OnSelectionDelete(object sender, RoutedEventArgs e) => DeleteSelected();
     private void OnSelectionClear(object sender, RoutedEventArgs e) => ClearSelection();
@@ -171,7 +193,7 @@ public partial class MainWindow
         var withPublic = hosts.Count(h => h.HasPublicIp);
         var remote = hosts.Count(h => h.Protocol != Protocol.Local);
 
-        Add(L.F("모두 연결 ({0}개)", running), () => ConnectMany(hosts, L.T("선택한 호스트")), running > 0);
+        Add(L.F("모두 연결 ({0}개)", running), () => ConnectSelected(hosts), running > 0);
         menu.Items.Add(new Separator());
         Add(L.T("일괄 편집..."), BulkEditSelected);
         Add(L.F("Vault 계정 지정 ({0}개)...", remote), () => SetSelectedVault(hosts), remote > 0);
@@ -201,6 +223,7 @@ public partial class MainWindow
     {
         var targets = hosts.Where(h => h.Protocol != Protocol.Local).ToList();
         if (targets.Count == 0) return;
+        if (!ConfirmHiddenSelection(targets, L.T("Vault 계정 지정"))) return;
         var proto = targets.All(h => h.Protocol == Protocol.Rdp) ? Protocol.Rdp : Protocol.Ssh;
         var current = targets.Select(h => h.VaultId).Distinct().Count() == 1 ? targets[0].VaultId : null;
         if (VaultPickerDialog.Pick(this, current, proto, L.F("고른 호스트 {0}개가 이 계정으로 로그인합니다.", targets.Count), allowClear: true) is not { } id) return;
@@ -216,6 +239,7 @@ public partial class MainWindow
     {
         var hosts = SelectedHosts();
         if (hosts.Count == 0) return;
+        if (!ConfirmHiddenSelection(hosts, L.T("일괄 편집"))) return;
         if (BulkEditDialog.Ask(this, hosts, KnownGroupNames()) is not { } edit) return;
         ApplyToSelected(edit, hosts);
     }

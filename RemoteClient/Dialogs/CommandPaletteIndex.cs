@@ -202,6 +202,8 @@ internal sealed class PaletteIndex
 
     // ----- 단어 점수 -----
     public const int NameExact = 1000, NamePrefix = 800, NameWord = 600, NameContains = 400;
+    // 주소 정확 일치는 앞부분 일치 + 가산점 최대(75) 를 넘게 — 최근 접속한 10.1.2.30 이 10.1.2.3 을 앞지르지 않게
+    public const int AddrExact = 450;
     public const int AddrPrefix = 350, AddrContains = 250, GroupPrefix = 200, GroupContains = 150, ExtraContains = 100;
     public const int FuzzyMax = 90;
 
@@ -217,7 +219,8 @@ internal sealed class PaletteIndex
         if (n == Match.Word) return NameWord;
         if (n == Match.Inside) return NameContains;
         var a = MatchKind(addr, token, AddrSep);
-        if (a is Match.Exact or Match.Prefix or Match.Segment) return AddrPrefix;
+        if (a == Match.Exact) return AddrExact;
+        if (a is Match.Prefix or Match.Segment) return AddrPrefix;
         if (a != Match.None) return AddrContains;
         var g = MatchKind(group, token, ' ');
         if (g is Match.Exact or Match.Prefix) return GroupPrefix;
