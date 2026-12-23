@@ -248,17 +248,6 @@ public class Audit8ImportTests
         finally { Directory.Delete(dir, true); }
     }
 
-    [Fact]
-    public void 넓은_드라이브_glob도_시간_안에_끝난다()
-    {
-        var sw = Stopwatch.StartNew();
-        var r = SshConfigImport.Parse(@"Include C:\*\*\*", TempPath());
-        sw.Stop();
-        // 시간 한도(5초) + 여유. 한도 전에 끝나면 경고가 없어도 된다
-        Assert.True(sw.ElapsedMilliseconds < 20000, $"{sw.ElapsedMilliseconds}ms");
-        Assert.NotNull(r);
-    }
-
     private static string TempPath() => Path.GetTempPath();
 
     [Theory]

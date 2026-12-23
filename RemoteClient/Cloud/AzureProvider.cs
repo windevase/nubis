@@ -416,7 +416,7 @@ public sealed class AzureProvider : ICloudProvider
         YamlGuard.Check(yaml);
         var stream = new YamlStream();
         try { stream.Load(new StringReader(yaml)); }
-        catch (YamlException ex) { throw new InvalidOperationException("invalid kubeconfig: " + ex.Message); }
+        catch (Exception ex) when (ex is YamlException or InvalidOperationException) { throw new InvalidOperationException("invalid kubeconfig: " + ex.Message); }
         if (stream.Documents.Count == 0 || stream.Documents[0].RootNode is not YamlMappingNode root) return (null, null);
 
         static YamlNode? Get(YamlMappingNode m, string key) => m.Children.TryGetValue(new YamlScalarNode(key), out var n) ? n : null;

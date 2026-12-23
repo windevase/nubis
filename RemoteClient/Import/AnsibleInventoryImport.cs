@@ -182,7 +182,7 @@ public static partial class AnsibleInventoryImport
     private static void ParseYaml(string text, Inventory inv)
     {
         var stream = new YamlStream();
-        try { CheckYamlDepth(text); stream.Load(new StringReader(text)); }
+        try { YamlGuard.Check(text); stream.Load(new StringReader(text)); }
         catch (Exception ex) when (ex is YamlException or ArgumentException or InvalidOperationException or FormatException)
         {
             inv.Warn(L.F("YAML 인벤토리를 읽지 못했습니다: {0}", ex.Message));

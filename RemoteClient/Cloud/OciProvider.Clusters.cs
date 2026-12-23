@@ -206,7 +206,8 @@ public sealed partial class OciProvider
         YamlGuard.Check(text);
         var stream = new YamlStream();
         try { stream.Load(new StringReader(text)); }
-        catch (YamlException ex) { throw new FormatException(L.F("kubeconfig 를 읽지 못했습니다: {0}", ex.Message)); }
+        catch (Exception ex) when (ex is YamlException or InvalidOperationException)   // InvalidOperationException: YamlDotNet 자체 깊이 한도
+        { throw new FormatException(L.F("kubeconfig 를 읽지 못했습니다: {0}", ex.Message)); }
         if (stream.Documents.Count == 0 || stream.Documents[0].RootNode is not YamlMappingNode root)
             throw new FormatException(L.T("kubeconfig 형식이 아닙니다."));
         var cluster = (root.Children.TryGetValue(new YamlScalarNode("clusters"), out var cs) && cs is YamlSequenceNode seq

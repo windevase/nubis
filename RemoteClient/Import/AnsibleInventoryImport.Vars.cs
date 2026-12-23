@@ -116,7 +116,7 @@ public static partial class AnsibleInventoryImport
             return false;
         }
         var stream = new YamlStream();
-        try { CheckYamlDepth(text); stream.Load(new StringReader(text)); }
+        try { YamlGuard.Check(text); stream.Load(new StringReader(text)); }
         catch (Exception ex) when (ex is YamlException or ArgumentException or InvalidOperationException or FormatException)
         {
             inv.Warn(L.F("변수 파일을 읽지 못했습니다: {0} ({1})", name, ex.Message));
