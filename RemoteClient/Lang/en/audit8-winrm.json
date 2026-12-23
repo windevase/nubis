@@ -1,0 +1,5 @@
+{
+  "지원하지 않는 서버입니다 (OpenSSH · Dropbear 가 아닌 SSH 서버)": "This server is not supported (SSH server other than OpenSSH or Dropbear)",
+  "다시 시도": "Retry",
+  "연속으로 읽지 못해 멈췄습니다. 눌러서 다시 읽습니다": "Stopped after repeated read failures. Click to try again"
+}

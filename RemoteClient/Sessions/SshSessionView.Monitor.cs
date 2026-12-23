@@ -1,5 +1,6 @@
 using System;
 using System.Diagnostics;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
@@ -19,7 +20,7 @@ namespace Nubis;
 public sealed partial class SshSessionView
 {
     private static readonly TimeSpan MonitorInterval = TimeSpan.FromSeconds(2);
-    /// <summary>읽기에 실패하면 (제한 셸 · /proc 없음 · 채널 수 제한) 이 간격으로 천천히 다시 시도</summary>
+    /// <summary>읽기에 실패하면 (제한 셸 · /proc 없음 · 채널 수 제한) 이 간격으로 천천히 다시 시도 — 연속 <see cref="ServerStats.MaxConsecutiveFailures"/> 번이면 멈춘다</summary>
     private static readonly TimeSpan MonitorRetryInterval = TimeSpan.FromSeconds(10);
 
     private Button? _monButton;
@@ -36,6 +37,15 @@ public sealed partial class SshSessionView
     private ServerStats? _monLast;
     private DateTime _monLastAt;
     private string? _monError;
+    /// <summary>연속으로 읽지 못한 횟수 (성공 · 새 연결 · 다시 시도에서 0)</summary>
+    private int _monFailures;
+    /// <summary>
+    /// 연속 실패 · 지원하지 않는 서버라 읽기를 멈춘 상태 — 탭을 숨겼다 보이는 것만으로는 다시 시작하지 않는다.
+    /// 띠의 "다시 시도" · 모니터 껐다 켜기 · 연결이 끊겼다 다시 연결됨에서 풀린다
+    /// </summary>
+    private bool _monGaveUp;
+    /// <summary>멈춘 이유가 일시적인 읽기 실패라 "다시 시도" 를 보일 수 있다 (지원하지 않는 서버는 아님)</summary>
+    private bool _monRetryable;
     /// <summary>
     /// 실행 중인 상태 명령 (없으면 null) — 탭을 빠르게 숨겼다 보이거나(탭 전환 · capture_screen · 나란히 보기) 껐다 켜도
     /// 느린 서버에 exec 채널이 겹겹이 쌓이지 않게 한 번에 하나만 (sshd MaxSessions 를 다 써 SFTP·run_command·포워딩 채널이 막히지 않게)
@@ -89,9 +99,12 @@ public sealed partial class SshSessionView
             {
                 _monBar = new ServerMonitorBar();
                 _monBar.CloseRequested += () => ToggleMonitor(false);
+                _monBar.RetryRequested += RetryMonitor;
                 Grid.SetRow(_monBar, 0);
                 ((Grid)_term.Parent).Children.Add(_monBar);
             }
+            _monGaveUp = false;
+            _monFailures = 0;
             _monBar.Reset();
             _monBar.ShowStatus(L.T("읽는 중…"));   // 껐다 켤 때 앞의 오류·상태 글이 남지 않게
             _monBar.Visibility = Visibility.Visible;
@@ -106,15 +119,33 @@ public sealed partial class SshSessionView
             _monPrev = null;
             _monLast = null;
             _monError = null;
+            _monGaveUp = false;
+            _monFailures = 0;
         }
+        UpdateMonitorRunning();
+    }
+
+    /// <summary>띠의 "다시 시도" — 연속 실패로 멈춘 읽기를 처음부터 다시 시작 (UI 스레드)</summary>
+    private void RetryMonitor()
+    {
+        if (!_monOn || !_monGaveUp || !_monRetryable) return;
+        _monGaveUp = false;
+        _monFailures = 0;
+        _monError = null;
+        _monBar?.ShowStatus(L.T("읽는 중…"));
         UpdateMonitorRunning();
     }
 
     /// <summary>켜져 있고 · 탭이 보이고 · 연결됨이면 읽기 루프를 돌리고, 아니면 멈춘다 (UI 스레드)</summary>
     private void UpdateMonitorRunning()
     {
-        var want = _monOn && !_closed && IsVisible && _status == SessionStatus.Connected;
-        if (want && !_monLoopActive)
+        var active = _monOn && !_closed && IsVisible && _status == SessionStatus.Connected;
+        // 연결이 끊기면 멈춘 상태를 푼다 — 다시 연결되면 새 서버·새 연결이라 처음부터 읽어 본다
+        if (_status != SessionStatus.Connected) _monGaveUp = false;
+        var want = active && !_monGaveUp;
+        if (active && _monGaveUp && !_monLoopActive && _monError != null && _monBar != null)
+            _monBar.ShowStatus(_monError, error: true, retry: _monRetryable);   // 숨겼다 다시 보임 — 멈춘 이유를 다시 보인다
+        else if (want && !_monLoopActive)
         {
             _monLoopActive = true;
             // 다시 시작(다시 보임 · 다시 연결): 오류가 아니면 "일시 정지 · 연결되지 않음" 글을 지운다
@@ -125,7 +156,7 @@ public sealed partial class SshSessionView
         }
         else if (!want && _monLoopActive)
             StopMonitorLoop();
-        if (!want && _monOn && _monBar != null && !_closed)
+        if (!active && _monOn && _monBar != null && !_closed)
             _monBar.ShowStatus(_status != SessionStatus.Connected ? L.T("연결되지 않음") : L.T("일시 정지 (탭이 보이지 않음)"));
     }
 
@@ -159,12 +190,20 @@ public sealed partial class SshSessionView
                         _monClient = client;
                         _monPrev = null;
                         _monLast = null;   // 앞 연결의 값을 새 연결의 값처럼 보고하지 않게 (get_server_stats)
+                        _monFailures = 0;
                         _monBar?.Reset();
                     }
-                    if (SshServerOs.Classify(client.ConnectionInfo?.ServerVersion) == SshServerOs.Windows)
+                    // 배너가 OpenSSH · Dropbear 가 아니면 (Windows · 네트워크 장비 · 기타) 상태 명령을 보내지 않는다 — 두 번째 채널을 견디지 못하는 장비가 있다
+                    var support = ServerStats.MonitorSupport(client.ConnectionInfo?.ServerVersion);
+                    if (support != ServerStats.MonitorSupportKind.Supported)
                     {
                         // Windows OpenSSH: PowerShell 을 2초마다 띄우면 그 자체가 서버 CPU 를 눈에 띄게 써 값이 왜곡된다 — 이번엔 지원하지 않는다
-                        _monError = L.T("Windows 서버는 아직 지원하지 않습니다 (Linux 만)");
+                        _monError = support == ServerStats.MonitorSupportKind.Windows
+                            ? L.T("Windows 서버는 아직 지원하지 않습니다 (Linux 만)")
+                            : L.T("지원하지 않는 서버입니다 (OpenSSH · Dropbear 가 아닌 SSH 서버)");
+                        _monLast = null;
+                        _monGaveUp = true;
+                        _monRetryable = false;
                         _monBar?.ShowStatus(_monError, error: true);
                         return;
                     }
@@ -208,6 +247,7 @@ public sealed partial class SshSessionView
                         _monLast = stats;
                         _monLastAt = DateTime.Now;
                         _monError = null;
+                        _monFailures = 0;
                         _monBar?.Show(stats);
                         _monBar?.ShowStatus(null);
                     }
@@ -217,8 +257,16 @@ public sealed partial class SshSessionView
                         _monLast = null;
                         _monError = error;
                         _monBar?.Reset();
-                        _monBar?.ShowStatus(error, error: true);
                         delay = MonitorRetryInterval;
+                        // 연속 실패가 한도에 닿으면 멈추고 "다시 시도" 를 보인다 (제한 셸 · /proc 없음 · 채널 수 제한에서 10초마다 계속 두드리지 않게)
+                        if (++_monFailures >= ServerStats.MaxConsecutiveFailures)
+                        {
+                            _monGaveUp = true;
+                            _monRetryable = true;
+                            _monBar?.ShowStatus(error, error: true, retry: true);
+                            return;
+                        }
+                        _monBar?.ShowStatus(error, error: true);
                     }
                 }
                 await Task.Delay(delay, ct);
@@ -233,18 +281,38 @@ public sealed partial class SshSessionView
         }
     }
 
-    /// <summary>탭의 SSH 연결에서 상태 명령을 한 번 실행 (백그라운드). 실패는 화면에 보일 짧은 사유로 돌려준다</summary>
+    /// <summary>
+    /// 탭의 SSH 연결에서 상태 명령을 한 번 실행 (백그라운드). 실패는 화면에 보일 짧은 사유로 돌려준다.
+    /// 출력은 흘려 읽으며 합계가 <see cref="ServerStats.MaxOutputChars"/> 를 넘으면 명령을 바로 취소한다 (다 받은 뒤 검사하면 메모리가 이미 찼다)
+    /// </summary>
     private static (ServerSample? Sample, string? Error) ProbeServer(SshClient client)
     {
         try
         {
             using var cmd = client.CreateCommand(ServerStats.LinuxCommand);
             cmd.CommandTimeout = TimeSpan.FromSeconds(10);
-            cmd.Execute();
-            var output = cmd.Result ?? "";
-            if (output.Length > ServerStats.MaxOutputChars) return (null, L.T("서버 응답이 너무 커서 무시했습니다"));
+            var cap = new CappedProbeOutput(ServerStats.MaxOutputChars);
+            void Cancel() { try { cmd.CancelAsync(); } catch { } }
+            var exec = cmd.ExecuteAsync();
+            var outTask = Task.Factory.StartNew(() => cap.Drain(cmd.OutputStream, ServerStats.MaxOutputChars, Cancel),
+                CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+            var errTask = Task.Factory.StartNew(() => cap.Drain(cmd.ExtendedOutputStream, 4096, Cancel),
+                CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+            try
+            {
+                exec.GetAwaiter().GetResult();
+            }
+            catch (OperationCanceledException) when (cap.Exceeded) { }
+            finally
+            {
+                // 명령이 끝나면(어떤 경로든) SSH.NET 이 출력 스트림을 닫아 읽기가 끝난다. 혹시 닫히지 않은 경로가 있어도 읽기 스레드가 남지 않게 여기서도 닫는다
+                try { cmd.OutputStream.Dispose(); cmd.ExtendedOutputStream.Dispose(); } catch { }
+                try { Task.WaitAll([outTask, errTask], TimeSpan.FromSeconds(5)); } catch { }
+            }
+            if (cap.Exceeded) return (null, L.T("서버 응답이 너무 커서 무시했습니다"));
+            var output = Encoding.UTF8.GetString(outTask.IsCompletedSuccessfully ? outTask.Result : []);
             if (ServerStats.Parse(output) is { } sample) return (sample, null);
-            var err = FirstLine(cmd.Error);
+            var err = FirstLine(Encoding.UTF8.GetString(errTask.IsCompletedSuccessfully ? errTask.Result : []));
             return (null, err != null ? L.F("서버 상태를 읽지 못했습니다: {0}", err) : L.T("이 서버에서 /proc 을 읽지 못했습니다 (Linux 서버만 지원)"));
         }
         catch (Exception ex)
