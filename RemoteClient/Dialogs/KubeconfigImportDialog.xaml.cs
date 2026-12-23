@@ -266,9 +266,15 @@ public partial class KubeconfigImportDialog : Window
         foreach (var r in picked)
             if (KubeconfigImport.BlockedFile(doc, r.Context.Name, _loaded.BaseDir, _loaded.Pasted) is { } why) { ShowError($"{r.Context.Name}: {why}"); return; }
         // exec 인증 명령 · auth-provider: 이 클러스터에 kubectl 을 실행할 때 이 PC 에서 그 명령이 실행된다 — 명령·인자·환경 변수 이름(설정 키)을 보이고 확인받는다
-        if (picked.Where(r => r.NeedsAuthConfirm).ToList() is { Count: > 0 } execs && !ConfirmExec(doc, execs)) return;
+        if (picked.Where(r => r.NeedsAuthConfirm).ToList() is { Count: > 0 } execs)
+        {
+            // 확인 창에 다 보일 수 없을 만큼 많으면 일부를 숨기지 않고 거부한다
+            if (McpK8sRules.TooManyAuthConfirm(execs.Count) is { } tooManyAuth) { ShowError(tooManyAuth); return; }
+            if (!ConfirmExec(doc, execs)) return;
+        }
         // 로컬 파일 참조(tokenFile · client-key · certificate-authority 등): kubectl 이 그 파일을 읽어 서버로 보낸다 — 필드 · 경로 · 대상 서버를 보이고 확인받는다
         var fileRefs = picked.SelectMany(r => Kubeconfig.FileReferences(doc, r.Context.Name, _loaded.BaseDir)).ToList();
+        if (KubeFileGuard.TooManyReason(fileRefs) is { } tooManyRefs) { ShowError(tooManyRefs); return; }
         if (fileRefs.Count > 0 && !ConfirmFileRefs(fileRefs)) return;
         var group = GroupBox.Text.Trim();
         var list = new List<K8sCluster>();
@@ -285,12 +291,7 @@ public partial class KubeconfigImportDialog : Window
     /// <summary>exec 인증 명령 확인 (MCP import_k8s_clusters 승인 창과 같은 내용). 계속하면 true</summary>
     private bool ConfirmExec(KubeconfigDoc doc, List<Row> execs)
     {
-        const int maxContexts = 10;
-        var detail = execs.Take(maxContexts).Select(r =>
-        {
-            return McpK8sRules.AuthConfirmText(doc, r.Context.Name, r.ExecCommand, r.AuthProvider);
-        }).ToList();
-        if (execs.Count > maxContexts) detail.Add(L.F("… 외 {0}개", execs.Count - maxContexts));
+        var detail = execs.Select(r => McpK8sRules.AuthConfirmText(doc, r.Context.Name, r.ExecCommand, r.AuthProvider)).ToList();
         return Dialog.Show(this,
             McpK8sRules.AuthConfirmHeader(execs.Any(r => r.ExecCommand != null), execs.Any(r => r.AuthProvider != null)) +
             "\n\n" + L.T("실행될 exec 명령 (환경 변수는 이름만):") + "\n" + string.Join("\n", detail) + "\n\n" + L.T("이대로 가져올까요?"),

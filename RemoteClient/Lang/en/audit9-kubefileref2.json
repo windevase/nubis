@@ -1,0 +1,10 @@
+{
+  "tokenFile 은 kubeconfig 파일이 있는 폴더, ~/.kube, ~/.minikube 안의 파일만 읽습니다.": "tokenFile is read only from the folder that holds the kubeconfig file, ~/.kube, or ~/.minikube.",
+  "드라이브·루트 기준 상대 경로(C:x · \\x)는 읽지 않습니다. 전체 경로로 적어 주세요.": "Drive-relative or root-relative paths (C:x, \\x) are not read. Write the full path.",
+  "파일 참조가 너무 많습니다 ({0}개 — 한 번에 {1}개까지 확인할 수 있습니다). 가져올 context 를 나눠서 가져오세요.": "Too many file references ({0}; at most {1} can be confirmed at once). Import the contexts in smaller batches.",
+  "(외 context {0}개 동일)": "(same in {0} more contexts)",
+  "인증 파일 '{0}' 은(는) 하드 링크가 여러 개라 읽지 않습니다 (개인키 등 다른 파일과 같은 내용일 수 있음). 파일을 복사한 사본을 쓰세요.": "The authentication file '{0}' has multiple hard links and is not read (it may be the same content as another file such as a private key). Use a copy of the file.",
+  "exec 환경 변수 {0} 의 값이 네트워크 경로(UNC)·장치 경로·file:// 입니다. 읽지 않습니다.": "The value of the exec environment variable {0} is a network path (UNC), device path, or file:// URL. It is not accepted.",
+  "exec 명령·인자·환경 변수가 너무 길어 확인 창에 다 보일 수 없습니다 ({0}자 초과). 읽지 않습니다.": "The exec command, arguments, or environment variables are too long to show in full in the confirmation window (over {0} characters). They are not accepted.",
+  "exec·auth-provider 인증이 있는 context 가 너무 많습니다 ({0}개 — 한 번에 {1}개까지 확인할 수 있습니다). 나눠서 가져오세요.": "Too many contexts with exec or auth-provider authentication ({0}; at most {1} can be confirmed at once). Import them in smaller batches."
+}

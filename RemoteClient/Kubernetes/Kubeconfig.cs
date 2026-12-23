@@ -189,6 +189,7 @@ public static partial class Kubeconfig
                 ("client-key", "client-key-data", true),
                 ("tokenFile", "token", false));
             ResolveExecCommand(user, baseDir, required: true);
+            InlineAuthProviderCa(user, baseDir);
             doc.Add("users", new YamlSequenceNode(new YamlMappingNode { { "name", Q(userName) }, { "user", user } }));
         }
         doc.Add("contexts", new YamlSequenceNode(new YamlMappingNode { { "name", Q(context) }, { "context", CopyContext(ctx) } }));
@@ -452,7 +453,7 @@ public static partial class Kubeconfig
             // 빈 값(certificate-authority: "")·스칼라가 아닌 값은 kubectl 처럼 없는 것으로 본다 (ReferencedFiles 와 같은 규칙) —
             // 그대로 읽으면 기준 폴더 자체를 파일로 읽으려다 가져오기가 실패한다
             if (v is not YamlScalarNode { Value: { Length: > 0 } path }) continue;
-            var bytes = ReadReferenced(path, baseDir);
+            var bytes = ReadReferenced(path, baseDir, rule.FileKey);
             copy.Add(rule.DataKey, Q(rule.Base64 ? Convert.ToBase64String(bytes) : System.Text.Encoding.UTF8.GetString(bytes).Trim()));
         }
         return copy;
@@ -494,24 +495,61 @@ public static partial class Kubeconfig
         return baseDir == null ? null : Path.Combine(baseDir, expanded);
     }
 
-    private static byte[] ReadReferenced(string path, string? baseDir)
+    private static byte[] ReadReferenced(string path, string? baseDir, string field)
     {
         var expanded = ResolvePath(path, baseDir)
                        ?? throw new FormatException(L.F("붙여 넣은 kubeconfig 가 파일 '{0}' 을(를) 가리킵니다. 파일로 가져오거나 *-data 값으로 바꿔 주세요.", path));
         // 읽기 직전 마지막 방어선 — 가져오기 창·MCP 의 사전 검사와 같은 규칙 (민감 파일을 읽어 클러스터 인증으로 저장하지 않는다)
-        if (KubeFileGuard.Blocked(path, expanded, AppPaths.DataDir, AppPaths.RootDir) is { } why)
+        if (KubeFileGuard.Blocked(path, expanded, AppPaths.DataDir, AppPaths.RootDir, field, baseDir) is { } why)
             throw new FormatException(L.F("인증 파일 '{0}' 을(를) 읽지 않습니다: {1}", path, why));
         try
         {
-            var info = new FileInfo(expanded);
-            if (info.Length > MaxChars) throw new FormatException(L.F("인증 파일이 너무 큽니다: {0}", path));
-            return File.ReadAllBytes(expanded);
+            // 열린 핸들로 하드 링크 수를 확인한다 (하드 링크는 최종 경로로는 원본을 알아볼 수 없다) — 읽는 것도 같은 핸들
+            using var fs = McpHelpers.OpenReadNoHardLinks(expanded);
+            if (fs.Length > MaxChars) throw new FormatException(L.F("인증 파일이 너무 큽니다: {0}", path));
+            var buf = new byte[(int)fs.Length];
+            var read = 0;
+            while (read < buf.Length)
+            {
+                var n = fs.Read(buf, read, buf.Length - read);
+                if (n <= 0) break;
+                read += n;
+            }
+            return read == buf.Length ? buf : buf[..read];
+        }
+        catch (McpHelpers.HardLinkedFileException)
+        {
+            throw new FormatException(L.F("인증 파일 '{0}' 은(는) 하드 링크가 여러 개라 읽지 않습니다 (개인키 등 다른 파일과 같은 내용일 수 있음). 파일을 복사한 사본을 쓰세요.", path));
         }
         // ArgumentException·NotSupportedException: 경로에 쓸 수 없는 문자 등 — 호출하는 쪽(가져오기 창·MCP)이 FormatException 만 받아도 되게 바꾼다
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException or InvalidOperationException)
         {
             throw new FormatException(L.F("kubeconfig 가 가리키는 파일을 읽지 못했습니다: {0} ({1})", path, ex.Message));
         }
+    }
+
+    /// <summary>
+    /// auth-provider(oidc) 설정의 idp-certificate-authority 파일을 idp-certificate-authority-data(base64, kubectl oidc 가 지원)로 넣는다 —
+    /// 독립 kubeconfig 는 임시 파일로 쓰여 상대 경로가 어긋나고, 가져오기 때 확인한 파일과 나중에 읽는 파일이 달라질 수 있어서다.
+    /// 같은 맵에 -data 가 이미 있으면 그것이 우선이고 파일 키는 버린다 (CopyInlined 와 같은 규칙). user 맵을 직접 바꾼다
+    /// </summary>
+    private static void InlineAuthProviderCa(YamlMappingNode user, string? baseDir)
+    {
+        if (Map(user, "auth-provider") is not { } ap || Map(ap, "config") is not { } cfg) return;
+        if (Get(cfg, "idp-certificate-authority") is not { } fileNode) return;
+        var newCfg = new YamlMappingNode();
+        foreach (var (k, v) in cfg.Children)
+        {
+            if (k is YamlScalarNode { Value: "idp-certificate-authority" })
+            {
+                if (Has(cfg, "idp-certificate-authority-data") || fileNode is not YamlScalarNode { Value: { Length: > 0 } path }) continue;
+                newCfg.Add("idp-certificate-authority-data", Q(Convert.ToBase64String(ReadReferenced(path, baseDir, "idp-certificate-authority"))));
+            }
+            else newCfg.Add(k, v);
+        }
+        var newAp = CopyMap(ap);
+        newAp.Children[new YamlScalarNode("config")] = newCfg;
+        user.Children[new YamlScalarNode("auth-provider")] = newAp;
     }
 
     /// <summary>
@@ -657,12 +695,15 @@ public static class KubeconfigImport
     public static string? BlockedFile(KubeconfigDoc doc, string context, string? baseDir, bool pasted)
     {
         var refs = Kubeconfig.FileReferences(doc, context, baseDir);
-        if (refs.Count == 0) return null;
-        if (pasted) return L.F("붙여 넣은 kubeconfig 가 파일 '{0}' 을(를) 가리킵니다. 파일로 가져오거나 *-data 값으로 바꿔 주세요.", refs[0].Path);
-        foreach (var r in refs)
-            if (KubeFileGuard.Blocked(r.RawPath, r.Path, AppPaths.DataDir, AppPaths.RootDir) is { } why)
-                return L.F("인증 파일 '{0}' 을(를) 읽지 않습니다: {1}", r.Path, why);
-        return null;
+        if (refs.Count > 0)
+        {
+            if (pasted) return L.F("붙여 넣은 kubeconfig 가 파일 '{0}' 을(를) 가리킵니다. 파일로 가져오거나 *-data 값으로 바꿔 주세요.", refs[0].Path);
+            foreach (var r in refs)
+                if (KubeFileGuard.Blocked(r.RawPath, r.Path, AppPaths.DataDir, AppPaths.RootDir, r.Field, baseDir) is { } why)
+                    return L.F("인증 파일 '{0}' 을(를) 읽지 않습니다: {1}", r.Path, why);
+        }
+        // exec 환경 변수의 UNC·장치 경로·file:// · 확인 창에서 잘리는 긴 인자 — 가져오는 순간 보이지 않는 곳으로 접속하거나 확인 창이 일부만 보이게 하지 않는다
+        return McpK8sRules.ExecBlocked(doc, context);
     }
 
     /// <summary>context 하나를 독립 kubeconfig 를 가진 클러스터로 (인증 파일을 읽어 넣는다). 읽지 못하면 FormatException</summary>

@@ -525,6 +525,39 @@ public static class McpHelpers
         }
     }
 
+    /// <summary>하드 링크가 여러 개인 파일을 읽으려 할 때 (OpenReadNoHardLinks)</summary>
+    internal sealed class HardLinkedFileException(string path, uint links)
+        : InvalidOperationException($"하드 링크가 {links}개인 파일입니다: {path}");
+
+    /// <summary>
+    /// 읽을 파일을 열고 그 '열린 핸들' 로 하드 링크 수를 확인한다 (UploadHandleCheck 와 같은 이유 — 하드 링크는 최종 경로가 링크 자신의 경로로 나와
+    /// ~/.ssh/id_rsa 같은 원본을 알아볼 수 없다). 폴더면 · 링크가 2개 이상이면 거부 (HardLinkedFileException · InvalidOperationException).
+    /// 열지 못하면 IOException. 삭제·쓰기 공유 없이 열어 읽는 동안 바뀌지 않게 한다
+    /// </summary>
+    internal static FileStream OpenReadNoHardLinks(string path)
+    {
+        var h = CreateFileW(path, 0x80000000 /* GENERIC_READ */, 1 /* FILE_SHARE_READ */, IntPtr.Zero, 3 /* OPEN_EXISTING */,
+            0x08000000 /* FILE_FLAG_SEQUENTIAL_SCAN */, IntPtr.Zero);
+        if (h.IsInvalid)
+        {
+            var err = System.Runtime.InteropServices.Marshal.GetLastWin32Error();
+            h.Dispose();
+            throw new IOException(new System.ComponentModel.Win32Exception(err).Message);
+        }
+        try
+        {
+            if (!GetFileInformationByHandle(h, out var info)) throw new IOException("file information unavailable");
+            if ((info.FileAttributes & 0x10 /* DIRECTORY */) != 0) throw new InvalidOperationException("폴더입니다: " + path);
+            if (info.NumberOfLinks > 1) throw new HardLinkedFileException(path, info.NumberOfLinks);
+            return new FileStream(h, FileAccess.Read);
+        }
+        catch
+        {
+            h.Dispose();
+            throw;
+        }
+    }
+
     [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
     private struct ByHandleFileInformation
     {

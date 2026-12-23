@@ -69,8 +69,15 @@ public partial class MainWindow
         {
             foreach (var i in importable)
                 foreach (var r in fileRefs[i.Context.Name])
-                    if (KubeFileGuard.Blocked(r.RawPath, r.Path, AppPaths.DataDir, AppPaths.RootDir) is { } why)
+                    if (KubeFileGuard.Blocked(r.RawPath, r.Path, AppPaths.DataDir, AppPaths.RootDir, r.Field, src.BaseDir) is { } why)
                         return $"context '{McpHelpers.VisibleControlChars(i.Context.Name)}' 의 인증 파일 {McpHelpers.VisibleControlChars(r.Path)}: {why}";
+            // exec 환경 변수 값의 UNC·장치 경로·file:// · 확인 창에서 잘리는 긴 인자 (UI 가져오기와 같은 검사)
+            foreach (var i in importable)
+                if (McpK8sRules.ExecBlocked(doc, i.Context.Name) is { } execWhy)
+                    return $"context '{McpHelpers.VisibleControlChars(i.Context.Name)}' 의 exec 인증: {execWhy}";
+            // 확인 창에 다 보일 수 없을 만큼 많으면 일부를 숨기지 않고 거부한다
+            if (KubeFileGuard.TooManyReason(importable.SelectMany(i => fileRefs[i.Context.Name])) is { } tooMany) return tooMany;
+            if (McpK8sRules.TooManyAuthConfirm(importable.Count(i => i.NeedsAuthConfirm)) is { } tooManyAuth) return tooManyAuth;
             return null;
         }
         if (await Task.Run(CheckFiles) is { } blocked) throw new McpToolException(blocked);
@@ -82,7 +89,8 @@ public partial class MainWindow
             lines.Add($"{McpHelpers.VisibleControlChars(i.Context.Name)} → {McpHelpers.VisibleControlChars(i.Context.Server ?? "-")} · {new K8sCluster { AuthKind = i.Auth }.AuthBadge}" +
                       (i.ExecCommand is { } cmd ? $" · exec 명령: {McpHelpers.VisibleControlChars(cmd)}" : "") +
                       (i.AuthProvider is { } ap ? $" · auth-provider: {McpHelpers.VisibleControlChars(ap)}" : ""));
-            foreach (var r in fileRefs[i.Context.Name]) lines.Add($"    인증 파일: {McpHelpers.VisibleControlChars(r.Path)}");
+            foreach (var (r, _) in KubeFileGuard.Distinct(fileRefs[i.Context.Name]))
+                lines.Add($"    인증 파일: {McpHelpers.VisibleControlChars(r.Field)}: {McpHelpers.VisibleControlChars(r.Path)} → {McpHelpers.VisibleControlChars(r.Server ?? "?")}");
         }
         var command = string.Join("\n", lines);
         var description = L.T("kubeconfig 의 context 를 Nubis 쿠버네티스 클러스터로 등록합니다. 인증(토큰·인증서·키)은 이 PC 에 암호화해 저장하고 Claude 에게 보내지 않습니다.") +
@@ -95,12 +103,8 @@ public partial class MainWindow
         // 명령 칸(요청 취소 때 감사 로그에 기록됨)·감사 로그·Claude 에게 돌려주는 결과에는 넣지 않는다. 길면 줄·개수를 자른다
         string ExecDetailText(List<KubeconfigImport.ContextInfo> list)
         {
-            const int maxContexts = 10;
-            var detail = list.Take(maxContexts).Select(i =>
-            {
-                return McpK8sRules.AuthConfirmText(doc, i.Context.Name, i.ExecCommand, i.AuthProvider);
-            }).ToList();
-            if (list.Count > maxContexts) detail.Add(L.F("… 외 {0}개", list.Count - maxContexts));
+            // 자르지 않는다 — 너무 많으면 승인 전에 CheckFiles 가 거부한다 (숨겨진 context 의 exec 명령이 확인 없이 저장되지 않게)
+            var detail = list.Select(i => McpK8sRules.AuthConfirmText(doc, i.Context.Name, i.ExecCommand, i.AuthProvider)).ToList();
             return L.T("실행될 exec 명령 (환경 변수는 이름만):") + "\n" + string.Join("\n", detail);
         }
         var approvalTargets = auditTargets.Take(20).Concat(auditTargets.Count > 20 ? new[] { L.F("… 외 {0}개", auditTargets.Count - 20) } : Array.Empty<string>()).ToList();
