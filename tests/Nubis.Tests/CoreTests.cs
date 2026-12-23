@@ -416,7 +416,7 @@ public class ReadOnlyCommandTests
     [InlineData("ipconfig /all", true)]
     [InlineData("dir C:\\logs & systeminfo", true)]
     [InlineData("sc query W3SVC", true)]
-    [InlineData("reg query HKLM\\Software\\Microsoft", true)]
+    [InlineData("reg query HKLM\\Software\\Microsoft", false)]
     [InlineData("tasklist | findstr w3wp", true)]
     [InlineData("netstat -ano > C:\\n.txt", false)]
     [InlineData("del C:\\a.txt", false)]

@@ -614,7 +614,6 @@ public class KubectlArgsTests
 
     [Theory]
     [InlineData("net localgroup \"Remote Desktop Users\"", CommandShell.Cmd)]
-    [InlineData("net group \"Domain Admins\"", CommandShell.Cmd)]
     [InlineData("net user 'John Smith'", CommandShell.PowerShell)]
     [InlineData("sort in.txt", CommandShell.Cmd)]
     [InlineData("sort /r in.txt", CommandShell.Cmd)]

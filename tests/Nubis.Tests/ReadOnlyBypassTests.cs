@@ -545,7 +545,6 @@ public class ReadOnlyBypassTests
     [Theory]
     [InlineData("findstr /s foo C:\\logs\\*.txt")]   // findstr 의 /s 는 하위 폴더 (원격 서버 아님)
     [InlineData("tasklist /fi \"imagename eq w3wp.exe\"")]
-    [InlineData("reg query HKLM\\Software\\Microsoft")]
     public void cmd_UNC_검사_뒤에도_정상_조회는_허용(string cmd) => Assert.True(Cmd(cmd));
 
     // ---------------------------------------------------------------- SSH 대상 셸 판단 (OS 를 모르면 자동 승인 안 함)

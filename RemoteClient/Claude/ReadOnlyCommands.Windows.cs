@@ -23,12 +23,21 @@ public static partial class ReadOnlyCommands
         "ERRORLEVEL", "RANDOM",
     };
 
+    private static readonly char[] CmdArgSeparators = { ';', ',', '=' };
+
+    private static readonly HashSet<string> CmdBuiltins = new(StringComparer.OrdinalIgnoreCase) { "dir", "type", "echo", "ver", "vol", "date", "time" };
+
     private static bool CheckCmd(string command, out string reason)
     {
         reason = "";
         var bare = StripQuoted(command, cmd: true);   // cmd 는 큰따옴표만 따옴표
         if (HasUnbalancedQuotes(command, cmd: true)) { reason = "따옴표 짝이 맞지 않음"; return false; }
         if (bare.Contains('^')) { reason = "이스케이프(^)"; return false; }   // ^" ^& 로 따옴표·구분자 해석이 어긋남
+        // cmd 에서 ; , = 는 명령 구분자가 아니라 인자 구분자(공백과 같은 취급)다 — 이 판별기가 ; 로 구간을 나누면 `net user admin ;ECHO.exe` 의 ;ECHO.exe 가
+        // 새 명령으로 보이지만 실제로는 net.exe 의 인자(= 비밀번호)다. 따옴표 밖의 ; , = 는 거부한다 (nslookup -type=mx 도 cmd 에서는 승인 창 — PowerShell 에서는 허용)
+        if (bare.IndexOfAny(CmdArgSeparators) >= 0) { reason = "cmd 인자 구분자(; , =)"; return false; }
+        // 입력 리다이렉션: findstr . < 파일 처럼 인자 검사를 거치지 않고 파일을 읽는다
+        if (bare.Contains('<')) { reason = "입력 리다이렉션(<)"; return false; }
         if (HasUncPath(command)) { reason = "UNC 경로 (원격 서버로 NTLM 인증 전송)"; return false; }
         // %VAR% 확장은 파싱 전에 (따옴표 안에서도) 일어난다 → 단순 %이름% 만 허용, %VAR:a=b% · %VAR:~n% 치환과 !지연 확장! 거부
         if (command.Contains('!')) { reason = "지연 확장(!)"; return false; }
@@ -39,13 +48,31 @@ public static partial class ReadOnlyCommands
         var noNul = Regex.Replace(bare, @"(\d)?>\s*nul(?![^\s&|)])|2>&1", " ", RegexOptions.IgnoreCase);
         if (noNul.Contains('>')) { reason = "파일로 출력(>)"; return false; }
         if (bare.Contains('%') && Regex.IsMatch(bare, @"%[^%\s]+%.*\(")) { reason = "변수 확장 실행"; return false; }
-        foreach (var seg in SplitSegments(command, DoubleQuoteOnly, singleAmpIsSeparator: true))
+        var segments = SplitSegments(command, DoubleQuoteOnly, singleAmpIsSeparator: true);
+        for (var si = 0; si < segments.Count; si++)
         {
+            var seg = segments[si];
             var t = Tokens(seg, DoubleQuoteOnly);
             if (t.Any(x => x.Length == 0)) { reason = "빈 인자"; return false; }
             if (t.Count == 0) continue;
+            // dir · type · echo · ver · vol · date · time 은 cmd 내장 명령이라 .exe 가 없다 — dir.exe 는 PATH·현재 폴더의 같은 이름 파일을 실행한다
+            if (t[0].EndsWith(".exe", StringComparison.OrdinalIgnoreCase) && CmdBuiltins.Contains(t[0][..^4]))
+            { reason = $"내장 명령 이름의 .exe: {t[0]}"; return false; }
             var first = t[0].EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? t[0][..^4] : t[0];
             var args = t.Skip(1).ToList();
+            // 표준 입력을 기다리는 형태: 첫 구간(앞에 파이프가 없다)의 findstr · find · sort 에 파일 인자가 없으면 입력 대기로 끝나지 않는다
+            if (si == 0 && first.ToLowerInvariant() is "findstr" or "find" or "sort" && !WinHasFileOperand(first, args))
+            { reason = $"표준 입력을 기다림(파일 인자 없음): {first}"; return false; }
+            // date /t · time /t 는 현재 날짜·시각 출력 (/t 없이 쓰면 시스템 시각을 입력받아 바꾼다)
+            if (first.ToLowerInvariant() is "date" or "time")
+            {
+                if (args.Count == 1 && args[0].Equals("/t", StringComparison.OrdinalIgnoreCase)) continue;
+                reason = $"허용 목록에 없는 명령/옵션: {seg}";
+                return false;
+            }
+            // type: 파일 인자 정규화·장치 이름 (type con 은 입력 대기)
+            if (first.Equals("type", StringComparison.OrdinalIgnoreCase) && !WinFileOperandsOk("type", args))
+            { reason = $"이상한 파일 경로(8.3 짧은 이름·끝의 점/공백·: 스트림·장치 이름): {seg}"; return false; }
             // 비밀 경로·레지스트리 (dir · echo 는 파일 내용을 읽지 않으므로 제외)
             if (!first.Equals("dir", StringComparison.OrdinalIgnoreCase) && !first.Equals("echo", StringComparison.OrdinalIgnoreCase) &&
                 !WinSecretOk(first, args, out var secretWhy))
@@ -73,6 +100,7 @@ public static partial class ReadOnlyCommands
         if (a.Any(x => x.IndexOf('"') >= 0 || x.Contains("\\ ") || x.Contains("\\\t") ||
                        x.EndsWith('\\') && x.Any(c => c is ' ' or '\t')))
             return false;
+        var orig = a;
         var origCount = a.Count;   // 인자 수는 원래 인자로 센다 — net localgroup "Remote Desktop Users" 는 인자 2개 (net.exe 는 다시 나누지 않음)
         a = a.SelectMany(x => x.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries)).ToList();
         string A(int i) => i < a.Count ? a[i].ToLowerInvariant() : "";
@@ -92,7 +120,7 @@ public static partial class ReadOnlyCommands
             case "netstat": return !a.Any(x => x.All(char.IsAsciiDigit));   // 숫자 인자는 반복 간격 (netstat 5 → 끝나지 않음)
             // sc \\server query 는 UNC 검사(HasUncPath)에서 이미 거부된다
             case "sc": return A(0) is "query" or "queryex" or "qc" or "qdescription" or "qfailure" or "qtriggerinfo" or "qprivs" or "qsidtype" or "enumdepend" or "getdisplayname" or "getkeyname";
-            case "reg": return A(0) == "query";
+            case "reg": return false;   // 레지스트리는 하위 키 값에 비밀(Winlogon DefaultPassword · VNC · PuTTY · SNMP community)이 흔해 조회도 자동 승인하지 않는다
             case "schtasks": return A(0) is "/query" or "-query" && !HasRx(@"^[-/](create|delete|change|run|end)");
             // wmic 은 허용 목록에서 뺐다 (Win32_Product 열거 등 부작용 있는 클래스를 이름 필터로 가려낼 수 없음 — Get-CimInstance 는 클래스 이름을 검사한다)
             case "route": return A(0) == "print" && !HasRx(@"^[-/][fp]$");
@@ -105,15 +133,77 @@ public static partial class ReadOnlyCommands
             case "net":
                 if (a.Any(x => x.StartsWith('/') || x.StartsWith('-') || x.Contains('*') || x.IndexOfAny(new[] { ',', ';', '=' }) >= 0)) return false;
                 // net view 는 네트워크 조회(컴퓨터 목록 · 서버 공유 — SMB 접속)라 뺐다
-                return (A(0) is "start" or "share" or "session" or "statistics" or "config" or "use" or "accounts" && a.Count == 1)
-                       || (A(0) is "localgroup" or "user" or "group" && origCount <= 2);
+                // net group 은 도메인 컨트롤러 조회라 뺐다. 하위 명령 뒤 인자: user · localgroup 은 이름 하나(조회), statistics · config 는 workstation | server 만,
+                // 나머지는 인자 없이(= 목록 조회). 인자 개수는 원래 인자로 센다
+                return (A(0) is "start" or "share" or "session" or "accounts" or "use" && origCount == 1)
+                       || (A(0) is "statistics" or "config" && (origCount == 1 || origCount == 2 && A(1) is "workstation" or "server" && a.Count == 2))
+                       || (A(0) is "localgroup" or "user" && origCount <= 2);
+            case "findstr" or "find": return WinFileOperandsOk(exe, orig);
             case "query": return A(0) is "user" or "session" or "process";   // termserver 는 네트워크 조회
             case "sort": return !HasRx(@"^[-/]o");   // /o 출력 파일 (긴 형태 /output 포함)
             default: return true;   // hostname, whoami, systeminfo, quser, tasklist, getmac ...
         }
     }
 
-    private static readonly Regex WinOptRx = new(@"^[-/]([A-Za-z0-9]+)\z", RegexOptions.CultureInvariant | RegexOptions.Compiled);
+    private static bool WinIsOption(string x) => x.Length > 1 && (x[0] == '/' || x[0] == '-');
+
+    /// <summary>
+    /// type · findstr · find · sort 의 파일 인자를 (옵션과 검색어를 빼고) 뽑는다. 두 번째 값은 /c: · /g: 로 검색어를 따로 줬는가.
+    /// findstr 의 /g: /f: /d: 값은 파일·폴더 인자다
+    /// </summary>
+    private static List<string> WinFileOperands(string exe, List<string> a)
+    {
+        var values = new List<string>();
+        var positional = new List<string>();
+        var patternByOption = false;
+        var isFindstr = exe.Equals("findstr", StringComparison.OrdinalIgnoreCase);
+        foreach (var x in a)
+        {
+            if (!WinIsOption(x)) { positional.Add(x); continue; }
+            if (!isFindstr) continue;
+            var colon = x.IndexOf(':');
+            if (colon < 2) continue;
+            var name = x[1..colon].ToLowerInvariant();
+            var value = x[(colon + 1)..];
+            if (name == "c") patternByOption = true;
+            else if (name == "g") { patternByOption = true; values.Add(value); }
+            else if (name == "f") values.Add(value);
+            else if (name == "d") values.AddRange(value.Split(';', StringSplitOptions.RemoveEmptyEntries));
+        }
+        // 첫 위치 인자는 검색 문자열 (findstr: /c: · /g: 가 없을 때, find: 항상)
+        var skipFirst = exe.Equals("find", StringComparison.OrdinalIgnoreCase) || isFindstr && !patternByOption;
+        if (skipFirst && positional.Count > 0) positional.RemoveAt(0);
+        return values.Concat(positional).ToList();
+    }
+
+    /// <summary>입력을 기다리지 않고 읽을 파일 인자가 하나 이상 있다 (findstr · find · sort 를 파이프 없이 쓰면 표준 입력을 기다린다)</summary>
+    private static bool WinHasFileOperand(string exe, List<string> a) =>
+        exe.Equals("sort", StringComparison.OrdinalIgnoreCase) ? a.Any(x => !WinIsOption(x)) : WinFileOperands(exe, a).Count > 0;
+
+    /// <summary>
+    /// type · findstr · find 의 파일 인자가 Windows 경로 정규화로 다른 파일을 가리킬 수 있는 모양이 아니다:
+    /// 8.3 짧은 이름(PROGRA~1), 구성 요소 끝의 점·공백(Windows 가 지움), 드라이브 문자 뒤 외의 ':' (NTFS 스트림 file::$DATA · file:스트림),
+    /// 장치 이름(con · nul · aux · prn · com1 · lpt1 — type con 은 입력을 기다린다)
+    /// </summary>
+    private static bool WinFileOperandsOk(string exe, List<string> a)
+    {
+        foreach (var p in WinFileOperands(exe, a))
+        {
+            for (var i = 0; i < p.Length; i++)
+                if (p[i] == ':' && !(i == 1 && char.IsAsciiLetter(p[0]))) return false;
+            foreach (var comp in p.Split('\\', '/'))
+            {
+                if (comp.Length == 0 || comp is "." or "..") continue;
+                if (Regex.IsMatch(comp, "~[0-9]")) return false;
+                if (comp.EndsWith('.') || comp.EndsWith(' ') || comp.EndsWith('\t')) return false;
+                var stem = comp.Split('.')[0].Trim().ToLowerInvariant();
+                if (Regex.IsMatch(stem, @"^(con|prn|aux|nul|conin\$|conout\$|com[0-9]|lpt[0-9])\z")) return false;
+            }
+        }
+        return true;
+    }
+
+    private static readonly Regex WinOptRx =new(@"^[-/]([A-Za-z0-9]+)\z", RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
     /// <summary>
     /// ping: 끝나는 형태만. -t 는 끝나지 않고, -n(≤10) · -l(≤1500) · -w(≤5000) 는 상한이 있다. 허용 옵션 -a -4 -6 -f -n -l -w -i(≤255), 대상은 하나
