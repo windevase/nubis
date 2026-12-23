@@ -56,30 +56,43 @@ public static partial class ReadOnlyCommands
 
     // ---------------------------------------------------------------- Windows: 내용을 읽는 기본 명령의 인자 분류
 
-    private static readonly Regex FindstrSwitchRx = new(@"^[/-](?:[bBeElLrRsSiIxXvVnNmMoOpPyY]+|(?:[cCgGfFdDaA]):.*|off(?:line)?)$", ReadOpts | RegexOptions.IgnoreCase);
     private static readonly Regex FindSwitchRx = new(@"^/(?:v|c|n|i|off|offline)$", ReadOpts | RegexOptions.IgnoreCase);
 
     private static bool LooksLikePath(string x) => x.IndexOfAny(new[] { '\\', '/', ':', '*', '?', '.' }) >= 0;
 
     private static readonly HashSet<string> WinContentReaders = new(StringComparer.OrdinalIgnoreCase) { "type", "more", "findstr", "find", "sort" };
 
-    /// <summary>type · more · find · findstr · sort 의 파일 인자. 읽을 수 없는 모양(findstr /d:)이면 null</summary>
+    /// <summary>type · more · find · findstr · sort 의 파일 인자. 읽을 수 없는 모양(findstr /d: · 알 수 없는 스위치 · 표준 입력 /f:/)이면 null</summary>
     private static List<string>? WinReaderPaths(string exe, List<string> a, out bool recursive)
     {
         recursive = false;
         var paths = new List<string>();
+        if (exe == "findstr")
+        {
+            // 리다이렉션 낱말은 따로 모으고 나머지를 findstr 스위치 규칙으로 분해한다 (/vf:/ 같은 묶음 포함)
+            var rest = new List<string>();
+            for (var i = 0; i < a.Count; i++)
+            {
+                var x = a[i];
+                if (x == "<") { if (i + 1 < a.Count) paths.Add(a[++i]); continue; }
+                if (x.Length > 1 && x[0] == '<') { paths.Add(x[1..]); continue; }
+                rest.Add(x);
+            }
+            var fp = ParseFindstr(rest, keepPathLikeFirst: true);
+            if (!fp.Ok || fp.HasDirOption) return null;   // 검색 폴더 지정: 어디를 훑는지 판단하지 않는다
+            recursive = fp.Recursive;
+            paths.AddRange(fp.Paths);
+            return paths;
+        }
         var positional = new List<string>();
-        var patternByOpt = false;
         var bareSwitch = false;
         for (var i = 0; i < a.Count; i++)
         {
             var x = a[i];
             if (x == "<") { if (i + 1 < a.Count) paths.Add(a[++i]); continue; }
             if (x.Length > 1 && x[0] == '<') { paths.Add(x[1..]); continue; }
-            // 스위치는 정확한 모양만 스위치로 본다 — 따옴표를 벗긴 검색 문자열(findstr "/x" 파일)을 스위치로 오인하면 다음 낱말(파일)이 검색어 자리가 되어 검사를 건너뛴다
             var isSwitch = exe switch
             {
-                "findstr" => FindstrSwitchRx.IsMatch(x),
                 "find" => FindSwitchRx.IsMatch(x),
                 "sort" or "more" => x.Length > 1 && x[0] == '/',
                 _ => false,
@@ -87,21 +100,11 @@ public static partial class ReadOnlyCommands
             if (exe == "more" && x.Length > 1 && x[0] == '+' && x[1..].All(char.IsAsciiDigit)) continue;
             if (!isSwitch) { positional.Add(x); continue; }
             if (exe == "sort") { if (x.Length == 2 && char.ToLowerInvariant(x[1]) is 'm' or 'l' or 't') i++; continue; }
-            if (exe == "find") { bareSwitch = true; continue; }
-            if (exe != "findstr") continue;
-            var body = x[1..];
-            var colon = body.IndexOf(':');
-            var name = (colon < 0 ? body : body[..colon]).ToLowerInvariant();
-            var val = colon < 0 ? null : body[(colon + 1)..];
-            if (name == "d") return null;   // 검색 폴더 지정: 어디를 훑는지 판단하지 않는다
-            if (name is "c" or "g") patternByOpt = true;
-            if (name is "g" or "f") paths.Add(val ?? "");
-            if (colon < 0) bareSwitch = true;
-            if (colon < 0 && body.Any(ch => ch is 's' or 'S')) recursive = true;
+            if (exe == "find") bareSwitch = true;
         }
-        // 첫 위치 인자는 검색 문자열. 단 따옴표를 벗긴 낱말이라 findstr "/i" 파일 의 "/i" 가 스위치로 보였을 수 있다 —
+        // find 의 첫 위치 인자는 검색 문자열. 단 따옴표를 벗긴 낱말이라 find "/i" 파일 의 "/i" 가 스위치로 보였을 수 있다 —
         // 그러면 첫 위치 인자가 실제로는 파일이므로, 경로처럼 생겼으면 검색어로 빼지 않고 파일로 검사한다
-        if (exe is "findstr" or "find" && !patternByOpt && positional.Count > 0 && !(bareSwitch && LooksLikePath(positional[0]))) positional.RemoveAt(0);
+        if (exe == "find" && positional.Count > 0 && !(bareSwitch && LooksLikePath(positional[0]))) positional.RemoveAt(0);
         paths.AddRange(positional);
         return paths;
     }
@@ -110,7 +113,7 @@ public static partial class ReadOnlyCommands
     {
         reason = "";
         var paths = WinReaderPaths(exe.ToLowerInvariant(), a, out var recursive);
-        if (paths == null) { reason = "findstr /d: 폴더 지정"; return false; }
+        if (paths == null) { reason = "findstr /d: 폴더 지정 · 알 수 없는 스위치 · 표준 입력 파일 목록"; return false; }
         foreach (var p in paths)
         {
             if (!ReadAllowedWindows(p)) { reason = $"파일 내용을 읽는데 허용 위치(로그 폴더 · 로그 형태 이름)가 아님: {p}"; return false; }

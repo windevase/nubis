@@ -55,6 +55,8 @@ public static partial class ReadOnlyCommands
             var t = Tokens(seg, DoubleQuoteOnly);
             if (t.Any(x => x.Length == 0)) { reason = "빈 인자"; return false; }
             if (t.Count == 0) continue;
+            // 명령 이름에 따옴표가 있으면(`"dir"` · `d"i"r` · `"echo"`) cmd 는 내장 명령이 아니라 PATH 의 같은 이름 exe 를 찾아 실행한다
+            if (FirstWordHasQuote(seg)) { reason = "따옴표가 붙은 명령 이름"; return false; }
             // dir · type · echo · ver · vol · date · time 은 cmd 내장 명령이라 .exe 가 없다 — dir.exe 는 PATH·현재 폴더의 같은 이름 파일을 실행한다
             if (t[0].EndsWith(".exe", StringComparison.OrdinalIgnoreCase) && CmdBuiltins.Contains(t[0][..^4]))
             { reason = $"내장 명령 이름의 .exe: {t[0]}"; return false; }
@@ -87,6 +89,17 @@ public static partial class ReadOnlyCommands
             return false;
         }
         return true;
+    }
+
+    /// <summary>구간 원문의 첫 낱말(공백 전까지)에 큰따옴표가 있다</summary>
+    private static bool FirstWordHasQuote(string seg)
+    {
+        foreach (var c in seg.TrimStart())
+        {
+            if (c == '"') return true;
+            if (c is ' ' or '\t' or '\n' or '\r') break;
+        }
+        return false;
     }
 
     /// <summary>Windows 기본 명령의 읽기 전용 사용 형태</summary>
@@ -153,27 +166,16 @@ public static partial class ReadOnlyCommands
     /// </summary>
     private static List<string> WinFileOperands(string exe, List<string> a)
     {
-        var values = new List<string>();
-        var positional = new List<string>();
-        var patternByOption = false;
-        var isFindstr = exe.Equals("findstr", StringComparison.OrdinalIgnoreCase);
-        foreach (var x in a)
+        // findstr 은 스위치 글자 묶음(/vf:/ = /v + /f:/)을 읽는 대로 분해한다 — 해석할 수 없으면 파일 인자 없음
+        if (exe.Equals("findstr", StringComparison.OrdinalIgnoreCase))
         {
-            if (!WinIsOption(x)) { positional.Add(x); continue; }
-            if (!isFindstr) continue;
-            var colon = x.IndexOf(':');
-            if (colon < 2) continue;
-            var name = x[1..colon].ToLowerInvariant();
-            var value = x[(colon + 1)..];
-            if (name == "c") patternByOption = true;
-            else if (name == "g") { patternByOption = true; values.Add(value); }
-            else if (name == "f") values.Add(value);
-            else if (name == "d") values.AddRange(value.Split(';', StringSplitOptions.RemoveEmptyEntries));
+            var fp = ParseFindstr(a, keepPathLikeFirst: false);
+            return fp.Ok ? fp.Paths : new List<string>();
         }
-        // 첫 위치 인자는 검색 문자열 (findstr: /c: · /g: 가 없을 때, find: 항상)
-        var skipFirst = exe.Equals("find", StringComparison.OrdinalIgnoreCase) || isFindstr && !patternByOption;
-        if (skipFirst && positional.Count > 0) positional.RemoveAt(0);
-        return values.Concat(positional).ToList();
+        var positional = a.Where(x => !WinIsOption(x)).ToList();
+        // 첫 위치 인자는 검색 문자열 (find: 항상)
+        if (exe.Equals("find", StringComparison.OrdinalIgnoreCase) && positional.Count > 0) positional.RemoveAt(0);
+        return positional;
     }
 
     /// <summary>입력을 기다리지 않고 읽을 파일 인자가 하나 이상 있다 (findstr · find · sort 를 파이프 없이 쓰면 표준 입력을 기다린다)</summary>
@@ -187,6 +189,7 @@ public static partial class ReadOnlyCommands
     /// </summary>
     private static bool WinFileOperandsOk(string exe, List<string> a)
     {
+        if (exe.Equals("findstr", StringComparison.OrdinalIgnoreCase) && !ParseFindstr(a, keepPathLikeFirst: false).Ok) return false;   // 알 수 없는 스위치 · 표준 입력 파일 목록(/f:/)
         foreach (var p in WinFileOperands(exe, a))
         {
             for (var i = 0; i < p.Length; i++)
