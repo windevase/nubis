@@ -256,7 +256,8 @@ public partial class MainWindow
         var auditLocal = multi ? $"{tops.Count}개: {string.Join(", ", locals)}" : locals[0];
         var modeNote = mode switch
         {
-            "overwrite" => L.T("\n원격에 같은 이름 파일이 있으면 덮어씁니다."),
+            "overwrite" => L.T("\n원격에 같은 이름 파일이 있으면 덮어씁니다.") +
+                           L.T("\n덮어쓸 파일에 setuid/setgid 권한이 있으면 덮어써도 그 권한이 유지됩니다."),
             "skip" => L.T("\n원격에 같은 이름이 있으면 건너뜁니다."),
             _ => L.T("\n원격에 같은 이름 파일이 하나라도 있으면 아무것도 올리지 않습니다."),
         };
@@ -374,6 +375,7 @@ public partial class MainWindow
                 madeDirs++;
             }
             long sent = 0;
+            var lostSpecial = new List<string>();   // 원본의 특수 권한(setuid·setgid·sticky)을 새 파일에 못 건 파일
             foreach (var (localFile, remote, size, overwrite) in jobs)
             {
                 ct.ThrowIfCancellationRequested();
@@ -397,7 +399,8 @@ public partial class MainWindow
                         // 있는 파일은 임시 이름에 올린 뒤 바꿔치기 (끊겨도 원래 파일은 그대로, 권한 유지) — 패널 업로드 · sftp_write 와 같은 경로.
                         // c.UploadFile(.., canOverride: true) 는 원본을 바로 잘라 쓰고 끊기면 반쪽 파일이 남는다.
                         // rawReplace: 마지막 교체는 REALPATH 없이 — 위 링크 확인 뒤 그 이름이 링크로 바뀌어도 링크가 가리키는 파일이 아니라 링크 자체만 바뀐다
-                        SftpPanel.UploadOneAsync(c, OpenLocal, remote, NoProgress<Renci.SshNet.UploadFileProgressReport>.Instance, ct, rawReplace: true).GetAwaiter().GetResult();
+                        SftpPanel.UploadOneAsync(c, OpenLocal, remote, NoProgress<Renci.SshNet.UploadFileProgressReport>.Instance, ct, rawReplace: true,
+                            onSpecialBitsLost: bits => lostSpecial.Add($"{remote} ({SftpPanel.SpecialBitsText(bits)})")).GetAwaiter().GetResult();
                     else
                     {
                         // 새로 만드는 대상은 "없을 때만" 만든다 (CREAT|EXCL) — 확인 뒤 그 이름에 링크가 생겨도 따라가지 않음.
@@ -420,7 +423,11 @@ public partial class MainWindow
                    (overwritten > 0 ? $"\n덮어쓴 파일 {overwritten}개" : "") +
                    (skipped.Count > 0 ? $"\n건너뛴 항목 {skipped.Count}개:" + McpSftpRules.ListText(skipped, 50) : "") +
                    (skippedInside > 0 ? $"\n건너뛴 폴더 안의 파일 {skippedInside}개" : "") +
-                   (localSkipped > 0 ? "\n" + McpSftpRules.LocalSkipText(localSkipped) : "");
+                   (localSkipped > 0 ? "\n" + McpSftpRules.LocalSkipText(localSkipped) : "") +
+                   (lostSpecial.Count > 0
+                       ? $"\nWARNING: the original file's special permission bit(s) could not be set on the new file for {lostSpecial.Count} file(s) (the server refused); rwx permissions, owner and group are unchanged. Restore them manually if needed (chmod):" +
+                         McpSftpRules.ListText(lostSpecial, McpSftpRules.MaxMultiPaths)
+                       : "");
         }
     }
 

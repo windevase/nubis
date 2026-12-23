@@ -1,0 +1,4 @@
+{
+  "\n대상 파일에 setuid/setgid 권한이 있습니다 (모드 {0}) — 덮어써도 이 권한이 유지됩니다.": "\nThe target file has setuid/setgid permission (mode {0}) — it is kept when overwritten.",
+  "\n덮어쓸 파일에 setuid/setgid 권한이 있으면 덮어써도 그 권한이 유지됩니다.": "\nIf a file to be overwritten has setuid/setgid permission, that permission is kept after overwriting."
+}
