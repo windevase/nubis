@@ -45,6 +45,8 @@ public sealed class HostEntry : INotifyPropertyChanged
     [JsonIgnore] public HostEntry? Jump { get; set; }
     /// <summary>점프 서버로 지정한 호스트가 목록에 없음 (지워짐) — 이 표시가 있는 Jump 로는 연결하지 않는다 (점프 없이 직접 연결 방지)</summary>
     [JsonIgnore] public bool IsMissingJump { get; set; }
+    /// <summary>SSH: 로컬 포트 포워딩 규칙 (ssh -L). 탭이 연결되면 켜진 규칙을 127.0.0.1 에 연다. 없으면 null</summary>
+    public List<PortForwardRule>? PortForwards { get; set; }
     // 예전 형식(암호/키 따로 선택) 읽기 전용 — HostStore.Load 에서 VaultId 로 옮긴다
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public Guid? VaultPasswordId { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public Guid? VaultKeyId { get; set; }
@@ -80,7 +82,8 @@ public sealed class HostEntry : INotifyPropertyChanged
     /// <summary>동기화로 받은 클라우드 이름. 사용자가 Label 을 이 값과 다르게 바꿨으면 동기화가 덮어쓰지 않는다</summary>
     public string? CloudName { get; set; }
     public string? Purpose { get; set; }
-    public string? Os { get; set; }
+    /// <summary>클라우드 동기화 · 가져오기가 준 OS 글. 바뀌면 OS 로고(카드 · 탭)에 바로 알린다</summary>
+    public string? Os { get => _os; set => SetOsField(ref _os, value); }
     /// <summary>
     /// 사용자 태그 (키=값 자유 형식, 예: 용도=웹, env=prod). 클라우드 동기화는 건드리지 않는다.
     /// 키는 대소문자를 구분하지 않는다 (HostTags.Apply 가 같은 키를 하나로 다룸)
@@ -89,7 +92,28 @@ public sealed class HostEntry : INotifyPropertyChanged
     /// <summary>태그를 "키=값, ..." 한 줄로 (목록·검색용). 없으면 빈 문자열</summary>
     [JsonIgnore] public string TagsText => Tags is { Count: > 0 } t ? string.Join(", ", t.Select(kv => $"{kv.Key}={kv.Value}")) : "";
     /// <summary>SSH 접속 때 서버 배너로 판별한 OS ("windows" / "unix", SshServerOs). 주소를 바꾸면 지운다 (다른 서버일 수 있음)</summary>
-    public string? SshBannerOs { get; set; }
+    public string? SshBannerOs { get => _sshBannerOs; set => SetOsField(ref _sshBannerOs, value); }
+    /// <summary>
+    /// SSH 접속 때 알아낸 Linux 배포판 — /etc/os-release 의 ID · ID_LIKE 소문자 낱말 ("rocky rhel centos fedora"),
+    /// 읽지 못한 서버는 배너로 짐작한 한 낱말 ("ubuntu"). OS 로고에만 쓴다. 클라우드 동기화는 덮어쓰지 않고, 주소를 바꾸면 지운다
+    /// </summary>
+    public string? OsDistro { get => _osDistro; set => SetOsField(ref _osDistro, value); }
+    /// <summary>OS 로고 종류 (ServerOsKind: 접속해 알아낸 배포판 → 클라우드·가져오기 OS → 배너 순). 모르면 null = 프로토콜 아이콘</summary>
+    [JsonIgnore] public string? OsKind => ServerOsKind.Resolve(OsDistro, Os, SshBannerOs);
+    [JsonIgnore] public bool HasOsLogo => OsKind != null;
+    private string? _os, _sshBannerOs, _osDistro;
+    /// <summary>
+    /// OS 판별 값(Os · OsDistro · SshBannerOs)이 바뀌면 화면(카드 · 탭 로고)에 알린다 — 값을 바꾸는 모든 경로(편집기 · MCP · 동기화 · 접속 판별)가
+    /// 따로 알리지 않아도 로고가 옛 값으로 남지 않게. 구독자가 없으면(읽기 · 사본) 아무 일도 하지 않는다
+    /// </summary>
+    private void SetOsField(ref string? field, string? value)
+    {
+        if (field == value) return;
+        field = value;
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(OsKind)));
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(HasOsLogo)));
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(ToolTipText)));   // 카드 툴팁의 OS 줄
+    }
 
     // ----- 주소 (사설 / 공인) -----
     /// <summary>사설 IP (클라우드 동기화). Address 는 기본 접속 주소로 보통 사설 IP 와 같다</summary>
@@ -165,8 +189,13 @@ public sealed class HostEntry : INotifyPropertyChanged
         L.F("접속 주소: {0}", UsePublicIp && HasPublicIp ? L.F("{0} (공인)", EffectiveAddress) : EffectiveAddress) + "\n" +
         (Protocol != Protocol.Local && CredentialSourceText(ProfileResolver?.Invoke(CloudProfileId)) is { } src ? L.F("로그인 계정: {0}", src) + "\n" : "") +
         (IsCloud ? $"{CloudRegion}  ·  {CloudState}\n{Os}\n{CloudInstanceId}\n" : "") +
+        (OsTooltipName is { } osName ? $"OS: {osName}\n" : "") +
         (TagsText.Length > 0 ? L.F("태그: {0}", TagsText) + "\n" : "") +
         "\n" + (HasPublicIp ? L.T("더블클릭하여 연결 · 우클릭으로 사설/공인 선택") : L.T("더블클릭하여 연결"));
+
+    /// <summary>툴팁의 OS 줄 — 로고 이름. 클라우드 호스트는 위에 OS 글이 이미 있어 그 글에 이름이 들어 있으면 생략</summary>
+    private string? OsTooltipName =>
+        ServerOsKind.DisplayName(OsKind) is { } n && !(IsCloud && Os?.Contains(n, StringComparison.OrdinalIgnoreCase) == true) ? n : null;
 
     /// <summary>
     /// 접속용 사본: 비어 있는 계정은 프로필 기본 계정으로 채우고, Address 를 실제 접속 주소로 바꾼다.
@@ -256,6 +285,7 @@ public sealed class HostEntry : INotifyPropertyChanged
         // 얕은 복사면 복제본에서 기억한 답이 원본에도 들어간다
         c.PromptAnswers = PromptAnswers == null ? null : new Dictionary<string, string>(PromptAnswers);
         c.Tags = Tags == null ? null : new Dictionary<string, string>(Tags, StringComparer.OrdinalIgnoreCase);
+        c.PortForwards = PortForwards?.ConvertAll(r => r.Clone());
         return c;
     }
 
@@ -403,94 +433,6 @@ public sealed class CloudSection : INotifyPropertyChanged
         CloudProvider.Gcp => L.T("프로젝트 추가"),
         CloudProvider.Azure => L.T("구독 추가"),
         _ => L.T("프로필 추가"),
-    };
-
-    public event PropertyChangedEventHandler? PropertyChanged;
-    private void OnChanged([CallerMemberName] string? n = null) => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(n));
-}
-
-public enum SessionStatus { Connecting, Connected, Disconnected }
-
-public interface ISessionView
-{
-    event Action<SessionStatus>? StatusChanged;
-    void FocusSession();
-    void CloseSession();
-    /// <summary>터미널 화면의 마지막 N 줄. 터미널이 아니면(RDP) null. UI 스레드에서 호출</summary>
-    System.Threading.Tasks.Task<string?> ReadTerminalAsync(int lines);
-    /// <summary>터미널에서 선택한 텍스트. 터미널이 아니면 null. UI 스레드에서 호출</summary>
-    System.Threading.Tasks.Task<string?> GetSelectionAsync();
-    /// <summary>대화형 세션에 텍스트 입력. 불가능하면 false</summary>
-    bool SendText(string text);
-    /// <summary>끊긴 세션 다시 연결 (연결 중이면 무시)</summary>
-    void Reconnect();
-    /// <summary>
-    /// 앱이 이미 알고 있는 터미널 상태 (현재 폴더·사용자 등, Claude 가 읽는 글). 명령을 보내지 않는다.
-    /// 터미널이 아니면(RDP) null. UI 스레드에서 호출
-    /// </summary>
-    System.Threading.Tasks.Task<string?> GetTerminalInfoAsync() => System.Threading.Tasks.Task.FromResult<string?>(null);
-    /// <summary>화면에 셸 프롬프트가 보이는가 (명령 입력 대기 중). 모르면 false. UI 스레드에서 호출</summary>
-    System.Threading.Tasks.Task<bool> IsAtPromptAsync() => System.Threading.Tasks.Task.FromResult(false);
-}
-
-public sealed class SessionTab : INotifyPropertyChanged
-{
-    private bool _isSelected;
-    private SessionStatus _status = SessionStatus.Connecting;
-
-    /// <summary>MCP 에서 세션을 가리킬 때 쓰는 번호</summary>
-    public int Id { get; init; }
-    private string _title = "";
-    public required string Title { get => _title; set { if (_title == value) return; _title = value; OnChanged(); } }
-    public required Protocol Protocol { get; init; }
-    public required System.Windows.FrameworkElement View { get; init; }
-    /// <summary>원본 호스트 (로컬 터미널이면 null)</summary>
-    public HostEntry? Host { get; init; }
-    public ISessionView Session => (ISessionView)View;
-    /// <summary>쿠버네티스 탭이면 클러스터 Id (클러스터 터미널 · 파드 셸 · 로그). Protocol 은 Local (이 PC 의 프로세스)</summary>
-    public Guid? K8sClusterId { get; init; }
-    /// <summary>파드 셸·로그 탭 (닫은 탭 다시 열기 대상이 아님)</summary>
-    public bool K8sPod { get; init; }
-
-    public string Glyph => K8sClusterId != null ? (K8sPod ? "" : "") : Protocol switch
-    {
-        Protocol.Ssh => "",
-        Protocol.Rdp => "",
-        _ => "",
-    };
-
-    public bool IsSelected
-    {
-        get => _isSelected;
-        // 같은 값이면 알리지 않는다 — 탭을 고를 때마다 모든 탭 항목의 바인딩·트리거가 다시 도는 것을 막는다
-        set { if (_isSelected == value) return; _isSelected = value; OnChanged(); }
-    }
-
-    public SessionStatus Status
-    {
-        get => _status;
-        set { if (_status == value) return; _status = value; OnChanged(); OnChanged(nameof(StatusBrush)); }
-    }
-
-    // 상태 점 색: 바뀔 때마다 새 브러시를 만들지 않고 고정(Freeze)된 것을 함께 쓴다 (처음 쓸 때 만든다)
-    private static class StatusBrushes
-    {
-        public static readonly Brush Connected = Frozen(0x20, 0xC5, 0xA0);
-        public static readonly Brush Connecting = Frozen(0xF5, 0xB7, 0x40);
-        public static readonly Brush Other = Frozen(0x6B, 0x70, 0x88);
-        private static Brush Frozen(byte r, byte g, byte b)
-        {
-            var brush = new SolidColorBrush(Color.FromRgb(r, g, b));
-            brush.Freeze();
-            return brush;
-        }
-    }
-
-    public Brush StatusBrush => Status switch
-    {
-        SessionStatus.Connected => StatusBrushes.Connected,
-        SessionStatus.Connecting => StatusBrushes.Connecting,
-        _ => StatusBrushes.Other,
     };
 
     public event PropertyChangedEventHandler? PropertyChanged;
