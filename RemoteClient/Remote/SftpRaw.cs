@@ -1,4 +1,6 @@
 using System;
+using System.IO;
+using System.Linq;
 using System.Reflection;
 using System.Runtime.ExceptionServices;
 using Renci.SshNet;
@@ -85,6 +87,86 @@ public static class SftpRaw
         RequireAbsolute(oldPath);
         RequireAbsolute(newPath);
         Invoke(RenameMethod, Session(client), oldPath, newPath);
+    }
+
+    /// <summary>
+    /// 이름 바꾸기를 SftpRaw 로 해야 하는가 — 링크는 언제나(못 쓰면 거부), 링크가 아닌 항목도 쓸 수 있으면 항상.
+    /// RenameFile 은 REALPATH 로 경로를 풀어, 목록을 읽은 뒤 그 이름이 링크로 바뀌었으면 링크가 가리키는 원본을 옮긴다
+    /// </summary>
+    public static bool UseRawRename(bool isLink, bool supported) => isLink || supported;
+
+    /// <summary>폴더 트리 삭제(<see cref="DeleteTree"/>)에 필요한 SftpRaw 기능을 모두 쓸 수 있는가</summary>
+    public static bool TreeDeleteSupported => Supported && LStatSupported && RmDirSupported;
+
+    /// <summary>트리 삭제에서 항목 하나를 어떻게 지울지</summary>
+    public enum TreeStep
+    {
+        /// <summary>안으로 들어가 내용을 지운 뒤 폴더를 지운다</summary>
+        Recurse,
+        /// <summary>REMOVE 로 그 이름만 지운다 (일반 파일 · 링크)</summary>
+        Remove,
+        /// <summary>그사이 없어졌다 — 할 일 없음</summary>
+        Gone,
+    }
+
+    /// <summary>
+    /// 항목 하나를 지우는 방법. 목록에서 본 종류(listedDir · listedLink)가 아니라 지우기 직전 LSTAT 결과(nowExists · nowIsLink · nowIsDir)로 정한다 —
+    /// 목록을 읽은 뒤 폴더가 링크로 바뀌었으면 링크만 지우고 안으로 들어가지 않는다 (링크가 가리키는 폴더의 내용이 지워지지 않게).
+    /// 목록에서 링크·파일로 본 항목은 LSTAT 없이 바로 REMOVE (nowExists 는 폴더일 때만 본다)
+    /// </summary>
+    public static TreeStep DecideTreeStep(bool listedDir, bool listedLink, bool nowExists, bool nowIsLink, bool nowIsDir)
+    {
+        if (listedLink || !listedDir) return TreeStep.Remove;
+        if (!nowExists) return TreeStep.Gone;
+        return !nowIsLink && nowIsDir ? TreeStep.Recurse : TreeStep.Remove;
+    }
+
+    /// <summary>서버가 돌려준 이름이 하위 경로로 쓸 수 없을 때 (비정상 서버 — '/' 가 든 이름)</summary>
+    public sealed class UnsafeNameException(string message) : IOException(message);
+
+    /// <summary>
+    /// 목록 항목의 경로 — 요청 경로 아래로 직접 만든다. SftpFile.FullName 은 서버가 REALPATH 로 푼 폴더 기준이라
+    /// 목록을 읽는 사이 폴더가 링크로 바뀌면 링크 너머(/etc 등)의 경로가 된다. '/' 가 든 이름은 거부
+    /// </summary>
+    public static string ChildPath(string dir, string name)
+    {
+        if (name.Contains('/')) throw new UnsafeNameException(L.F("서버가 '/' 가 든 이름을 돌려줘 중단했습니다: {0}", name.Replace('\n', ' ').Replace('\r', ' ')));
+        return SftpPanel.Combine(dir, name);
+    }
+
+    /// <summary>
+    /// 패널 삭제와 MCP sftp_delete 가 같이 쓰는 안전한 재귀 삭제: 링크는(폴더를 가리키는 링크 포함) 안으로 들어가지 않고 링크 자체만 지운다.
+    /// 일반 파일도 REMOVE 로 경로를 그대로 지운다. 폴더는 들어가기 직전에 LSTAT 으로 다시 보고(<see cref="DecideTreeStep"/>),
+    /// 하위 경로는 요청 경로 아래로 만들며(<see cref="ChildPath"/>), 빈 폴더도 RMDIR 로 지운다 (DeleteDirectory 는 REALPATH 로 링크를 따라감).
+    /// 항목마다 취소를 보고, beforeDelete(한도 검사) → 지움 → deleted(개수) 순으로 부른다. <see cref="TreeDeleteSupported"/> 가 아니면 호출하지 않는다
+    /// </summary>
+    public static void DeleteTree(SftpClient c, string path, bool isDir, bool isLink, System.Threading.CancellationToken ct,
+        Action? beforeDelete = null, Action? deleted = null)
+    {
+        ct.ThrowIfCancellationRequested();
+        var step = TreeStep.Remove;
+        if (isDir && !isLink)
+        {
+            Renci.SshNet.Sftp.SftpFileAttributes? now = null;
+            try { now = LStat(c, path); }
+            catch (Renci.SshNet.Common.SftpPathNotFoundException) { }
+            step = DecideTreeStep(true, false, now != null, now?.IsSymbolicLink == true, now?.IsDirectory == true);
+        }
+        switch (step)
+        {
+            case TreeStep.Gone: return;
+            case TreeStep.Remove:
+                beforeDelete?.Invoke();
+                Remove(c, path);
+                deleted?.Invoke();
+                return;
+        }
+        foreach (var f in c.ListDirectory(path).Where(f => f.Name is not "." and not ".."))
+            DeleteTree(c, ChildPath(path, f.Name), f.IsDirectory && !f.IsSymbolicLink, f.IsSymbolicLink, ct, beforeDelete, deleted);
+        ct.ThrowIfCancellationRequested();
+        beforeDelete?.Invoke();
+        RemoveDirectory(c, path);
+        deleted?.Invoke();
     }
 
     private static object Session(SftpClient client)

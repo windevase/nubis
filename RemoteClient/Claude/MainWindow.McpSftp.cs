@@ -306,21 +306,19 @@ public partial class MainWindow
         var tail = BoolArg(a, "tail") == true;
         var what = $"파일 읽기: {path} ({(tail ? "끝 " : "앞 ")}{SftpPanel.HumanSize(max)})";
         // 개인키·/etc/shadow·.env 처럼 비밀이 든 경로는 자동 승인 설정이 켜져 있어도 승인 창
-        var asked = await ApproveRemoteRead("sftp_read", t, what, McpHelpers.IsSensitiveRemotePath(path));
+        await ApproveRemoteRead("sftp_read", t, what, McpHelpers.IsSensitiveRemotePath(path));
         return await WithSftp(t, c =>
         {
-            // 자동 승인됐으면 심볼릭 링크를 따라간 실제 경로로 한 번 더 본다 (/tmp/x → /etc/shadow 같은 우회 방지).
-            // Get 은 서버의 realpath 로 경로를 풀어 준다 (OpenSSH). 비밀 경로면 이제라도 승인을 받는다.
+            // 승인을 물었든 자동 승인됐든 심볼릭 링크를 따라간 실제 경로로 한 번 더 본다 (/tmp/x → /etc/shadow 같은 우회 방지).
+            // 요청 경로가 비밀 경로라 이미 물었어도 링크 너머의 실제 경로는 사용자가 못 본 것이므로, 실제 경로가 다르고 비밀 경로면
+            // 실제 경로를 보여 주는 승인을 한 번 더 받는다 (거부하면 읽지 않음). Get 은 서버의 realpath 로 경로를 풀어 준다 (OpenSSH).
             // 그리고 확인한 그 실제 경로를 연다 — 확인 뒤 원래 경로의 링크를 바꿔치기해도 확인하지 않은 파일을 읽지 않게.
             // 한계: realpath 를 풀어 주지 않는 SFTP 서버, 하드 링크, 실제 경로의 상위 폴더를 그사이 링크로 바꾸는 경우는 막지 못한다
             var readPath = path;
-            if (!asked)
-            {
-                var real = c.Get(path).FullName;
-                if (real != path && McpHelpers.IsSensitiveRemotePath(real))
-                    ApproveRemoteRead("sftp_read", t, $"{what}\n실제 경로: {real}", sensitive: true).GetAwaiter().GetResult();
-                if (real.Length > 0) readPath = real;
-            }
+            var real = c.Get(path).FullName;
+            if (McpSftpRules.NeedsRealPathApproval(path, real))
+                ApproveRemoteRead("sftp_read", t, $"{what}\n실제 경로: {McpHelpers.VisibleControlChars(real)}", sensitive: true).GetAwaiter().GetResult();
+            if (real.Length > 0) readPath = real;
             var attr = c.GetAttributes(readPath);
             if (attr.IsDirectory) throw new McpToolException("폴더입니다. sftp_list 를 쓰세요.");
             // 장치·FIFO·소켓은 읽지 않는다 (FIFO 는 쓰는 쪽이 없으면 응답 제한 시간까지 멈춘다)

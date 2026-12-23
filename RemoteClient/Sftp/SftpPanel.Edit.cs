@@ -97,7 +97,7 @@ public partial class SftpPanel
             // 목록을 읽은 뒤 바뀌었거나 링크 대상이 장치 파일인 경우 — /dev/zero 등은 끝없이 받게 된다
             if (attr.IsDirectory || IsSpecialFile(attr.IsSocket, attr.IsNamedPipe, attr.IsCharacterDevice, attr.IsBlockDevice))
                 throw new InvalidOperationException(L.F("장치·FIFO·소켓 같은 특수 파일은 열 수 없습니다: {0}", item.Name));
-            CleanupEditTemp();
+            await Task.Run(CleanupEditTemp);   // 임시 폴더가 많으면 디스크를 오래 훑는다 — UI 스레드에서 돌리지 않는다
             var host = SafeLocalName(_getAuth()?.Host.DisplayName ?? "sftp");
             dir = Path.Combine(EditTempRoot, host, Guid.NewGuid().ToString("N")[..8]);
             Directory.CreateDirectory(dir);
@@ -507,6 +507,12 @@ public partial class SftpPanel
     /// 하루 지난 편집 임시 폴더 정리. 이 프로세스의 어느 탭이든 편집 중인 폴더(ActiveEditDirs)와
     /// 하루 안에 저장된 파일이 있는 폴더(다른 Nubis 창·편집기에 열린 채 저장한 것 — 파일을 직접 쓰면 폴더 시각은 안 바뀐다)는 남긴다
     /// </summary>
+    /// <summary>
+    /// 앱 시작 때 한 번 백그라운드로 편집 임시 폴더를 정리한다 (편집을 안 하고 오래 두면 다음 편집까지 하루 지난 폴더가 쌓여 있음).
+    /// 시작을 막지 않게 바로 돌아오고, 끝나는 Task 를 돌려준다 (실패는 삼킴). App 시작 코드에서 부른다
+    /// </summary>
+    public static Task CleanupTempOnStartup() => Task.Run(CleanupEditTemp);
+
     private static void CleanupEditTemp()
     {
         try

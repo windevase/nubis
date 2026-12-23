@@ -320,4 +320,45 @@ public static class McpSftpRules
         if (items.Count > max) sb.Append('\n').Append(indent).Append($"… 외 {items.Count - max}개");
         return sb.ToString();
     }
+
+    /// <summary>sudo 탭의 승인 전 확인 실패 문구 — 어떤 이유로 실패해도 같다 (있는지·종류·수정 시각으로 root 전용 경로 정보가 새지 않게)</summary>
+    public const string ElevatedInspectFailure = "경로를 확인할 수 없습니다 (이 탭은 sudo 권한이라 승인 전에는 자세한 이유를 알려 주지 않습니다). 경로와 인자를 확인하세요.";
+
+    /// <summary>승인 전 확인 실패 사유 — sudo(elevated) 탭이면 하나의 문구로 뭉치고, 아니면 정확한 사유 그대로</summary>
+    public static string PreApprovalFailure(bool elevated, string exact) => elevated ? ElevatedInspectFailure : exact;
+
+    /// <summary>
+    /// 스트림을 limit 바이트까지만 읽는다. limit 를 넘으면(= limit + 1 바이트째가 있으면) null — 더 읽지 않는다.
+    /// 목록의 크기를 믿고 CopyTo 하면 읽는 동안 자라는 파일이나 끝없는 파일을 통째로 메모리에 올린다
+    /// </summary>
+    public static byte[]? ReadAtMost(Stream s, int limit)
+    {
+        var ms = new MemoryStream();
+        var buf = new byte[Math.Min(81920, limit + 1)];
+        while (true)
+        {
+            var room = (int)Math.Min(buf.Length, (long)limit + 1 - ms.Length);
+            if (room <= 0) return null;
+            var n = s.Read(buf, 0, room);
+            if (n <= 0) return ms.ToArray();
+            ms.Write(buf, 0, n);
+            if (ms.Length > limit) return null;
+        }
+    }
+
+    /// <summary>
+    /// sftp_read: 서버가 푼 실제 경로(realpath)가 요청 경로와 다르고 비밀 경로면, 그 실제 경로를 보여 주는 승인을 한 번 더 받아야 하는가.
+    /// 요청 경로를 이미 승인받았어도(요청 경로가 비밀이라 물음) 링크 너머의 실제 경로는 사용자가 못 본 것이다. 끝의 '/' 차이는 무시
+    /// </summary>
+    public static bool NeedsRealPathApproval(string requested, string? real)
+    {
+        if (string.IsNullOrEmpty(real)) return false;
+        var a = requested.TrimEnd('/');
+        var b = real.TrimEnd('/');
+        return a != b && McpHelpers.IsSensitiveRemotePath(real);
+    }
+
+    /// <summary>sftp_upload: 로컬 폴더를 훑으며 건너뛴 항목(정션·심볼릭 링크 폴더·열 수 없는 항목) 안내 — 없으면 빈 문자열</summary>
+    public static string LocalSkipText(int skipped) =>
+        skipped <= 0 ? "" : $"정션·심볼릭 링크 폴더나 열 수 없는 항목 {skipped}개는 건너뜀 (링크는 따라가지 않음)";
 }

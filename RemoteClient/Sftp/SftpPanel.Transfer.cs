@@ -178,12 +178,17 @@ public partial class SftpPanel
         return (files, dirs, skipped);
     }
 
+    /// <summary>ScanLocalFolder 가 파일 수 한도(maxFiles)를 넘어 멈췄다</summary>
+    public sealed class LocalScanLimitException : Exception;
+
     /// <summary>
     /// 로컬 폴더를 하위까지 훑는다. Dirs·Files 의 Rel 은 root 기준 "/" 구분 상대 경로 (폴더는 부모가 먼저).
     /// 숨김·시스템 파일도 포함한다. 열 수 없는 하위 폴더(권한 없음)·크기를 못 읽는 파일·링크 폴더(정션·심볼릭 링크 — 순환·밖으로 나감)는
-    /// 건너뛰고 Skipped 로 센다. root 자체를 못 열면 예외 (사용자가 고른 폴더라 조용히 비우지 않는다)
+    /// 건너뛰고 Skipped 로 센다. root 자체를 못 열면 예외 (사용자가 고른 폴더라 조용히 비우지 않는다).
+    /// maxFiles 를 넘는 파일을 찾으면 더 훑지 않고 <see cref="LocalScanLimitException"/> (MCP 업로드가 수십만 개를 끝까지 세지 않게)
     /// </summary>
-    public static (List<string> Dirs, List<(string Local, string Rel, long Size)> Files, int Skipped) ScanLocalFolder(string root, CancellationToken ct = default)
+    public static (List<string> Dirs, List<(string Local, string Rel, long Size)> Files, int Skipped) ScanLocalFolder(string root, CancellationToken ct = default,
+        int maxFiles = int.MaxValue)
     {
         var dirs = new List<string>();
         var files = new List<(string Local, string Rel, long Size)>();
@@ -217,7 +222,11 @@ public partial class SftpPanel
                         if ((d.Attributes & FileAttributes.ReparsePoint) != 0 && d.LinkTarget != null) { skipped++; continue; }
                         subdirs.Add(d.FullName);
                     }
-                    else if (e is FileInfo f) files.Add((f.FullName, Rel(f.FullName), f.Length));
+                    else if (e is FileInfo f)
+                    {
+                        if (files.Count >= maxFiles) throw new LocalScanLimitException();
+                        files.Add((f.FullName, Rel(f.FullName), f.Length));
+                    }
                 }
                 catch (Exception ex) when (ex is UnauthorizedAccessException or IOException or System.Security.SecurityException) { skipped++; }
             }
