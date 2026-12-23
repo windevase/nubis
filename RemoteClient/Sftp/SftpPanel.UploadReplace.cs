@@ -23,6 +23,10 @@ public partial class SftpPanel
     /// </summary>
     /// <param name="open">올릴 내용 (부를 때마다 처음부터 읽는 새 스트림 — 교체 실패 때 다시 올린다)</param>
     /// <param name="knownMissing">방금 폴더 목록으로 없다고 확인함 — 다시 묻지 않는다</param>
+    /// <param name="onSpecialBitsLost">
+    /// 바꿔치기는 했지만 서버가 원래 파일의 setuid/setgid/sticky 비트를 새 파일에 걸어 주지 않았을 때 (잃은 비트 마스크 = <see cref="SpecialSetuid"/> 등의 조합) 부른다.
+    /// rwx 는 원본과 같다. 백그라운드 스레드에서 불릴 수 있다
+    /// </param>
     /// <param name="rawReplace">
     /// 교체를 REALPATH 없이 한다 (MCP sftp_upload): 원본 속성은 LSTAT 으로 보고(링크면 거부 — 승인 뒤 링크로 바뀐 것), 마지막 바꿔치기는 경로를 그대로 posix-rename
     /// 해서 그사이 그 이름이 링크로 바뀌어도 링크가 가리키는 파일이 아니라 링크 자체만 바뀐다. 원본에 바로 덮어쓰는 경로(교체 미지원 기억 · 임시 파일 생성 실패 ·
@@ -30,7 +34,7 @@ public partial class SftpPanel
     /// SftpRaw(LSTAT · posix-rename)를 못 쓰면 RenameFile 로 대신하지 않고 <see cref="McpToolException"/> 으로 거부한다 (MCP 전용 — 메시지는 번역하지 않는 MCP 결과 문구)
     /// </param>
     internal static async Task UploadOneAsync(SftpClient c, Func<Stream> open, string remote, IProgress<Renci.SshNet.UploadFileProgressReport> progress, CancellationToken ct,
-        bool knownMissing = false, bool rawReplace = false)
+        bool knownMissing = false, bool rawReplace = false, Action<uint>? onSpecialBitsLost = null)
     {
         if (rawReplace && !(SftpRaw.LStatSupported && SftpRaw.PosixRenameSupported && remote.StartsWith('/')))
             throw new McpToolException(McpSftpRules.RawReplaceUnavailableMessage(remote));
@@ -97,17 +101,18 @@ public partial class SftpPanel
             return;
         }
 
+        uint lostSpecial = 0;
         var replaced = await Task.Run(() =>
         {
+            // 원래 파일의 권한(rwx + setuid/setgid/sticky)을 임시 파일에 먼저 맞춘다 — 이름을 바꾸기 전이라 교체되는 순간부터 권한이 원본과 같다.
+            // 내용을 쓴 뒤에 맞추는 것이 중요하다 (쓰기가 setuid/setgid 를 지운다). rwx 를 못 맞추면(0600 으로 남음) 바꿔치기하지 않는다 —
+            // 서비스가 못 읽는 파일이 되지 않게 원본에 바로 덮어쓴다. 특수 비트만 서버가 거절하면 교체는 하고 알린다.
+            // 소유자·그룹은 TryMatchOwner 가 이미 같은 것만 통과시켰다 (달라지면 바로 덮어쓰기로 갔다)
             try
             {
-                var a = c.GetAttributes(temp);
-                a.OwnerCanRead = old.OwnerCanRead; a.OwnerCanWrite = old.OwnerCanWrite; a.OwnerCanExecute = old.OwnerCanExecute;
-                a.GroupCanRead = old.GroupCanRead; a.GroupCanWrite = old.GroupCanWrite; a.GroupCanExecute = old.GroupCanExecute;
-                a.OthersCanRead = old.OthersCanRead; a.OthersCanWrite = old.OthersCanWrite; a.OthersCanExecute = old.OthersCanExecute;
-                c.SetAttributes(temp, a);
+                if (ApplyOriginalMode(c, temp, old, out lostSpecial) == ModeResult.Mismatch) return false;
             }
-            catch { /* 권한을 못 옮겨도 교체는 진행 (소유자·그룹은 TryMatchOwner 에서 이미 맞춤) */ }
+            catch (Exception) { return false; }
             try
             {
                 // posix-rename: 원자적 교체 (OpenSSH)
@@ -124,7 +129,11 @@ public partial class SftpPanel
                 return false;
             }
         }, CancellationToken.None);
-        if (replaced) return;
+        if (replaced)
+        {
+            if (lostSpecial != 0) onSpecialBitsLost?.Invoke(lostSpecial);
+            return;
+        }
 
         // posix-rename 미지원 등으로 교체 실패: 원본은 건드리지 않았으니 원본에 바로 덮어쓰고, 끝나면 임시 파일을 지운다.
         // 이 두 번째 전송이 실패·취소되면 원본이 일부만 덮어써졌을 수 있다 — 임시 파일은 올릴 내용의 완전한 사본이므로 지우지 않고 경로를 알린다.
@@ -276,6 +285,61 @@ public partial class SftpPanel
             return CanSwapReplace(old.UserId, old.GroupId, a.UserId, a.GroupId);
         }
         catch (SftpException) { return false; }
+    }
+
+    /// <summary>권한 값의 비트: setuid · setgid · sticky · rwx 9비트 (파일 종류 비트는 제외한 07777)</summary>
+    public const uint SpecialSetuid = 0x800, SpecialSetgid = 0x400, SpecialSticky = 0x200, ModeRwxMask = 0x1FF, ModeSpecialMask = 0xE00, ModeAllMask = 0xFFF;
+
+    /// <summary>임시 파일에 걸 권한 값 — 임시 파일의 종류 비트는 두고 07777 만 원본 것으로</summary>
+    public static uint WantedPermissions(uint oldPermissions, uint tempPermissions) =>
+        (tempPermissions & ~ModeAllMask) | (oldPermissions & ModeAllMask);
+
+    /// <summary>권한 맞추기 결과: 같음 · rwx 는 같지만 특수 비트를 못 걸었음(교체는 해도 됨, 알림) · rwx 가 다름(교체하면 접근이 바뀜 → 바꿔치기 금지)</summary>
+    public enum ModeResult { Exact, SpecialBitsLost, Mismatch }
+
+    /// <summary>
+    /// 원본 권한과 임시 파일에 건 뒤 다시 읽은 권한을 비교한다. 서버는 SETSTAT 을 조용히 일부만 적용할 수 있어(예: 그룹이 달라 setgid 를 지움) 되읽어서 본다
+    /// </summary>
+    public static ModeResult JudgeMode(uint oldPermissions, uint tempAfterPermissions, out uint lostSpecial)
+    {
+        lostSpecial = 0;
+        if ((oldPermissions & ModeRwxMask) != (tempAfterPermissions & ModeRwxMask)) return ModeResult.Mismatch;
+        lostSpecial = oldPermissions & ~tempAfterPermissions & ModeSpecialMask;
+        return lostSpecial == 0 ? ModeResult.Exact : ModeResult.SpecialBitsLost;
+    }
+
+    /// <summary>잃은 특수 비트 이름 (예: "setuid, sticky") — 화면 문구·MCP 결과에 끼워 넣는 값 (번역 대상 아님)</summary>
+    public static string SpecialBitsText(uint bits)
+    {
+        var names = new System.Collections.Generic.List<string>(3);
+        if ((bits & SpecialSetuid) != 0) names.Add("setuid");
+        if ((bits & SpecialSetgid) != 0) names.Add("setgid");
+        if ((bits & SpecialSticky) != 0) names.Add("sticky");
+        return string.Join(", ", names);
+    }
+
+    /// <summary>
+    /// 임시 파일(내용을 다 쓴 뒤)에 원본의 권한을 걸고 되읽어 확인한다. 전체(07777)를 한 번에 걸어 보고, 서버가 거절하면 rwx 만 다시 건다
+    /// (특수 비트만 거절해도 접근 권한은 맞추기 위해). 서버 오류·연결 문제는 예외 그대로 — 부르는 쪽이 교체를 포기한다
+    /// </summary>
+    private static ModeResult ApplyOriginalMode(SftpClient c, string temp, SftpFileAttributes old, out uint lostSpecial)
+    {
+        var oldMode = SftpRaw.ModeOf(old);
+        var a = c.GetAttributes(temp);
+        var cur = SftpRaw.ModeOf(a);
+        var want = WantedPermissions(oldMode, cur);
+        if ((want & ModeAllMask) != (cur & ModeAllMask))
+        {
+            try { SftpRaw.SetModeOf(a, want); c.SetAttributes(temp, a); }
+            catch (Exception) when ((want & ModeSpecialMask) != 0)
+            {
+                a = c.GetAttributes(temp);
+                SftpRaw.SetModeOf(a, want & ~ModeSpecialMask);
+                c.SetAttributes(temp, a);
+            }
+            a = c.GetAttributes(temp);
+        }
+        return JudgeMode(oldMode, SftpRaw.ModeOf(a), out lostSpecial);
     }
 
     /// <summary>교체 업로드용 임시 이름 — 같은 폴더, 매번 다른 임의 접미사 (world-writable 폴더에 미리 심어 둔 이름을 쓰지 않게)</summary>

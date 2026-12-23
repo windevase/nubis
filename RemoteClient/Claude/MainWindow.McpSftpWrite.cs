@@ -447,15 +447,19 @@ public partial class MainWindow
                     throw new McpToolException("승인을 기다리는 사이 서버 파일이 바뀌어 쓰지 않았습니다. " + changed);
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 timeout.CancelAfter(SftpPanel.EditUploadTimeout(info.Bytes.Length));
+                uint lostSpecial = 0;
                 if (!info.Exists)
                     CreateNewRemoteFile(c, path, info.Bytes, timeout.Token);
                 else
                     // 있는 내 파일은 임시 이름에 쓴 뒤 바꿔치기 (끊겨도 원래 파일은 그대로, 권한·그룹 유지) — 패널 편집 저장과 같은 경로.
                     // rawReplace: 마지막 교체는 REALPATH 없이, 원본에 바로 덮어쓰기 직전에는 링크 재확인 (위 확인 뒤 링크로 바뀌어도 링크가 가리키는 파일을 덮어쓰지 않게)
                     SftpPanel.UploadOneAsync(c, () => new MemoryStream(info.Bytes, writable: false), path,
-                        NoProgress<UploadFileProgressReport>.Instance, timeout.Token, rawReplace: true).GetAwaiter().GetResult();
+                        NoProgress<UploadFileProgressReport>.Instance, timeout.Token, rawReplace: true, onSpecialBitsLost: bits => lostSpecial = bits).GetAwaiter().GetResult();
                 var after = c.GetAttributes(path);
-                return ($"저장했습니다: {path} ({SftpPanel.HumanSize(after.Size)})\nmtime_utc={McpSftpRules.FormatMtime(after.LastWriteTimeUtc)} size={after.Size}",
+                var modeWarning = lostSpecial != 0
+                    ? $"\nWARNING: the original file's {SftpPanel.SpecialBitsText(lostSpecial)} permission bit(s) could not be set on the new file (the server refused); rwx permissions, owner and group are unchanged. Restore it manually if needed (chmod)."
+                    : "";
+                return ($"저장했습니다: {path} ({SftpPanel.HumanSize(after.Size)})\nmtime_utc={McpSftpRules.FormatMtime(after.LastWriteTimeUtc)} size={after.Size}" + modeWarning,
                         $"{(info.Exists ? "덮어씀" : "새 파일")} {after.Size} B");
             });
     }
