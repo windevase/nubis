@@ -16,7 +16,10 @@ public partial class MainWindow
     private void SaveProfiles()
     {
         try { CloudStore.Save(_profiles); }
-        catch (Exception ex) { Dialog.Show(this, L.F("클라우드 프로필 저장 실패: {0}", ex.Message), "Nubis"); }
+        catch (Exception ex)
+        {
+            if (SafeFile.ShouldNotifySaveFailure(CloudStore.FilePath)) Dialog.Show(this, L.F("클라우드 프로필 저장 실패: {0}", ex.Message), "Nubis");
+        }
     }
 
     private void UpdateProfileCounts()

@@ -364,7 +364,14 @@ public partial class MainWindow
         var note = "";
         if (ports.Count > 0)
         {
-            var moved = ApplyDefaultPorts(newSsh, newRdp, moveCloudHosts);
+            if (!ApplyDefaultPorts(newSsh, newRdp, moveCloudHosts, out var moved))
+            {
+                // settings.json 에 쓰지 못함 — 기본 포트 값은 되돌렸고 클라우드 호스트 포트는 건드리지 않았다. 바꾼 것처럼 알리거나 기록하지 않는다
+                var portReason = SettingsStore.LastWriteError ?? "알 수 없음";
+                AuditLog.Write("update_settings", new[] { "Nubis 설정" }, command, "실패: 기본 포트를 저장하지 못함 (" + portReason + ")");
+                throw new McpToolException($"settings.json 에 저장하지 못해 기본 포트를 바꾸지 않았습니다 (클라우드 호스트 포트도 그대로): {portReason}"
+                    + (others.Count > 0 ? "\n포트가 아닌 다른 설정은 이미 바뀌었습니다." : ""));
+            }
             if (moved > 0) note = $"\n클라우드 호스트 {moved}개의 포트도 새 기본 포트로 바꿨습니다.";
             else if (!moveCloudHosts && affected > 0) note = $"\n클라우드 호스트 {affected}개의 포트는 그대로 두었습니다 (기본 포트만 바꿈).";
         }

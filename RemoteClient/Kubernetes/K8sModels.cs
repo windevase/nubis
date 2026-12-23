@@ -218,7 +218,7 @@ public static class K8sStore
     {
         // 읽지 못한 원본의 사본도 만들지 못했으면 덮어쓰지 않는다 (VaultStore 와 같은 이유)
         if (!SafeFile.EnsureOriginalPreserved(FilePath))
-            throw new IOException(L.T("k8s_clusters.json 을 읽지 못했고 원본 사본도 만들지 못해, 덮어쓰지 않도록 저장하지 않았습니다. 파일을 복구하거나 다른 곳으로 옮긴 뒤 Nubis 를 다시 시작하세요."));
+            throw new IOException(SafeFile.BlockedSaveMessage(FilePath, L.T("k8s_clusters.json 을 읽지 못했고 원본 사본도 만들지 못해, 덮어쓰지 않도록 저장하지 않았습니다. 파일을 복구하거나 다른 곳으로 옮긴 뒤 Nubis 를 다시 시작하세요.")));
         SafeFile.WriteProtected(FilePath, JsonSerializer.Serialize(Clusters, Options));
         LoadFailed = false;
     }

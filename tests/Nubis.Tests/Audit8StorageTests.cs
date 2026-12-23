@@ -406,9 +406,10 @@ public class Audit8StorageTests : IDisposable
             // .bak 에 있던 계정은 그대로 쓴다
             Assert.Equal("old-user", hostOld.WithDefaults(null).Username);
 
-            // 저장하면(지금 목록이 원본) 풀린다
+            // 저장해도 이번 실행 동안은 유지된다 — 다른 계정을 고치는 저장 한 번으로, 복구된 오래된 목록에서 빠진 계정이 "정말 지워진 것" 이 되지 않게
             VaultStore.Upsert(new VaultEntry { Name = "a8-x-" + Guid.NewGuid().ToString("N")[..6], Username = "x" });
-            Assert.False(VaultStore.LoadRecovered);
+            Assert.True(VaultStore.LoadRecovered);
+            Assert.Throws<VaultUnavailableException>(() => hostRecent.WithDefaults(null));
         }
         finally
         {
@@ -691,9 +692,12 @@ public class Audit8StorageTests : IDisposable
         File.WriteAllText(Path.Combine(legacy, "hosts.json.bak"), "[\"10.1.1.0\"]");
         File.WriteAllText(Path.Combine(legacy, "vault.json"), "[]");
         File.WriteAllText(Path.Combine(legacy, "settings.json"), "{}");   // 목록에 없는 파일은 복사만 하고 둔다
+        File.WriteAllText(Path.Combine(legacy, "login.json"), "{}");      // 로그인 기록은 복사·암호화하지 않고 예전 파일만 지운다 (평문 거부 검사 우회 방지)
 
         AppPaths.MigrateFiles(legacy, current);
 
+        Assert.False(File.Exists(Path.Combine(legacy, "login.json")));
+        Assert.False(File.Exists(Path.Combine(current, "login.json")));
         Assert.False(File.Exists(Path.Combine(legacy, "hosts.json")));
         Assert.False(File.Exists(Path.Combine(legacy, "hosts.json.bak")));
         Assert.False(File.Exists(Path.Combine(legacy, "vault.json")));
