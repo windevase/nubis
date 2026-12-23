@@ -576,7 +576,13 @@ public class ReadOnlyBypassTests
     [Theory]
     [InlineData("SSH-2.0-OpenSSH_for_Windows_9.5", "windows")]
     [InlineData("SSH-2.0-OpenSSH_8.7", "unix")]
+    [InlineData("SSH-2.0-OpenSSH_8.9p1 Ubuntu-3ubuntu0.6", "unix")]
     [InlineData("SSH-2.0-dropbear_2022.83", "unix")]
+    [InlineData("SSH-2.0-9.31 FlowSsh: Bitvise SSH Server (WinSSHD)", "windows")]
+    [InlineData("SSH-2.0-freeSSHd", null)]
+    [InlineData("SSH-2.0-WeOnlyDo", null)]
+    [InlineData("SSH-2.0-Cisco-1.25", null)]
+    [InlineData("SSH-2.0-ROSSSH", null)]
     [InlineData("", null)]
     [InlineData(null, null)]
     public void SSH_배너로_서버_OS_를_판별한다(string? banner, string? expected) =>

@@ -18,11 +18,20 @@ public static class SshServerOs
     public const string Windows = "windows";
     public const string Unix = "unix";
 
-    /// <summary>배너 → "windows" / "unix". 배너가 없으면 null (판별 안 함)</summary>
+    /// <summary>
+    /// 배너 → "windows" / "unix" / null(모름). Unix 는 OpenSSH · Dropbear 처럼 sh 서버로 확인된 배너만 —
+    /// Bitvise · freeSSHd · Cisco · MikroTik 등 그 밖의 배너는 Windows 서드파티 SSH 서버일 수 있어 모름(null)으로 두고(항상 승인),
+    /// "OpenSSH_for_Windows" · "windows" · WinSSHD · FlowSsh(Bitvise) 는 Windows
+    /// </summary>
     public static string? Classify(string? serverVersion)
     {
         if (string.IsNullOrWhiteSpace(serverVersion)) return null;
-        return serverVersion.Contains("windows", StringComparison.OrdinalIgnoreCase) ? Windows : Unix;
+        if (serverVersion.Contains("windows", StringComparison.OrdinalIgnoreCase) ||
+            serverVersion.Contains("WinSSHD", StringComparison.OrdinalIgnoreCase) ||
+            serverVersion.Contains("FlowSsh", StringComparison.OrdinalIgnoreCase)) return Windows;
+        if (serverVersion.Contains("OpenSSH", StringComparison.OrdinalIgnoreCase) ||
+            serverVersion.Contains("dropbear", StringComparison.OrdinalIgnoreCase)) return Unix;
+        return null;
     }
 
     /// <summary>판별 결과 알림 (호스트 Id, "windows"/"unix") — MainWindow 가 받아 저장된 호스트에 반영한다. 아무 스레드에서나 올 수 있다</summary>
@@ -88,9 +97,7 @@ public static class SshServerOs
     /// 배포판을 읽어 볼 서버인가 — 배너가 OpenSSH · Dropbear 인 Unix 서버만. Windows 와 네트워크 장비(Cisco · HUAWEI 등,
     /// 두 번째 채널을 견디지 못하거나 SFTP 가 없는 장비)에는 채널을 열지 않는다
     /// </summary>
-    public static bool ShouldProbe(string? serverVersion) =>
-        Classify(serverVersion) == Unix &&
-        (serverVersion!.Contains("OpenSSH", StringComparison.OrdinalIgnoreCase) || serverVersion.Contains("dropbear", StringComparison.OrdinalIgnoreCase));
+    public static bool ShouldProbe(string? serverVersion) => Classify(serverVersion) == Unix;
 
     /// <summary>
     /// 터미널 탭의 SSH 연결에서 /etc/os-release 를 읽어 배포판을 알린다 (백그라운드, 실패하면 조용히 무시).
