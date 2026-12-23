@@ -54,10 +54,10 @@ public class Audit8ReadOnlyTests
     public void uniq_두_번째_피연산자는_거부(string cmd) => Assert.False(Sh(cmd));
 
     [Theory]
-    [InlineData("grep x a | sort | uniq -c")]
+    [InlineData("grep x a.log | sort | uniq -c")]
     [InlineData("echo x | uniq -")]
     [InlineData("uniq -c /var/log/messages")]
-    [InlineData("uniq -d in")]
+    [InlineData("uniq -d in.log")]
     public void uniq_한_피연산자는_허용(string cmd) => Assert.True(Sh(cmd));
 
     // ---------------------------------------------------------------- 3. send_to_terminal 탭
@@ -139,7 +139,7 @@ public class Audit8ReadOnlyTests
 
     [Theory]
     [InlineData("base64 /etc/hostname")]
-    [InlineData("base64 -d /tmp/x")]
+    [InlineData("base64 -d /tmp/x.log")]
     [InlineData("echo aGk= | base64 -d")]
     [InlineData("base64 -w0 /etc/hostname")]
     public void base64_정상_사용은_허용(string cmd) => Assert.True(Sh(cmd));

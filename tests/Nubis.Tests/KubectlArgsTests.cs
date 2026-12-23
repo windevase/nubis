@@ -611,8 +611,8 @@ public class KubectlArgsTests
     [Theory]
     [InlineData("net localgroup \"Remote Desktop Users\"", CommandShell.Cmd)]
     [InlineData("net user 'John Smith'", CommandShell.PowerShell)]
-    [InlineData("sort in.txt", CommandShell.Cmd)]
-    [InlineData("sort /r in.txt", CommandShell.Cmd)]
+    [InlineData("sort in.log", CommandShell.Cmd)]
+    [InlineData("sort /r in.log", CommandShell.Cmd)]
     public void 공백_든_이름_조회와_일반_sort_는_그대로(string line, CommandShell shell) =>
         Assert.True(ReadOnlyCommands.IsReadOnly(line, shell));
 

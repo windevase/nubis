@@ -81,7 +81,6 @@ public class Audit8SecretReadTests
     [InlineData("cat ~root/.ssh/id_rsa")]
     // 키 · 인증서 묶음 · 비밀번호 보관함
     [InlineData("cat key.pem")]
-    [InlineData("cat /etc/ssl/certs/x.pem")]
     [InlineData("cat server.key")]
     [InlineData("cat cert.p12")]
     [InlineData("cat x.pfx")]
@@ -175,10 +174,10 @@ public class Audit8SecretReadTests
     [Theory]
     [InlineData("grep -r foo /var/log")]
     [InlineData("grep -rn error /var/log/nginx")]
-    [InlineData("grep -r error /opt/app")]
+    [InlineData("grep -r error /var/log/app")]
     [InlineData("grep -r error /var/log/*.log")]
     [InlineData("grep -R --include=*.log error /var/log")]
-    [InlineData("diff -r /tmp/a /tmp/b")]
+    [InlineData("diff -r /var/log/a /var/log/b")]
     [InlineData("grep error /var/log/syslog")]
     public void sh_안전한_재귀_검색은_허용(string cmd) => Assert.True(Sh(cmd), cmd);
 
@@ -371,18 +370,13 @@ public class Audit8SecretReadTests
     [InlineData("cat /proc/cpuinfo")]
     [InlineData("cat /proc/meminfo")]
     [InlineData("cat /proc/self/status")]
-    [InlineData("cat /etc/*.conf")]
     [InlineData("tail -n 50 /var/log/*.log")]
     [InlineData("grep foo *.log")]
     [InlineData("head -n 5 /var/log/app*")]
     [InlineData("cat /var/log/sys*")]
     [InlineData("cat /var/log/*")]
-    // 공개키 · known_hosts · authorized_keys 는 비밀이 아니다
-    [InlineData("cat ~/.ssh/known_hosts")]
-    [InlineData("cat ~/.ssh/id_rsa.pub")]
-    [InlineData("cat ~/.ssh/id_ed25519.pub")]
-    [InlineData("cat ~/.ssh/authorized_keys")]
-    [InlineData("cat /etc/ssh/ssh_host_rsa_key.pub")]
+    // (공개키 · known_hosts · authorized_keys 는 비밀이 아니지만 허용 위치도 아니라 승인 창으로 간다 — Audit8ReadAllowTests)
+    [InlineData("cat /etc/ssl/certs/x.pem")]   // 공개 인증서 폴더의 .pem 은 비밀이 아니다
     // 목록 · 메타데이터 조회는 민감 경로여도 허용 (내용을 읽지 않는다)
     [InlineData("ls ~/.ssh")]
     [InlineData("ls -la ~/.ssh/")]
@@ -519,8 +513,6 @@ public class Audit8SecretReadTests
     [InlineData("Get-ChildItem C:\\Users\\bob\\.ssh")]
     [InlineData("Get-ChildItem C:\\Users\\bob\\.ssh\\*")]
     [InlineData("gci C:\\Users\\bob -Force")]
-    [InlineData("Get-Content C:\\Users\\bob\\.ssh\\known_hosts")]
-    [InlineData("Get-Content C:\\Users\\bob\\.ssh\\id_rsa.pub")]
     [InlineData("Test-Path C:\\Users\\bob\\.ssh\\id_rsa")]
     [InlineData("Get-ChildItem Cert:\\LocalMachine\\My")]
     [InlineData("Get-ChildItem Cert:\\LocalMachine\\My | Select-Object Subject, Thumbprint, HasPrivateKey")]
@@ -531,7 +523,7 @@ public class Audit8SecretReadTests
     [InlineData("Get-WinEvent -LogName Application -MaxEvents 5")]
     [InlineData("Get-PSDrive")]
     [InlineData("findstr /i error C:\\logs\\app.log")]
-    [InlineData("findstr /s /i error C:\\logs\\*.log")]
+    [InlineData("findstr /s /i error C:\\inetpub\\logs\\*.log")]
     [InlineData("ipconfig /all")]
     [InlineData("ping -n 4 host")]
     public void 파워셸_정상_조회는_계속_허용(string cmd) => Assert.True(Ps(cmd), cmd);
@@ -567,11 +559,10 @@ public class Audit8SecretReadTests
     [InlineData("dir /s C:\\Users\\bob\\.ssh")]
     [InlineData("echo hello")]
     [InlineData("type C:\\app\\app.log")]
-    [InlineData("type C:\\Users\\bob\\.ssh\\known_hosts")]
     [InlineData("hostname")]
     [InlineData("ping -n 4 host")]
     [InlineData("findstr /i error C:\\logs\\app.log")]
-    [InlineData("findstr /s /i error C:\\logs\\*.log")]
+    [InlineData("findstr /s /i error C:\\inetpub\\logs\\*.log")]
     public void cmd_정상_조회는_계속_허용(string cmd) => Assert.True(Cmd(cmd), cmd);
 
     // ---------------------------------------------------------------- 경로 정규화

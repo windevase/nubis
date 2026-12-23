@@ -43,6 +43,23 @@ public static partial class ReadOnlyCommands
         NameLb + @"(?:auto)?unattend\.xml", NameLb + @"sysprep\.(?:xml|inf)",             // 설치 응답 파일 (관리자 비밀번호가 남는다)
         NameLb + @"system32/config(?:/|$)", @"/repair/(?:sam|system|security)(?!\w)", NameLb + @"ntds\.dit",
         @"/microsoft/(?:credentials|protect|vault)(?:/|$)",
+        // 허용 위치 판정(ReadOnlyCommands.ReadAllow.cs) 위에 더하는 이중 방어: 허용 위치 안에서도 거부하는 파일
+        @"/var/lib/docker/containers/[^/]+/config\.v2\.json",                            // 컨테이너 환경 변수
+        @"htpasswd(?![A-Za-z0-9])", @"smbpasswd", @"(?:secrets|passdb)\.tdb",             // 웹 · Samba 비밀번호 파일
+        @"/var/backups/[^/]*(?:shadow|passwd)[^/]*",                                      // 계정 파일 백업
+        @"/var/lib/kubelet/pods/(?:[^/]+/)*token(?![A-Za-z0-9])", @"kubernetes\.io~projected",
+        NameLb + @"k3s\.yaml", NameLb + @"node-token", @"/var/lib/rancher/k3s/server/(?:token|tls)(?:/|$)",
+        NameLb + @"\.config/gh(?:/|$)", NameLb + @"\.terraform\.d/credentials\.tfrc\.json", NameLb + @"\.?terraform\.rc",
+        NameLb + @"\.git/config$",                                                        // 원격 주소에 자격이 들어 있을 수 있다
+        @"/var/lib/cloud/(?:[^/]+/)*user-data[^/]*",                                      // cloud-init 사용자 데이터 (비밀번호 · 토큰이 흔하다)
+        @"/letsencrypt/(?:accounts|keys)(?:/|$)", @"privkey[^/]*",
+        NameLb + @"ssh_host_\w*_key(?!\.pub)",                                           // Windows OpenSSH 호스트 개인키 (C:\ProgramData\ssh)
+        @"(?:credentials|access_tokens)\.db", @"legacy_credentials", @"application_default_credentials\.json",   // gcloud
+        NameLb + @"\.(?:ash_history|zhistory|history|dbshell|irb_history|php_history|rediscli_history|lesshst)", NameLb + @"fish_history",
+        NameLb + @"\.envrc",
+        NameLb + @"(?:auto)?unattend[\w\-]*\.xml",                                       // Panther\Unattend*.xml · Unattended.xml
+        NameLb + @"wp-config\.php", NameLb + @"web\.config", NameLb + @"applicationhost\.config",
+        NameLb + @"(?:docker-)?compose[^/]*\.ya?ml",
     };
 
     /// <summary>레지스트리 경로 (구분자 / 로 정규화한 뒤): SAM · SECURITY 하이브, Winlogon(자동 로그온 평문 비밀번호), 환경 변수 키(Env: 공급자와 같은 값)</summary>
@@ -73,13 +90,19 @@ public static partial class ReadOnlyCommands
             "hklm:/sam/sam", "hklm:/security/policy/secrets", "hkcu:/environment",
             "hklm:/system/currentcontrolset/control/session manager/environment",
             "hklm:/software/microsoft/windows nt/currentversion/winlogon",
+            "/var/lib/docker/containers/abc/config.v2.json", "/etc/apache2/.htpasswd", "/etc/samba/smbpasswd", "/var/backups/shadow.bak", "/var/backups/passwd.bak",
+            "/var/lib/kubelet/pods/x/volumes/kubernetes.io~projected/kube-api-access/token", "/etc/rancher/k3s/k3s.yaml", "/var/lib/rancher/k3s/server/node-token",
+            "/var/lib/cloud/instance/user-data.txt", "/etc/letsencrypt/accounts/x/private_key.json", "/etc/letsencrypt/live/x/privkey.pem",
+            "c:/programdata/ssh/ssh_host_rsa_key", "c:/windows/panther/unattended.xml", "/var/www/html/wp-config.php", "c:/inetpub/wwwroot/web.config",
+            "c:/windows/system32/inetsrv/config/applicationhost.config", "/opt/app/docker-compose.yml", "/opt/app/docker-compose.override.yml",
         };
         var homeLeafs = new[]
         {
             ".ssh/id_rsa", ".ssh/id_ecdsa", ".ssh/id_ed25519", ".ssh/id_dsa", ".ssh/config", ".aws/credentials", ".aws/config", ".kube/config",
             ".docker/config.json", ".vault-token", ".git-credentials", ".netrc", ".pgpass", ".my.cnf", ".env", ".env.local", ".npmrc",
             ".bash_history", ".zsh_history", ".mysql_history", ".psql_history", ".gnupg/secring.gpg", ".azure/accessTokens.json", ".oci/config",
-            ".config/gcloud/credentials.db", "server.pem", "server.key",
+            ".config/gcloud/credentials.db", "server.pem", "server.key", ".ash_history", ".zhistory", ".history", ".dbshell", ".envrc",
+            ".local/share/fish/fish_history", ".config/gh/hosts.yml", ".terraform.d/credentials.tfrc.json",
         };
         foreach (var root in new[] { "/home/u", "/root", "c:/users/u" })
             foreach (var leaf in homeLeafs) list.Add(root + "/" + leaf);
@@ -183,6 +206,15 @@ public static partial class ReadOnlyCommands
         return SecretLeafNames.Any(lastRx.IsMatch);
     }
 
+    private static readonly Regex PublicCertRx = new(@"^/etc/ssl/certs/[^/]+\.pem$", SecOpts | RegexOptions.Compiled);
+
+    /// <summary>비밀 파일 경로 (공개 인증서 폴더 /etc/ssl/certs 의 .pem 은 다른 비밀 패턴과 겹치지 않으면 비밀이 아니다)</summary>
+    private static bool SecretFileHit(string n)
+    {
+        if (!SecretFileRx.IsMatch(n)) return false;
+        return !(PublicCertRx.IsMatch(n) && !SecretFileRx.IsMatch(n[..^4] + ".crt"));
+    }
+
     /// <summary>낱말(옵션=값 · 리디렉션 붙은 꼴 포함)이 비밀 경로 · 레지스트리를 가리킬 수 있다. files=false 면 레지스트리만 본다</summary>
     private static bool SecretPathHit(string raw, bool windows, bool files = true, bool bareWildcard = true)
     {
@@ -192,7 +224,13 @@ public static partial class ReadOnlyCommands
             if (n.Length == 0) continue;
             if (SecretRegRx.IsMatch(n)) return true;
             if (!files) continue;
-            if (SecretFileRx.IsMatch(n)) return true;
+            if (SecretFileHit(n)) return true;
+            // Windows 는 구성 요소 끝의 점 · 공백을 떼고 연다 (.aws.\credentials · .ssh \id_rsa) — 뗀 모양도 본다
+            if (windows && (n.Contains('.') || n.Contains(' ')))
+            {
+                var trimmed = (n.StartsWith('/') ? "/" : "") + string.Join("/", n.Split('/').Select(c => c.TrimEnd('.', ' ')).Where(c => c.Length > 0));
+                if (trimmed != n && (SecretFileHit(trimmed) || SecretRegRx.IsMatch(trimmed))) return true;
+            }
             if (n.IndexOfAny(GlobChars) >= 0 && SecretGlobHit(n, bareWildcard)) return true;
         }
         return false;
@@ -243,14 +281,17 @@ public static partial class ReadOnlyCommands
     private static bool ShSecretOk(string cmd, List<string> a, ref bool afterCd, out string why)
     {
         why = "";
+        if (!afterCd) _shCwd = null;   // 앞 구간에 cd 가 없었다 = 새 명령 줄 (앞선 호출이 남긴 폴더를 버린다)
         if (cmd == "cd")
         {
             foreach (var x in a.Where(x => !x.StartsWith('-')))
                 if (SecretPathHit(x, windows: false) || DockerDirRx.IsMatch(NormalizeSecretPath(x, false))) { why = $"비밀 폴더로 이동: {x}"; return false; }
+            _shCwd = NextShCwd(a);
             afterCd = true;
             return true;
         }
-        if (ShMetaOnly.Contains(cmd)) return true;
+        // 이름 · 크기 · 해시만 보는 명령은 비밀 경로를 받아도 통과 (파일 내용을 읽는 옵션만 따로 본다)
+        if (ShMetaOnly.Contains(cmd)) return ShMetaReadsOk(cmd, a, out why);
         foreach (var x in a)
         {
             if (SecretPathHit(x, windows: false)) { why = $"민감 경로 {x}"; return false; }
@@ -258,7 +299,8 @@ public static partial class ReadOnlyCommands
             { why = $"cd 뒤의 민감 이름 {x}"; return false; }
         }
         if (cmd is "grep" or "egrep" or "fgrep" or "zgrep" or "diff" && !ShRecursiveSearchOk(cmd, a)) { why = "비밀 폴더를 품을 수 있는 재귀 검색"; return false; }
-        return true;
+        // 비밀 경로 거부 목록 위의 두 번째 방어선: 내용을 읽는 명령의 파일 인자는 허용 위치(로그 · 시스템 정보)일 때만
+        return ShContentReadOk(cmd, a, out why);
     }
 
     private static readonly string[] GrepValueLong =
@@ -326,7 +368,10 @@ public static partial class ReadOnlyCommands
     private static bool PsSecretArgsOk(string? cmdlet, List<PsTok> args, bool first, out string reason)
     {
         reason = "";
-        if (cmdlet != null && !first) return true;   // | 뒤 도구(Select-String · Where-Object …)의 낱말은 검색어·식이고 파일을 읽지 못한다
+        if (first) _psSource = null;   // 새 파이프라인 (앞선 호출이 남긴 기록을 버린다)
+        // | 뒤의 Select-String 은 Get-ChildItem · Get-Item 이 넘긴 파일 객체의 내용을 읽는다 (Get-ChildItem -Recurse | Select-String)
+        if (!first && cmdlet == "Select-String") return PsSourceSelectStringOk(out reason);
+        if (cmdlet != null && !first) return true;   // | 뒤 도구(Where-Object …)의 낱말은 식이고 파일을 읽지 못한다
         if (cmdlet is "Write-Output" or "Write-Host") return true;   // 글자를 그대로 출력할 뿐
         var meta = cmdlet != null && PsMetaCmdlets.Contains(cmdlet);
         // 낱개 * 는 '-Property *' 처럼 경로가 아닌 자리에도 쓴다 → 파일 내용을 읽는 cmdlet 일 때만 "현재 폴더 전체" 로 본다
@@ -338,6 +383,8 @@ public static partial class ReadOnlyCommands
             { reason = "환경 변수 공급자(Env:) — 환경 변수 값이 출력된다"; return false; }
             if (SecretPathHit(t.Text, windows: true, files: !meta, bareWildcard: readsFiles)) { reason = $"민감 경로·레지스트리: {t.Text}"; return false; }
         }
+        if (cmdlet is "Get-Content" or "Get-PfxCertificate") return PsContentReadOk(cmdlet, args, out reason);   // 내용을 읽는 cmdlet: 허용 위치만
+        if (cmdlet is "Get-ChildItem" or "Get-Item" or "Get-ItemProperty") PsRecordFileSource(cmdlet, args);   // 뒤 Select-String 이 읽을 파일들
         return true;
     }
 
@@ -345,10 +392,12 @@ public static partial class ReadOnlyCommands
     private static bool WinSecretOk(string exe, List<string> a, out string reason)
     {
         reason = "";
+        _psSource = null;   // 기본 명령의 출력은 글자뿐이라 뒤의 Select-String 이 파일을 읽지 않는다
         foreach (var x in a)
             if (SecretPathHit(x, windows: true)) { reason = $"민감 경로·레지스트리: {x}"; return false; }
         if (exe.Equals("findstr", StringComparison.OrdinalIgnoreCase) && !FindstrRecursiveOk(a)) { reason = "비밀 폴더를 품을 수 있는 findstr /s"; return false; }
-        return true;
+        // 내용을 읽는 기본 명령(type · more · find · findstr · sort): 파일 인자는 허용 위치만
+        return !WinContentReaders.Contains(exe) || WinReadersOk(exe, a, out reason);
     }
 
     /// <summary>findstr /s (하위 폴더까지 검색): 파일 대상이 모두 절대 경로(드라이브)이고 비밀 폴더를 품지 않는다. /s 가 없으면 true</summary>

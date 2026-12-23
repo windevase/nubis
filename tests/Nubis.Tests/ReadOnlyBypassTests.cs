@@ -542,7 +542,7 @@ public class ReadOnlyBypassTests
     public void 파워셸_UNC_검사_뒤에도_정상_조회는_허용(string cmd) => Assert.True(Ps(cmd));
 
     [Theory]
-    [InlineData("findstr /s foo C:\\logs\\*.txt")]   // findstr 의 /s 는 하위 폴더 (원격 서버 아님)
+    [InlineData("findstr /s foo C:\\inetpub\\logs\\*.txt")]   // findstr 의 /s 는 하위 폴더 (원격 서버 아님)
     [InlineData("tasklist /fi \"imagename eq w3wp.exe\"")]
     public void cmd_UNC_검사_뒤에도_정상_조회는_허용(string cmd) => Assert.True(Cmd(cmd));
 
@@ -650,7 +650,6 @@ public class ReadOnlyBypassTests
     [Theory]
     [InlineData("ls *.log")]
     [InlineData("ls -la /tmp/?")]
-    [InlineData("cat /etc/*.conf")]
     [InlineData("grep foo *.log")]
     [InlineData("tail -n 50 /var/log/*.log")]
     [InlineData("wc -l *.txt")]
@@ -701,7 +700,7 @@ public class ReadOnlyBypassTests
     [InlineData("date -Iseconds")]
     [InlineData("awk -F: '{print $1}' /etc/group")]   // /etc/passwd 는 위험 패턴(passwd)이라 원래부터 승인 대상
     [InlineData("ss -tlnp")]
-    [InlineData("sort -rn x")]
+    [InlineData("sort -rn x.log")]
     [InlineData("/usr/bin/ls -la")]
     [InlineData("chronyc sources -v")]
     [InlineData("mount")]
@@ -725,7 +724,7 @@ public class ReadOnlyBypassTests
     [Theory]
     [InlineData("echo %COMPUTERNAME%")]
     [InlineData("dir \"C:\\Program Files\"")]
-    [InlineData("type C:\\x.txt")]
+    [InlineData("type C:\\x.log")]
     [InlineData("ipconfig /all")]
     [InlineData("schtasks /query /fo LIST")]
     [InlineData("systeminfo")]   // (wmic 은 Audit8PsGrammar2Tests 에서 허용 목록 제거로 승인 창으로)
