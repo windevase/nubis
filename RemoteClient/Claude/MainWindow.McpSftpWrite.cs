@@ -435,6 +435,9 @@ public partial class MainWindow
                 }
                 var what = $"파일 쓰기: {path}\n" + McpSftpRules.DiffSummary(oldText?.TrimStart('\uFEFF'), attr?.Size ?? -1, content, bytes.Length);
                 var warn = sensitive ? L.T("\n⚠ 비밀 정보나 시스템 설정이 들어 있을 수 있는 경로입니다.") : "";
+                // 원본 모드는 위의 LSTAT 결과를 그대로 쓴다 (setuid/setgid 파일은 덮어써도 권한이 유지되므로 승인 때 알린다)
+                if (attr != null && SftpPanel.SetidOverwriteModeText(SftpRaw.ModeOf(attr)) is { } setidMode)
+                    warn += L.F("\n대상 파일에 setuid/setgid 권한이 있습니다 (모드 {0}) — 덮어써도 이 권한이 유지됩니다.", setidMode);
                 return ((Exists: attr != null, Mtime: attr?.LastWriteTimeUtc, Size: attr?.Size, Bytes: bytes), what, warn + note);
             },
             (c, ct, info) =>

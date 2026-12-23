@@ -308,6 +308,13 @@ public partial class SftpPanel
         return lostSpecial == 0 ? ModeResult.Exact : ModeResult.SpecialBitsLost;
     }
 
+    /// <summary>
+    /// 덮어쓸 대상의 원본 권한에 setuid/setgid 가 있으면 승인 창에 경고할 모드 문자열(4자리 8진수, 예: "4755"), 아니면 null.
+    /// 파일 종류 비트는 무시한다 (sticky 만 있는 경우는 경고 대상이 아님)
+    /// </summary>
+    public static string? SetidOverwriteModeText(uint mode) =>
+        (mode & (SpecialSetuid | SpecialSetgid)) == 0 ? null : Convert.ToString(mode & ModeAllMask, 8).PadLeft(4, '0');
+
     /// <summary>잃은 특수 비트 이름 (예: "setuid, sticky") — 화면 문구·MCP 결과에 끼워 넣는 값 (번역 대상 아님)</summary>
     public static string SpecialBitsText(uint bits)
     {

@@ -276,10 +276,12 @@ public partial class SftpPanel
             //    올리는 동안 연결 잠금을 잡아, 사용자 전환(RunAsAsync)·재연결·패널 닫기가 쓰는 중인 연결을 닫지 않게 한다
             //    채널이 멈추면 잠금을 영원히 잡고 있지 않게 시간 제한 (2분 + 크기 비례) — 목록·사용자 전환·연결 열기가 막히지 않게
             using var timeout = new CancellationTokenSource(EditUploadTimeout(data.Length));
+            uint lostSpecial = 0;   // 원래 파일의 특수 권한(setuid·setgid·sticky)을 새 파일에 못 건 경우
             await WithClientLockAsync(async c =>
             {
                 await UploadOneAsync(c, () => new MemoryStream(data, writable: false), s.Remote,
-                    NoProgress<Renci.SshNet.UploadFileProgressReport>.Instance, timeout.Token);
+                    NoProgress<Renci.SshNet.UploadFileProgressReport>.Instance, timeout.Token,
+                    onSpecialBitsLost: bits => lostSpecial = bits);
                 var a = await Task.Run(() => c.GetAttributes(s.Remote));
                 // 기준값은 잠금을 놓기 전에 바꾼다 — 그 사이 탭을 닫으면 Close 가 옛 기준으로 "서버 파일이 바뀜"이라 잘못 판단하지 않게
                 s.RemoteMtime = a.LastWriteTimeUtc;
@@ -288,6 +290,8 @@ public partial class SftpPanel
                 return a;
             });
             ShowStatus(L.F("저장됨 → 서버에 올림: {0}  ({1:HH:mm:ss}, {2})", name, DateTime.Now, HumanSize(data.Length)), kind: ToastKind.Success);
+            if (lostSpecial != 0)
+                ShowStatus(L.F("{0}: 원래 파일의 특수 권한({1})을 새 파일에 걸지 못했습니다. 필요하면 서버에서 chmod 로 다시 설정하세요.", name, SpecialBitsText(lostSpecial)), keepIfBusy: true, kind: ToastKind.Warning);
             if (ParentPath(s.Remote) == _cwd && !_busy) await NavigateAsync(_cwd);   // 목록의 크기·시각 갱신
         }
         // 실패는 전송 중이어도 버리지 않는다 — 전송이 끝날 때 결과 문구에 붙여 보인다 (저장이 서버에 안 갔는데 모르는 일이 없게)
