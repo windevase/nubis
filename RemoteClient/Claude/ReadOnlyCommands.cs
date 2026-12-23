@@ -343,8 +343,27 @@ public static class ReadOnlyCommands
             case "systemctl":
             {
                 if (!SubStart(a, out var i, SystemctlFlags)) return false;
+                // cat 은 유닛 파일 전체(Environment= 줄 — 비밀번호·토큰이 흔하다)를, 속성 지정 없는 show 는 Environment 속성을 보여 준다
+                // → cat 은 승인, show 는 -p/--property 로 Environment 계열이 아닌 속성만 고른 경우만 자동 승인
+                if (At(a, i) == "show")
+                {
+                    var props = new List<string>();
+                    for (int k = i + 1; k < a.Count; k++)
+                    {
+                        var x = a[k];
+                        if (x is "-p" or "--property") { if (k + 1 >= a.Count) return false; props.Add(a[++k]); }
+                        else if (x.StartsWith("--property=", StringComparison.Ordinal)) props.Add(x["--property=".Length..]);
+                        else if (x.StartsWith("-p", StringComparison.Ordinal) && x.Length > 2) props.Add(x[2..]);
+                    }
+                    if (props.Count == 0) return false;
+                    if (props.SelectMany(p => p.Split(',')).Any(p => p.Length == 0 || p.Contains("environment", StringComparison.OrdinalIgnoreCase)
+                                                                     || p.Contains("exec", StringComparison.OrdinalIgnoreCase)
+                                                                     || p.Contains("credential", StringComparison.OrdinalIgnoreCase)))
+                        return false;
+                    return NoMutating(a, i + 1);
+                }
                 return At(a, i) is "" or "status" or "is-active" or "is-enabled" or "is-failed" or "list-units" or "list-unit-files"
-                    or "list-timers" or "list-sockets" or "list-jobs" or "show" or "cat" or "list-dependencies" or "get-default"
+                    or "list-timers" or "list-sockets" or "list-jobs" or "list-dependencies" or "get-default"
                     && NoMutating(a, i + 1);
             }
             case "service":
@@ -365,9 +384,10 @@ public static class ReadOnlyCommands
                 // inspect 는 컨테이너·이미지의 환경 변수(Config.Env — 비밀번호·토큰이 흔히 들어 있다)를 그대로 보여 준다 → 자동 승인하지 않는다.
                 // network · volume 의 inspect 는 환경 변수가 없어 허용
                 if (sub == "inspect" || (sub is "container" or "image" && At(a, i + 1) == "inspect")) return false;
-                var ok = sub is "" or "ps" or "images" or "logs" or "stats" or "version" or "info" or "top" or "port" or "history" or "diff"
+                // history 는 이미지 빌드 명령(ARG·ENV 로 넘긴 비밀값이 남는다)을 보여 준다 → 자동 승인하지 않는다
+                var ok = sub is "" or "ps" or "images" or "logs" or "stats" or "version" or "info" or "top" or "port" or "diff"
                          || (sub is "container" or "image" or "network" or "volume" or "system" or "compose"
-                             && At(a, i + 1) is "ls" or "ps" or "inspect" or "logs" or "top" or "port" or "history" or "df" or "info" or "images");
+                             && At(a, i + 1) is "ls" or "ps" or "inspect" or "logs" or "top" or "port" or "df" or "info" or "images");
                 return ok && NoMutating(a, i + 1);
             }
             case "kubectl":
