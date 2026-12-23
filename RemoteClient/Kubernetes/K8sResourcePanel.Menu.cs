@@ -30,9 +30,15 @@ public partial class K8sResourcePanel
         else Describe(item);
     }
 
-    private static string NsArg(K8sItem i) => i.Namespace.Length > 0 ? $" -n {i.Namespace}" : "";
+    private void Describe(K8sItem i)
+    {
+        if (K8sTerminal.ItemCommand(i, yaml: false) is { } cmd) TerminalCommand?.Invoke(cmd);
+    }
 
-    private void Describe(K8sItem i) => TerminalCommand?.Invoke($"kubectl describe {i.Ref}{NsArg(i)}");
+    private void ShowYaml(K8sItem i)
+    {
+        if (K8sTerminal.ItemCommand(i, yaml: true) is { } cmd) TerminalCommand?.Invoke(cmd);
+    }
 
     private void OnContextMenuOpening(object sender, ContextMenuEventArgs e)
     {
@@ -78,7 +84,7 @@ public partial class K8sResourcePanel
             ItemMenu.Items.Add(new Separator());
         }
         ItemMenu.Items.Add(Item("describe", () => Describe(item)));
-        ItemMenu.Items.Add(Item(L.T("YAML 보기"), () => TerminalCommand?.Invoke($"kubectl get {item.Ref}{NsArg(item)} -o yaml")));
+        ItemMenu.Items.Add(Item(L.T("YAML 보기"), () => ShowYaml(item)));
         ItemMenu.Items.Add(Item(L.T("이름 복사"), () => { try { Clipboard.SetText(item.Name); } catch { } }));
         if (item.Kind == K8sKind.Pods)
         {

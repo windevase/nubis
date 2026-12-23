@@ -498,6 +498,37 @@ public static class KubeconfigImport
         }).ToList();
     }
 
+    /// <summary>
+    /// context 를 가져올 때 읽을 인증 파일(certificate-authority · client-certificate · client-key · tokenFile) 검사 — MCP import_k8s_clusters 와 같은 규칙
+    /// (McpK8sRules.BlockedReferencedFile: UNC·장치 경로(NTLM 노출) · Nubis 데이터 폴더 · ~/.ssh(개인키)). 악성 kubeconfig 가
+    /// tokenFile 로 개인키를 토큰으로 서버에 보내거나 UNC 로 자격 증명을 흘리지 못하게 한다.
+    /// 붙여넣기(pasted)는 기준 폴더가 없고 눈으로 확인하기 어려우므로 파일 참조 자체를 거부한다. 문제 없으면 null, 있으면 화면에 보일 이유
+    /// </summary>
+    public static string? BlockedFile(KubeconfigDoc doc, string context, string? baseDir, bool pasted)
+    {
+        var files = Kubeconfig.ReferencedFiles(doc, context, baseDir);
+        if (files.Count == 0) return null;
+        if (pasted) return L.F("붙여 넣은 kubeconfig 가 파일 '{0}' 을(를) 가리킵니다. 파일로 가져오거나 *-data 값으로 바꿔 주세요.", files[0]);
+        var sshDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".ssh");
+        foreach (var f in files)
+            if (McpK8sRules.BlockedReferencedFile(f, AppPaths.DataDir, AppPaths.RootDir, sshDir) is { } why)
+                return L.F("인증 파일 '{0}' 을(를) 읽지 않습니다: {1}", f, ReasonText(why));
+        return null;
+    }
+
+    /// <summary>McpK8sRules.BlockedReferencedFile 의 이유(Claude 용 한국어)를 화면 문구로 (번역 대상)</summary>
+    private static string ReasonText(string why) => why switch
+    {
+        "네트워크 경로(UNC)·장치 경로의 인증 파일은 읽지 않습니다." => L.T("네트워크 경로(UNC)·장치 경로의 인증 파일은 읽지 않습니다."),
+        "상대 경로 인증 파일은 kubeconfig 파일 위치를 알 때만 읽습니다." => L.T("상대 경로 인증 파일은 kubeconfig 파일 위치를 알 때만 읽습니다."),
+        "잘못된 경로입니다." => L.T("잘못된 경로입니다."),
+        "네트워크 경로(UNC)의 인증 파일은 읽지 않습니다." => L.T("네트워크 경로(UNC)의 인증 파일은 읽지 않습니다."),
+        "네트워크 경로로 이어지는 링크는 읽지 않습니다." => L.T("네트워크 경로로 이어지는 링크는 읽지 않습니다."),
+        "Nubis 데이터 폴더(계정·Vault·설정)의 파일은 인증 파일로 읽지 않습니다." => L.T("Nubis 데이터 폴더(계정·Vault·설정)의 파일은 인증 파일로 읽지 않습니다."),
+        "~/.ssh 폴더(개인키)의 파일은 인증 파일로 읽지 않습니다." => L.T("~/.ssh 폴더(개인키)의 파일은 인증 파일로 읽지 않습니다."),
+        _ => why,
+    };
+
     /// <summary>context 하나를 독립 kubeconfig 를 가진 클러스터로 (인증 파일을 읽어 넣는다). 읽지 못하면 FormatException</summary>
     public static K8sCluster ToCluster(KubeconfigDoc doc, KubeContext ctx, string? baseDir, string group)
     {
