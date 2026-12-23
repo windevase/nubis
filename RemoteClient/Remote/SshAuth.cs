@@ -246,6 +246,19 @@ public static class SshAuth
     }
 
     /// <summary>
+    /// 서버 요구로 비밀번호를 바꾼 뒤 이 탭이 쓸 값. 저장된 비밀번호를 쓰던 경우면 새 값으로 저장(Save)하지만,
+    /// 그 비밀번호가 SSH 키의 암호로 쓰이던 값(<paramref name="usedAsKeyPassphrase"/>)이면 덮어쓰지 않고 그대로 둔다 (KeptKeyPassphrase) —
+    /// 새 서버 비밀번호로 덮어쓰면 다음 연결에서 키를 열 수 없다
+    /// </summary>
+    internal static (string Password, bool Save, bool KeptKeyPassphrase) AfterPasswordChange(string password, string newPassword, bool usedAsKeyPassphrase,
+        bool canSave, string savedPassword, bool save)
+    {
+        if (usedAsKeyPassphrase) return (password, save, true);
+        if (canSave && password == savedPassword && !string.IsNullOrEmpty(savedPassword)) save = true;
+        return (newPassword, save, false);
+    }
+
+    /// <summary>
     /// 공개키 인증에 내밀 서명 알고리즘 목록 — 읽을 때(= SSH.NET 이 인증할 때, 서버 배너를 받은 뒤) 서버에 맞춰 PickAlgorithms 로 정리한다.
     /// 배너를 아직 모르면 ssh-rsa 를 맨 뒤에 둔다 (옛 서버 호환)
     /// </summary>
@@ -624,7 +637,8 @@ public static class SshAuth
         var verdict = SiblingVerdict.Unknown;
         string? hitId = null, hitKnown = null;
         var addrs = new List<string>();
-        var candidates = new List<string?> { h.Address, h.PrivateIp, h.PublicIp };
+        // 접속용 사본(ForConnection)이면 바뀌기 전 Address(OriginalAddress)도 후보 — 호출부가 원래 주소 목록을 따로 넘기지 않아도 사설 주소가 빠지지 않는다
+        var candidates = new List<string?> { h.Address, h.OriginalAddress, h.PrivateIp, h.PublicIp };
         if (originalAddresses != null) candidates.AddRange(originalAddresses);
         foreach (var a in candidates)
             if (!string.IsNullOrWhiteSpace(a) && !string.Equals(a, h.Address, StringComparison.OrdinalIgnoreCase) &&
@@ -785,9 +799,10 @@ public static class KbdAuth
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     // 새 비밀번호·확인 입력, OTP·토큰·인증 코드처럼 로그인 비밀번호가 아닌 질문
-    // OTP 는 한글·한자와 붙여 쓴 경우("OTP비밀번호:", "OTP密码:")도 — \b 는 한글·한자도 낱말 문자로 봐서 맞지 않으므로 알파벳 경계로 본다
+    // OTP 는 한글·한자와 붙여 쓴 경우("OTP비밀번호:", "OTP密码:")도 — \b 는 한글·한자도 낱말 문자로 봐서 맞지 않으므로 알파벳 경계로 본다.
+    // TOTP · HOTP · mOTP 처럼 한 글자 접두가 붙은 이름("TOTP 비밀번호:", "mOTP password:")도 일회용 코드다
     private static readonly Regex NotLoginPassword = new(
-        @"\bnew\b|re-?enter|re-?type|again|confirm|repeat|verif|(?<![a-z])otp(?![a-z])|one[- ]?time|token|\bcode\b|passcode|\bpin\b|2fa|mfa|duo|authenticator|" +
+        @"\bnew\b|re-?enter|re-?type|again|confirm|repeat|verif|(?<![a-z])[tmh]?otp(?![a-z])|one[- ]?time|token|\bcode\b|passcode|\bpin\b|2fa|mfa|duo|authenticator|" +
         @"einmal|\bneue[snm]?\b|wiederhol|bestätig|nouveau|nouvelle|ressaisi|répét|\bnuev[ao]\b|repit|" +
         @"새\s*(비밀|암호)|다시|확인|변경|일회용|인증\s*(번호|코드)|토큰|보안\s*코드|2차|\d\s*단계|이중\s*인증|" +
         @"ワンタイム|新しい|再入力|確認|动态|動態|一次性|新密|确认|再次",
@@ -801,7 +816,7 @@ public static class KbdAuth
 
     // OTP·토큰·인증 코드·PIN·비밀번호처럼 답이 비밀인 질문 (화면에 보이게 묻더라도 — Duo 의 "Passcode or option (1-3):" 등)
     private static readonly Regex SecretPrompt = new(
-        @"\botp\b|one[- ]?time|token|\bcode\b|passcode|\bpin\b|2fa|mfa|authenticator|verif|" +
+        @"\b[tmh]?otp\b|one[- ]?time|token|\bcode\b|passcode|\bpin\b|2fa|mfa|authenticator|verif|" +
         @"password|passwd|passwort|kennwort|일회용|인증\s*(번호|코드)|토큰|보안\s*코드|비밀\s*번호|암호|パスワード|密码|密碼",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private static readonly Regex LongDigits = new(@"\d{6,}", RegexOptions.CultureInvariant);
@@ -878,13 +893,26 @@ public static class KbdAuth
         return result;
     }
 
+    /// <summary>NonInteractiveError 의 머리말 — 저장된 비밀번호를 보냈는데 서버가 비밀번호를 다시 물음 (비밀번호가 거부된 것)</summary>
+    internal const string PasswordAskedAgainPrefix = "서버가 비밀번호를 다시 요구했습니다";
+    /// <summary>NonInteractiveError 의 머리말 — OTP 등 비대화형으로 답할 수 없는 추가 입력을 요구함 (비밀번호가 거부된 것은 아님)</summary>
+    internal const string ExtraInputPrefix = "서버가 추가 인증 입력을 요구합니다";
+
+    /// <summary>예외 메시지가 "비밀번호를 다시 요구" 인가 (비대화형에서 같은 비밀번호를 다시 보내지 않고 멈춘 경우)</summary>
+    internal static bool IsPasswordAskedAgain(string? message) =>
+        message != null && message.StartsWith(PasswordAskedAgainPrefix, StringComparison.Ordinal);
+
+    /// <summary>예외 메시지가 "OTP 등 추가 입력 요구" 인가</summary>
+    internal static bool IsExtraInputRequired(string? message) =>
+        message != null && message.StartsWith(ExtraInputPrefix, StringComparison.Ordinal);
+
     /// <summary>비대화형 연결에서 답할 수 없는 질문을 받았을 때의 오류 (Claude 가 읽음)</summary>
     public static string NonInteractiveError(string request, bool passwordUsed)
     {
         var q = request.Trim();
         if (passwordUsed && IsPasswordPrompt(q))
-            return $"서버가 비밀번호를 다시 요구했습니다 (\"{q}\") — 저장된 비밀번호가 틀렸을 수 있습니다. 계정 잠금을 막기 위해 다시 보내지 않았습니다.";
-        return $"서버가 추가 인증 입력을 요구합니다 (\"{q}\") — OTP 등은 비대화형 연결(run_command·SFTP 도구)에서 답할 수 없습니다. 앱에서 이 서버의 SSH 탭을 열어(open_session) 인증을 마치면, run_command 는 그 탭의 연결로 다시 인증 없이 실행합니다.";
+            return $"{PasswordAskedAgainPrefix} (\"{q}\") — 저장된 비밀번호가 틀렸을 수 있습니다. 계정 잠금을 막기 위해 다시 보내지 않았습니다.";
+        return $"{ExtraInputPrefix} (\"{q}\") — OTP 등은 비대화형 연결(run_command·SFTP 도구)에서 답할 수 없습니다. 앱에서 이 서버의 SSH 탭을 열어(open_session) 인증을 마치면, run_command 는 그 탭의 연결로 다시 인증 없이 실행합니다.";
     }
 
     /// <summary>

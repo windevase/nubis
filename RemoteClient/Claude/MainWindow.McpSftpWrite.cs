@@ -320,6 +320,7 @@ public partial class MainWindow
                 var total = targets.Sum(x => x.Total);
                 var notDone = new List<string>();
                 var capHit = false;
+                var treeChanged = false;   // 지우는 도중 폴더가 바뀜 — 나머지 경로는 지우지 않고 전체를 멈춘다 (누군가 폴더를 바꾸고 있음)
                 foreach (var tg in targets)
                 {
                     ct.ThrowIfCancellationRequested();
@@ -352,12 +353,12 @@ public partial class MainWindow
                             }, () => deleted++);
                         }
                         catch (SftpRaw.UnsafeNameException ex) { throw new McpToolException(McpSftpRules.UnsafeNameMessage(ex.Name)); }
-                        catch (SftpRaw.TreeChangedException ex) { throw new McpToolException(McpSftpRules.TreeChangedMessage(ex.Path)); }
+                        catch (SftpRaw.TreeChangedException ex) { treeChanged = true; throw new McpToolException(McpSftpRules.TreeChangedMessage(ex.Path)); }
                         donePaths.Add(tg.Path);
                     }
                     // 여러 항목이면 한 항목의 실패(권한 없음 · 그사이 없어짐 · 이상한 이름)로 나머지를 멈추지 않는다 —
-                    // 한도 · 취소 · 연결 끊김 · 시간 초과 등 그 밖의 오류는 전체를 멈춘다 (끊긴 연결로 남은 항목을 하나씩 시도하지 않게)
-                    catch (Exception ex) when (multi && !capHit &&
+                    // 한도 · 취소 · 연결 끊김 · 시간 초과 · 지우는 도중 폴더가 바뀜 등 그 밖의 오류는 전체를 멈춘다 (끊긴 연결로 남은 항목을 하나씩 시도하지 않게)
+                    catch (Exception ex) when (multi && !capHit && !treeChanged &&
                         ex is Renci.SshNet.Common.SftpPermissionDeniedException or Renci.SshNet.Common.SftpPathNotFoundException or McpToolException or SftpRaw.UnsafeNameException)
                     {
                         var msg = ex is Renci.SshNet.Common.SftpPermissionDeniedException ? "권한 없음" : ex.Message;
@@ -408,6 +409,8 @@ public partial class MainWindow
             {
                 var attr = TryLStat(c, path);
                 if (McpSftpRules.LinkOverwriteRefusal(path, attr != null, attr?.IsSymbolicLink) is { } link) throw new McpToolException(link);
+                // 있는 파일을 덮어쓰려면 링크를 건드리지 않는 교체(posix-rename)가 필요하다 — 없으면 승인 전에 거부 (RenameFile 로 대신하지 않음)
+                if (attr != null && !SftpRaw.PosixRenameSupported) throw new McpToolException(McpSftpRules.RawReplaceUnavailableMessage(path));
                 if (attr is { IsDirectory: true }) throw new McpToolException($"폴더입니다: {path}");
                 if (attr is { IsRegularFile: false }) throw new McpToolException($"일반 파일이 아닙니다 (장치·FIFO·소켓 등): {path}");
                 // 탭의 sudo 권한으로 열었으면 승인 전이므로 지금 수정 시각 · 크기를 알려 주지 않는다 (승인 없이 다른 사용자 권한의 정보가 새지 않게)
@@ -447,9 +450,10 @@ public partial class MainWindow
                 if (!info.Exists)
                     CreateNewRemoteFile(c, path, info.Bytes, timeout.Token);
                 else
-                    // 있는 내 파일은 임시 이름에 쓴 뒤 바꿔치기 (끊겨도 원래 파일은 그대로, 권한·그룹 유지) — 패널 편집 저장과 같은 경로
+                    // 있는 내 파일은 임시 이름에 쓴 뒤 바꿔치기 (끊겨도 원래 파일은 그대로, 권한·그룹 유지) — 패널 편집 저장과 같은 경로.
+                    // rawReplace: 마지막 교체는 REALPATH 없이, 원본에 바로 덮어쓰기 직전에는 링크 재확인 (위 확인 뒤 링크로 바뀌어도 링크가 가리키는 파일을 덮어쓰지 않게)
                     SftpPanel.UploadOneAsync(c, () => new MemoryStream(info.Bytes, writable: false), path,
-                        NoProgress<UploadFileProgressReport>.Instance, timeout.Token).GetAwaiter().GetResult();
+                        NoProgress<UploadFileProgressReport>.Instance, timeout.Token, rawReplace: true).GetAwaiter().GetResult();
                 var after = c.GetAttributes(path);
                 return ($"저장했습니다: {path} ({SftpPanel.HumanSize(after.Size)})\nmtime_utc={McpSftpRules.FormatMtime(after.LastWriteTimeUtc)} size={after.Size}",
                         $"{(info.Exists ? "덮어씀" : "새 파일")} {after.Size} B");

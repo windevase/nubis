@@ -32,21 +32,23 @@ public sealed class JumpTunnel : IDisposable
     /// <param name="verifyHostKey">점프 서버 호스트키 확인 — 거부 사유, 신뢰하면 null</param>
     /// <exception cref="JumpTunnelException">점프 서버 계정 없음·호스트키 거부·인증 실패·연결 실패 (대상 서버의 실패와 구분)</exception>
     /// <exception cref="AuthPromptCancelledException">점프 서버의 인증 질문(OTP 등) 입력을 사용자가 취소함</exception>
-    public static JumpTunnel Open(HostEntry jump, string targetHost, int targetPort, AuthPrompter? prompter, Func<HostEntry, HostKeyEventArgs, string?> verifyHostKey)
+    /// <param name="info">점프 서버 인증 구성 정보를 돌려받을 상자 (저장된 비밀번호를 키 암호로 썼는지 등). null 이면 받지 않음</param>
+    public static JumpTunnel Open(HostEntry jump, string targetHost, int targetPort, AuthPrompter? prompter, Func<HostEntry, HostKeyEventArgs, string?> verifyHostKey,
+        AuthBuildInfo? info = null)
     {
         // 점프 서버로 지정한 호스트가 지워졌다 — 점프 없이 직접 연결하지 않는다
         if (jump.IsMissingJump)
             throw new JumpTunnelException(L.T("점프 서버로 지정한 호스트가 목록에 없습니다 (삭제됨). 호스트 편집에서 점프 서버를 다시 고르세요."), JumpFailure.Config);
         if (string.IsNullOrWhiteSpace(jump.Username))
             throw new JumpTunnelException(L.F("점프 서버 '{0}' 에 저장된 사용자명이 없습니다 (호스트·Vault 에 계정을 저장하세요).", jump.DisplayName), JumpFailure.Config);
-        ConnectionInfo info;
-        try { info = SshAuth.Build(jump, jump.Username, jump.Password, prompter: prompter); }
+        ConnectionInfo connInfo;
+        try { connInfo = SshAuth.Build(jump, jump.Username, jump.Password, prompter: prompter, info: info); }
         catch (SshKeyLoadException ex)
         {
             // 점프 서버의 키를 읽지 못함 (키 암호 틀림 등) — 설정 문제라 다시 시도하지 않는다
             throw new JumpTunnelException(L.F("점프 서버 '{0}' — {1}", jump.DisplayName, ex.Message), JumpFailure.Config, ex);
         }
-        var client = new SshClient(info) { KeepAliveInterval = TimeSpan.FromSeconds(30) };
+        var client = new SshClient(connInfo) { KeepAliveInterval = TimeSpan.FromSeconds(30) };
         string? keyError = null;
         var keyReceived = false;
         client.HostKeyReceived += (_, e) =>
@@ -214,6 +216,11 @@ public sealed class JumpTunnelException(string message, JumpFailure kind, Except
 {
     public JumpFailure Kind { get; } = kind;
     public bool IsAuth => Kind == JumpFailure.Auth;
+    /// <summary>
+    /// 같은 점프 계정으로 더 보내면 안 되는 실패 — 인증 거부, 또는 인증을 시작한 뒤의 끊김·시간 초과(비밀번호·OTP 답을 이미 보냈을 수 있음).
+    /// 일괄 실행에서 같은 점프 서버·계정으로 묶인 나머지 서버를 건너뛰는 근거
+    /// </summary>
+    public bool RejectsAccount => Kind is JumpFailure.Auth or JumpFailure.AuthPhase;
     /// <summary>다시 시도해도 같은 결과이거나 다시 시도하면 위험한 실패 (자동 재연결하지 않음): 계정 없음·호스트키·인증·인증 단계 끊김</summary>
     public bool IsPermanent => Kind != JumpFailure.Network;
 }
