@@ -122,6 +122,7 @@ public partial class SftpPanel
                 }
             }, ct);
             var meter = new TransferMeter(total);
+            var modeNotes = new List<string>();   // 원래 파일의 특수 권한(setuid·setgid·sticky)을 새 파일에 못 건 경우
             for (var n = 0; n < files.Count; n++)
             {
                 var (local, remote, size) = files[n];
@@ -137,11 +138,15 @@ public partial class SftpPanel
                     TransferText.Text = $"{label}  ({meter.Detail(now)})";
                 });
                 // 목록으로 없다고 확인한 파일은 업로드 전에 다시 묻지 않는다 (새 폴더에 올리는 수천 개 파일)
-                await UploadOneAsync(c, () => File.OpenRead(local), remote, progress, ct, knownMissing: names?.Exists(remote) == false);
+                await UploadOneAsync(c, () => File.OpenRead(local), remote, progress, ct, knownMissing: names?.Exists(remote) == false,
+                    onSpecialBitsLost: bits => { lock (modeNotes) modeNotes.Add(L.F("{0}: 원래 파일의 특수 권한({1})을 새 파일에 걸지 못했습니다. 필요하면 서버에서 chmod 로 다시 설정하세요.", Path.GetFileName(remote), SpecialBitsText(bits))); });
                 done += size;
                 SetProgress(done, total);
             }
-            EndTransfer(L.F("업로드 완료: {0}개 ({1}) → {2}", files.Count, HumanSize(total), target) + (skipNote != null ? " " + skipNote : ""), ToastKind.Success);
+            string? modeNote;
+            lock (modeNotes) modeNote = modeNotes.Count == 0 ? null : string.Join(" ", modeNotes.Take(3)) + (modeNotes.Count > 3 ? " ..." : "");
+            EndTransfer(L.F("업로드 완료: {0}개 ({1}) → {2}", files.Count, HumanSize(total), target) + (skipNote != null ? " " + skipNote : "") + (modeNote != null ? " " + modeNote : ""),
+                modeNote != null ? ToastKind.Warning : ToastKind.Success);
         }
         catch (OperationCanceledException) { EndTransfer(L.T("업로드를 취소했습니다.")); }
         catch (Exception ex) { EndTransfer(L.F("업로드 실패: {0}", ex.Message), ToastKind.Error); }

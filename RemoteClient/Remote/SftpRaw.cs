@@ -75,6 +75,36 @@ public static class SftpRaw
         }
     }
 
+    private static readonly PropertyInfo? PermissionsProperty = typeof(Renci.SshNet.Sftp.SftpFileAttributes).GetProperty("Permissions", Any);
+
+    /// <summary>SftpFileAttributes.Permissions(파일 종류 + setuid/setgid/sticky + rwx 비트 전체)를 읽고 쓸 수 있는가 (없으면 rwx 9비트만 다룬다)</summary>
+    public static bool PermissionsSupported => PermissionsProperty is { CanRead: true, CanWrite: true } p && p.PropertyType == typeof(uint);
+
+    /// <summary>
+    /// 속성의 권한 값 — <see cref="PermissionsSupported"/> 면 전체(07777 + 종류 비트), 아니면 rwx 9비트 (0777).
+    /// SSH.NET 의 공개 속성(OwnerCanRead 등)은 rwx 9비트만 다뤄 setuid/setgid/sticky 를 볼 수 없다
+    /// </summary>
+    public static uint ModeOf(Renci.SshNet.Sftp.SftpFileAttributes a)
+    {
+        ArgumentNullException.ThrowIfNull(a);
+        if (PermissionsSupported) return (uint)PermissionsProperty!.GetValue(a)!;
+        uint m = 0;
+        if (a.OwnerCanRead) m |= 0x100; if (a.OwnerCanWrite) m |= 0x80; if (a.OwnerCanExecute) m |= 0x40;
+        if (a.GroupCanRead) m |= 0x20; if (a.GroupCanWrite) m |= 0x10; if (a.GroupCanExecute) m |= 0x8;
+        if (a.OthersCanRead) m |= 0x4; if (a.OthersCanWrite) m |= 0x2; if (a.OthersCanExecute) m |= 0x1;
+        return m;
+    }
+
+    /// <summary>속성의 권한 값을 바꾼다 (<see cref="ModeOf"/> 의 반대). SETSTAT 으로 보내려면 이어서 SftpClient.SetAttributes 를 부른다</summary>
+    public static void SetModeOf(Renci.SshNet.Sftp.SftpFileAttributes a, uint mode)
+    {
+        ArgumentNullException.ThrowIfNull(a);
+        if (PermissionsSupported) { PermissionsProperty!.SetValue(a, mode); return; }
+        a.OwnerCanRead = (mode & 0x100) != 0; a.OwnerCanWrite = (mode & 0x80) != 0; a.OwnerCanExecute = (mode & 0x40) != 0;
+        a.GroupCanRead = (mode & 0x20) != 0; a.GroupCanWrite = (mode & 0x10) != 0; a.GroupCanExecute = (mode & 0x8) != 0;
+        a.OthersCanRead = (mode & 0x4) != 0; a.OthersCanWrite = (mode & 0x2) != 0; a.OthersCanExecute = (mode & 0x1) != 0;
+    }
+
     /// <summary>PosixRename 을 쓸 수 있는가 (없으면 호출하는 쪽이 RenameFile 로 대신한다)</summary>
     public static bool PosixRenameSupported => (SessionProperty?.GetMethod != null || SessionField != null) && PosixRenameMethod != null;
 
