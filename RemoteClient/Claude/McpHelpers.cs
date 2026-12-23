@@ -323,9 +323,16 @@ public static class McpHelpers
     {
         if (!settingOn || localTerminal || windowsHost || !atPrompt || !pressEnter) return false;
         // 끝의 줄바꿈 하나는 Enter 와 같으니 떼고 본다 (그 안에 줄바꿈이 더 있으면 여러 줄이라 아래 검사에서 걸린다)
-        var line = text.EndsWith("\r\n", StringComparison.Ordinal) ? text[..^2] : text.EndsWith('\n') ? text[..^1] : text;
+        var line = StripOneTrailingNewline(text);
         return line.Trim().Length > 0 && IsPrintableAscii(line) && isReadOnly(line);
     }
+
+    /// <summary>
+    /// 끝의 줄바꿈 하나(\r\n 또는 \n)를 뗀다. 자동 승인 경로는 판정한 줄(이걸 뗀 것)만 보내고 Enter 는 한 번(\r)만 눌러야 한다 —
+    /// 원문 + \r 을 그대로 보내면 끝 줄바꿈이 Enter 한 번을 더 눌러, 판정하지 않은 빈 줄 실행(프롬프트 안 이전 입력 재실행 등)이 된다
+    /// </summary>
+    public static string StripOneTrailingNewline(string text) =>
+        text.EndsWith("\r\n", StringComparison.Ordinal) ? text[..^2] : text.EndsWith('\n') ? text[..^1] : text;
 
     /// <summary>
     /// 인쇄 가능한 ASCII(0x20~0x7E)만으로 이뤄졌는가 (탭·제어 문자·비ASCII 불가). send_to_terminal 자동 승인용 —

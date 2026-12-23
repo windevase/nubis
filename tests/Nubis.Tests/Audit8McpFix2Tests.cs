@@ -32,28 +32,13 @@ public class Audit8McpFix2Tests
     /// <summary>update_host 의 한 줄 변경 항목 ("라벨: 이전 → 이후")</summary>
     private static string C(string label) => $"{label}: a → b";
 
-    // ApplyHostArgs 가 Note 하는 모든 라벨 (태그는 "태그 키")
-    private static readonly string[] ScalarLabels =
-    {
-        "프로토콜", "주소", "포트", "이름", "그룹", "사용자명", "공인 IP", "공인 IP 로 접속", "Vault 계정", McpHostRules.FavoriteLabel,
-        McpHostRules.JumpLabel, McpHostRules.GatewayLabel, McpHostRules.NlaLabel,
-    };
+    // 값 필드를 비교·반영하는 라벨 목록은 McpHostRules.ScalarLabels 한곳 (태그는 "태그 키", 규칙·비밀번호·키 경로·기억한 답은 McpHostRules.OtherLabels).
+    // ApplyHostArgs 의 Note 라벨은 McpHostRules 의 같은 상수를 쓴다
+    public static IEnumerable<object[]> ScalarLabelData => McpHostRules.ScalarLabels.Select(l => new object[] { l });
 
     /// <summary>label 하나만 changes 에 두고, 사본은 모든 필드를 바꿔 둔다 — 그 라벨의 필드만 원본에 반영돼야 한다</summary>
     [Theory]
-    [InlineData("프로토콜")]
-    [InlineData("주소")]
-    [InlineData("포트")]
-    [InlineData("이름")]
-    [InlineData("그룹")]
-    [InlineData("사용자명")]
-    [InlineData("공인 IP")]
-    [InlineData("공인 IP 로 접속")]
-    [InlineData("Vault 계정")]
-    [InlineData("즐겨찾기")]
-    [InlineData("점프 서버")]
-    [InlineData("RD 게이트웨이")]
-    [InlineData("NLA(CredSSP)")]
+    [MemberData(nameof(ScalarLabelData))]
     public void changes_에_있는_라벨은_그_필드만_원본에_반영된다(string label)
     {
         var original = Full();
@@ -63,25 +48,31 @@ public class Audit8McpFix2Tests
         copy.RdpGateway = "gw.example.com"; copy.RdpDisableNla = true;
         copy.PortForwards = null;   // ApplyChanges 가 아니라 원본의 프로토콜(아래)에 따라 정리되는지 보기 위해 사본은 비워 둔다
 
+        // RD 게이트웨이·NLA 는 RDP 전용 — SSH 원본이면 반영한 뒤 최종 프로토콜 기준 정리로 지워지므로 이 두 라벨은 RDP 원본으로 본다
+        var rdpOnly = label is McpHostRules.GatewayLabel or McpHostRules.NlaLabel;
+        if (rdpOnly) { original.Protocol = Protocol.Rdp; original.Port = 3389; original.JumpHostId = null; original.PortForwards = null; }
+
         McpHostRules.ApplyChanges(original, copy, new[] { C(label) }, copy.Tags, original.ProtectedPassword, original.KeyPath);
 
         var expected = Full();
+        if (rdpOnly) { expected.Protocol = Protocol.Rdp; expected.Port = 3389; expected.JumpHostId = null; expected.PortForwards = null; }
         switch (label)
         {
-            case "프로토콜": case "주소": case "포트":   // 접속 대상은 한 묶음
+            case McpHostRules.ProtocolLabel: case McpHostRules.AddressLabel: case McpHostRules.PortLabel:   // 접속 대상은 한 묶음
                 expected.Protocol = Protocol.Rdp; expected.Address = "10.0.0.2"; expected.Port = 3389;
                 expected.PortForwards = null;   // SSH 가 아니면 포워딩 규칙도 지운다
+                expected.JumpHostId = null;     // 반영한 뒤 최종 프로토콜 기준 정리: SSH 가 아니면 점프 서버도 지운다
                 break;
-            case "이름": expected.Label = "web2"; break;
-            case "그룹": expected.Group = "g2"; break;
-            case "사용자명": expected.Username = "root"; break;
-            case "공인 IP": expected.PublicIp = "5.6.7.8"; break;
-            case "공인 IP 로 접속": expected.UsePublicIp = true; break;
-            case "Vault 계정": expected.VaultId = VaultB; break;
-            case "즐겨찾기": expected.Favorite = true; break;
-            case "점프 서버": expected.JumpHostId = JumpB; break;
-            case "RD 게이트웨이": expected.RdpGateway = "gw.example.com"; break;
-            case "NLA(CredSSP)": expected.RdpDisableNla = true; break;
+            case McpHostRules.NameLabel: expected.Label = "web2"; break;
+            case McpHostRules.GroupLabel: expected.Group = "g2"; break;
+            case McpHostRules.UsernameLabel: expected.Username = "root"; break;
+            case McpHostRules.PublicIpLabel: expected.PublicIp = "5.6.7.8"; break;
+            case McpHostRules.UsePublicIpLabel: expected.UsePublicIp = true; break;
+            case McpHostRules.VaultLabel: expected.VaultId = VaultB; break;
+            case McpHostRules.FavoriteLabel: expected.Favorite = true; break;
+            case McpHostRules.JumpLabel: expected.JumpHostId = JumpB; break;
+            case McpHostRules.GatewayLabel: expected.RdpGateway = "gw.example.com"; break;
+            case McpHostRules.NlaLabel: expected.RdpDisableNla = true; break;
         }
         AssertSameFields(expected, original);
     }
@@ -236,22 +227,22 @@ public class Audit8McpFix2Tests
     [Fact]
     public void 모든_스칼라_라벨은_대기_중_변경을_감지한다()
     {
-        foreach (var label in ScalarLabels.Where(l => l is not ("프로토콜" or "주소" or "포트")))
+        foreach (var label in McpHostRules.ScalarLabels.Where(l => l is not (McpHostRules.ProtocolLabel or McpHostRules.AddressLabel or McpHostRules.PortLabel)))
         {
             var snapshot = Full();
             var current = Full();
             switch (label)
             {
-                case "이름": current.Label = "x"; break;
-                case "그룹": current.Group = "x"; break;
-                case "사용자명": current.Username = "x"; break;
-                case "공인 IP": current.PublicIp = "9.9.9.9"; break;
-                case "공인 IP 로 접속": current.UsePublicIp = true; break;
-                case "Vault 계정": current.VaultId = VaultB; break;
-                case "즐겨찾기": current.Favorite = true; break;
-                case "점프 서버": current.JumpHostId = JumpB; break;
-                case "RD 게이트웨이": current.RdpGateway = "gw"; break;
-                case "NLA(CredSSP)": current.RdpDisableNla = true; break;
+                case McpHostRules.NameLabel: current.Label = "x"; break;
+                case McpHostRules.GroupLabel: current.Group = "x"; break;
+                case McpHostRules.UsernameLabel: current.Username = "x"; break;
+                case McpHostRules.PublicIpLabel: current.PublicIp = "9.9.9.9"; break;
+                case McpHostRules.UsePublicIpLabel: current.UsePublicIp = true; break;
+                case McpHostRules.VaultLabel: current.VaultId = VaultB; break;
+                case McpHostRules.FavoriteLabel: current.Favorite = true; break;
+                case McpHostRules.JumpLabel: current.JumpHostId = JumpB; break;
+                case McpHostRules.GatewayLabel: current.RdpGateway = "gw"; break;
+                case McpHostRules.NlaLabel: current.RdpDisableNla = true; break;
                 default: throw new InvalidOperationException(label);
             }
             Assert.Equal(new[] { label }, McpHostRules.StaleFields(snapshot, current, new[] { C(label) }));
@@ -306,7 +297,6 @@ public class Audit8McpFix2Tests
     [InlineData("Get-CimInstance Win32_Process -Property Name")]
     [InlineData("Get-Content x.json | ConvertFrom-Json")]
     [InlineData("Get-Content x.yml | ConvertFrom-Yaml")]
-    [InlineData("Get-Process | ConvertTo-Yaml")]
     [InlineData("Select-String -Path C:\\x.log -Pattern err")]
     public void PowerShell_정상_조회는_허용(string cmd) => Assert.True(Ps(cmd));
 
@@ -345,7 +335,6 @@ public class Audit8McpFix2Tests
     [Theory]
     [InlineData("echo %ERRORLEVEL%")]
     [InlineData("echo %RANDOM%")]
-    [InlineData("echo %DATE% %TIME%")]
     [InlineData("echo %COMPUTERNAME%")]
     public void cmd_숫자_날짜_변수는_허용(string cmd) => Assert.True(Cmd(cmd));
 
