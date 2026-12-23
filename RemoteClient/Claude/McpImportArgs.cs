@@ -232,12 +232,20 @@ internal static class McpImport
         var candidates = rows.Where(r => IsCandidate(r, updateExisting)).ToList();
         if (select.Count == 0) return (candidates, new List<string>());
 
+        // 줄 키(이름·주소·주소:포트, 대소문자 무시) → 줄 색인. 항목마다 후보 전체를 훑지 않는다 (5000줄 × 5000 항목 ≈ 3초였음)
+        var index = new Dictionary<string, List<ImportRow>>(StringComparer.OrdinalIgnoreCase);
+        foreach (var r in candidates)
+            foreach (var k in RowKeys(r))
+            {
+                if (!index.TryGetValue(k, out var list)) index[k] = list = new List<ImportRow>();
+                if (list.Count == 0 || !ReferenceEquals(list[^1], r)) list.Add(r);   // 같은 줄의 중복 키(이름 = 원본 이름)는 한 번만
+            }
+
         var picked = new HashSet<ImportRow>(ReferenceEqualityComparer.Instance);
         var unmatched = new List<string>();
         foreach (var spec in select)
         {
-            var hits = candidates.Where(r => RowKeys(r).Any(k => k.Equals(spec, StringComparison.OrdinalIgnoreCase))).ToList();
-            if (hits.Count == 0) unmatched.Add(spec);
+            if (!index.TryGetValue(spec, out var hits)) { unmatched.Add(spec); continue; }
             foreach (var h in hits) picked.Add(h);
         }
         // 원래 순서 유지
@@ -271,7 +279,7 @@ internal static class McpImport
 
     private static string Cell(string? s, int max = 80)
     {
-        var t = (s ?? "").Replace('|', '/').Replace('\r', ' ').Replace('\n', ' ').Replace('\t', ' ').Trim();
+        var t = McpHelpers.VisibleControlChars(s ?? "").Replace('|', '/').Replace('\r', ' ').Replace('\n', ' ').Replace('\t', ' ').Trim();
         return t.Length > max ? t[..(max - 1)] + "…" : t;
     }
 
@@ -332,9 +340,10 @@ internal static class McpImport
     /// <summary>승인 창 대상 목록: "+ 이름  (SSH 주소:포트)" / "~ 이름 ..." 을 max 개까지, 나머지는 "… 외 N개"</summary>
     public static List<string> ApprovalTargets(IReadOnlyList<ImportRow> selected, int max = MaxApprovalTargets)
     {
+        // 이름·그룹은 파일 내용 그대로일 수 있어 제어·양방향 문자를 눈에 보이게 바꾼다 (줄을 위조하거나 글자 순서를 뒤집지 못하게)
         var lines = selected.Take(max).Select(r =>
-            $"{(r.Status == ImportStatus.Existing ? "~" : "+")} {r.NameText}  ({r.ProtocolText} {r.AddressText}:{r.PortText})" +
-            (r.GroupText.Length > 0 ? $"  [{r.GroupText}]" : "") +
+            $"{(r.Status == ImportStatus.Existing ? "~" : "+")} {McpHelpers.VisibleControlChars(r.NameText)}  ({r.ProtocolText} {McpHelpers.VisibleControlChars(r.AddressText)}:{r.PortText})" +
+            (r.GroupText.Length > 0 ? $"  [{McpHelpers.VisibleControlChars(r.GroupText)}]" : "") +
             RdpExtras(r, translate: true)).ToList();
         if (selected.Count > max) lines.Add(L.F("… 외 {0}개", selected.Count - max));
         return lines;

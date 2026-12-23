@@ -19,6 +19,14 @@ public static class SshConfigImport
     /// <summary>Include 로 파일을 읽는 전체 횟수 한도 (서로 포함하는 glob 의 경로 폭증 방지)</summary>
     public const int MaxIncludeReads = 1000;
 
+    /// <summary>Include 의 * ? 를 펼칠 때 훑는 항목(파일·폴더) 수 한도 — "Include C:\*\*\*" 가 디스크 전체를 훑지 않게 (파싱 한 번 전체)</summary>
+    public const int MaxGlobEntries = 20000;
+    /// <summary>Include 의 * ? 를 펼치는 데 쓸 수 있는 전체 시간(밀리초, 파싱 한 번 전체)</summary>
+    public const int MaxGlobMilliseconds = 5000;
+
+    /// <summary>테스트용: 이 스레드에서 glob 항목 수 한도를 낮춘다 (파일 2만 개를 만들지 않고 한도 동작을 확인)</summary>
+    [ThreadStatic] internal static int? TestGlobEntryLimit;
+
     private const string GroupName = "SSH config";
 
     /// <summary>%USERPROFILE%\.ssh\config</summary>
@@ -34,7 +42,7 @@ public static class SshConfigImport
     /// </summary>
     public static ImportResult Parse(string text, string? baseDir = null, Func<string, string?>? blockPath = null)
     {
-        var st = new State(baseDir ?? SshDir) { BlockPath = blockPath };
+        var st = new State(baseDir ?? SshDir) { BlockPath = WithNetworkBlock(blockPath, baseDir ?? SshDir) };
         ParseText(text ?? "", "config", 0, st);
         return Build(st);
     }
@@ -51,7 +59,8 @@ public static class SshConfigImport
             return r;
         }
 
-        var st = new State(Path.GetDirectoryName(full) ?? SshDir);
+        var baseDir = Path.GetDirectoryName(full) ?? SshDir;
+        var st = new State(baseDir) { BlockPath = WithNetworkBlock(null, baseDir) };
         if (!File.Exists(full))
         {
             st.Warnings.Add(L.F("파일을 찾을 수 없습니다: {0}", full));
@@ -68,6 +77,21 @@ public static class SshConfigImport
         ParseText(text, Path.GetFileName(full), 0, st);
         return Build(st);
     }
+
+    /// <summary>
+    /// Include 대상이 네트워크(UNC)·장치 경로면 건너뛴다 — 설정 파일 안의 "Include \\서버\공유\x" 로 이 PC 가
+    /// Windows 자격 증명(NTLM)으로 외부 SMB 서버에 접속하지 않게. 설정 파일 자신이 있는 폴더(baseDir) 아래는 예외 (사용자가 직접 고른 위치).
+    /// extra 가 있으면 그 검사도 함께 한다
+    /// </summary>
+    private static Func<string, string?> WithNetworkBlock(Func<string, string?>? extra, string baseDir) => path =>
+    {
+        var t = path.Trim();
+        if (t.Length >= 2 && t[0] is '\\' or '/' && t[1] is '\\' or '/'
+            && !(baseDir.Length >= 2 && baseDir[0] is '\\' or '/' && baseDir[1] is '\\' or '/'
+                 && t.StartsWith(baseDir.TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase)))
+            return L.T("네트워크·장치 경로는 따라 읽지 않습니다.");
+        return extra?.Invoke(path);
+    };
 
     // ───────────── 파싱 ─────────────
 
@@ -102,6 +126,10 @@ public static class SshConfigImport
         /// <summary>Include 로 읽은 파일 수 (같은 파일을 여러 번 읽은 것도 셈)</summary>
         public int IncludeReads;
         public bool IncludeLimitWarned;
+        /// <summary>glob 으로 훑은 항목 수 · 경과 시간 (파싱 전체 예산 — MaxGlobEntries · MaxGlobMilliseconds)</summary>
+        public int GlobVisited;
+        public System.Diagnostics.Stopwatch? GlobWatch;
+        public bool GlobLimitWarned;
     }
 
     private static void ParseText(string text, string source, int depth, State st)
@@ -168,7 +196,7 @@ public static class SshConfigImport
 
         List<string> files;
         if (HasWildcard(path))
-            files = Glob(path); // 일치하는 파일이 없어도 OpenSSH 처럼 조용히 넘어간다 (빈 conf.d 등)
+            files = Glob(path, st); // 일치하는 파일이 없어도 OpenSSH 처럼 조용히 넘어간다 (빈 conf.d 등)
         else if (File.Exists(path))
             files = new List<string> { path };
         else
@@ -232,9 +260,14 @@ public static class SshConfigImport
 
     private static bool HasWildcard(string s) => s.IndexOf('*') >= 0 || s.IndexOf('?') >= 0;
 
-    /// <summary>경로 조각마다 * ? 를 펼친다. 결과는 파일만, 조각 안에서는 이름순</summary>
-    private static List<string> Glob(string path)
+    /// <summary>
+    /// 경로 조각마다 * ? 를 펼친다. 결과는 파일만, 조각 안에서는 이름순.
+    /// 훑는 항목 수(MaxGlobEntries)·경과 시간(MaxGlobMilliseconds)이 한도를 넘으면 경고를 남기고 중단 (빈 결과)
+    /// </summary>
+    private static List<string> Glob(string path, State st)
     {
+        if (st.GlobLimitWarned) return new List<string>();
+        st.GlobWatch ??= System.Diagnostics.Stopwatch.StartNew();
         string root;
         try { root = Path.GetPathRoot(path) ?? ""; }
         catch (ArgumentException) { return new List<string>(); }
@@ -253,21 +286,44 @@ public static class SshConfigImport
                     next.Add(Path.Combine(dir, seg));
                     continue;
                 }
+                if (GlobOver(st)) return new List<string>();
                 if (!Directory.Exists(dir)) continue;
-                IEnumerable<string> entries;
-                try { entries = Directory.EnumerateFileSystemEntries(dir).ToList(); }
+                var names = new List<string>();
+                try
+                {
+                    foreach (var e in Directory.EnumerateFileSystemEntries(dir))
+                    {
+                        if (GlobOver(st)) return new List<string>();
+                        var n = Path.GetFileName(e);
+                        // glob 과 같이 점으로 시작하는 이름은 패턴도 점으로 시작할 때만
+                        if (n.Length > 0 && (n[0] != '.' || seg[0] == '.') && WildcardMatch(seg, n)) names.Add(n);
+                    }
+                }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { continue; }
-                var names = entries
-                    .Select(e => Path.GetFileName(e))
-                    // glob 과 같이 점으로 시작하는 이름은 패턴도 점으로 시작할 때만
-                    .Where(n => n.Length > 0 && (n[0] != '.' || seg[0] == '.') && WildcardMatch(seg, n))
-                    .OrderBy(n => n, StringComparer.Ordinal);
+                names.Sort(StringComparer.Ordinal);
                 foreach (var n in names) next.Add(Path.Combine(dir, n));
             }
             current = next;
             if (current.Count == 0) break;
         }
-        return current.Where(File.Exists).ToList();
+        var files = new List<string>();
+        foreach (var c in current)
+        {
+            if (GlobOver(st)) return new List<string>();
+            if (File.Exists(c)) files.Add(c);
+        }
+        return files;
+    }
+
+    /// <summary>항목 하나를 훑을 때마다 부른다 — 한도를 넘으면 경고(한 번)를 남기고 true</summary>
+    private static bool GlobOver(State st)
+    {
+        if (st.GlobLimitWarned) return true;
+        if (++st.GlobVisited <= (TestGlobEntryLimit ?? MaxGlobEntries) && st.GlobWatch!.ElapsedMilliseconds <= MaxGlobMilliseconds) return false;
+        st.GlobLimitWarned = true;
+        st.Warnings.Add(L.F("Include 의 * ? 를 펼치다 항목 {0}개 또는 {1}초 한도를 넘어 나머지 Include 는 건너뛰었습니다. 더 좁은 경로를 쓰세요.",
+            MaxGlobEntries, MaxGlobMilliseconds / 1000));
+        return true;
     }
 
     /// <summary>
@@ -347,20 +403,66 @@ public static class SshConfigImport
             }
         }
 
+        var index = new BlockIndex(st.Blocks);
         foreach (var alias in aliases)
-            result.Hosts.Add(Resolve(alias, st));
+            result.Hosts.Add(Resolve(alias, st, index));
         return result;
     }
 
+    /// <summary>
+    /// 별칭에 적용될 수 있는 블록 색인 — 별칭 수 × 블록 수를 모두 비교하지 않게.
+    /// 와일드카드·부정(!) 패턴이 있거나 전역(Host 앞) 블록은 항상 후보, 그 밖의 블록은 패턴(소문자) → 블록 번호 사전으로 찾는다.
+    /// 후보는 블록 번호(파일 순서)로 합쳐 돌려주므로 "파일 순서상 처음 얻은 값이 이긴다" 는 의미는 그대로다
+    /// </summary>
+    private sealed class BlockIndex
+    {
+        private readonly List<Block> _blocks;
+        private readonly Dictionary<string, List<int>> _exact = new(StringComparer.Ordinal);
+        private readonly List<int> _always = new();
+
+        public BlockIndex(List<Block> blocks)
+        {
+            _blocks = blocks;
+            for (int i = 0; i < blocks.Count; i++)
+            {
+                var b = blocks[i];
+                if (b.Ignored) continue;
+                if (b.Patterns == null || b.Patterns.Any(p => HasWildcard(p) || p.IndexOf('!') >= 0)) { _always.Add(i); continue; }
+                foreach (var p in b.Patterns)
+                {
+                    if (p.Length == 0) continue;
+                    var key = p.ToLowerInvariant();
+                    if (!_exact.TryGetValue(key, out var list)) _exact[key] = list = new List<int>();
+                    if (list.Count == 0 || list[^1] != i) list.Add(i);
+                }
+            }
+        }
+
+        /// <summary>alias 에 적용될 수 있는 블록을 파일 순서대로</summary>
+        public IEnumerable<Block> Candidates(string alias)
+        {
+            _exact.TryGetValue(alias.ToLowerInvariant(), out var hit);
+            if (hit == null) { foreach (var i in _always) yield return _blocks[i]; yield break; }
+            int a = 0, h = 0;
+            while (a < _always.Count || h < hit.Count)
+            {
+                int next;
+                if (h >= hit.Count || (a < _always.Count && _always[a] < hit[h])) next = _always[a++];
+                else next = hit[h++];
+                yield return _blocks[next];
+            }
+        }
+    }
+
     /// <summary>별칭에 적용되는 블록을 파일 순서대로 돌며 키마다 처음 얻은 값을 쓴다 (IdentityFile 은 모두 모은다)</summary>
-    private static ImportedHost Resolve(string alias, State st)
+    private static ImportedHost Resolve(string alias, State st, BlockIndex index)
     {
         var first = new Dictionary<string, List<string>>(StringComparer.Ordinal);
         var identities = new List<string>();
         string? proxyKey = null; // ProxyJump 와 ProxyCommand 중 먼저 나온 쪽 (OpenSSH 에서 둘은 서로 배타)
         List<string>? proxyArgs = null;
 
-        foreach (var b in st.Blocks)
+        foreach (var b in index.Candidates(alias))
         {
             if (b.Ignored) continue;
             if (b.Patterns != null && !HostMatches(alias, b.Patterns)) continue;

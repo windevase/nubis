@@ -331,9 +331,9 @@ public partial class MainWindow
         var updates = selected.Count(r => r.Status == ImportStatus.Existing);
         var command = $"import_hosts source={McpImport.SourceName(args.Source)} · {detail}\n" +
                       $"add={adds} update={updates}" +
-                      (args.Group != null ? $" group=\"{args.Group}\"" : args.GroupPrefix != null ? $" group_prefix=\"{args.GroupPrefix}\"" : "") +
+                      (args.Group != null ? $" group=\"{McpHelpers.VisibleControlChars(args.Group)}\"" : args.GroupPrefix != null ? $" group_prefix=\"{McpHelpers.VisibleControlChars(args.GroupPrefix)}\"" : "") +
                       $" ssh_vault={sshVault?.Name ?? "-"} rdp_vault={rdpVault?.Name ?? "-"}";
-        var auditTargets = selected.Select(r => $"{r.NameText} ({r.ProtocolText} {r.AddressText}:{r.PortText})" + McpImport.RdpExtras(r, translate: false)).ToList();
+        var auditTargets = selected.Select(r => $"{McpHelpers.VisibleControlChars(r.NameText)} ({r.ProtocolText} {McpHelpers.VisibleControlChars(r.AddressText)}:{r.PortText})" + McpImport.RdpExtras(r, translate: false)).ToList();
 
         var description = L.T("가져온 서버를 Nubis 호스트 목록에 등록합니다. 비밀번호는 가져오지 않으며, 계정은 지정한 Vault 계정으로만 연결됩니다. 주소와 Vault 계정이 맞는지 확인하세요.") +
                           "\n" + L.F("출처: {0}", label) +
