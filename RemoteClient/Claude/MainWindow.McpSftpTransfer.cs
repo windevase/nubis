@@ -197,13 +197,13 @@ public partial class MainWindow
                     foreach (var f in scan.Files) files.Add((f.Local, f.Size));
                     dirs.AddRange(scan.Dirs.Select(d => Path.Combine(local, d.Replace('/', '\\'))));
                     skipped = scan.Skipped;
-                    counted += scan.Files.Count;
+                    counted += scan.Files.Count + scan.Dirs.Count;   // 폴더도 한도에 포함 (빈 폴더 수만 개로 원격 폴더 만들기·승인 창이 부풀지 않게)
                 }
-                catch (SftpPanel.LocalScanLimitException) { throw new McpToolException("파일이 5000개를 넘습니다."); }
+                catch (SftpPanel.LocalScanLimitException) { throw new McpToolException("파일·폴더가 5000개를 넘습니다."); }
             }
             else
             {
-                if (++counted > 5000) throw new McpToolException("파일이 5000개를 넘습니다.");
+                if (++counted > 5000) throw new McpToolException("파일·폴더가 5000개를 넘습니다.");
                 files.Add((local, 0L));
             }
             tops.Add(new UploadTop(local, isDir, files, dirs, skipped));
@@ -259,7 +259,7 @@ public partial class MainWindow
         };
         var ok = await OnUiAsync(() => AskApprovalAsync("sftp_upload", L.T("Claude 가 파일 업로드를 요청합니다"),
             L.T("이 PC 의 파일을 서버로 보냅니다. 보내도 되는 파일인지 확인하세요.") + modeNote +
-            (localSkipped > 0 ? L.F("\n정션·심볼릭 링크 폴더나 열 수 없는 항목 {0}개는 건너뜁니다 (링크는 따라가지 않음).", localSkipped) : "") + conn.Note, new[] { target }, what));
+            (localSkipped > 0 ? L.F("\n정션·심볼릭 링크 폴더·파일이나 열 수 없는 항목 {0}개는 건너뜁니다 (링크는 따라가지 않음).", localSkipped) : "") + conn.Note, new[] { target }, what));
         AuditLog.Write("sftp_upload", new[] { target }, what, ok ? "승인" : "거부");
         if (!ok) throw new McpToolException("사용자가 거부했습니다.");
 
@@ -392,8 +392,9 @@ public partial class MainWindow
                 {
                     if (overwrite)
                         // 있는 파일은 임시 이름에 올린 뒤 바꿔치기 (끊겨도 원래 파일은 그대로, 권한 유지) — 패널 업로드 · sftp_write 와 같은 경로.
-                        // c.UploadFile(.., canOverride: true) 는 원본을 바로 잘라 쓰고 끊기면 반쪽 파일이 남는다
-                        SftpPanel.UploadOneAsync(c, OpenLocal, remote, NoProgress<Renci.SshNet.UploadFileProgressReport>.Instance, ct).GetAwaiter().GetResult();
+                        // c.UploadFile(.., canOverride: true) 는 원본을 바로 잘라 쓰고 끊기면 반쪽 파일이 남는다.
+                        // rawReplace: 마지막 교체는 REALPATH 없이 — 위 링크 확인 뒤 그 이름이 링크로 바뀌어도 링크가 가리키는 파일이 아니라 링크 자체만 바뀐다
+                        SftpPanel.UploadOneAsync(c, OpenLocal, remote, NoProgress<Renci.SshNet.UploadFileProgressReport>.Instance, ct, rawReplace: true).GetAwaiter().GetResult();
                     else
                     {
                         // 새로 만드는 대상은 "없을 때만" 만든다 (CREAT|EXCL) — 확인 뒤 그 이름에 링크가 생겨도 따라가지 않음.
