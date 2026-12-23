@@ -38,12 +38,22 @@ public static class AuditLog
             try
             {
                 LogFiles.Rotate(FilePath);
-                File.AppendAllText(FilePath,
-                    $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] {tool} | {outcome}\r\n" +
-                    $"  대상: {string.Join(", ", targets)}\r\n" +
-                    $"  명령: {command.Replace("\n", "\n        ")}\r\n\r\n");
+                File.AppendAllText(FilePath, Format(DateTime.Now, tool, targets, command, outcome));
             }
             catch { }
         }
+    }
+
+    /// <summary>
+    /// 로그 한 항목의 글자열. 줄 위조를 막기 위해 명령의 줄바꿈은 들여써 이어 붙이고, 단독 \r·ESC 등 제어 문자와 보이지 않는 문자는
+    /// \xNN · \u{XXXX} 로 드러낸다 (\r 이 들어 있으면 로그 뷰어에서 줄이 덮어써지거나 새 항목처럼 보일 수 있다).
+    /// 한 줄 항목(도구 · 결과 · 대상)은 줄바꿈도 \n 으로 드러낸다.
+    /// </summary>
+    internal static string Format(DateTime now, string tool, IEnumerable<string> targets, string command, string outcome)
+    {
+        static string OneLine(string s) => McpHelpers.VisibleControlChars(s ?? "").Replace("\n", "\\n");
+        return $"[{now:yyyy-MM-dd HH:mm:ss}] {OneLine(tool)} | {OneLine(outcome)}\r\n" +
+               $"  대상: {string.Join(", ", targets.Select(OneLine))}\r\n" +
+               $"  명령: {McpHelpers.VisibleControlChars(command ?? "").Replace("\n", "\r\n        ")}\r\n\r\n";
     }
 }
