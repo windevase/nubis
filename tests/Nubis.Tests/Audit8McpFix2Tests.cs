@@ -321,10 +321,12 @@ public class Audit8McpFix2Tests
         Assert.Equal(expected, McpHelpers.CanAutoApproveTerminalInput(true, text, true, true, ReadOnly));
 
     [Fact]
-    public void run_command_경로는_비ASCII_인자를_그대로_판정한다()
+    public void run_command_경로도_비ASCII_는_승인_창으로()
     {
-        // 변경 없음: run_command 는 셸에 한 번에 넘기는 경로라 readline 편집이 없다
-        Assert.True(Sh("echo 한글"));
+        // 바뀜(Audit8PsGrammar2Tests): 보이지 않는 글자(U+00AD 등)가 PowerShell 매개변수 이름·ipconfig 에서 무시돼 판별기와 실행이 갈리므로
+        // 셸 종류와 무관하게 ASCII 가 아닌 글자가 든 명령은 자동 승인하지 않는다 (한글 검색어도 승인 창으로 간다)
+        Assert.False(Sh("echo 한글"));
+        Assert.True(Sh("echo hello"));
     }
 
     // ---------------------------------------------------------------- 6. cmd 변수 허용 목록

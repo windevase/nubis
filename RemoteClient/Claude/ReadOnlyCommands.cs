@@ -30,6 +30,11 @@ public static class ReadOnlyCommands
     public static bool IsReadOnly(string command, CommandShell shell, out string reason)
     {
         reason = "";
+        // 보이지 않는 글자(U+00AD 소프트 하이픈 · U+200B~200D 폭 없는 공백 · U+FEFF · U+034F · U+2060 · U+180E 등)는 PowerShell 매개변수 이름 매칭·ipconfig 가 무시한다
+        // (ipconfig /re<U+00AD>lease, Get-Content x -W<U+00AD>ait) → 판별기가 본 글자와 실제 실행이 달라진다. 셸 종류와 무관하게
+        // 인쇄 가능한 ASCII(0x20–0x7E)와 \t \r \n 만 받는다 (한글 검색어 등은 승인 창으로 간다 — 의도된 결과)
+        if (command.Any(c => !(c is >= ' ' and <= '~' or '\t' or '\r' or '\n')))
+        { reason = "ASCII 가 아닌 글자(보이지 않는 글자 포함)"; return false; }
         // 특수 공백·제어 문자 검사는 다듬기 전 원문으로 한다 — Trim() 은 앞뒤의 NBSP·U+3000 등을 지우지만,
         // 실제로 서버에 보내는 것은 원문이라 끝의 NBSP 가 인자가 된다 (cmd: net user administrator <NBSP> → 비밀번호 변경)
         if (command.Any(c => char.IsWhiteSpace(c) && c is not ' ' and not '\t' and not '\r' and not '\n'))
@@ -718,11 +723,13 @@ public static class ReadOnlyCommands
         ["Get-ChildItem"] = PsCommonPathParams.Concat(new[] { "directory", "file" }).ToArray(),
         ["Get-Content"] = PsCommonPathParams, ["Get-Item"] = PsCommonPathParams, ["Get-ItemProperty"] = PsCommonPathParams,
         ["Get-ItemPropertyValue"] = PsCommonPathParams, ["Resolve-Path"] = PsCommonPathParams, ["Set-Location"] = PsCommonPathParams,
-        ["Get-Acl"] = PsCommonPathParams, ["Get-FileHash"] = PsCommonPathParams, ["Get-WinEvent"] = PsCommonPathParams,
+        ["Get-Acl"] = PsCommonPathParams, ["Get-FileHash"] = PsCommonPathParams,
         ["Test-Path"] = PsCommonPathParams.Concat(new[] { "pathtype" }).ToArray(),
         ["Get-AuthenticodeSignature"] = PsCommonPathParams.Concat(new[] { "filepath" }).ToArray(),
         ["Get-PfxCertificate"] = PsCommonPathParams.Concat(new[] { "filepath" }).ToArray(),
         ["Get-Help"] = new[] { "path" },
+        ["Get-Process"] = new[] { "fileversioninfo" },   // 프로세스 실행 파일의 버전 정보를 읽기만 한다
+        ["Get-WinEvent"] = PsCommonPathParams.Concat(new[] { "filterxpath" }).ToArray(),   // XPath 질의 문자열 (파일 경로 아님)
         ["Get-NetRoute"] = new[] { "destinationprefix" },
         ["Get-ScheduledTask"] = new[] { "taskpath" }, ["Get-ScheduledTaskInfo"] = new[] { "taskpath" },
     };
@@ -733,10 +740,29 @@ public static class ReadOnlyCommands
     /// </summary>
     private static readonly string[] PsRemoteParams =
     {
-        "computername", "cimsession", "session", "pssession", "cluster", "connectionbroker", "server", "domain", "domaincontroller",
-        "authentication", "credential", "certificatethumbprint", "authority", "hostname", "vmhost", "uri",
-        "ipaddress", "policystore", "gposession",
+        "computername", "cimsession", "session", "pssession", "pscomputername", "pscredential", "cluster", "connectionbroker", "server", "domain",
+        "domaincontroller", "authentication", "credential", "certificatethumbprint", "authority", "hostname", "vmhost", "uri",
+        "ipaddress", "policystore", "gposession", "dotserver", "dohserver",
     };
+
+    /// <summary>
+    /// 이름 안에 이게 들어 있으면 원격 지정으로 본다 (-PSComputerName · -DotServer · -DohServer · -PSCredential 처럼 앞에 글자가 붙은 이름).
+    /// 접두 비교만으로는 -DotServer 같은 이름을 놓친다. uri · domain 처럼 다른 낱말 안에 흔히 들어가는 것은 접두 비교(PsRemoteParams)만 쓴다
+    /// </summary>
+    private static readonly string[] PsRemoteContains =
+    {
+        "computer", "session", "server", "credential", "cimsession", "authentication", "authority", "thumbprint", "hostname", "vmhost",
+        "policystore", "connectionbroker", "ipaddress", "resourceuri",   // resourceuri 는 -r (-Recurse) 와 겹치지 않게 접두가 아닌 포함으로만
+    };
+
+    /// <summary>-IPAddress 가 조회 조건(IP 로 거르기)일 뿐 원격 지정이 아닌 cmdlet</summary>
+    private static readonly HashSet<string> PsIpAddressFilterCmdlets = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Get-NetIPAddress", "Get-NetNeighbor", "Get-NetRoute",
+    };
+
+    /// <summary>cmdlet 매개변수 낱말(-로 시작)의 문법: 이름은 영문자로 시작하는 영숫자, 그 뒤는 끝 또는 :값. 순수 음수(-5)는 값. 그 밖(-Wait.\x.log · -a.b · -__Server · -a=b)은 거부</summary>
+    private static readonly Regex PsParamGrammarRx = new(@"^-(?:[A-Za-z][A-Za-z0-9]*(?::.*)?|[0-9]+(?:\.[0-9]+)?)\z", RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
     /// <summary>공통 매개변수 중 값을 변수에 담는 것 (-OutVariable 등, 별칭 ov/ev/wv/iv/pv/ob 포함) — 변수 대입이 생긴다</summary>
     private static readonly string[] PsCommonVarParams =
@@ -776,7 +802,7 @@ public static class ReadOnlyCommands
     private static readonly HashSet<string> WinNative = new(StringComparer.OrdinalIgnoreCase)
     {
         "ipconfig", "hostname", "whoami", "systeminfo", "netstat", "tasklist", "query", "quser", "qwinsta", "nslookup",
-        "ping", "tracert", "pathping", "route", "arp", "sc", "reg", "schtasks", "wmic", "getmac", "driverquery", "w32tm",
+        "ping", "tracert", "route", "arp", "sc", "reg", "schtasks", "getmac", "driverquery", "w32tm",
         "bcdedit", "cmdkey", "klist", "findstr", "find", "where", "ver", "vol", "net", "manage-bde",
     };
 
@@ -788,8 +814,13 @@ public static class ReadOnlyCommands
         return PsAliasMap.TryGetValue(name, out var a) ? a : null;
     }
 
-    private static bool PsRemoteParam(string p) =>
-        p == "cn" || p.StartsWith('_') || PsRemoteParams.Any(b => b.StartsWith(p, StringComparison.Ordinal) || p.StartsWith(b, StringComparison.Ordinal));
+    private static bool PsRemoteParam(string cmdlet, string p)
+    {
+        if (p == "cn" || p.StartsWith('_') || p.StartsWith("psc", StringComparison.Ordinal)) return true;
+        var ipOk = PsIpAddressFilterCmdlets.Contains(cmdlet);   // 이 cmdlet 들의 -IPAddress 는 조회 조건
+        if (PsRemoteParams.Any(b => !(ipOk && b == "ipaddress") && (b.StartsWith(p, StringComparison.Ordinal) || p.StartsWith(b, StringComparison.Ordinal)))) return true;
+        return PsRemoteContains.Any(b => !(ipOk && b == "ipaddress") && p.Contains(b, StringComparison.Ordinal));
+    }
 
     private static bool PsWriteParam(string p) =>
         PsWriteNameParts.Any(n => p.Contains(n, StringComparison.Ordinal)) || PsWriteFullNames.Any(n => n.StartsWith(p, StringComparison.Ordinal));
@@ -817,6 +848,8 @@ public static class ReadOnlyCommands
         public string Text = "";
         public List<PsTok> Inner = new();   // Block 의 안쪽 낱말
     }
+
+    private static readonly Regex PsOptEqValueRx = new(@"^-[A-Za-z][A-Za-z0-9]*=[A-Za-z0-9]+\z", RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
     private static bool PsIsSep(char c) => char.IsWhiteSpace(c) || c is '|' or ';';
 
@@ -931,6 +964,16 @@ public static class ReadOnlyCommands
             if (c == ',') { stage.Add(new PsTok { Kind = PsKind.Comma, Text = "," }); i++; continue; }
             if (c is '\'' or '"')
             {
+                // findstr /C:"찾을 문자열" · /C:'..' — 따옴표 문자열이 /C: 에 붙은 하나의 인자 (공백이 있어도 한 인자). 안쪽에 $ · 백틱 없음
+                if (stage.Count > 1 && stage[0].Kind == PsKind.Word && stage[^1].Kind == PsKind.Word && i > 0 && s[i - 1] == ':' &&
+                    (stage[0].Text.Equals("findstr", StringComparison.OrdinalIgnoreCase) || stage[0].Text.Equals("findstr.exe", StringComparison.OrdinalIgnoreCase)) &&
+                    stage[^1].Text.Length == 3 && stage[^1].Text[0] == '/' && (stage[^1].Text[1] is 'C' or 'c') && stage[^1].Text[2] == ':')
+                {
+                    if (!PsReadString(s, ref i, true, out var cstr, out reason)) return false;
+                    if (cstr.Text.Length == 0 || cstr.Text.IndexOfAny(new[] { '$', '`' }) >= 0) { reason = "findstr /C: 문자열 안 $ · 백틱"; return false; }
+                    stage[^1].Text += cstr.Text;
+                    continue;
+                }
                 var afterParam = stage.Count > 0 && stage[^1].Kind == PsKind.Word && stage[^1].Text.StartsWith('-');
                 if (!PsReadString(s, ref i, afterParam, out var str, out reason)) return false;
                 stage.Add(str);
@@ -968,7 +1011,8 @@ public static class ReadOnlyCommands
             var k = i;
             while (k < n && !char.IsWhiteSpace(s[k]) && "|;,'\"{}()[]@$`><&".IndexOf(s[k]) < 0) k++;
             var word = s[i..k];
-            if (word.IndexOfAny(new[] { '=', '+', '!', '#' }) >= 0) { reason = $"대입·연산·주석 글자가 든 낱말: {word}"; return false; }
+            // 예외: nslookup 의 -옵션=값 (-type=mx · -q=a — 값은 영숫자). 다른 명령의 = 는 PsCheckStage 가 거부하고 cmdlet 은 매개변수 문법에서 거부된다
+            if (word.IndexOfAny(new[] { '=', '+', '!', '#' }) >= 0 && !PsOptEqValueRx.IsMatch(word)) { reason = $"대입·연산·주석 글자가 든 낱말: {word}"; return false; }
             if (word.Contains("::")) { reason = ".NET 정적 멤버 접근(::)"; return false; }
             stage.Add(new PsTok { Kind = PsKind.Word, Text = word });
             i = k;
@@ -1019,6 +1063,9 @@ public static class ReadOnlyCommands
         if (args.Any(a => a.Kind is PsKind.Comma or PsKind.Block)) { reason = $"기본 명령에 배열·블록 인자: {name}"; return false; }
         var nativeArgs = args.Select(a => a.Text).ToList();
         if (nativeArgs.Any(x => x.Length == 0)) { reason = "빈 인자"; return false; }
+        // -옵션=값 낱말은 렉서가 nslookup 용으로만 통과시킨다
+        if (!exe.Equals("nslookup", StringComparison.OrdinalIgnoreCase) && args.Any(a => a.Kind == PsKind.Word && PsOptEqValueRx.IsMatch(a.Text)))
+        { reason = $"= 가 든 옵션: {name}"; return false; }
         // 인자 안의 큰따옴표: PowerShell 5.1 은 " 가 든 인자를 이스케이프 없이 통째로 감싸 넘겨, 받는 프로그램이 여러 인자로 나눈다
         // (net user 'bob" "pw" "/add' → net.exe 는 bob · pw · /add 를 받음). 판정기가 본 인자 경계와 달라지므로 받지 않는다
         if (nativeArgs.Any(x => x.IndexOf('"') >= 0 || x.IndexOf('\\') >= 0 && x.IndexOf('\'') >= 0))
@@ -1039,6 +1086,15 @@ public static class ReadOnlyCommands
             { reason = $"쉼표 위치가 잘못됨 ({cmdlet})"; return false; }
         if (args.Any(a => a.Kind == PsKind.Block) && !(isWhere || isForEach)) { reason = $"스크립트 블록은 Where-Object · ForEach-Object 에만 ({cmdlet})"; return false; }
         if (args.Any(a => a.Kind == PsKind.Word && a.Text.StartsWith("--", StringComparison.Ordinal))) { reason = $"-- 로 시작하는 인자: {cmdlet}"; return false; }
+        // -로 시작하는 낱말은 매개변수 문법(이름 + 끝 또는 :값)이어야 한다. PowerShell 은 -Wait.\x.log 의 이름을 Wait 로 읽는다
+        foreach (var a in args)
+            if (a.Kind == PsKind.Word && a.Text.StartsWith('-') && !PsParamGrammarRx.IsMatch(a.Text))
+            { reason = $"매개변수 문법이 아닌 - 낱말 {a.Text} ({cmdlet})"; return false; }
+        // 쉼표 목록 안의 -낱말(-Pattern foo , -Path:C:\x)도 매개변수로 읽힌다
+        for (var k = 0; k < args.Count; k++)
+            if (args[k].Kind == PsKind.Comma &&
+                ((args[k - 1].Kind == PsKind.Word && args[k - 1].Text.StartsWith('-')) || (args[k + 1].Kind == PsKind.Word && args[k + 1].Text.StartsWith('-'))))
+            { reason = $"쉼표 목록 안의 - 낱말 ({cmdlet})"; return false; }
         // 빈 인자('' · "")는 "인자 없음" 과 구분되지 않는 판정이 생길 수 있어 읽기 전용으로 보지 않는다 (sh · 기본 명령과 같은 기준)
         if (args.Any(a => a.Kind == PsKind.Str && a.Text.Length == 0)) { reason = "빈 인자"; return false; }
 
@@ -1063,12 +1119,13 @@ public static class ReadOnlyCommands
 
         if (cmdlet.Equals("Out-String", StringComparison.OrdinalIgnoreCase))
         {
-            // 문자열 변환만 (-Stream · -NoNewline 은 출력 형태가 달라져 거부). 허용: -Width 값
+            // 문자열 변환만 (-NoNewline 은 출력 형태가 달라져 거부). 허용: -Width 값 · -Stream (줄 단위로 내보낼 뿐 — 약어는 받지 않음)
             for (var k = 0; k < args.Count; k++)
             {
+                if (args[k].Kind == PsKind.Word && args[k].Text.Equals("-Stream", StringComparison.OrdinalIgnoreCase)) continue;
                 if (args[k].Kind == PsKind.Word && args[k].Text.Equals("-Width", StringComparison.OrdinalIgnoreCase) && k + 1 < args.Count && args[k + 1].Kind == PsKind.Word)
                 { k++; continue; }
-                reason = "Out-String 은 -Width 만";
+                reason = "Out-String 은 -Width · -Stream 만";
                 return false;
             }
             return true;
@@ -1080,24 +1137,47 @@ public static class ReadOnlyCommands
             return true;
         }
 
-        // 외부 트래픽이 나가는 WMI 클래스 (Win32_PingStatus 는 Address 로 지정한 곳에 ICMP 를 보낸다)
+        // 부작용이 있는 WMI 클래스: Win32_PingStatus 는 Address 로 지정한 곳에 ICMP 를 보내고, Win32_Product 는 열거만 해도
+        // 모든 MSI 패키지의 일관성 검사(복구)를 일으킨다. -Class · -ClassName · 위치 인자 · -Query · -Filter 어디에 있든 (따옴표 문자열 안 포함) 거부
         if ((cmdlet.Equals("Get-CimInstance", StringComparison.OrdinalIgnoreCase) || cmdlet.Equals("Get-WmiObject", StringComparison.OrdinalIgnoreCase))
-            && args.Any(a => a.Text.Contains("Win32_PingStatus", StringComparison.OrdinalIgnoreCase)))
-        { reason = $"외부로 트래픽을 보내는 WMI 클래스 Win32_PingStatus ({cmdlet})"; return false; }
+            && args.Any(a => a.Text.Contains("Win32_PingStatus", StringComparison.OrdinalIgnoreCase) || a.Text.Contains("Win32_Product", StringComparison.OrdinalIgnoreCase)))
+        { reason = $"부작용이 있는 WMI 클래스 Win32_PingStatus · Win32_Product ({cmdlet})"; return false; }
 
         foreach (var a in args)
         {
             if (a.Kind != PsKind.Word || !PsParamName(a.Text, out var p)) continue;
             if (PsParamRejected(cmdlet, p, a.Text, out reason)) return false;
         }
+        if (cmdlet.Equals("Get-Counter", StringComparison.OrdinalIgnoreCase) && !PsCounterLimitsOk(args, out reason)) return false;
         return true;
     }
+
+    /// <summary>Get-Counter 의 표본 수(-MaxSamples ≤ 60)와 간격(-SampleInterval ≤ 10) 상한. 약어·:값 형태 포함, 값이 숫자가 아니면 거부</summary>
+    private static bool PsCounterLimitsOk(List<PsTok> args, out string reason)
+    {
+        reason = "";
+        for (var k = 0; k < args.Count; k++)
+        {
+            if (args[k].Kind != PsKind.Word || !PsParamName(args[k].Text, out var p)) continue;
+            var max = "maxsamples".StartsWith(p, StringComparison.Ordinal) ? 60 : "sampleinterval".StartsWith(p, StringComparison.Ordinal) ? 10 : -1;
+            if (max < 0) continue;
+            var colon = args[k].Text.IndexOf(':');
+            string? val = colon >= 0 && colon < args[k].Text.Length - 1 ? args[k].Text[(colon + 1)..]
+                : k + 1 < args.Count && args[k + 1].Kind == PsKind.Word ? args[k + 1].Text : null;
+            if (val == null || !IntAtMost(val, max)) { reason = $"Get-Counter 의 {args[k].Text} 값이 없거나 상한({max})을 넘음"; return false; }
+        }
+        return true;
+    }
+
+    /// <summary>0 이상의 십진수 문자열이고 max 이하 (자릿수 9 이하)</summary>
+    private static bool IntAtMost(string s, int max) =>
+        s.Length is >= 1 and <= 9 && s.All(char.IsAsciiDigit) && int.Parse(s, System.Globalization.CultureInfo.InvariantCulture) <= max;
 
     /// <summary>매개변수 하나(p 는 소문자 이름)가 거부 대상인가</summary>
     private static bool PsParamRejected(string cmdlet, string p, string raw, out string reason)
     {
         reason = "";
-        if (PsRemoteParam(p)) { reason = $"원격 컴퓨터·서버 지정 매개변수 {raw} ({cmdlet})"; return true; }
+        if (PsRemoteParam(cmdlet, p)) { reason = $"원격 컴퓨터·서버 지정 매개변수 {raw} ({cmdlet})"; return true; }
         if (PsCommonVarParams.Any(v => v.StartsWith(p, StringComparison.Ordinal))) { reason = $"변수에 담는 공통 매개변수 {raw} ({cmdlet})"; return true; }
         if (PsWaitParams.Any(v => v.StartsWith(p, StringComparison.Ordinal))) { reason = $"끝나지 않고 기다리는 매개변수 {raw} ({cmdlet})"; return true; }
         // Get-Help -Online · -ShowWindow 는 창·브라우저를 연다
@@ -1121,11 +1201,20 @@ public static class ReadOnlyCommands
         {
             var a = args[k];
             if (a.Kind == PsKind.Comma) continue;   // 쉼표 목록의 일부 (-Pattern a,b · -Context 2,3) — 앞 낱말과 한 인자
-            if (a.Kind == PsKind.Word && PsParamName(a.Text, out var p) && !a.Text.Contains(':'))
+            if (a.Kind == PsKind.Word && PsParamName(a.Text, out var p))
             {
+                // -이름:값 형태도 이름으로 본다 (-Path:C:\x · -LiteralPath:값 이 위치 인자로 오인돼 통과하던 우회)
+                var colon = a.Text.IndexOf(':');
+                var attached = colon >= 0 && colon < a.Text.Length - 1;   // 값이 콜론 뒤에 붙어 있다
                 if (switches.Contains(p)) continue;
                 if (p is "pattern" or "context")
                 {
+                    if (attached)
+                    {
+                        if (p == "pattern") hasPattern = true;
+                        while (k + 2 < args.Count && args[k + 1].Kind == PsKind.Comma) k += 2;
+                        continue;
+                    }
                     if (k + 1 >= args.Count || args[k + 1].Kind is PsKind.Comma or PsKind.Block || (args[k + 1].Kind == PsKind.Word && PsParamName(args[k + 1].Text, out _)))
                     { reason = "Select-String 매개변수에 값이 없음"; return false; }
                     if (p == "pattern") hasPattern = true;
@@ -1216,43 +1305,108 @@ public static class ReadOnlyCommands
         var origCount = a.Count;   // 인자 수는 원래 인자로 센다 — net localgroup "Remote Desktop Users" 는 인자 2개 (net.exe 는 다시 나누지 않음)
         a = a.SelectMany(x => x.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries)).ToList();
         string A(int i) => i < a.Count ? a[i].ToLowerInvariant() : "";
-        bool Has(params string[] xs) => a.Any(x => xs.Any(y => x.Equals(y, StringComparison.OrdinalIgnoreCase)));
         bool HasRx(string pattern) => a.Any(x => Regex.IsMatch(x, pattern, RegexOptions.IgnoreCase));
         // 원격 컴퓨터 지정은 그 서버로 NTLM 인증을 보낸다 (공격자 서버면 해시 유출): /node: (wmic), /server: (query·quser),
         // /computer: (w32tm), /s 서버 (tasklist·systeminfo·schtasks·getmac·driverquery — findstr 의 /s 는 하위 폴더라 제외)
         if (HasRx(@"^[-/](node|server|computer)(:|$)")) return false;
         if (exe.ToLowerInvariant() is "tasklist" or "systeminfo" or "schtasks" or "getmac" or "driverquery" && HasRx(@"^[-/]s$")) return false;
+        // 옵션 모양(-… · /…) 낱말에 . 이 있으면 -s.host 처럼 옵션 이름 뒤에 값이 붙은 원격 호스트·경로일 수 있다 (tasklist -s.host)
+        if (a.Any(x => x.Length > 1 && x[0] is '-' or '/' && x.Contains('.'))) return false;
         switch (exe.ToLowerInvariant())
         {
             case "ipconfig": return !HasRx(@"^[-/](release|renew|flushdns|registerdns|setclassid)");
+            case "ping": return PingOk(a);
+            case "tracert": return TracertOk(a);
+            case "nslookup": return NslookupOk(a);
+            case "netstat": return !a.Any(x => x.All(char.IsAsciiDigit));   // 숫자 인자는 반복 간격 (netstat 5 → 끝나지 않음)
             // sc \\server query 는 UNC 검사(HasUncPath)에서 이미 거부된다
             case "sc": return A(0) is "query" or "queryex" or "qc" or "qdescription" or "qfailure" or "qtriggerinfo" or "qprivs" or "qsidtype" or "enumdepend" or "getdisplayname" or "getkeyname";
             case "reg": return A(0) == "query";
             case "schtasks": return A(0) is "/query" or "-query" && !HasRx(@"^[-/](create|delete|change|run|end)");
-            case "wmic":
-                if (HasRx(@"^/(output|append|record)")) return false;   // 결과를 파일로
-                if (a.Any(x => x.StartsWith("/format", StringComparison.OrdinalIgnoreCase) &&
-                               !Regex.IsMatch(x, @"^/format:(list|table|csv|value|htable|hform|rawxml|xml|textvaluelist)$", RegexOptions.IgnoreCase)))
-                    return false;   // 원격 XSL(스크립트 실행) 방지
-                // 동사 검사는 쉼표로도 나눈 조각으로 (wmic os list,call … 처럼 붙여 쓴 동사를 놓치지 않게 — 보수적으로)
-                return a.Any(x => x.Equals("get", StringComparison.OrdinalIgnoreCase) || x.StartsWith("list", StringComparison.OrdinalIgnoreCase))
-                       && !a.SelectMany(x => x.Split(',')).Any(x => x.Trim() is var v &&
-                              (v.Equals("call", StringComparison.OrdinalIgnoreCase) || v.Equals("create", StringComparison.OrdinalIgnoreCase) ||
-                               v.Equals("delete", StringComparison.OrdinalIgnoreCase) || v.Equals("set", StringComparison.OrdinalIgnoreCase)));
+            // wmic 은 허용 목록에서 뺐다 (Win32_Product 열거 등 부작용 있는 클래스를 이름 필터로 가려낼 수 없음 — Get-CimInstance 는 클래스 이름을 검사한다)
             case "route": return A(0) == "print" && !HasRx(@"^[-/][fp]$");
             case "arp": return A(0) is "-a" or "-g" or "/a" && !HasRx(@"^[-/][ds]$");
             case "w32tm": return (A(0).StartsWith("/query") || A(0) == "/tz" || A(0) == "/stripchart") && !HasRx(@"^/(config|resync|register|unregister|debug)(:|$)");   // /query /configuration 은 조회
             case "bcdedit": return a.All(x => !(x.StartsWith('/') || x.StartsWith('-')) || x.Equals("/enum", StringComparison.OrdinalIgnoreCase) || x.Equals("/v", StringComparison.OrdinalIgnoreCase));
             case "cmdkey": return a.Count > 0 && a.All(x => x.StartsWith("/list", StringComparison.OrdinalIgnoreCase));
-            case "klist": return !Has("purge", "purge_bind", "add_bind");
+            case "klist": return a.Count == 0 || (a.Count == 1 && A(0) is "tickets" or "tgt" or "sessions");   // get · purge 등은 티켓을 요청·삭제 (get 은 KDC 로 네트워크 요청)
             case "manage-bde": return A(0) is "-status" or "/status" && a.Skip(1).All(x => !x.StartsWith('-') && !x.StartsWith('/'));
             case "net":
                 if (a.Any(x => x.StartsWith('/') || x.StartsWith('-') || x.Contains('*') || x.IndexOfAny(new[] { ',', ';', '=' }) >= 0)) return false;
-                return (A(0) is "start" or "share" or "session" or "statistics" or "config" or "view" or "use" or "accounts" && a.Count == 1)
+                // net view 는 네트워크 조회(컴퓨터 목록 · 서버 공유 — SMB 접속)라 뺐다
+                return (A(0) is "start" or "share" or "session" or "statistics" or "config" or "use" or "accounts" && a.Count == 1)
                        || (A(0) is "localgroup" or "user" or "group" && origCount <= 2);
-            case "query": return A(0) is "user" or "session" or "process" or "termserver";
+            case "query": return A(0) is "user" or "session" or "process";   // termserver 는 네트워크 조회
             case "sort": return !HasRx(@"^[-/]o");   // /o 출력 파일 (긴 형태 /output 포함)
-            default: return true;   // hostname, whoami, systeminfo, netstat, tasklist, quser, nslookup, ping, tracert, getmac ...
+            default: return true;   // hostname, whoami, systeminfo, quser, tasklist, getmac ...
         }
+    }
+
+    private static readonly Regex WinOptRx = new(@"^[-/]([A-Za-z0-9]+)\z", RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
+    /// <summary>
+    /// ping: 끝나는 형태만. -t 는 끝나지 않고, -n(≤10) · -l(≤1500) · -w(≤5000) 는 상한이 있다. 허용 옵션 -a -4 -6 -f -n -l -w -i(≤255), 대상은 하나
+    /// </summary>
+    private static bool PingOk(List<string> a)
+    {
+        var targets = 0;
+        for (var i = 0; i < a.Count; i++)
+        {
+            var m = WinOptRx.Match(a[i]);
+            if (!m.Success) { targets++; continue; }
+            var name = m.Groups[1].Value.ToLowerInvariant();
+            switch (name)
+            {
+                case "a" or "4" or "6" or "f": continue;
+                case "n" or "l" or "w" or "i":
+                    if (i + 1 >= a.Count || !IntAtMost(a[i + 1], name switch { "n" => 10, "l" => 1500, "w" => 5000, _ => 255 })) return false;
+                    i++;
+                    continue;
+                default: return false;   // -t · -r · -s · -j · -k · -S · -c · -p · -R · -v 등
+            }
+        }
+        return targets == 1;
+    }
+
+    /// <summary>tracert: -d · -4 · -6 · -h(≤30) · -w(≤5000) 만, 대상은 하나 (-j 는 경유지 지정, 그 밖은 모름)</summary>
+    private static bool TracertOk(List<string> a)
+    {
+        var targets = 0;
+        for (var i = 0; i < a.Count; i++)
+        {
+            var m = WinOptRx.Match(a[i]);
+            if (!m.Success) { targets++; continue; }
+            var name = m.Groups[1].Value.ToLowerInvariant();
+            switch (name)
+            {
+                case "d" or "4" or "6": continue;
+                case "h" or "w":
+                    if (i + 1 >= a.Count || !IntAtMost(a[i + 1], name == "h" ? 30 : 5000)) return false;
+                    i++;
+                    continue;
+                default: return false;
+            }
+        }
+        return targets == 1;
+    }
+
+    /// <summary>
+    /// nslookup: 인자 없이 실행하면 대화형(끝나지 않음)이고 두 번째 위치 인자는 질의할 서버 지정이다 → 위치 인자는 정확히 하나.
+    /// 옵션은 -옵션 · -옵션=값 (값은 영숫자)만 (-type=mx · -q=a · -timeout=5)
+    /// </summary>
+    private static bool NslookupOk(List<string> a)
+    {
+        var positional = 0;
+        foreach (var x in a)
+        {
+            if (x[0] == '-')
+            {
+                if (!Regex.IsMatch(x, @"^-[A-Za-z][A-Za-z0-9]*(=[A-Za-z0-9]+)?\z", RegexOptions.CultureInvariant)) return false;
+                continue;
+            }
+            if (x[0] == '/') return false;
+            positional++;
+        }
+        return positional == 1;
     }
 }
