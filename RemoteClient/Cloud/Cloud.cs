@@ -110,7 +110,8 @@ public sealed class CloudProfile : INotifyPropertyChanged
 
 /// <summary>
 /// 클라우드 인증 파일 위치. 기본은 각 CLI 의 표준 위치이고, 설정에서 바꾸면 해당 CLI 가 공식 지원하는 환경변수로
-/// 이 프로세스(와 로그인 버튼으로 띄우는 CLI)에 적용한다.
+/// 이 프로세스(와 로그인 버튼으로 띄우는 CLI)에 적용한다. 단 GCP(gcloud ADC 로그인)·Tencent(tccli configure)의 로그인 버튼은
+/// 경로 설정과 무관하게 CLI 기본 위치에 저장하므로 설정 경로는 동기화에만 적용된다.
 /// </summary>
 public static class CloudPaths
 {
