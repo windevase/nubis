@@ -87,6 +87,17 @@ public static class McpSftpRules
     }
 
     /// <summary>
+    /// 덮어쓰는 도중(승인 뒤 · 쓰기 직전 재확인) 대상이 링크로 바뀐 것을 알게 됐다 — MCP 결과 · 감사 로그용 한국어 원문 (원격 경로 기준, 번역 · 로컬 경로 없음).
+    /// SftpPanel.UploadOneAsync(rawReplace) 가 던진다
+    /// </summary>
+    public static string LinkChangedMessage(string remotePath) =>
+        $"원격 대상이 링크로 바뀌어 덮어쓰지 않았습니다 (링크가 가리키는 다른 파일이 바뀌는 것을 막기 위함): {McpHelpers.VisibleControlChars(remotePath)}";
+
+    /// <summary>링크를 그대로 다루는 SftpRaw(LSTAT · posix-rename)를 쓸 수 없어 덮어쓰지 않았다 — RenameFile 로 대신하지 않는다 (MCP 결과용 한국어 원문)</summary>
+    public static string RawReplaceUnavailableMessage(string remotePath) =>
+        $"이 SSH.NET 버전에서는 링크를 건드리지 않고 파일을 교체할 수 없어(LSTAT · posix-rename 없음) 덮어쓰지 않았습니다: {McpHelpers.VisibleControlChars(remotePath)}";
+
+    /// <summary>
     /// sftp_write 충돌 확인 (SFTP 패널 편집의 저장 충돌 확인과 같은 기준: 수정 시각 · 크기).
     /// 있는 파일을 덮어쓰려면 expected 수정 시각 · 크기를 둘 다 줘야 한다 (sftp_read 결과의 mtime_utc · size) — 읽은 뒤 바뀌었으면 거부.
     /// createOnly 면 없는 파일만 만든다. 수정 시각은 초 단위로 비교 (SFTP v3 는 초 단위).

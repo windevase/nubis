@@ -104,6 +104,7 @@ public sealed partial class SshSessionView
         AuthPrompter? jumpPrompter = null;
         // Build 가 알려 준다: 비밀번호를 키 암호로 썼는지 (서버 비밀번호로 보내지 않음 → sudo 에도 보내지 않고, 실패 안내에 밝힌다)
         var buildInfo = new AuthBuildInfo();
+        var jumpBuildInfo = new AuthBuildInfo();   // 점프 서버 쪽 (점프 서버의 비밀번호가 키 암호로 쓰였는지)
         var authenticated = false;
         // OS 로고용 배포판을 읽을 연결 · 접속한 주소 (SFTP 패널이 채널을 연 뒤에 읽는다 — 아래)
         SshClient? connected = null;
@@ -124,13 +125,13 @@ public sealed partial class SshSessionView
                         req => Dispatcher.Invoke(() => AuthPromptDialog.Ask(Window.GetWindow(this), jumpTarget, req)),
                         banner => _term.Info(banner.TrimEnd().Replace("\r\n", "\n").Replace("\n", "\r\n"), "36"));
                     // 점프 서버 호스트키도 대상 서버와 같은 정책으로 (설정 "처음 보는 서버 확인"·바뀐 키 경고)
-                    tunnel = JumpTunnel.Open(jump, _host.Address, _host.Port, jumpPrompter, VerifyJumpHostKey);
+                    tunnel = JumpTunnel.Open(jump, _host.Address, _host.Port, jumpPrompter, VerifyJumpHostKey, jumpBuildInfo);
                     // 점프 서버가 비밀번호 변경을 요구해 바꿈 — 터널이 열렸으니 인증(변경)에 성공했다. 대상 서버 연결 결과를 기다리지 않고 바로 저장한다
                     // (대상 서버에서 실패해도 점프 서버 비밀번호는 이미 바뀌었다 — 다음 연결이 옛 비밀번호를 보내 계정이 잠기지 않게)
                     try
                     {
                         if (jumpPrompter.NewPassword is { } jumpNewPassword)
-                            Dispatcher.Invoke(() => OnJumpPasswordChanged(jump, jumpNewPassword));
+                            Dispatcher.Invoke(() => OnJumpPasswordChanged(jump, jumpNewPassword, jumpBuildInfo.PasswordUsedAsKeyPassphrase));
                     }
                     catch
                     {
@@ -221,15 +222,18 @@ public sealed partial class SshSessionView
             _sftp?.ResetRunAs();   // 새 셸은 로그인 계정으로 시작
             if (prompter.NewPassword is { } newPassword)
             {
-                // 서버 요구로 비밀번호를 바꿈 — 이 호스트에 저장된 비밀번호를 쓰던 경우면 새 값으로 저장
-                if (_saveCredentials != null && password == _host.Password && !string.IsNullOrEmpty(_host.Password)) save = true;
-                password = newPassword;
+                // 서버 요구로 비밀번호를 바꿈 — 이 호스트에 저장된 비밀번호를 쓰던 경우면 새 값으로 저장.
+                // 단 저장된 비밀번호가 SSH 키의 암호로 쓰이던 값이면 덮어쓰지 않는다 (키를 열 수 없게 됨 — 이 탭의 재연결·SFTP 도 키 암호를 그대로 쓴다)
+                var change = SshAuth.AfterPasswordChange(password, newPassword, buildInfo.PasswordUsedAsKeyPassphrase, _saveCredentials != null, _host.Password, save);
+                (password, save) = (change.Password, change.Save);
                 _term.Info(L.T("비밀번호를 변경했습니다."), "32");
+                if (change.KeptKeyPassphrase)
+                    _term.Info(L.T("저장된 비밀번호가 SSH 키 암호로 쓰이고 있어 새 서버 비밀번호는 저장하지 않았습니다. 서버 비밀번호를 저장하려면 호스트·Vault 에 키 암호를 따로 저장하세요."), "33");
             }
             _authUser = user;
             _authPassword = password;
-            // 서버 요구로 비밀번호를 바꿨으면 새 값은 서버 비밀번호다 (키 암호가 아님)
-            _authPasswordIsKeyPassphrase = buildInfo.PasswordUsedAsKeyPassphrase && prompter.NewPassword == null;
+            // 서버 요구로 비밀번호를 바꿨으면 새 값은 서버 비밀번호다 (키 암호가 아님). 키 암호로 쓰던 값이면 바뀌지 않고 그대로 키 암호
+            _authPasswordIsKeyPassphrase = buildInfo.PasswordUsedAsKeyPassphrase;
             // 로그인에 성공한 계정만 저장 (이번 세션에도 반영해 재연결 시 다시 묻지 않음)
             if (save)
             {
@@ -391,9 +395,15 @@ public sealed partial class SshSessionView
     /// 점프 서버가 요구해 비밀번호를 바꿈 (UI 스레드). 저장된 비밀번호로 로그인하던 경우만 새 값으로 저장한다 —
     /// 대상 서버와 같은 기준 (점프 서버 호스트 또는 그 Vault 계정, SessionSource.SaveJumpCredentials).
     /// </summary>
-    private void OnJumpPasswordChanged(HostEntry jump, string newPassword)
+    /// <param name="passwordIsKeyPassphrase">점프 서버에 저장된 비밀번호가 SSH 키 암호로 쓰였다 — 새 서버 비밀번호로 덮어쓰지 않는다</param>
+    private void OnJumpPasswordChanged(HostEntry jump, string newPassword, bool passwordIsKeyPassphrase = false)
     {
         _term.Info(L.T("점프 서버 비밀번호를 변경했습니다."), "32");
+        if (passwordIsKeyPassphrase)
+        {
+            _term.Info(L.T("점프 서버에 저장된 비밀번호가 SSH 키 암호로 쓰이고 있어 새 서버 비밀번호는 저장하지 않았습니다. 서버 비밀번호를 저장하려면 호스트·Vault 에 키 암호를 따로 저장하세요."), "33");
+            return;
+        }
         var old = jump.Password;
         if (string.IsNullOrEmpty(old) || old == newPassword) return;
         _jumpPasswordChange = (jump.Id, jump.Username, old, newPassword);

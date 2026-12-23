@@ -230,6 +230,9 @@ public partial class MainWindow
         if (McpSftpRules.ResolveConflictMode(Arg(a, "on_conflict"), BoolArg(a, "overwrite"), out var mode) is { } badMode) throw new McpToolException(badMode);
         // 링크(끊긴 링크 포함)를 알아볼 수 없으면 승인 창을 띄우기 전에 거부한다 (UploadDecision 이 링크를 구분해야 함)
         if (!SftpRaw.LStatSupported) throw new McpToolException("이 SSH.NET 버전에서는 심볼릭 링크를 확인할 수 없어 sftp_upload 를 쓸 수 없습니다.");
+        // 있는 파일을 덮어쓰는 교체는 링크를 건드리지 않는 posix-rename 이 있어야 한다 (없으면 RenameFile 로 대신하지 않고 거부)
+        if (mode == "overwrite" && !SftpRaw.PosixRenameSupported)
+            throw new McpToolException("이 SSH.NET 버전에서는 링크를 건드리지 않고 파일을 교체할 수 없어(posix-rename 없음) on_conflict=overwrite 를 쓸 수 없습니다.");
 
         // 로컬 폴더 훑기·파일마다 검사는 디스크를 오래 읽을 수 있어 UI 스레드에서 돌지 않게 (앞의 await 가 UI 스레드에서 이어질 수 있음)
         var tops = await Task.Run(() => ScanUploadLocals(locals, McpRequest.Token), McpRequest.Token);

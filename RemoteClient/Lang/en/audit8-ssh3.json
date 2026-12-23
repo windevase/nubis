@@ -1,0 +1,4 @@
+{
+  "저장된 비밀번호가 SSH 키 암호로 쓰이고 있어 새 서버 비밀번호는 저장하지 않았습니다. 서버 비밀번호를 저장하려면 호스트·Vault 에 키 암호를 따로 저장하세요.": "The saved password is used as the SSH key's passphrase, so the new server password was not saved. To save the server password, save the key passphrase separately in the host or Vault.",
+  "점프 서버에 저장된 비밀번호가 SSH 키 암호로 쓰이고 있어 새 서버 비밀번호는 저장하지 않았습니다. 서버 비밀번호를 저장하려면 호스트·Vault 에 키 암호를 따로 저장하세요.": "The password saved for the jump server is used as the SSH key's passphrase, so the new server password was not saved. To save the server password, save the key passphrase separately in the host or Vault."
+}

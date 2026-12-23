@@ -74,27 +74,39 @@ public static class SshExec
     internal enum AuthVerdict
     {
         /// <summary>
-        /// 계정이 맞는지 알 수 없다 — 인증까지 가지 못함(연결 실패·호스트키 거부·계정 정보 없음), 그 서버만의 문제일 수 있는 실패
-        /// (대화형 질문(OTP 등) 필요·그 서버에 계정 없음·인증 단계 중 끊김·시도 횟수 초과). 묶음은 다음 서버로 확인을 이어 간다 (최대 <see cref="MaxPilots"/> 대 순차)
+        /// 계정이 맞는지 알 수 없다 — 아무 자격도 보내기 전의 실패(연결 실패·호스트키 거부·계정 정보 없음·OTP 질문만 있었음·에이전트 서명 실패).
+        /// 묶음은 다음 서버로 확인을 이어 간다 (최대 <see cref="MaxPilots"/> 대 순차)
         /// </summary>
         Unknown,
         /// <summary>인증에 성공함</summary>
         Accepted,
-        /// <summary>저장된 비밀번호·키를 서버에 실제로 보냈는데 서버가 명확히 거부함 — 같은 계정으로 더 보내지 않고 묶음의 나머지는 건너뛴다</summary>
+        /// <summary>
+        /// 저장된 비밀번호·키를 서버에 실제로 보낸 뒤의 인증 단계 실패 (거부·재질문·시도 횟수 초과 끊김·인증 중 끊김·시간 초과) —
+        /// 계정 잠금을 막으려고 같은 계정으로 더 보내지 않고 묶음의 나머지는 건너뛴다
+        /// </summary>
         Rejected,
     }
 
     /// <summary>
-    /// 인증 실패를 "계정 거부" 로 볼지 정한다. 저장된 비밀번호·키를 실제로 보낸 뒤 서버가 거부("Permission denied (...)")한 경우만 Rejected —
-    /// 대화형 질문 필요(OTP)·로컬 키 오류·에이전트 서명 실패는 그 서버(또는 이쪽)만의 문제일 수 있어 Unknown.
-    /// 비밀번호는 보냈을 때(<paramref name="passwordSent"/>), 키는 저장된 키가 있고 서버가 공개키 방식을 허용했을 때(실제로 내밀었을 때) 보낸 것으로 본다
+    /// 인증 단계 실패를 "계정 거부" 로 볼지 정한다 — 계정 잠금 방지가 우선이다.
+    /// 저장된 비밀번호를 서버에 보낸 뒤(<paramref name="passwordSent"/>)의 인증 단계 실패는 원인을 가리지 않고 모두 Rejected:
+    /// "Permission denied", 비밀번호 재질문, "Too many authentication failures" 끊김, 인증 단계 중 끊김·시간 초과.
+    /// 저장된 키는 서버가 공개키 방식을 허용해 실제로 내밀었거나(Permission denied (…publickey…)) 시도 횟수 초과로 끊겼을 때 보낸 것으로 본다.
+    /// 아무 자격도 보내기 전의 실패 — OTP 등 비대화형으로 답할 수 없는 질문, 에이전트 서명 실패·입력 취소, 키를 내밀지 못한 거부 —
+    /// 와, 비밀번호를 보낸 뒤에도 서버가 거부가 아닌 추가 입력(OTP)을 요구한 경우는 그 서버만의 사정일 수 있어 Unknown
+    /// (호출하는 쪽은 연결 단계 실패에는 이 함수를 부르지 않는다)
     /// </summary>
     internal static AuthVerdict ClassifyAuthFailure(Exception ex, bool passwordSent, bool hasStoredKey)
     {
-        if (ex is not SshAuthenticationException || ex is SshAgentSignException or AuthPromptCancelledException) return AuthVerdict.Unknown;
-        if (!ex.Message.StartsWith("Permission denied", StringComparison.OrdinalIgnoreCase)) return AuthVerdict.Unknown;
-        if (passwordSent) return AuthVerdict.Rejected;
-        return hasStoredKey && AllowsPublicKey(ex.Message) ? AuthVerdict.Rejected : AuthVerdict.Unknown;
+        if (ex is SshAgentSignException or AuthPromptCancelledException) return AuthVerdict.Unknown;
+        // OTP 등 추가 입력 요구는 비밀번호가 거부된 것이 아니다 (비밀번호를 보낸 뒤 OTP 를 물었더라도)
+        if (KbdAuth.IsExtraInputRequired(ex.Message)) return AuthVerdict.Unknown;
+        if (passwordSent || KbdAuth.IsPasswordAskedAgain(ex.Message)) return AuthVerdict.Rejected;
+        if (!hasStoredKey) return AuthVerdict.Unknown;
+        if (SshFailure.IsTooManyAuthFailures(ex)) return AuthVerdict.Rejected;
+        if (ex is SshAuthenticationException && ex.Message.StartsWith("Permission denied", StringComparison.OrdinalIgnoreCase) && AllowsPublicKey(ex.Message))
+            return AuthVerdict.Rejected;
+        return AuthVerdict.Unknown;
     }
 
     private static bool AllowsPublicKey(string message)
@@ -121,8 +133,13 @@ public static class SshExec
     internal static string? CredentialKey(HostEntry h)
     {
         if (string.IsNullOrWhiteSpace(h.Username)) return null;
-        if (string.IsNullOrEmpty(h.Password) && !h.HasKey) return null;
-        var parts = new List<string> { h.Username, h.Password ?? "", h.KeyPath ?? "", h.KeyMaterial ?? "", h.KeyPassphrase ?? "" };
+        var targetStored = !string.IsNullOrEmpty(h.Password) || h.HasKey;
+        // 대상에 저장된 자격이 없어도 점프 서버에 저장된 비밀번호·키가 있으면 점프 서버 기준으로 묶는다 (같은 점프 계정의 인증 실패가 서버 수만큼 반복되지 않게)
+        var jumpStored = h.Jump is { IsMissingJump: false } jh && (!string.IsNullOrEmpty(jh.Password) || jh.HasKey);
+        if (!targetStored && !jumpStored) return null;
+        var parts = targetStored
+            ? new List<string> { h.Username, h.Password ?? "", h.KeyPath ?? "", h.KeyMaterial ?? "", h.KeyPassphrase ?? "" }
+            : new List<string> { "jump-only" };
         // 점프 서버: 같은 점프 서버에 같은 계정으로 인증하는 서버끼리만 묶는다 — 점프 서버 인증이 거부되면 그 뒤 서버도 같은 점프 서버에 같은 실패를 보내게 된다
         if (h.Jump is { } j)
             parts.AddRange(["J", j.Id.ToString("N"), j.IsMissingJump ? "missing" : "", j.Username ?? "", j.Password ?? "", j.KeyPath ?? "", j.KeyMaterial ?? "", j.KeyPassphrase ?? ""]);
@@ -240,8 +257,8 @@ public static class SshExec
             try { tunnel = h.Jump is { } jump ? JumpTunnel.Open(jump, h.Address, h.Port, null, SshAuth.VerifyAcceptNew) : null; }
             catch (JumpTunnelException jex)
             {
-                // 점프 서버의 인증 거부 — 같은 점프 서버에 같은 계정으로 가는 묶음의 나머지도 같은 실패를 점프 서버에 보내게 되므로 거부로 알린다
-                if (outcome != null && jex.IsAuth) outcome.Value = AuthVerdict.Rejected;
+                // 점프 서버의 인증 거부·인증 단계 끊김 — 같은 점프 서버에 같은 계정으로 가는 묶음의 나머지도 같은 실패를 점프 서버에 보내게 되므로 거부로 알린다
+                if (outcome != null && jex.RejectsAccount) outcome.Value = AuthVerdict.Rejected;
                 return new ExecResult(h, false, null, "", jex.Message, sw.ElapsedMilliseconds);
             }
             using var tunnelScope = tunnel;
@@ -280,14 +297,17 @@ public static class SshExec
                     if (hostKeyError != null) return new ExecResult(h, false, null, "", $"{addr}: {hostKeyError}", sw.ElapsedMilliseconds);
                     if (ex is SshAuthenticationException)
                     {
-                        // 저장된 비밀번호·키를 보낸 뒤 서버가 명확히 거부한 경우만 "계정 거부" — 대화형 질문(OTP) 필요 등은 이 서버만의 문제일 수 있다
+                        // 저장된 비밀번호를 보낸 뒤의 인증 실패는 모두 "계정 거부" — 아무 자격도 보내기 전의 실패(OTP 질문만 등)는 이 서버만의 문제일 수 있다
                         if (outcome != null) outcome.Value = ClassifyAuthFailure(ex, info.PasswordSent, h.HasKey);
                         return new ExecResult(h, false, null, "", $"{addr}: 인증 실패 — {ex.Message}{KeyPassphraseNote(info)}", sw.ElapsedMilliseconds);
                     }
                     // 호스트키를 받은 뒤(인증 단계)의 시간 초과·끊김(인증 시도 횟수 초과 포함)은 다른 주소로 다시 시도하지 않는다 — 같은 계정으로 인증이 한 번 더 나가 잠금 위험.
-                    // 계정이 거부된 것은 아니므로(Unknown) 묶음의 나머지는 다음 서버로 확인을 이어 간다
+                    // 저장된 비밀번호를 이미 보냈다면(또는 저장 키로 시도 횟수를 넘겼다면) 같은 계정의 나머지 서버에도 보내지 않는다 (ClassifyAuthFailure)
                     if (SshFailure.IsPermanent(ex, reachedAuth))
+                    {
+                        if (outcome != null) outcome.Value = ClassifyAuthFailure(ex, info.PasswordSent, h.HasKey);
                         return new ExecResult(h, false, null, "", $"{addr}: 인증 단계에서 실패 — {ex.Message} (다른 주소로 재시도하지 않음){KeyPassphraseNote(info)}", sw.ElapsedMilliseconds);
+                    }
                     errors.Add($"{addr} {ex.Message}");
                 }
             }
@@ -310,7 +330,7 @@ public static class SshExec
     }
 
     /// <summary>호스트의 원래 주소들 — 접속용 사본의 Address 를 바꿔 호스트키를 확인할 때 같은 서버의 다른 주소로 비교한다</summary>
-    internal static string?[] OriginalAddresses(HostEntry h) => [h.Address, h.PrivateIp, h.PublicIp];
+    internal static string?[] OriginalAddresses(HostEntry h) => [h.OriginalAddress, h.Address, h.PrivateIp, h.PublicIp];
 
     /// <summary>저장된 비밀번호를 키 암호로 썼다면 실패 메시지에 덧붙일 안내 (Claude 가 읽음)</summary>
     internal static string KeyPassphraseNote(AuthBuildInfo info) => info.PasswordUsedAsKeyPassphrase

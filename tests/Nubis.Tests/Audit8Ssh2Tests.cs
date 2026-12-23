@@ -199,10 +199,11 @@ public class Audit8Ssh2Tests
             new SshAgentSignException("Permission denied (publickey).", new TimeoutException()), passwordSent: true, hasStoredKey: true));
         Assert.Equal(SshExec.AuthVerdict.Unknown, SshExec.ClassifyAuthFailure(
             new AuthPromptCancelledException("Permission denied (publickey)."), passwordSent: true, hasStoredKey: true));
-        Assert.Equal(SshExec.AuthVerdict.Unknown, SshExec.ClassifyAuthFailure(
+        // 저장된 비밀번호를 보낸 뒤의 시도 횟수 초과 끊김 · 인증 단계 시간 초과는 거부로 본다 (계정 잠금 방지 — Audit8Ssh3Tests 참고)
+        Assert.Equal(SshExec.AuthVerdict.Rejected, SshExec.ClassifyAuthFailure(
             new SshConnectionException("The connection was closed by the server: Too many authentication failures", Renci.SshNet.Messages.Transport.DisconnectReason.NoMoreAuthenticationMethodsAvailable),
             passwordSent: true, hasStoredKey: true));
-        Assert.Equal(SshExec.AuthVerdict.Unknown, SshExec.ClassifyAuthFailure(new TimeoutException("x"), passwordSent: true, hasStoredKey: true));
+        Assert.Equal(SshExec.AuthVerdict.Rejected, SshExec.ClassifyAuthFailure(new TimeoutException("x"), passwordSent: true, hasStoredKey: true));
     }
 
     [Fact]

@@ -122,6 +122,11 @@ public sealed class HostEntry : INotifyPropertyChanged
     public string? PublicIp { get; set; }
     /// <summary>접속할 때 공인 IP 사용 (공인 IP 가 있을 때만)</summary>
     public bool UsePublicIp { get; set; }
+    /// <summary>
+    /// 접속용 사본(<see cref="ForConnection"/>)이 Address 를 공인 IP 등으로 바꾸기 전의 원래 Address (저장하지 않음).
+    /// 직접 등록한 호스트는 PrivateIp 가 비어 있어 Address 를 바꾸면 원래 주소가 사본에서 사라지므로, 형제 주소 호스트키 비교가 이 값도 후보로 쓴다
+    /// </summary>
+    [JsonIgnore] public string? OriginalAddress { get; set; }
 
     [JsonIgnore] public bool HasPublicIp => !string.IsNullOrWhiteSpace(PublicIp);
     /// <summary>사설(기본) 주소</summary>
@@ -207,6 +212,7 @@ public sealed class HostEntry : INotifyPropertyChanged
         var addr = (usePublic ?? UsePublicIp) && HasPublicIp ? PublicIp! : PrimaryAddress;
         if (addr == c.Address) return c;
         if (ReferenceEquals(c, this)) c = Clone();
+        c.OriginalAddress = c.Address;   // 형제 주소 호스트키 비교(SshAuth.CheckSiblingKeys)가 바뀌기 전 주소도 후보로 쓴다
         c.Address = addr;
         return c;
     }
