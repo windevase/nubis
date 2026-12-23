@@ -432,6 +432,30 @@ public class Audit8ImportTests
     }
 
     [Fact]
+    public void Ansible_호스트_한도_뒤에도_이미_있는_호스트는_다른_그룹에_추가된다()
+    {
+        var r = AnsibleInventoryImport.Parse($"[top]\nh[1:{AnsibleInventoryImport.MaxHosts}]\n[top:children]\nsub\n[sub]\nh[1:3]\nnewcomer[1:3]\n");
+        Assert.Equal(AnsibleInventoryImport.MaxHosts, r.Hosts.Count);
+        Assert.Equal("top / sub", r.Hosts.First(x => x.Name == "h2").Group);
+        Assert.DoesNotContain(r.Hosts, x => x.Name.StartsWith("newcomer"));
+    }
+
+    [Fact]
+    public void 미리보기_점프_안내는_Apply_와_같은_순서로_먼저_연결된_쪽이_남는다()
+    {
+        // internal→bastion 먼저, bastion→outer 나중: Apply 는 internal 의 점프가 남고 bastion 의 점프가 비워진다
+        var hosts = new List<HostEntry>();
+        var plan = ImportMerge.Plan(new[] { J("internal", "10.0.0.1", "bastion"), J("bastion", "10.0.0.2", "outer"), J("outer", "10.0.0.3") }, hosts, D);
+        Assert.Equal("", plan.Rows[0].Message ?? "");
+        Assert.Contains("bastion", plan.Rows[1].Message);
+        Assert.Contains("한 단계", plan.Rows[1].Message);
+        // 반대 순서: bastion→outer 가 먼저면 internal 의 점프가 비워진다
+        var plan2 = ImportMerge.Plan(new[] { J("bastion", "10.0.0.2", "outer"), J("internal", "10.0.0.1", "bastion"), J("outer", "10.0.0.3") }, new List<HostEntry>(), D);
+        Assert.Equal("", plan2.Rows[0].Message ?? "");
+        Assert.Contains("internal", plan2.Rows[1].Message);
+    }
+
+    [Fact]
     public void Ansible_한도_안의_범위는_그대로_펼친다()
     {
         var r = AnsibleInventoryImport.Parse("[web]\nweb[01:03].example.com\nlb\n");
@@ -471,6 +495,16 @@ public class Audit8ImportTests
     [InlineData("Server Port", "2222", "port")]
     [InlineData("포트(SSH)", "2222", "port")]
     [InlineData("Port Number", "2222", "port")]
+    [InlineData("DB IP", "10.0.0.1", "addr")]
+    [InlineData("WAS IP", "10.0.0.1", "addr")]
+    [InlineData("WEB IP", "10.0.0.1", "addr")]
+    [InlineData("웹서버 IP", "10.0.0.1", "addr")]
+    [InlineData("고정 IP", "10.0.0.1", "addr")]
+    [InlineData("서비스 IP", "10.0.0.1", "addr")]
+    [InlineData("EIP", "10.0.0.1", "addr")]
+    [InlineData("VIP", "10.0.0.1", "addr")]
+    [InlineData("NAT IP", "10.0.0.1", "addr")]
+    [InlineData("사용자 계정", "ops", "user")]
     public void 표_머리글_흔한_변형은_계속_인식한다(string header, string value, string kind)
     {
         string text = kind == "addr"

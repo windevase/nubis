@@ -1,10 +1,10 @@
 {
   "이름·그룹·사용자명의 제어 문자·보이지 않는 문자를 지웠습니다.": "Removed control and invisible characters from the name, group, or username.",
-  "점프 서버 '{0}' 도 점프 서버를 거쳐 접속합니다. 점프 서버는 한 단계만 지원해 비워 둡니다.": "Jump server '{0}' itself connects through another jump server. Only one jump level is supported, so it will be left empty.",
+  "점프 서버는 한 단계만 지원합니다. 줄 순서상 먼저 연결된 쪽이 남고 {0} 의 점프 설정은 비웁니다.": "Only one jump level is supported. The earlier line in order keeps its link, so the jump setting of {0} will be left empty.",
   "{0}: 점프 서버 '{1}' 도 점프 서버를 거쳐 접속합니다. 점프 서버는 한 단계만 지원해 비워 두었습니다.": "{0}: jump server '{1}' itself connects through another jump server. Only one jump level is supported, so it was left empty.",
   "{0}: 이 호스트가 이미 다른 호스트의 점프 서버라 점프 서버 '{1}' 를 지정하지 않았습니다 (점프 서버는 한 단계만 지원).": "{0}: this host is already another host's jump server, so jump server '{1}' was not set (only one jump level is supported).",
   "네트워크·장치 경로는 따라 읽지 않습니다.": "Network and device paths are not followed.",
-  "Include 의 * ? 를 펼치다 항목 {0}개 또는 {1}초 한도를 넘어 나머지 Include 는 건너뛰었습니다. 더 좁은 경로를 쓰세요.": "Expanding * ? in Include exceeded the limit of {0} entries or {1} seconds, so the remaining Include lines were skipped. Use a narrower path.",
+  "Include 의 * ? 를 펼치다 항목 {0}개 또는 {1}초 한도를 넘어 나머지 와일드카드 Include 는 건너뛰었습니다. 더 좁은 경로를 쓰세요.": "Expanding * ? in Include exceeded the limit of {0} entries or {1} seconds, so the remaining wildcard Include lines were skipped. Use a narrower path.",
   "XML 요소 중첩이 {0}단계를 넘습니다.": "XML elements are nested deeper than {0} levels.",
   "YAML 중첩이 {0}단계를 넘습니다.": "YAML is nested deeper than {0} levels.",
   "호스트 범위 패턴을 펼친 횟수가 {0}개를 넘어 나머지 범위는 건너뛰었습니다.": "Host range patterns expanded more than {0} names, so the remaining ranges were skipped."

@@ -321,7 +321,7 @@ public static class SshConfigImport
         if (st.GlobLimitWarned) return true;
         if (++st.GlobVisited <= (TestGlobEntryLimit ?? MaxGlobEntries) && st.GlobWatch!.ElapsedMilliseconds <= MaxGlobMilliseconds) return false;
         st.GlobLimitWarned = true;
-        st.Warnings.Add(L.F("Include 의 * ? 를 펼치다 항목 {0}개 또는 {1}초 한도를 넘어 나머지 Include 는 건너뛰었습니다. 더 좁은 경로를 쓰세요.",
+        st.Warnings.Add(L.F("Include 의 * ? 를 펼치다 항목 {0}개 또는 {1}초 한도를 넘어 나머지 와일드카드 Include 는 건너뛰었습니다. 더 좁은 경로를 쓰세요.",
             MaxGlobEntries, MaxGlobMilliseconds / 1000));
         return true;
     }
