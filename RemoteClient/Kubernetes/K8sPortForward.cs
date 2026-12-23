@@ -51,7 +51,7 @@ public static class K8sPortForward
     }
 
     /// <summary>쿠버네티스 이름 (네임스페이스 · 파드 · 서비스) — kubectl 인자로 그대로 넘기므로 다른 문자는 받지 않는다</summary>
-    public static bool IsK8sName(string s) => Regex.IsMatch(s, "^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$");
+    public static bool IsK8sName(string s) => Regex.IsMatch(s, @"^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?\z");
 
     public static bool ValidPort(int p) => p is >= 1 and <= 65535;
 

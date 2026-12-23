@@ -471,7 +471,7 @@ public static class KubectlArgs
         foreach (var a in args)
         {
             sb.Append(' ');
-            if (a.Length > 0 && Regex.IsMatch(a, @"^[A-Za-z0-9._/:=@,+%-]+$")) sb.Append(a);
+            if (a.Length > 0 && Regex.IsMatch(a, @"^[A-Za-z0-9._/:=@,+%-]+\z")) sb.Append(a);
             else if (a.Contains('\'')) return null;
             else sb.Append('\'').Append(a).Append('\'');
         }
@@ -570,6 +570,9 @@ public static class Kubectl
     public static bool CommandExists(string command)
     {
         if (string.IsNullOrWhiteSpace(command)) return false;
+        // UNC · 장치 경로는 확인하지 않는다 — File.Exists 만으로도 그 서버에 SMB 접속(NTLM 자격 증명 노출)이 일어난다.
+        // 가져오기 확인 창 전에 불리는 곳(배지)이라 악성 kubeconfig 가 확인 전에 유출시키지 못하게 즉시 false
+        if (McpImport.IsUncLike(command.Trim())) return false;
         var now = Environment.TickCount64;
         if (CommandCache.TryGetValue(command, out var hit) && now - hit.At < CommandCacheMs) return hit.Exists;
         var exists = CommandExistsUncached(command);

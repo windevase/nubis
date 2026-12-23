@@ -44,7 +44,44 @@ public static class Kubeconfig
         { throw new FormatException(L.F("kubeconfig 를 읽지 못했습니다: {0}", ex.Message)); }
         if (stream.Documents.Count == 0 || stream.Documents[0].RootNode is not YamlMappingNode root)
             throw new FormatException(L.T("kubeconfig 형식이 아닙니다."));
+        ValidateKeys(root);
         return root;
+    }
+
+    /// <summary>
+    /// 키 조회·검사·읽기가 같은 키를 보게 하려고, 읽는 맵(최상위 · clusters/users/contexts 항목과 그 cluster/user/context · exec ·
+    /// auth-provider 맵)에 태그가 붙은 키(!!str tokenFile), 병합 키(&lt;&lt;), 스칼라가 아닌 키가 있으면 거부한다 —
+    /// kubectl(Go YAML)은 이런 키를 풀어 읽는데 우리 조회는 스칼라 값만 보면 서로 다른 키를 보게 되어 검사를 비껴갈 수 있다
+    /// </summary>
+    private static void ValidateKeys(YamlMappingNode root)
+    {
+        CheckMap(root, "kubeconfig");
+        foreach (var (listKey, bodyKey) in new[] { ("clusters", "cluster"), ("users", "user"), ("contexts", "context") })
+        {
+            if (Get(root, listKey) is not YamlSequenceNode seq) continue;
+            for (var i = 0; i < seq.Children.Count; i++)
+            {
+                if (seq.Children[i] is not YamlMappingNode item) continue;
+                var at = $"{listKey}[{i}]";
+                CheckMap(item, at);
+                if (Get(item, bodyKey) is not YamlMappingNode body) continue;
+                CheckMap(body, $"{at}.{bodyKey}");
+                if (listKey != "users") continue;
+                if (Get(body, "exec") is YamlMappingNode exec) CheckMap(exec, $"{at}.{bodyKey}.exec");
+                if (Get(body, "auth-provider") is YamlMappingNode ap)
+                {
+                    CheckMap(ap, $"{at}.{bodyKey}.auth-provider");
+                    if (Get(ap, "config") is YamlMappingNode apc) CheckMap(apc, $"{at}.{bodyKey}.auth-provider.config");
+                }
+            }
+        }
+    }
+
+    private static void CheckMap(YamlMappingNode m, string where)
+    {
+        foreach (var k in m.Children.Keys)
+            if (k is not YamlScalarNode { Tag.IsEmpty: true } s || s.Value == "<<")
+                throw new FormatException(L.F("kubeconfig 의 {0} 에 태그가 붙은 키 · 병합 키(<<) · 스칼라가 아닌 키가 있어 읽지 않습니다.", where));
     }
 
     /// <summary>한 번 읽어 두고 여러 번 쓴다 (가져오기 대화상자). 읽지 못하면 FormatException</summary>
@@ -53,8 +90,18 @@ public static class Kubeconfig
     /// <summary>큰따옴표 문자열 스칼라 (값이 숫자·bool 처럼 보여도 문자열로 읽히게)</summary>
     private static YamlScalarNode Q(string value) => new(value) { Style = ScalarStyle.DoubleQuoted };
 
-    private static YamlNode? Get(YamlMappingNode m, string key) =>
-        m.Children.TryGetValue(new YamlScalarNode(key), out var n) ? n : null;
+    /// <summary>
+    /// 키 조회 — 스칼라 키의 값(Value)으로만 비교한다 (태그는 비교하지 않음: LoadRoot 가 태그·병합·비스칼라 키를 거부하므로 같은 키를 본다).
+    /// 검사(ReferencedFiles · ContextAuth)와 읽기(CopyInlined · Extract)가 모두 이 함수로 같은 키를 보게 한다
+    /// </summary>
+    internal static YamlNode? Get(YamlMappingNode m, string key)
+    {
+        foreach (var (k, v) in m.Children)
+            if (k is YamlScalarNode s && s.Value == key) return v;
+        return null;
+    }
+
+    private static bool Has(YamlMappingNode m, string key) => Get(m, key) != null;
 
     private static string? Str(YamlMappingNode m, string key) => Get(m, key) is YamlScalarNode s ? s.Value : null;
 
@@ -212,7 +259,7 @@ public static class Kubeconfig
             if (m == null) return;
             foreach (var (fileKey, dataKey) in rules)
             {
-                if (m.Children.ContainsKey(new YamlScalarNode(dataKey))) continue;
+                if (Has(m, dataKey)) continue;
                 if (Get(m, fileKey) is not YamlScalarNode { Value: { Length: > 0 } p }) continue;
                 list.Add(ResolvePath(p, baseDir) ?? p);
             }
@@ -220,9 +267,41 @@ public static class Kubeconfig
         var clusterName = Str(ctx, "cluster") ?? "";
         var userName = Str(ctx, "user") ?? "";
         Collect(Named(root, "clusters", clusterName) is { } c ? Map(c, "cluster") : null, ("certificate-authority", "certificate-authority-data"));
-        Collect(Named(root, "users", userName) is { } u ? Map(u, "user") : null,
-            ("client-certificate", "client-certificate-data"), ("client-key", "client-key-data"), ("tokenFile", "token"));
+        var user = Named(root, "users", userName) is { } u ? Map(u, "user") : null;
+        Collect(user, ("client-certificate", "client-certificate-data"), ("client-key", "client-key-data"), ("tokenFile", "token"));
+        // auth-provider(oidc)의 CA 파일도 같은 검사 대상 — kubectl 이 읽는다
+        Collect(user != null && Map(user, "auth-provider") is { } ap ? Map(ap, "config") : null,
+            ("idp-certificate-authority", "idp-certificate-authority-data"));
         return list;
+    }
+
+    /// <summary>auth-provider 설정 한 줄 (Value 가 null 이면 값 숨김)</summary>
+    public sealed record AuthProviderInfo(string Name, IReadOnlyList<(string Key, string? Value)> Config);
+
+    /// <summary>값을 보여 줘도 되는 auth-provider 설정 키 — 실행할 명령·서버·식별 정보뿐. 그 밖의 키(토큰·시크릿·refresh-token 등)는 값을 숨긴다</summary>
+    private static readonly HashSet<string> AuthProviderVisibleKeys = new(StringComparer.Ordinal)
+    {
+        "cmd-path", "cmd-args", "token-key", "expiry-key", "idp-issuer-url", "client-id", "idp-certificate-authority",
+        "scopes", "tenant-id", "apiserver-id", "environment", "config-mode",
+    };
+
+    /// <summary>
+    /// context 의 사용자에 auth-provider 가 있으면 그 이름·설정 키 (없으면 null). 이 설정(예: gcp 의 cmd-path)은 kubectl 이 실행할 수 있으므로
+    /// exec 와 같이 가져오기 전에 확인받는다. 토큰류 값은 AuthProviderVisibleKeys 밖이면 숨긴다
+    /// </summary>
+    public static AuthProviderInfo? AuthProviderOf(KubeconfigDoc doc, string context)
+    {
+        var root = doc.Root;
+        var userName = Named(root, "contexts", context) is { } ci && Map(ci, "context") is { } ctx ? Str(ctx, "user") ?? "" : "";
+        if (Named(root, "users", userName) is not { } ui || Map(ui, "user") is not { } user || Map(user, "auth-provider") is not { } ap) return null;
+        var config = new List<(string, string?)>();
+        if (Map(ap, "config") is { } cfg)
+            foreach (var (k, v) in cfg.Children)
+            {
+                if (k is not YamlScalarNode { Value: { } key }) continue;
+                config.Add((key, AuthProviderVisibleKeys.Contains(key) && v is YamlScalarNode { Value: { } val } ? val : null));
+            }
+        return new AuthProviderInfo(Str(ap, "name") is { Length: > 0 } n ? n : "?", config);
     }
 
     // ----- KUBECONFIG 여러 파일 -----
@@ -351,7 +430,7 @@ public static class Kubeconfig
             var rule = rules.FirstOrDefault(r => r.FileKey == key);
             if (rule.FileKey == null) { copy.Add(k, v); continue; }
             // 같은 맵에 내용 키가 이미 있으면 그것이 우선 (kubectl 과 같음) — 파일 키는 버린다
-            if (m.Children.ContainsKey(new YamlScalarNode(rule.DataKey))) continue;
+            if (Has(m, rule.DataKey)) continue;
             // 빈 값(certificate-authority: "")·스칼라가 아닌 값은 kubectl 처럼 없는 것으로 본다 (ReferencedFiles 와 같은 규칙) —
             // 그대로 읽으면 기준 폴더 자체를 파일로 읽으려다 가져오기가 실패한다
             if (v is not YamlScalarNode { Value: { Length: > 0 } path }) continue;
@@ -430,7 +509,12 @@ public static class KubeconfigImport
     public sealed record Source(string Yaml, string? BaseDir, string? Error);
 
     /// <summary>context 한 줄의 정보 (토큰·인증서 값 없음)</summary>
-    public sealed record ContextInfo(KubeContext Context, K8sAuthKind Auth, string? ExecCommand, bool AlreadyImported, bool DefaultSelected);
+    public sealed record ContextInfo(KubeContext Context, K8sAuthKind Auth, string? ExecCommand, bool AlreadyImported, bool DefaultSelected,
+        string? AuthProvider = null)
+    {
+        /// <summary>가져오기 전에 사용자 확인이 필요한 인증인가 — exec 명령 또는 auth-provider (kubectl 을 실행할 때 이 PC 에서 명령이 돌 수 있다)</summary>
+        public bool NeedsAuthConfirm => ExecCommand != null || AuthProvider != null;
+    }
 
     public static string HomeConfig => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".kube", "config");
 
@@ -495,7 +579,8 @@ public static class KubeconfigImport
         {
             var dup = K8sSync.AlreadyImported(existing, c);
             var (kind, cmd) = Kubeconfig.ContextAuth(doc, c.Name, baseDir);
-            return new ContextInfo(c, kind, cmd, dup, !dup && (c.Name == current || existing.Count == 0));
+            return new ContextInfo(c, kind, cmd, dup, !dup && (c.Name == current || existing.Count == 0),
+                Kubeconfig.AuthProviderOf(doc, c.Name)?.Name);
         }).ToList();
     }
 

@@ -481,16 +481,19 @@ public partial class MainWindow
     internal SessionTab? OpenK8sPodTab(K8sCluster c, K8sItem pod, string? container, bool logs, bool previous)
     {
         if (!EnsureK8sReady(c)) return null;
+        LocalTerminalView? view = null;
         try
         {
             var args = logs ? K8sTerminal.LogsArgs(c, pod, container, previous) : K8sTerminal.ShellArgs(c, pod, container);
             var hint = logs ? L.T("로그 보기가 끝났습니다.") : L.T("파드 셸이 종료되었습니다.");
-            var view = K8sTerminal.PodView(c, args, hint);
+            view = K8sTerminal.PodView(c, args, hint);
             var title = logs ? L.F("{0} 로그", pod.Name) : pod.Name;
             return AddTab(new SessionTab { Id = _nextSessionId++, Title = title, Protocol = Protocol.Local, View = view, K8sClusterId = c.Id, K8sPod = true });
         }
         catch (Exception ex)
         {
+            // 뷰는 만들었는데 탭 추가가 실패하면 닫을 기회가 없다 — 임시 kubeconfig·터미널을 여기서 정리
+            try { view?.CloseSession(); } catch { }
             Dialog.Show(this, ex.Message, "Kubernetes", MessageBoxButton.OK, MessageBoxImage.Error);
             return null;
         }

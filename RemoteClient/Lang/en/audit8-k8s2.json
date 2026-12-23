@@ -1,0 +1,5 @@
+{
+  "kubeconfig 의 {0} 에 태그가 붙은 키 · 병합 키(<<) · 스칼라가 아닌 키가 있어 읽지 않습니다.": "The kubeconfig has a tagged key, a merge key (<<) or a non-scalar key in {0}, so it is not read.",
+  "값 숨김": "value hidden",
+  "⚠ auth-provider 인증 설정이 있습니다. 이 클러스터에 kubectl 을 실행할 때 그 설정의 명령(cmd-path 등)이 이 PC 에서 실행될 수 있으니 아는 설정인지 확인하세요.": "⚠ This kubeconfig has an auth-provider setting. When kubectl runs against this cluster, the command in that setting (cmd-path etc.) may run on this PC, so make sure you recognize it."
+}
