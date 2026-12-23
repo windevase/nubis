@@ -49,13 +49,17 @@ public static class Kubeconfig
     }
 
     /// <summary>
-    /// 키 조회·검사·읽기가 같은 키를 보게 하려고, 읽는 맵(최상위 · clusters/users/contexts 항목과 그 cluster/user/context · exec ·
-    /// auth-provider 맵)에 태그가 붙은 키(!!str tokenFile), 병합 키(&lt;&lt;), 스칼라가 아닌 키가 있으면 거부한다 —
-    /// kubectl(Go YAML)은 이런 키를 풀어 읽는데 우리 조회는 스칼라 값만 보면 서로 다른 키를 보게 되어 검사를 비껴갈 수 있다
+    /// 키 조회·검사·읽기가 같은 키를 보게 하려고 검사한다 — kubectl(Go YAML)은 태그가 붙은 키(!!str tokenFile) · 병합 키(&lt;&lt;) ·
+    /// 스칼라가 아닌 키를 풀어 읽는데 우리 조회는 스칼라 값만 보면 서로 다른 키를 보게 되어 검사를 비껴갈 수 있다.
+    /// 최상위와 clusters/users/contexts 항목 맵은 키만, 복사·사용되는 cluster/user/context 본문은 그 안(exec · exec.env 각 항목 ·
+    /// exec.args · auth-provider · auth-provider.config 포함)을 재귀로 훑어 키와 값 모두 거부한다 (명시 태그 !!binary · !!str 등은 값에도 거부 —
+    /// 우리가 본 값과 kubectl 이 푼 값이 달라진다). 따옴표 스칼라(태그 없음)는 허용 (JSON kubeconfig).
+    /// 별칭으로 공유된 노드는 한 번만 본다 (별칭 겹침으로 훑는 시간이 폭증하지 않게)
     /// </summary>
     private static void ValidateKeys(YamlMappingNode root)
     {
         CheckMap(root, "kubeconfig");
+        var seen = new HashSet<YamlNode>(ReferenceEqualityComparer.Instance);   // YamlNode 의 Equals 는 값 비교(재귀 해시)라 쓰지 않는다
         foreach (var (listKey, bodyKey) in new[] { ("clusters", "cluster"), ("users", "user"), ("contexts", "context") })
         {
             if (Get(root, listKey) is not YamlSequenceNode seq) continue;
@@ -64,15 +68,7 @@ public static class Kubeconfig
                 if (seq.Children[i] is not YamlMappingNode item) continue;
                 var at = $"{listKey}[{i}]";
                 CheckMap(item, at);
-                if (Get(item, bodyKey) is not YamlMappingNode body) continue;
-                CheckMap(body, $"{at}.{bodyKey}");
-                if (listKey != "users") continue;
-                if (Get(body, "exec") is YamlMappingNode exec) CheckMap(exec, $"{at}.{bodyKey}.exec");
-                if (Get(body, "auth-provider") is YamlMappingNode ap)
-                {
-                    CheckMap(ap, $"{at}.{bodyKey}.auth-provider");
-                    if (Get(ap, "config") is YamlMappingNode apc) CheckMap(apc, $"{at}.{bodyKey}.auth-provider.config");
-                }
+                if (Get(item, bodyKey) is { } body) CheckBody(body, $"{at}.{bodyKey}", seen);
             }
         }
     }
@@ -83,6 +79,29 @@ public static class Kubeconfig
             if (k is not YamlScalarNode { Tag.IsEmpty: true } s || s.Value == "<<")
                 throw new FormatException(L.F("kubeconfig 의 {0} 에 태그가 붙은 키 · 병합 키(<<) · 스칼라가 아닌 키가 있어 읽지 않습니다.", where));
     }
+
+    /// <summary>본문 노드 전체 검사: 명시 태그가 붙은 노드(키·값·컬렉션) · 병합 키 · 스칼라가 아닌 키가 있으면 FormatException</summary>
+    private static void CheckBody(YamlNode node, string where, HashSet<YamlNode> seen)
+    {
+        if (!seen.Add(node)) return;
+        if (!node.Tag.IsEmpty) throw BodyRejected(where);
+        switch (node)
+        {
+            case YamlMappingNode m:
+                foreach (var (k, v) in m.Children)
+                {
+                    if (k is not YamlScalarNode { Tag.IsEmpty: true } ks || ks.Value == "<<") throw BodyRejected(where);
+                    CheckBody(v, where, seen);
+                }
+                break;
+            case YamlSequenceNode s:
+                foreach (var c in s.Children) CheckBody(c, where, seen);
+                break;
+        }
+    }
+
+    private static FormatException BodyRejected(string where) =>
+        new(L.F("kubeconfig 의 {0} 에 명시 태그(!!binary · !!str 등)가 붙은 키·값, 병합 키(<<), 스칼라가 아닌 키가 있어 읽지 않습니다.", where));
 
     /// <summary>한 번 읽어 두고 여러 번 쓴다 (가져오기 대화상자). 읽지 못하면 FormatException</summary>
     public static KubeconfigDoc Load(string yaml) => new(LoadRoot(yaml));

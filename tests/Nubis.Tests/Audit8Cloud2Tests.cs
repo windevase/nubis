@@ -51,9 +51,12 @@ public class Audit8Cloud2Tests
     [Fact]
     public void 흐름_안_복합_키도_거부()
     {
-        Assert.Throws<FormatException>(() => YamlGuard.Check("a: {? x : 1}"));
-        Assert.Throws<FormatException>(() => YamlGuard.Check("- ? x"));
-        Assert.Throws<FormatException>(() => YamlGuard.Check("?\n  x\n: 1"));
+        // 파서 이벤트 검사는 `?` 표기가 아니라 키 자리의 노드 종류를 본다 — 스칼라 키는 `? x` 로 써도 무해하므로 통과, 컬렉션·별칭 키는 거부
+        Assert.Throws<FormatException>(() => YamlGuard.Check("a: {? [x] : 1}"));
+        Assert.Throws<FormatException>(() => YamlGuard.Check("- ? {x: 1}"));
+        Assert.Throws<FormatException>(() => YamlGuard.Check("?\n  [x]\n: 1"));
+        YamlGuard.Check("a: {? x : 1}");
+        YamlGuard.Check("?\n  x\n: 1");
     }
 
     [Fact]

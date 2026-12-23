@@ -1,194 +1,109 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
+using YamlDotNet.Core;
+using YamlDotNet.Core.Events;
 
 namespace Nubis;
 
 /// <summary>
 /// 외부에서 받은 YAML(kubeconfig · Ansible 인벤토리)을 YamlStream.Load 에 넘기기 전에 거르는 검사.
-/// YamlDotNet 은 중첩이 아주 깊은 입력(`[` 5만 개 등, 1MB 안쪽)에서 StackOverflow 로 프로세스를 죽였다 (16.3.0 실측).
-/// StackOverflow 는 잡을 수 없어서 파싱 전에 텍스트를 한 번 훑어 중첩 깊이를 근사로 세고 넘으면 거부한다.
-/// 근사라서 정상 파일을 막지 않게 넉넉하게(<see cref="MaxDepth"/>) 두고, 따옴표 문자열·주석·블록 스칼라(| >) 안은 세지 않는다.
-/// 별칭을 겹쳐 쓴 컬렉션(`&l2 [*l1, *l1, ...]` 를 단계마다 반복)을 매핑 키로 쓰면 깊이가 얕아도 YamlStream.Load 가 키 해시를
-/// 전부 펼쳐 단계마다 ~10배 느려진다(486자 30초). 키는 컬렉션일 수 없게 — 복합 키 `? `, 컬렉션·별칭 키(`[..]: v`, `*a : v`)를 거부하고
-/// 별칭 사용 수에도 상한(<see cref="MaxAliases"/>)을 둔다. kubeconfig · Ansible 인벤토리에는 필요 없는 문법이다.
+/// YamlDotNet 은 중첩이 아주 깊은 입력(`[` 5만 개 등, 1MB 안쪽)에서 StackOverflow 로 프로세스를 죽였고(16.3.0 실측),
+/// 별칭을 겹쳐 쓴 컬렉션(`&amp;l2 [*l1, *l1, ...]` 를 단계마다 반복)을 매핑 키로 쓰면 깊이가 얕아도 YamlStream.Load 가 키 해시를
+/// 전부 펼쳐 단계마다 ~10배 느려진다(486자 30초). StackOverflow 는 잡을 수 없어서 파싱 전에 검사해야 한다.
+/// 텍스트를 직접 훑는 근사는 줄바꿈 문자(CR · U+0085 · U+2028)·블록 스칼라·탭·태그 같은 문법 차이로 계속 우회됐다 →
+/// YamlStream.Load 와 같은 <see cref="Parser"/> 의 이벤트를 하나씩 읽으며 검사한다 (Parser 는 재귀 없이 스택으로 동작하므로
+/// 깊은 입력에서도 안전하고, 상한을 넘는 순간 끝까지 읽지 않고 거부한다).
+/// 거부 대상: 루트 컬렉션 아래 중첩(블록 · 흐름 합계)이 <see cref="MaxDepth"/> 단계를 넘는 입력 (YamlDotNet 자체 한도는 노드 100단계 — 그 전에 막는다) · 별칭이 <see cref="MaxAliases"/> 를 넘는 입력 ·
+/// 매핑 키 자리의 컬렉션·별칭 (kubeconfig · Ansible 인벤토리에는 필요 없는 문법이다. 병합 키 `&lt;&lt;: *x` 의 값 자리 별칭은 값이므로 허용).
+/// 문법 오류는 여기서 판정하지 않는다 — 같은 파서가 Load 에서 같은 오류를 내므로 호출부의 기존 catch 가 그대로 처리한다.
 /// </summary>
 public static class YamlGuard
 {
-    /// <summary>흐름 컬렉션([ {) 중첩과 블록 들여쓰기 단계 각각의 상한. 정상 파일은 10단계 안팎</summary>
+    /// <summary>루트 컬렉션 아래 컬렉션 중첩(블록 · 흐름 합계) 상한. 정상 파일은 10단계 안팎</summary>
     public const int MaxDepth = 64;
 
-    /// <summary>문서 전체 별칭(*이름) 사용 수 상한. 정상 인벤토리는 수십 개 안팎(병합 키 `<<: *x`)</summary>
+    /// <summary>문서 전체 별칭(*이름) 사용 수 상한. 정상 인벤토리는 수십 개 안팎(병합 키 `&lt;&lt;: *x`)</summary>
     public const int MaxAliases = 1000;
 
-    /// <summary>중첩이 너무 깊으면 FormatException (화면에 보이는 문구)</summary>
+    /// <summary>읽는 이벤트 수 상한 (보조) — 1MB 입력이 만들 수 있는 이벤트보다 훨씬 많다. 비정상적으로 큰 입력이 오래 걸리지 않게</summary>
+    public const int MaxEvents = 2_000_000;
+
+    // 스택 항목: 매핑이면 키 차례 · 값 차례, 시퀀스면 InSequence
+    private const byte InSequence = 0, ExpectKey = 1, ExpectValue = 2;
+
+    /// <summary>위험한 구조면 FormatException (화면에 보이는 문구)</summary>
     public static void Check(string text)
     {
         if (string.IsNullOrEmpty(text)) return;
 
-        var levels = new List<int>();   // 블록 들여쓰기 열 스택 (증가 순)
-        int flow = 0;                   // 흐름 컬렉션 깊이 (줄을 넘어 이어진다)
-        char quote = '\0';              // 열린 따옴표 (여러 줄 문자열이면 줄을 넘어 이어진다)
-        int blockScalarIndent = -1;     // >= 0 이면 블록 스칼라 안: 이 들여쓰기보다 깊은 줄은 내용
-        int aliases = 0;                // 별칭 사용 수 (문서 경계와 무관하게 전체 합계)
-
-        int pos = 0, n = text.Length;
-        while (pos < n)
+        var stack = new List<byte>();   // 열린 컬렉션 (시퀀스 / 매핑: 키 차례 · 값 차례)
+        int aliases = 0, events = 0;
+        try
         {
-            int ls = pos;
-            int le = text.IndexOf('\n', pos);
-            if (le < 0) le = n;
-            pos = le + 1;
-            int end = le;
-            if (end > ls && text[end - 1] == '\r') end--;
-
-            int indent = 0;
-            while (ls + indent < end && text[ls + indent] == ' ') indent++;
-            int cs = ls + indent;                       // 내용 시작
-            if (cs >= end) continue;                    // 빈 줄
-
-            if (blockScalarIndent >= 0)
+            var parser = new Parser(new StringReader(text));
+            while (parser.MoveNext())
             {
-                if (indent > blockScalarIndent) continue;
-                blockScalarIndent = -1;
-            }
-
-            if (quote == '\0' && flow == 0)
-            {
-                if (text[cs] == '#') continue;
-                if (indent == 0 && end - cs >= 3 && (string.CompareOrdinal(text, cs, "---", 0, 3) == 0 || string.CompareOrdinal(text, cs, "...", 0, 3) == 0)
-                    && (end - cs == 3 || text[cs + 3] is ' ' or '\t'))
+                if (++events > MaxEvents) throw TooBig();
+                switch (parser.Current)
                 {
-                    levels.Clear();                     // 문서 경계
-                    cs += 3;
-                    if (cs >= end) continue;
+                    case Scalar:
+                        Child(stack, scalar: true);
+                        break;
+                    case AnchorAlias:
+                        if (++aliases > MaxAliases) throw ComplexKey();
+                        Child(stack, scalar: false);
+                        break;
+                    case MappingStart:
+                        Child(stack, scalar: false);
+                        Enter(stack, ExpectKey);
+                        break;
+                    case SequenceStart:
+                        Child(stack, scalar: false);
+                        Enter(stack, InSequence);
+                        break;
+                    case MappingEnd or SequenceEnd:
+                        if (stack.Count == 0) break;
+                        stack.RemoveAt(stack.Count - 1);
+                        break;
+                    case DocumentStart:
+                        stack.Clear();
+                        break;
                 }
-                ApplyBlockLevels(levels, text, ls, cs, end);
             }
-
-            ScanLine(text, cs, end, indent, ref flow, ref quote, ref blockScalarIndent, ref aliases);
+        }
+        catch (Exception ex) when (ex is YamlException or InvalidOperationException)
+        {
+            // 문법 오류 — YamlStream.Load 가 같은 자리에서 같은 오류를 낸다 (호출부 catch 가 처리). 그 앞의 위험한 구조는 이미 거부했다
         }
     }
 
-    // "- - - a" 처럼 한 줄에 겹쳐 쓴 시퀀스 항목도 각각 한 단계로 센다
-    private static void ApplyBlockLevels(List<int> levels, string text, int ls, int cs, int end)
+    // 새 노드가 시작될 때 부모의 차례를 넘긴다. 매핑의 키 차례에 스칼라가 아닌 노드가 오면 거부
+    private static void Child(List<byte> stack, bool scalar)
     {
-        int p = cs;
-        while (true)
+        if (stack.Count == 0) return;
+        int top = stack.Count - 1;
+        switch (stack[top])
         {
-            Apply(levels, p - ls);
-            if (text[p] == '-' && (p + 1 >= end || text[p + 1] is ' ' or '\t'))
-            {
-                p++;
-                while (p < end && text[p] is ' ' or '\t') p++;
-                if (p >= end || text[p] == '#') return;
-                continue;
-            }
-            return;
+            case ExpectKey:
+                if (!scalar) throw ComplexKey();
+                stack[top] = ExpectValue;
+                break;
+            case ExpectValue:
+                stack[top] = ExpectKey;
+                break;
         }
     }
 
-    private static void Apply(List<int> levels, int col)
+    private static void Enter(List<byte> stack, byte state)
     {
-        while (levels.Count > 0 && levels[^1] > col) levels.RemoveAt(levels.Count - 1);
-        if (levels.Count == 0 || levels[^1] < col)
-        {
-            levels.Add(col);
-            if (levels.Count > MaxDepth) throw TooDeep();
-        }
-    }
-
-    private static void ScanLine(string text, int cs, int end, int indent, ref int flow, ref char quote, ref int blockScalarIndent, ref int aliases)
-    {
-        bool atStart = quote == '\0';       // 스칼라·컬렉션이 시작할 수 있는 자리
-        for (int p = cs; p < end; p++)
-        {
-            char c = text[p];
-            if (quote != '\0')
-            {
-                if (quote == '"' && c == '\\') { p++; continue; }
-                if (c == quote)
-                {
-                    if (quote == '\'' && p + 1 < end && text[p + 1] == '\'') { p++; continue; }
-                    quote = '\0';
-                    atStart = false;
-                }
-                continue;
-            }
-            if (c is ' ' or '\t') continue;
-            if (c == '#' && (p == cs || text[p - 1] is ' ' or '\t')) return;   // 주석
-
-            if (atStart)
-            {
-                if (c is '"' or '\'') { quote = c; atStart = false; continue; }
-                if (c is '[' or '{')
-                {
-                    if (++flow > MaxDepth) throw TooDeep();
-                    continue;                                  // 안쪽도 시작 자리
-                }
-                if (c == '?' && (p + 1 >= end || text[p + 1] is ' ' or '\t')) throw ComplexKey();   // 복합 키 지시자
-                if (c == '*')                                  // 별칭: 수 상한 + 키 자리 거부
-                {
-                    if (++aliases > MaxAliases) throw ComplexKey();
-                    int q = p + 1;
-                    while (q < end && text[q] is not (' ' or '\t' or ',' or ':' or '[' or ']' or '{' or '}')) q++;
-                    if (IsKeyColon(text, q, end)) throw ComplexKey();
-                    p = q - 1;
-                    atStart = false;
-                    continue;
-                }
-                if (c is '&' or '!')                           // 앵커·태그 뒤에 컬렉션이 올 수 있다
-                {
-                    while (p + 1 < end && text[p + 1] is not (' ' or '\t')) p++;
-                    continue;
-                }
-                if (flow == 0 && (c is '|' or '>') && IsBlockScalarHeader(text, p + 1, end))
-                {
-                    blockScalarIndent = indent;
-                    return;
-                }
-            }
-
-            switch (c)
-            {
-                case ']' or '}':
-                    if (flow > 0)
-                    {
-                        flow--;
-                        if (IsKeyColon(text, p + 1, end)) throw ComplexKey();   // [..]: v · {..}: v — 컬렉션이 키
-                    }
-                    atStart = false;
-                    break;
-                case ',' when flow > 0:
-                    atStart = true;
-                    break;
-                case ':' when flow > 0 || p + 1 >= end || text[p + 1] is ' ' or '\t':
-                    atStart = true;
-                    break;
-                case '-' or '?' when p + 1 >= end || text[p + 1] is ' ' or '\t':
-                    break;                                     // 목록·키 표시: 시작 자리 상태 유지
-                default:
-                    atStart = false;
-                    break;
-            }
-        }
-    }
-
-    // p 부터 공백을 건너뛴 자리가 키 뒤의 `: `(또는 줄 끝 `:`) 인지
-    private static bool IsKeyColon(string text, int p, int end)
-    {
-        while (p < end && text[p] is ' ' or '\t') p++;
-        return p < end && text[p] == ':' && (p + 1 >= end || text[p + 1] is ' ' or '\t');
-    }
-
-    // `|` `>` 다음이 [0-9+-]* 와 공백·주석뿐이면 블록 스칼라 머리
-    private static bool IsBlockScalarHeader(string text, int p, int end)
-    {
-        while (p < end && (char.IsAsciiDigit(text[p]) || text[p] is '+' or '-')) p++;
-        while (p < end && text[p] is ' ' or '\t') p++;
-        return p >= end || text[p] == '#';
+        stack.Add(state);
+        if (stack.Count > MaxDepth + 1) throw TooDeep();   // 루트 컬렉션은 세지 않는다
     }
 
     private static FormatException ComplexKey() => new(L.T("YAML 의 복합 키·별칭 키 또는 과도한 별칭은 지원하지 않습니다"));
 
     private static FormatException TooDeep() => new(L.T("YAML 중첩이 너무 깊습니다"));
+
+    private static FormatException TooBig() => new(L.T("YAML 이 너무 큽니다"));
 }
