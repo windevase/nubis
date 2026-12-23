@@ -24,7 +24,7 @@ public sealed class KubeconfigDoc
 /// 독립 kubeconfig 를 만든다. 파일 경로로 가리킨 인증서·토큰은 내용으로 넣어(인라인) 원본 파일이 없어도 쓰이게 한다.
 /// 새로 만드는 문자열 값은 큰따옴표로 쓴다 — plain 으로 쓰면 "123"·"true"·"1.29" 같은 이름이 숫자·bool 로 읽혀 kubectl 이 거부한다.
 /// </summary>
-public static class Kubeconfig
+public static partial class Kubeconfig
 {
     /// <summary>받아들이는 최대 크기 (붙여넣기·파일). kubeconfig 는 보통 수십 KB</summary>
     public const int MaxChars = 1 << 20;
@@ -280,37 +280,6 @@ public static class Kubeconfig
         return (kind, cmd);
     }
 
-    /// <summary>
-    /// context 를 가져올 때(Extract) 읽게 될 인증 파일 경로 — certificate-authority · client-certificate · client-key · tokenFile 중
-    /// 같은 맵에 *-data / token 값이 없는 것 (Extract 와 같은 규칙). 환경 변수·~·상대 경로(baseDir 기준)를 푼 경로,
-    /// 풀 수 없으면(붙여넣기의 상대 경로) 원문. 파일은 읽지 않는다 — MCP 가져오기가 읽기 전에 경로를 검사할 때 쓴다
-    /// </summary>
-    public static List<string> ReferencedFiles(KubeconfigDoc doc, string context, string? baseDir)
-    {
-        var root = doc.Root;
-        var list = new List<string>();
-        if (Named(root, "contexts", context) is not { } ci || Map(ci, "context") is not { } ctx) return list;
-        void Collect(YamlMappingNode? m, params (string FileKey, string DataKey)[] rules)
-        {
-            if (m == null) return;
-            foreach (var (fileKey, dataKey) in rules)
-            {
-                if (Has(m, dataKey)) continue;
-                if (Get(m, fileKey) is not YamlScalarNode { Value: { Length: > 0 } p }) continue;
-                list.Add(ResolvePath(p, baseDir) ?? p);
-            }
-        }
-        var clusterName = Str(ctx, "cluster") ?? "";
-        var userName = Str(ctx, "user") ?? "";
-        Collect(Named(root, "clusters", clusterName) is { } c ? Map(c, "cluster") : null, ("certificate-authority", "certificate-authority-data"));
-        var user = Named(root, "users", userName) is { } u ? Map(u, "user") : null;
-        Collect(user, ("client-certificate", "client-certificate-data"), ("client-key", "client-key-data"), ("tokenFile", "token"));
-        // auth-provider(oidc)의 CA 파일도 같은 검사 대상 — kubectl 이 읽는다
-        Collect(user != null && Map(user, "auth-provider") is { } ap ? Map(ap, "config") : null,
-            ("idp-certificate-authority", "idp-certificate-authority-data"));
-        return list;
-    }
-
     /// <summary>auth-provider 설정 한 줄 (Value 가 null 이면 값 숨김)</summary>
     public sealed record AuthProviderInfo(string Name, IReadOnlyList<(string Key, string? Value)> Config);
 
@@ -407,7 +376,20 @@ public static class Kubeconfig
         foreach (var k in pathKeys)
             if (Str(body, k) is { Length: > 0 } p && ResolvePath(p, baseDir) is { } abs)
                 newBody.Children[new YamlScalarNode(k)] = Q(abs);
-        if (exec) ResolveExecCommand(newBody, baseDir, required: false);
+        if (exec)
+        {
+            ResolveExecCommand(newBody, baseDir, required: false);
+            // auth-provider(oidc)의 CA 파일 경로도 이 파일 폴더 기준으로 (합친 뒤에는 기준 폴더가 없다)
+            if (Map(newBody, "auth-provider") is { } ap && Map(ap, "config") is { } cfg &&
+                Str(cfg, "idp-certificate-authority") is { Length: > 0 } idp && ResolvePath(idp, baseDir) is { } idpAbs)
+            {
+                var newCfg = CopyMap(cfg);
+                newCfg.Children[new YamlScalarNode("idp-certificate-authority")] = Q(idpAbs);
+                var newAp = CopyMap(ap);
+                newAp.Children[new YamlScalarNode("config")] = newCfg;
+                newBody.Children[new YamlScalarNode("auth-provider")] = newAp;
+            }
+        }
         var copy = CopyMap(item);
         copy.Children[new YamlScalarNode(bodyKey)] = newBody;
         return copy;
@@ -498,12 +480,16 @@ public static class Kubeconfig
     internal static bool IsRelativeWithSeparator(string cmd) =>
         (cmd.Contains('/') || cmd.Contains('\\')) && !Path.IsPathRooted(cmd) && !cmd.StartsWith('~');
 
-    /// <summary>환경 변수·~ 를 풀고 상대 경로면 baseDir 기준으로. 상대 경로인데 baseDir 이 없으면 null</summary>
-    private static string? ResolvePath(string path, string? baseDir)
+    /// <summary>
+    /// ~ 를 홈 폴더로 풀고 상대 경로면 baseDir 기준으로. 상대 경로인데 baseDir 이 없으면 null.
+    /// 환경 변수(%X% · $X)는 풀지 않는다 — kubectl 도 풀지 않고, 풀면 검사하는 경로와 실제 읽는 경로가 어긋날 수 있다 (표기가 있으면 KubeFileGuard 가 거부)
+    /// </summary>
+    internal static string? ResolvePath(string path, string? baseDir)
     {
-        var expanded = Environment.ExpandEnvironmentVariables(path);
-        if (expanded.StartsWith("~/") || expanded.StartsWith("~\\"))
-            expanded = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), expanded[2..]);
+        var expanded = path;
+        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        if (expanded == "~") expanded = home;
+        else if (expanded.StartsWith("~/") || expanded.StartsWith("~\\")) expanded = Path.Combine(home, expanded[2..]);
         if (Path.IsPathRooted(expanded)) return expanded;
         return baseDir == null ? null : Path.Combine(baseDir, expanded);
     }
@@ -512,6 +498,9 @@ public static class Kubeconfig
     {
         var expanded = ResolvePath(path, baseDir)
                        ?? throw new FormatException(L.F("붙여 넣은 kubeconfig 가 파일 '{0}' 을(를) 가리킵니다. 파일로 가져오거나 *-data 값으로 바꿔 주세요.", path));
+        // 읽기 직전 마지막 방어선 — 가져오기 창·MCP 의 사전 검사와 같은 규칙 (민감 파일을 읽어 클러스터 인증으로 저장하지 않는다)
+        if (KubeFileGuard.Blocked(path, expanded, AppPaths.DataDir, AppPaths.RootDir) is { } why)
+            throw new FormatException(L.F("인증 파일 '{0}' 을(를) 읽지 않습니다: {1}", path, why));
         try
         {
             var info = new FileInfo(expanded);
@@ -660,35 +649,21 @@ public static class KubeconfigImport
     }
 
     /// <summary>
-    /// context 를 가져올 때 읽을 인증 파일(certificate-authority · client-certificate · client-key · tokenFile) 검사 — MCP import_k8s_clusters 와 같은 규칙
-    /// (McpK8sRules.BlockedReferencedFile: UNC·장치 경로(NTLM 노출) · Nubis 데이터 폴더 · ~/.ssh(개인키)). 악성 kubeconfig 가
-    /// tokenFile 로 개인키를 토큰으로 서버에 보내거나 UNC 로 자격 증명을 흘리지 못하게 한다.
+    /// context 를 가져올 때 읽을 인증 파일(certificate-authority · client-certificate · client-key · tokenFile · idp-certificate-authority) 검사 —
+    /// MCP import_k8s_clusters 와 같은 규칙 (KubeFileGuard: UNC·장치 경로 · 환경 변수 표기 · Nubis 데이터 폴더 · 개인키·클라우드 자격 파일 등).
+    /// 악성 kubeconfig 가 tokenFile 로 개인키·자격 파일을 토큰으로 서버에 보내거나 UNC 로 자격 증명을 흘리지 못하게 한다.
     /// 붙여넣기(pasted)는 기준 폴더가 없고 눈으로 확인하기 어려우므로 파일 참조 자체를 거부한다. 문제 없으면 null, 있으면 화면에 보일 이유
     /// </summary>
     public static string? BlockedFile(KubeconfigDoc doc, string context, string? baseDir, bool pasted)
     {
-        var files = Kubeconfig.ReferencedFiles(doc, context, baseDir);
-        if (files.Count == 0) return null;
-        if (pasted) return L.F("붙여 넣은 kubeconfig 가 파일 '{0}' 을(를) 가리킵니다. 파일로 가져오거나 *-data 값으로 바꿔 주세요.", files[0]);
-        var sshDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".ssh");
-        foreach (var f in files)
-            if (McpK8sRules.BlockedReferencedFile(f, AppPaths.DataDir, AppPaths.RootDir, sshDir) is { } why)
-                return L.F("인증 파일 '{0}' 을(를) 읽지 않습니다: {1}", f, ReasonText(why));
+        var refs = Kubeconfig.FileReferences(doc, context, baseDir);
+        if (refs.Count == 0) return null;
+        if (pasted) return L.F("붙여 넣은 kubeconfig 가 파일 '{0}' 을(를) 가리킵니다. 파일로 가져오거나 *-data 값으로 바꿔 주세요.", refs[0].Path);
+        foreach (var r in refs)
+            if (KubeFileGuard.Blocked(r.RawPath, r.Path, AppPaths.DataDir, AppPaths.RootDir) is { } why)
+                return L.F("인증 파일 '{0}' 을(를) 읽지 않습니다: {1}", r.Path, why);
         return null;
     }
-
-    /// <summary>McpK8sRules.BlockedReferencedFile 의 이유(Claude 용 한국어)를 화면 문구로 (번역 대상)</summary>
-    private static string ReasonText(string why) => why switch
-    {
-        "네트워크 경로(UNC)·장치 경로의 인증 파일은 읽지 않습니다." => L.T("네트워크 경로(UNC)·장치 경로의 인증 파일은 읽지 않습니다."),
-        "상대 경로 인증 파일은 kubeconfig 파일 위치를 알 때만 읽습니다." => L.T("상대 경로 인증 파일은 kubeconfig 파일 위치를 알 때만 읽습니다."),
-        "잘못된 경로입니다." => L.T("잘못된 경로입니다."),
-        "네트워크 경로(UNC)의 인증 파일은 읽지 않습니다." => L.T("네트워크 경로(UNC)의 인증 파일은 읽지 않습니다."),
-        "네트워크 경로로 이어지는 링크는 읽지 않습니다." => L.T("네트워크 경로로 이어지는 링크는 읽지 않습니다."),
-        "Nubis 데이터 폴더(계정·Vault·설정)의 파일은 인증 파일로 읽지 않습니다." => L.T("Nubis 데이터 폴더(계정·Vault·설정)의 파일은 인증 파일로 읽지 않습니다."),
-        "~/.ssh 폴더(개인키)의 파일은 인증 파일로 읽지 않습니다." => L.T("~/.ssh 폴더(개인키)의 파일은 인증 파일로 읽지 않습니다."),
-        _ => why,
-    };
 
     /// <summary>context 하나를 독립 kubeconfig 를 가진 클러스터로 (인증 파일을 읽어 넣는다). 읽지 못하면 FormatException</summary>
     public static K8sCluster ToCluster(KubeconfigDoc doc, KubeContext ctx, string? baseDir, string group)

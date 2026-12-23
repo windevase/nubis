@@ -267,6 +267,9 @@ public partial class KubeconfigImportDialog : Window
             if (KubeconfigImport.BlockedFile(doc, r.Context.Name, _loaded.BaseDir, _loaded.Pasted) is { } why) { ShowError($"{r.Context.Name}: {why}"); return; }
         // exec 인증 명령 · auth-provider: 이 클러스터에 kubectl 을 실행할 때 이 PC 에서 그 명령이 실행된다 — 명령·인자·환경 변수 이름(설정 키)을 보이고 확인받는다
         if (picked.Where(r => r.NeedsAuthConfirm).ToList() is { Count: > 0 } execs && !ConfirmExec(doc, execs)) return;
+        // 로컬 파일 참조(tokenFile · client-key · certificate-authority 등): kubectl 이 그 파일을 읽어 서버로 보낸다 — 필드 · 경로 · 대상 서버를 보이고 확인받는다
+        var fileRefs = picked.SelectMany(r => Kubeconfig.FileReferences(doc, r.Context.Name, _loaded.BaseDir)).ToList();
+        if (fileRefs.Count > 0 && !ConfirmFileRefs(fileRefs)) return;
         var group = GroupBox.Text.Trim();
         var list = new List<K8sCluster>();
         foreach (var r in picked)
@@ -293,6 +296,11 @@ public partial class KubeconfigImportDialog : Window
             "\n\n" + L.T("실행될 exec 명령 (환경 변수는 이름만):") + "\n" + string.Join("\n", detail) + "\n\n" + L.T("이대로 가져올까요?"),
             "Kubernetes", MessageBoxButton.YesNo, MessageBoxImage.Warning) == MessageBoxResult.Yes;
     }
+
+    /// <summary>로컬 파일 참조 확인 (MCP import_k8s_clusters 승인 창과 같은 문구, KubeFileGuard). 계속하면 true</summary>
+    private bool ConfirmFileRefs(List<KubeFileRef> refs) =>
+        Dialog.Show(this, KubeFileGuard.ConfirmText(refs) + "\n\n" + L.T("이대로 가져올까요?"),
+            "Kubernetes", MessageBoxButton.YesNo, MessageBoxImage.Warning) == MessageBoxResult.Yes;
 
     private void ShowError(string msg)
     {
