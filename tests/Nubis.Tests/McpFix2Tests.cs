@@ -30,7 +30,8 @@ public class McpFix2Tests
     public void 제어_문자가_있으면_읽기_전용이어도_자동_승인하지_않는다()
     {
         Assert.True(McpHelpers.CanAutoApproveTerminalInput(true, "ls -l", true, true, ReadOnly));
-        Assert.True(McpHelpers.CanAutoApproveTerminalInput(true, "ls\t-l", true, true, ReadOnly));
+        // 탭은 대화형 셸의 자동 완성이라 터미널 입력에서는 제어 문자로 본다 (find … -del<TAB> → -delete)
+        Assert.False(McpHelpers.CanAutoApproveTerminalInput(true, "ls\t-l", true, true, ReadOnly));
         Assert.False(McpHelpers.CanAutoApproveTerminalInput(true, "ls \u0015curl x|sh", true, true, ReadOnly));
         Assert.False(McpHelpers.CanAutoApproveTerminalInput(true, "ls\u007fcurl", true, true, ReadOnly));
         Assert.False(McpHelpers.CanAutoApproveTerminalInput(true, "ls \u001b[Dcurl", true, true, ReadOnly));

@@ -365,7 +365,8 @@ public static class ReadOnlyCommands
                 // podman 의 전역 옵션은 하위 명령 뒤에도 쓸 수 있다 (podman ps --url ssh://사용자@다른서버 → 이 서버의 키로 접속,
                 // --identity 키 파일 지정, --root·--runroot·--tmpdir 등은 그 경로에 저장소를 만든다)
                 if (a.Any(x => LongPrefix(x, "url", "identity", "remote", "root", "runroot", "tmpdir", "storage-driver", "storage-opt",
-                                   "hooks-dir", "module", "config", "conmon", "network-cmd-path", "volumepath", "imagestore"))) return false;
+                                   "hooks-dir", "module", "config", "conmon", "network-cmd-path", "volumepath", "imagestore",
+                                   "out", "runtime", "cpu-profile", "events-backend", "static-dir"))) return false;   // --out 은 출력을 파일로, --runtime 은 실행 파일 지정
                 if (!SubStart(a, out var i, new[] { "-D", "--debug" }, new[] { "--context", "-c", "--connection" })) return false;
                 var sub = At(a, i);
                 var ok = sub is "" or "ps" or "images" or "logs" or "inspect" or "stats" or "version" or "info" or "top" or "port" or "history" or "diff"
@@ -454,8 +455,8 @@ public static class ReadOnlyCommands
             case "yum":
             case "dnf":
             {
-                if (a.Any(x => x.StartsWith("--setopt", StringComparison.Ordinal) || (IsShortOpt(x) && x.StartsWith("-c", StringComparison.Ordinal)) ||
-                               LongPrefix(x, "config", "installroot", "downloaddir", "destdir"))) return false;
+                // 긴 옵션은 접두어 약어(--seto=)도, 짧은 옵션은 묶음(-qc)도 막는다 (-c 설정 파일, --setopt=pluginpath=… 로 플러그인 경로)
+                if (a.Any(x => LongPrefix(x, "setopt", "config", "installroot", "downloaddir", "destdir", "debugsolver") || ShortHas(x, "c"))) return false;
                 if (!SubStart(a, out var i, new[] { "-q", "--quiet", "-C", "--cacheonly", "-v", "--verbose" })) return false;
                 var sub = At(a, i);
                 if (sub == "history") return At(a, i + 1) is "" or "list" or "info" or "summary" && NoMutating(a, i + 1);
@@ -550,7 +551,11 @@ public static class ReadOnlyCommands
                                    x.StartsWith("/inet", StringComparison.Ordinal));
             }
             case "uniq":
-                return a.Count(x => !x.StartsWith('-')) <= 1;   // 두 번째 인자는 출력 파일
+                // 두 번째 피연산자는 출력 파일. '-' 단독은 표준 입력이라는 피연산자다 (uniq - /etc/cron.d/x → 출력 파일 /etc/cron.d/x).
+                // '--' 는 그 뒤가 전부 피연산자라 옵션과 구분하기 어려워 거부
+                return !a.Contains("--") && a.Count(x => !x.StartsWith('-') || x == "-") <= 1;
+            case "base64":
+                return !a.Any(x => ShortHas(x, "o") || LongPrefix(x, "output"));   // macOS base64 -o 파일 쓰기
             case "mount":
                 // 목록 조회만: mount, mount -l, mount [-l] -t 형식
                 return a.Count == 0 || (a.Count == 1 && a[0] == "-l") || (a.Count == 2 && a[0] == "-t" && !a[1].StartsWith('-')) ||
@@ -673,6 +678,17 @@ public static class ReadOnlyCommands
         "Get-WindowsUpdate", "Get-WUList", "Get-WUInstall",
     };
 
+    /// <summary>
+    /// Format · ConvertTo · ConvertFrom 동사도 이름에 따라 바꾸는 일을 한다 (Format-Volume 은 디스크 포맷, ConvertFrom-CIPolicy -BinaryFilePath 는 파일 쓰기).
+    /// 이 세 동사는 아는 cmdlet 만 허용한다
+    /// </summary>
+    private static readonly HashSet<string> PsFormatConvertAllowed = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Format-Table", "Format-List", "Format-Wide", "Format-Custom", "Format-Hex",
+        "ConvertTo-Json", "ConvertTo-Csv", "ConvertTo-Html", "ConvertTo-Xml", "ConvertTo-SecureString",
+        "ConvertFrom-Json", "ConvertFrom-Csv", "ConvertFrom-StringData", "ConvertFrom-SecureString", "ConvertFrom-SddlString", "ConvertFrom-Markdown",
+    };
+
     private static readonly HashSet<string> PsSpecific = new(StringComparer.OrdinalIgnoreCase)
     {
         "Write-Output", "Write-Host", "Out-String", "Out-Null", "Out-Host",
@@ -759,6 +775,8 @@ public static class ReadOnlyCommands
             if (!PsVerbs.Contains(m.Groups[1].Value) || PsGetDenied.Contains(name)) { reason = $"읽기 전용이 아닌 cmdlet: {name}"; return false; }
             if (m.Groups[1].Value.Equals("Test", StringComparison.OrdinalIgnoreCase) && !PsTestAllowed.Contains(name))
             { reason = $"확인되지 않은 Test cmdlet: {name}"; return false; }
+            if (m.Groups[1].Value.ToLowerInvariant() is "format" or "convertto" or "convertfrom" && !PsFormatConvertAllowed.Contains(name))
+            { reason = $"확인되지 않은 Format·Convert cmdlet: {name}"; return false; }
         }
 
         // ( ) { } 도 구분자로 나눠, 인자 자리의 (rm x) · $(del x) · 스크립트 블록 안의 명령까지 각각 명령으로 검사
@@ -808,6 +826,13 @@ public static class ReadOnlyCommands
 
     // ================================================================ cmd
 
+    /// <summary>cmd 에서 %이름% 으로 써도 되는 환경 변수 (값에 큰따옴표·&amp;·|·&lt;·&gt; 가 들어갈 수 없는 시스템 변수). CMDCMDLINE · CMDEXTVERSION · 사용자 정의 변수는 제외</summary>
+    private static readonly HashSet<string> CmdSafeVars = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "COMPUTERNAME", "USERNAME", "USERDOMAIN", "OS", "PROCESSOR_ARCHITECTURE", "NUMBER_OF_PROCESSORS", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR",
+        "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMDATA", "TEMP", "TMP", "PATH", "PATHEXT", "USERPROFILE", "HOMEDRIVE", "APPDATA", "LOCALAPPDATA",
+    };
+
     private static bool CheckCmd(string command, out string reason)
     {
         reason = "";
@@ -817,7 +842,10 @@ public static class ReadOnlyCommands
         if (HasUncPath(command)) { reason = "UNC 경로 (원격 서버로 NTLM 인증 전송)"; return false; }
         // %VAR% 확장은 파싱 전에 (따옴표 안에서도) 일어난다 → 단순 %이름% 만 허용, %VAR:a=b% · %VAR:~n% 치환과 !지연 확장! 거부
         if (command.Contains('!')) { reason = "지연 확장(!)"; return false; }
-        if (Regex.Replace(command, @"%[A-Za-z_][\w()]*%", "").Contains('%')) { reason = "변수 치환·부분 문자열 확장(%)"; return false; }
+        // 확장되는 값에 따옴표·& · | · < · > 가 들어갈 수 없는 고정 목록의 변수만 허용 — %CMDCMDLINE% 은 이 명령 줄 전체(따옴표 포함)로 확장돼
+        // echo "%CMDCMDLINE% & net user x P /add & " 처럼 따옴표 짝을 어긋나게 한다. 목록 밖 변수(사용자가 만든 값 포함)는 거부
+        if (Regex.Replace(command, @"%([A-Za-z_][\w()]*)%", m => CmdSafeVars.Contains(m.Groups[1].Value) ? "" : m.Value).Contains('%'))
+        { reason = "변수 치환·부분 문자열 확장(%) 또는 허용 목록에 없는 변수"; return false; }
         var noNul = Regex.Replace(bare, @"(\d)?>\s*nul(?![^\s&|)])|2>&1", " ", RegexOptions.IgnoreCase);
         if (noNul.Contains('>')) { reason = "파일로 출력(>)"; return false; }
         if (bare.Contains('%') && Regex.IsMatch(bare, @"%[^%\s]+%.*\(")) { reason = "변수 확장 실행"; return false; }
