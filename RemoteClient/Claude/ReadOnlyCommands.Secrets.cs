@@ -132,6 +132,7 @@ public static partial class ReadOnlyCommands
     internal static string NormalizeSecretPath(string raw, bool windows)
     {
         var p = windows ? raw.Replace('\\', '/') : raw;
+        if (!windows) p = ExpandHomeVar(p);   // $HOME · ${HOME} 로 시작하면 ~ 와 같다
         if (p.StartsWith('~')) { var s = p.IndexOf('/'); p = "/home/u" + (s < 0 ? "" : p[s..]); }
         var abs = p.StartsWith('/');
         var stack = new List<string>();
@@ -281,11 +282,14 @@ public static partial class ReadOnlyCommands
     private static bool ShSecretOk(string cmd, List<string> a, ref bool afterCd, out string why)
     {
         why = "";
-        if (!afterCd) _shCwd = null;   // 앞 구간에 cd 가 없었다 = 새 명령 줄 (앞선 호출이 남긴 폴더를 버린다)
+        // _shCwd 는 이 구간이 쓸 수 있는 현재 폴더다 (CheckSh 가 구간마다 정한다: && 로만 이어진 신뢰할 수 있는 cd 뒤가 아니면 null)
         if (cmd == "cd")
         {
             foreach (var x in a.Where(x => !x.StartsWith('-')))
+            {
                 if (SecretPathHit(x, windows: false) || DockerDirRx.IsMatch(NormalizeSecretPath(x, false))) { why = $"비밀 폴더로 이동: {x}"; return false; }
+                if (ShCdReachesDev(x)) _shInDev = true;
+            }
             _shCwd = NextShCwd(a);
             afterCd = true;
             return true;

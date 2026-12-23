@@ -59,6 +59,8 @@ public static partial class ReadOnlyCommands
     private static bool ShArgsOk(string cmd, List<string> a)
     {
         if (cmd is "systemctl" or "hostnamectl" or "timedatectl" or "localectl" or "loginctl" && SystemdRemote(a)) return false;
+        // timedatectl timesync-status --monitor 등: 변경을 끝없이 지켜본다
+        if (cmd is "timedatectl" or "hostnamectl" or "localectl" or "loginctl" && a.Any(x => LongPrefix(x, "monitor"))) return false;
         switch (cmd)
         {
             case "systemctl":
@@ -91,6 +93,8 @@ public static partial class ReadOnlyCommands
                 // inspect 는 컨테이너·이미지의 환경 변수(Config.Env — 비밀번호·토큰이 흔히 들어 있다)를 그대로 보여 준다 → 자동 승인하지 않는다.
                 // network · volume 의 inspect 는 환경 변수가 없어 허용
                 if (sub == "inspect" || (sub is "container" or "image" && At(a, i + 1) == "inspect")) return false;
+                // volume inspect 는 드라이버 옵션(Options — password= 같은 값이 들어갈 수 있다)을 그대로 보여 준다
+                if (sub == "volume" && At(a, i + 1) == "inspect") return false;
                 // history 는 이미지 빌드 명령(ARG·ENV 로 넘긴 비밀값이 남는다)을 보여 준다 → 자동 승인하지 않는다
                 var ok = sub is "" or "ps" or "images" or "logs" or "stats" or "version" or "info" or "top" or "port" or "diff"
                          || (sub is "container" or "image" or "network" or "volume" or "system" or "compose"
@@ -100,7 +104,11 @@ public static partial class ReadOnlyCommands
                 var ei = sub is "container" or "image" or "network" or "volume" or "system" or "compose" ? i + 1 : i;
                 var es = At(a, ei);
                 if (es == "logs" && a.Skip(ei + 1).Any(x => ShortHas(x, "f") || LongPrefix(x, "follow"))) return false;
-                if (es == "stats" && !a.Skip(ei + 1).Any(x => x is "--no-stream" or "--no-stream=true")) return false;
+                // stats 는 --no-stream 이 있어야 끝난다 — --no-stream=false 가 하나라도 있으면(뒤의 값이 이긴다) 끝나지 않는다
+                if (es == "stats" && (!a.Skip(ei + 1).Any(x => x is "--no-stream" or "--no-stream=true") ||
+                                      a.Skip(ei + 1).Any(x => x.StartsWith("--no-stream", StringComparison.Ordinal) && x is not ("--no-stream" or "--no-stream=true")))) return false;
+                // ps -w/--watch (podman) 는 목록을 끝없이 갱신한다
+                if (es == "ps" && a.Skip(ei + 1).Any(x => ShortHas(x, "w") || LongPrefix(x, "watch"))) return false;
                 if (es == "top")
                 {
                     var rest = a.Skip(ei + 1).ToList();
@@ -154,7 +162,8 @@ public static partial class ReadOnlyCommands
                     if (outs.Count > 0 && KubectlKindIn(rest, k => k is "configmap" or "configmaps" or "cm")) return false;
                 }
                 // describe 는 Pod 계열의 환경 변수(Environment: 값)·ConfigMap 데이터를 그대로 보여 준다 (Secret 만 가려진다)
-                if (sub == "describe" && KubectlKindIn(rest, KubectlRestrictedKinds.Contains)) return false;
+                // → 거부 목록이 아니라 허용 목록: 노드 · 네임스페이스 · 서비스 · 인그레스 · PV/PVC · 이벤트 등 값이 없는 종류만
+                if (sub == "describe" && !KubectlDescribeOk(a, i + 1)) return false;
                 return sub is "get" or "describe" or "logs" or "top" or "version" or "explain" or "api-resources" or "api-versions" or "cluster-info" or "events"
                        && NoMutating(a, i + 1);
             }
@@ -220,7 +229,8 @@ public static partial class ReadOnlyCommands
             {
                 if (a.Any(x => LongPrefix(x, "log", "log-file"))) return false;   // --log 파일 쓰기
                 // 저장소 주소·프록시·인증서 지정은 임의 서버로 접속한다 (list -o · --outdated 가 색인을 조회한다)
-                if (a.Any(x => LongPrefix(x, "index-url", "extra-index-url", "find-links", "proxy", "trusted-host", "cert", "client-cert") || ShortHas(x, "if"))) return false;
+                // -r/--requirement · -c/--constraint 는 지정한 파일을 읽는다 (freeze -r 파일 — 내용이 출력에 섞인다)
+                if (a.Any(x => LongPrefix(x, "index-url", "extra-index-url", "find-links", "proxy", "trusted-host", "cert", "client-cert", "requirement", "constraint") || ShortHas(x, "ifrc"))) return false;
                 if (!SubStart(a, out var i, Array.Empty<string>())) return false;
                 return At(a, i) is "list" or "show" or "freeze" && NoMutating(a, i + 1);
             }
@@ -230,20 +240,25 @@ public static partial class ReadOnlyCommands
                 return JournalArgsOk(a);
             case "dmesg":
                 // -w/--follow · -W/--follow-new 는 끝나지 않는다
-                return !a.Any(x => ShortHas(x, "cCDEnwW") || LongPrefix(x, "clear", "read-clear", "console-off", "console-on", "console-level", "follow", "follow-new"));
+                // -K/--kmsg-file 은 지정한 파일을 커널 로그처럼 읽는다
+                return !a.Any(x => ShortHas(x, "cCDEnwWK") || LongPrefix(x, "clear", "read-clear", "console-off", "console-on", "console-level", "follow", "follow-new", "kmsg-file"));
             case "date":
-                foreach (var x in a)
+                for (var di = 0; di < a.Count; di++)
                 {
+                    var x = a[di];
                     if (x.StartsWith('+')) continue;   // 출력 형식
                     if (x.StartsWith("--", StringComparison.Ordinal))
                     {
                         if (LongPrefix(x, "set")) return false;
+                        if (x == "--date") { if (++di >= a.Count) return false; continue; }   // --date 값 (보여 줄 날짜 — 시각을 바꾸지 않는다)
                         if (x is "--utc" or "--universal" or "--debug" or "--rfc-2822" or "--rfc-email" ||
                             x.StartsWith("--rfc-3339=", StringComparison.Ordinal) || x.StartsWith("--iso-8601", StringComparison.Ordinal) ||
                             x.StartsWith("--date=", StringComparison.Ordinal)) continue;
                         return false;
                     }
-                    // -u, -R, -d<날짜>, -I[형식] 만 (-s 묶음·-s<날짜> 거부). 그 밖의 인자(MMDDhhmm 등)는 시각 설정
+                    // -d 값은 보여 줄 날짜다 (date -d yesterday): 다음 낱말을 값으로 소비. -s 묶음·-s<날짜> 거부
+                    if (Regex.IsMatch(x, @"^-[uR]*d$")) { if (++di >= a.Count) return false; continue; }
+                    // -u, -R, -d<날짜>, -I[형식] 만. 그 밖의 인자(MMDDhhmm 등)는 시각 설정
                     if (Regex.IsMatch(x, @"^-[uR]*(d.+)?$") || Regex.IsMatch(x, @"^-[uR]*I(date|hours|minutes|seconds|ns)?$")) continue;
                     return false;
                 }
@@ -367,11 +382,17 @@ public static partial class ReadOnlyCommands
             case "ntpq":
                 return a.All(x => x is "-p" or "-n" or "-pn" or "-np");
             case "ss":
-                return !a.Any(x => ShortHas(x, "KD") || LongPrefix(x, "kill", "diag"));   // -K 소켓 종료, -D 파일로 덤프
+                return !a.Any(x => ShortHas(x, "KDE") || LongPrefix(x, "kill", "diag", "events"));   // -K 소켓 종료, -D 파일로 덤프, -E/--events 는 끝없이 지켜봄
             case "history":
                 return false;   // 이 계정이 친 명령 기록 — 명령줄에 쓴 비밀번호·토큰이 남는다 (-c -d -w -a -r -n -s -p 는 기록 변경·파일 쓰기이기도 하다)
             case "file":
-                return !a.Any(x => ShortHas(x, "C") || LongPrefix(x, "compile"));
+                return ShFileOk(a);
+            case "findmnt":
+                return ShFindmntOk(a);
+            case "seq":
+                return ShSeqOk(a);
+            case "column":
+                return !a.Any(x => ShortHas(x, "n"));   // -n 은 util-linux 와 구버전(BSD)에서 뜻이 달라 값을 받는지 알 수 없다
             case "printf":
                 return !a.Any(x => x.StartsWith("-v", StringComparison.Ordinal));   // -v 변수 대입 (PATH 등)
             case "ulimit":

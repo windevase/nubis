@@ -110,19 +110,12 @@ public static partial class ReadOnlyCommands
         return outs;
     }
 
-    private static readonly HashSet<string> KubectlRestrictedKinds = new(StringComparer.Ordinal)
-    {
-        "pod", "pods", "po", "deploy", "deployment", "deployments", "statefulset", "statefulsets", "sts", "daemonset", "daemonsets", "ds",
-        "replicaset", "replicasets", "rs", "job", "jobs", "cronjob", "cronjobs", "cj", "configmap", "configmaps", "cm",
-        "replicationcontroller", "replicationcontrollers", "rc", "all",
-    };
-
     /// <summary>인자 중 리소스 종류(pods,cm / pod/이름 / deployments.apps 형태 포함)가 목록에 든 것이 있다</summary>
     private static bool KubectlKindIn(IEnumerable<string> args, Func<string, bool> pick) =>
         args.Where(x => !x.StartsWith('-')).Any(x => x.ToLowerInvariant().Split(',').Any(p => pick(p.Split('/', 2)[0].Split('.', 2)[0])));
 
     /// <summary>awk 프로그램 안의 ENVIRON · ARGV · ARGC (환경 변수·명령줄을 읽는다)</summary>
-    private static readonly Regex AwkEnvRx = new(@"\b(?:ENVIRON|ARGV|ARGC)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
+    private static readonly Regex AwkEnvRx = new(@"\b(?:ENVIRON|ARGV|ARGC|SYMTAB|FUNCTAB|PROCINFO)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
     /// <summary>
     /// rpm 질의 형식(--qf)·인자 안의 매크로 내장 함수: %{expand:…} · %{getenv:…} · %{uncompress:…} · %{load:…} · %{echo:…} 등은 셸 없이도
@@ -134,7 +127,7 @@ public static partial class ReadOnlyCommands
 
     /// <summary>jq 프로그램 안의 env · $ENV (환경 변수) · input_filename · $__loc__ · $__prog_args · import/include/modulemeta (모듈 파일 읽기)</summary>
     private static readonly Regex JqUnsafeRx = new(
-        @"(?<![\w.])env(?!\w)|\$ENV|input_filename|__loc__|__prog|(?<![\w.])(?:import|include|modulemeta)(?!\w)",
+        @"(?<![\w.])env(?!\w)|\$\s*ENV|\$\s|input_filename|__loc__|__prog|(?<![\w.])(?:import|include|modulemeta)(?!\w)",
         RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
     /// <summary>jq: --rawfile · --slurpfile · -f/--from-file · -L/--library-path 는 임의 파일을 읽는다. 프로그램에 환경 변수·모듈 접근이 없어야 한다</summary>

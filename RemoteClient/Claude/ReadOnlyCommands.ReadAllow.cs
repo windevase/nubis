@@ -21,6 +21,14 @@ public static partial class ReadOnlyCommands
     /// <summary>로그 형태 파일 이름: *.log · *.log.N · *.log.gz · *.log.N.gz · *.out · *.err (catalina.out 포함)</summary>
     private static readonly Regex LogNameRx = new(@"(?:\.log(?:\.[0-9]+)?(?:\.gz)?|\.out|\.err)$", ReadOpts | RegexOptions.IgnoreCase);
 
+    /// <summary>
+    /// Linux 로그 형태 파일 이름: *.log · *.log.N · *.log.gz · *.log.N.gz · logrotate dateext(*.log-YYYYMMDD[.gz] · *.log.YYYY-MM-DD[.gz]) · catalina.out · nohup.out.
+    /// 일반 *.out · *.err 는 로그가 아닌 프로그램 출력일 수 있어 뺐다
+    /// </summary>
+    private static readonly Regex LinuxLogNameRx = new(
+        @"^(?:.*\.log(?:\.[0-9]+)?(?:\.gz)?|.*\.log-[0-9]{8}(?:\.gz)?|.*\.log\.[0-9]{4}-[0-9]{2}-[0-9]{2}(?:\.gz)?|catalina\.out|nohup\.out)$",
+        ReadOpts | RegexOptions.IgnoreCase);
+
     /// <summary>Linux 에서 정확히 이 경로(또는 이 모양)만 허용하는 목록 (대소문자 구분)</summary>
     private static readonly Regex LinuxFixedRx = new("^(?:" + string.Join("|", new[]
     {
@@ -31,13 +39,13 @@ public static partial class ReadOnlyCommands
         @"/proc/self/(?:status|limits)",
         @"/proc/[0-9]+/(?:status|limits|cmdline|stat|io)",
         @"/etc/(?:os-release|lsb-release|redhat-release|centos-release|system-release|debian_version|issue|issue\.net|hostname|hosts|resolv\.conf|" +
-            @"nsswitch\.conf|fstab|timezone|passwd|group|services|protocols|shells|motd|machine-id|sysctl\.conf|selinux/config|apt/sources\.list)",
+            @"nsswitch\.conf|timezone|passwd|group|services|protocols|shells|motd|machine-id|sysctl\.conf|selinux/config|apt/sources\.list)",
         @"/etc/ssh/(?:sshd_config|ssh_config)",
-        @"/etc/nginx/(?:nginx\.conf|conf\.d/[^/]*\.conf|sites-enabled/[^/]+)",
-        @"/etc/httpd/conf/httpd\.conf", @"/etc/security/limits\.conf", @"/etc/yum\.repos\.d/[^/]*\.repo",
+        @"/etc/nginx/(?:nginx\.conf|conf\.d/[^/]*\.conf|sites-enabled/[^/]+|sites-available/[^/]+)",
+        @"/etc/httpd/conf/httpd\.conf", @"/etc/security/limits\.conf", @"/etc/logrotate\.d/[^/]+",
     }) + ")$", ReadOpts);
 
-    private static readonly Regex SysExcludedRx = new(@"^/sys/(?:firmware|kernel/(?:debug|security))(?:/|$)", ReadOpts);
+    private static readonly Regex SysExcludedRx = new(@"^/sys/(?:firmware|kernel/(?:debug|security|config))(?:/|$)", ReadOpts);
 
     /// <summary>
     /// 정규화한 경로에서 와일드카드는 마지막 구성 요소에만 있고, 그 이름이 . · .. 와 겹치지 않는다
@@ -68,7 +76,7 @@ public static partial class ReadOnlyCommands
             var rx = new Regex("^" + GlobToRegex(n[(slash + 1)..]) + "$", RegexOptions.CultureInvariant);
             var parent = n[..slash];
             if (parent == "/sys" && rx.IsMatch("firmware")) return false;
-            if (parent == "/sys/kernel" && (rx.IsMatch("debug") || rx.IsMatch("security"))) return false;
+            if (parent == "/sys/kernel" && (rx.IsMatch("debug") || rx.IsMatch("security") || rx.IsMatch("config"))) return false;
         }
         return true;
     }
@@ -76,6 +84,8 @@ public static partial class ReadOnlyCommands
     /// <summary>Linux 경로를 모양(상대 → cwd 와 합침)에 맞게 다듬는다. cwd 는 앞의 cd 로 알아낸 절대 경로(모르면 null)</summary>
     private static string LinuxResolve(string raw, string? cwd)
     {
+        // $HOME · ${HOME} 로 시작하면 ~ 와 같다. 그 밖의 $변수가 든 경로는 무엇이 될지 알 수 없다 — cwd 와 합치지 않고 거부("" = 알 수 없음)
+        if (ExpandHomeVar(raw).Contains('$')) return "";
         var n = NormalizeSecretPath(raw, false);
         if (n.Length > 0 && !n.StartsWith('/') && cwd != null) n = NormalizeSecretPath(cwd + "/" + raw, false);
         return n;
@@ -92,7 +102,7 @@ public static partial class ReadOnlyCommands
         var n = LinuxResolve(raw, cwd);
         if (n.Length == 0 || SecretPathHit(n, windows: false) || !GlobShapeOk(n)) return false;
         if (n.StartsWith('/') && LinuxLocationOk(n)) return true;
-        return LogNameRx.IsMatch(n[(n.LastIndexOf('/') + 1)..]);
+        return LinuxLogNameRx.IsMatch(n[(n.LastIndexOf('/') + 1)..]);
     }
 
     /// <summary>Linux 재귀 검색(grep -r · diff -r) 대상: /var/log 하위만</summary>
@@ -161,7 +171,13 @@ public static partial class ReadOnlyCommands
             LongFlag = S("count repeated unique ignore-case zero-terminated group all-repeated"),
         },
         ["fold"] = new() { ShortValue = "w", LongValue = S("width"), LongFlag = S("bytes spaces") },
-        ["column"] = new() { ShortValue = "cHlnNoORsTW", LongValue = S("output-width table-hide table-right table-name table-columns table-wrap table-order table-truncate output-separator separator table-limit") },
+        ["column"] = new()
+        {
+            // -n 은 util-linux 에서는 --table-name(값 받음), 구버전 BSD column 에서는 값 없는 플래그라 해석이 갈린다 → ShArgsOk 가 -n 을 거부한다
+            ShortValue = "cHlNoORsTW",
+            LongValue = S("output-width table-hide table-right table-name table-columns table-wrap table-order table-truncate output-separator separator table-limit tree-id tree-parent"),
+            LongFlag = S("table json fillrows keep-empty-lines table-noheadings table-noextreme tree help version"),
+        },
         ["nl"] = new()
         {
             ShortValue = "bdfhilnsvw",
@@ -190,9 +206,15 @@ public static partial class ReadOnlyCommands
         ["paste"] = new(), ["comm"] = new(), ["join"] = new(), ["zless"] = new(), ["zegrep"] = GrepSpec, ["zfgrep"] = GrepSpec,
     };
 
-    private enum LongKind { Unknown, Flag, Recursive, Value, Value2, Pattern, Path2, PathPattern, Path }
+    private enum LongKind { Unknown, Flag, Recursive, Value, Value2, Pattern, Path2, PathPattern, Path, Ambiguous }
 
-    /// <summary>긴 옵션 이름(접두 약어 허용)이 가리키는 종류. 모호하면 더 엄격한 쪽(경로 &gt; 패턴 파일 &gt; … &gt; 플래그)</summary>
+    /// <summary>모호한 긴 옵션 약어가 있을 때 파일 인자 목록에 넣는 표시 — 허용 위치가 아니라서 자동 승인이 거부된다</summary>
+    private const string AmbiguousOptionMarker = "\u0001ambiguous-option";
+
+    /// <summary>
+    /// 긴 옵션 이름이 가리키는 종류. 정확한 이름이 우선이고, 접두 약어는 **유일하게 일치할 때만** 인정한다
+    /// (여러 이름과 일치하면 Ambiguous — 실제 명령의 해석과 갈릴 수 있어 거부. 예: column --table 이 table-hide 로 오인돼 다음 인자를 값으로 삼키던 문제)
+    /// </summary>
     private static LongKind ResolveLong(ReadSpec sp, string name, out string full)
     {
         full = name;
@@ -203,12 +225,14 @@ public static partial class ReadOnlyCommands
         };
         foreach (var (list, kind) in all) if (list.Contains(name)) return kind;
         if (name.Length == 0) return LongKind.Unknown;
+        var hits = new List<(string Name, LongKind Kind)>();
         foreach (var (list, kind) in all)
-        {
-            var hit = list.FirstOrDefault(n => n.StartsWith(name, StringComparison.Ordinal));
-            if (hit != null) { full = hit; return kind; }
-        }
-        return LongKind.Unknown;
+            foreach (var n in list)
+                if (n.StartsWith(name, StringComparison.Ordinal) && hits.All(h => h.Name != n)) hits.Add((n, kind));
+        if (hits.Count == 0) return LongKind.Unknown;
+        if (hits.Count > 1) return LongKind.Ambiguous;
+        full = hits[0].Name;
+        return hits[0].Kind;
     }
 
     /// <summary>입력 리디렉션(&lt;파일 · 0&lt;파일 · &lt; 파일)의 대상을 꺼내고 나머지 낱말을 돌려준다. 대상에 &gt; 가 있으면 따옴표 안 검색어(&lt;/div&gt;)로 보고 낱말로 둔다</summary>
@@ -271,6 +295,7 @@ public static partial class ReadOnlyCommands
                         break;
                     case LongKind.Recursive: recursive = true; break;
                     case LongKind.Flag: break;
+                    case LongKind.Ambiguous: paths.Add(AmbiguousOptionMarker); break;
                     default: if (val != null) paths.Add(val); break;   // 모르는 옵션의 값은 경로일 수 있다 (값 없는 모르는 옵션은 플래그로 보고 다음 낱말을 위치 인자로 검사)
                 }
                 continue;
@@ -336,7 +361,8 @@ public static partial class ReadOnlyCommands
     private static string? NextShCwd(List<string> a)
     {
         var args = a.Where(x => !x.StartsWith('-') || x == "-").ToList();
-        if (args.Count != 1 || args[0] == "-" || args[0].IndexOfAny(GlobChars) >= 0) return null;
+        // $변수 · ~ 가 든 인자는 실제 폴더를 알 수 없다 (홈이 어디인지·변수 값이 무엇인지 모른다) → 모름
+        if (args.Count != 1 || args[0] == "-" || args[0].IndexOfAny(GlobChars) >= 0 || args[0].Contains('$') || args[0].StartsWith('~')) return null;
         var n = NormalizeSecretPath(args[0], false);
         if (n.StartsWith('/')) return n;
         return _shCwd != null ? NormalizeSecretPath(_shCwd + "/" + args[0], false) : null;
@@ -348,7 +374,7 @@ public static partial class ReadOnlyCommands
         why = "";
         foreach (var p in ShExtraPathOptions(cmd, a))
             if (!ReadAllowedLinux(p, _shCwd)) { why = $"파일 목록·내용을 읽는 옵션의 대상이 허용 위치가 아님: {p}"; return false; }
-        return true;
+        return ShDevPathsOk(cmd, a, out why);
     }
 
     /// <summary>내용을 읽는 명령(또는 입력 리디렉션)의 파일 인자가 모두 허용 위치이고, 재귀 검색이면 /var/log 하위이다</summary>

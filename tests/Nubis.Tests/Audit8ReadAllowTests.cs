@@ -115,14 +115,12 @@ public class Audit8ReadAllowTests
     [InlineData("cat /etc/hostname")]
     [InlineData("cat /etc/hosts")]
     [InlineData("cat /etc/resolv.conf")]
-    [InlineData("cat /etc/fstab")]
     [InlineData("cat /etc/nginx/nginx.conf")]
     [InlineData("cat /etc/nginx/conf.d/default.conf")]
     [InlineData("cat /etc/nginx/conf.d/*.conf")]
     [InlineData("cat /etc/ssh/sshd_config")]
     [InlineData("cat /etc/sysctl.conf")]
     [InlineData("cat /etc/security/limits.conf")]
-    [InlineData("cat /etc/yum.repos.d/CentOS-Base.repo")]
     [InlineData("tail -n 100 /var/log/syslog")]
     [InlineData("tail -n 100 /var/log/nginx/error.log")]
     [InlineData("tail -n 100 /var/log/messages")]
@@ -141,7 +139,6 @@ public class Audit8ReadAllowTests
     [InlineData("cat /opt/app/logs/app.log.1")]
     [InlineData("cat /opt/app/logs/app.log.3.gz")]
     [InlineData("cat /opt/tomcat/logs/catalina.out")]
-    [InlineData("cat /opt/app/run.err")]
     [InlineData("cat /opt/app/logs/*.log")]
     [InlineData("tail -50 app.log")]
     [InlineData("tail -n 50 logs/app.log")]
@@ -343,7 +340,7 @@ public class Audit8ReadAllowTests
     [InlineData("/sys/class/net/eth0/speed", null, true)]
     [InlineData("/sys/firmware/x", null, false)]
     [InlineData("/etc/nginx/sites-enabled/default", null, true)]
-    [InlineData("/etc/nginx/sites-enabled/../sites-available/x", null, false)]
+    [InlineData("/etc/nginx/sites-enabled/../sites-available/x", null, true)]
     public void ReadAllowedLinux_Cases(string path, string? cwd, bool expected) =>
         Assert.Equal(expected, ReadOnlyCommands.ReadAllowedLinux(path, cwd));
 

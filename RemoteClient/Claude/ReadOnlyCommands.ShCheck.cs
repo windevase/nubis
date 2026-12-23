@@ -40,40 +40,56 @@ public static partial class ReadOnlyCommands
         if (noDevNull.Replace("&&", "  ").Contains('&')) { reason = "백그라운드 실행(&)"; return false; }
 
         var afterCd = false;   // 앞 구간에 cd 가 있었다 (이후 상대 경로는 어느 폴더 기준인지 알 수 없다)
-        foreach (var seg in SplitSegments(command, BothQuotes, singleAmpIsSeparator: false))
+        // 현재 폴더는 "래퍼 없는 cd 절대경로" 가 처음이거나 && 바로 뒤에 있고, 그 뒤 구간들이 && 로만 이어질 때만 안다.
+        // | · ; · || 뒤나 sudo/timeout/nice 뒤의 cd(서브셸·실행 파일이라 셸의 폴더가 안 바뀜), cd 가 실패해도 이어지는 ; 뒤 명령은 모름(null)
+        string? chainCwd = null;
+        _shCwd = null;
+        _shInDev = false;
+        try
         {
-            var t = Tokens(seg, BothQuotes);
-            // 빈 인자('' "")는 읽기 전용으로 보지 않는다 — 하위 명령 자리의 빈 인자를 "인자 없음" 과 구분하지 못하는 판정이 있다 (ip '' add …)
-            if (t.Any(x => x.Length == 0)) { reason = "빈 인자"; return false; }
-            // sudo / timeout / nice 앞부분 건너뛰기
-            while (t.Count > 0)
+            foreach (var (seg, sep) in SplitShSegments(command))
             {
-                if (t[0] == "sudo") { t.RemoveAt(0); while (t.Count > 0 && t[0] is "-n" or "-E" or "-H") t.RemoveAt(0); continue; }
-                if (t[0] == "timeout" && t.Count > 1) { t.RemoveRange(0, 2); continue; }
-                if (t[0] == "nice") { t.RemoveAt(0); continue; }
-                break;
+                var t = Tokens(seg, BothQuotes);
+                // 빈 인자('' "")는 읽기 전용으로 보지 않는다 — 하위 명령 자리의 빈 인자를 "인자 없음" 과 구분하지 못하는 판정이 있다 (ip '' add …)
+                if (t.Any(x => x.Length == 0)) { reason = "빈 인자"; return false; }
+                var wrapped = false;
+                // sudo / timeout / nice 앞부분 건너뛰기
+                while (t.Count > 0)
+                {
+                    if (t[0] == "sudo") { wrapped = true; t.RemoveAt(0); while (t.Count > 0 && t[0] is "-n" or "-E" or "-H") t.RemoveAt(0); continue; }
+                    if (t[0] == "timeout" && t.Count > 1) { wrapped = true; t.RemoveRange(0, 2); continue; }
+                    if (t[0] == "nice") { wrapped = true; t.RemoveAt(0); continue; }
+                    break;
+                }
+                if (t.Count == 0) { reason = "명령 없음"; return false; }
+                if (t[0].Contains('=')) { reason = "환경변수 지정"; return false; }
+                var cmd = t[0];
+                if (cmd.Contains('/'))
+                {
+                    var dir = SafeBinDirs.FirstOrDefault(d => cmd.StartsWith(d, StringComparison.Ordinal));
+                    if (dir == null || cmd.Contains("..") || cmd[dir.Length..].Contains('/')) { reason = $"시스템 폴더 밖의 실행 파일: {cmd}"; return false; }
+                    cmd = cmd[dir.Length..];
+                    wrapped = true;   // /usr/bin/cd 는 별도 프로세스라 셸의 폴더를 바꾸지 못한다
+                }
+                var args = StripRedirectWords(t.Skip(1).ToList());
+                // 끝나지 않는 입력 (/dev/zero · /dev/urandom · /dev/random · 커널 로그 스트림 …) 은 어떤 명령이 읽어도 멈추지 않는다
+                if (args.Any(x => EndlessSourceRx.IsMatch(x))) { reason = $"끝나지 않는 입력 장치: {seg}"; return false; }
+                if (!ShSimple.Contains(cmd) && !ShSubcommands.Contains(cmd)) { reason = $"허용 목록에 없는 명령: {cmd}"; return false; }
+                // 따옴표 밖 와일드카드는 현재 폴더 파일명으로 펼쳐진다 → 파일명(-delete, -ofile 등)이 옵션·하위 명령·추가 인자가 될 수 있어
+                // ShArgsOk 의 검사(펼치기 전 토큰 기준)가 무의미해진다. 쓰기 옵션이 없는 명령(ShGlobOk)만 허용
+                if (!ShGlobOk.Contains(cmd) && StripQuoted(seg).IndexOfAny(new[] { '*', '?', '[' }) >= 0)
+                { reason = $"따옴표 밖 와일드카드 (펼쳐진 파일명이 옵션이 될 수 있음): {seg}"; return false; }
+                if (!ShArgsOk(cmd, args)) { reason = $"쓰기 가능한 옵션/하위 명령: {seg}"; return false; }
+                // 파이프의 첫 구간에서 파일 인자 없는 필터 명령(cat · grep x · wc -l …)은 표준 입력을 기다리며 끝나지 않는다
+                if (sep != "|" && ShWaitsStdin(cmd, args)) { reason = $"표준 입력을 기다림 (파일 인자 없음): {seg}"; return false; }
+                if (sep != "&&") chainCwd = null;
+                _shCwd = chainCwd;
+                // 비밀값(키 · 자격 증명 · 환경 변수 · 셸 기록 등)을 읽는 조회는 서버를 바꾸지 않아도 자동 승인하지 않는다 (승인 창으로)
+                if (!ShSecretOk(cmd, args, ref afterCd, out var secretWhy)) { reason = $"비밀값을 읽을 수 있는 조회: {secretWhy}"; return false; }
+                if (cmd == "cd") chainCwd = !wrapped && sep is "" or "&&" ? _shCwd : null;
             }
-            if (t.Count == 0) { reason = "명령 없음"; return false; }
-            if (t[0].Contains('=')) { reason = "환경변수 지정"; return false; }
-            var cmd = t[0];
-            if (cmd.Contains('/'))
-            {
-                var dir = SafeBinDirs.FirstOrDefault(d => cmd.StartsWith(d, StringComparison.Ordinal));
-                if (dir == null || cmd.Contains("..") || cmd[dir.Length..].Contains('/')) { reason = $"시스템 폴더 밖의 실행 파일: {cmd}"; return false; }
-                cmd = cmd[dir.Length..];
-            }
-            var args = t.Skip(1).ToList();
-            // 끝나지 않는 입력 (/dev/zero · /dev/urandom · /dev/random · 커널 로그 스트림 …) 은 어떤 명령이 읽어도 멈추지 않는다
-            if (args.Any(x => EndlessSourceRx.IsMatch(x))) { reason = $"끝나지 않는 입력 장치: {seg}"; return false; }
-            if (!ShSimple.Contains(cmd) && !ShSubcommands.Contains(cmd)) { reason = $"허용 목록에 없는 명령: {cmd}"; return false; }
-            // 따옴표 밖 와일드카드는 현재 폴더 파일명으로 펼쳐진다 → 파일명(-delete, -ofile 등)이 옵션·하위 명령·추가 인자가 될 수 있어
-            // ShArgsOk 의 검사(펼치기 전 토큰 기준)가 무의미해진다. 쓰기 옵션이 없는 명령(ShGlobOk)만 허용
-            if (!ShGlobOk.Contains(cmd) && StripQuoted(seg).IndexOfAny(new[] { '*', '?', '[' }) >= 0)
-            { reason = $"따옴표 밖 와일드카드 (펼쳐진 파일명이 옵션이 될 수 있음): {seg}"; return false; }
-            if (!ShArgsOk(cmd, args)) { reason = $"쓰기 가능한 옵션/하위 명령: {seg}"; return false; }
-            // 비밀값(키 · 자격 증명 · 환경 변수 · 셸 기록 등)을 읽는 조회는 서버를 바꾸지 않아도 자동 승인하지 않는다 (승인 창으로)
-            if (!ShSecretOk(cmd, args, ref afterCd, out var secretWhy)) { reason = $"비밀값을 읽을 수 있는 조회: {secretWhy}"; return false; }
         }
+        finally { _shCwd = null; _shInDev = false; }
         return true;
     }
 
