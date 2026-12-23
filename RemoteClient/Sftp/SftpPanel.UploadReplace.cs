@@ -36,6 +36,8 @@ public partial class SftpPanel
         // GetAttributes 는 경로를 REALPATH 로 풀어 링크 대상의 속성을 돌려주므로, 여기서 링크로 보이는 것은 대상이 없는(끊긴) 링크뿐이다.
         // 살아 있는 링크는 아래 바꿔치기에서 RenameFile 도 경로를 풀어 대상 파일을 교체하므로 링크는 그대로 남는다
         if (old.IsSymbolicLink) { await UploadToAsync(c, open, remote, progress, ct); return; }
+        // 이 연결의 서버가 바꿔치기(posix-rename)를 못 한다고 이미 확인됐으면 임시 파일에 올렸다가 다시 올리는 2배 전송을 하지 않고 바로 덮어쓴다
+        if (IsSwapReplaceUnsupported(c)) { await UploadToAsync(c, open, remote, progress, ct); return; }
 
         // 임시 이름은 예측할 수 없게, 이미 있으면 실패하게(심어 둔 링크를 따라가지 않음), 내용을 쓰기 전에 0600 으로
         var temp = UploadTempName(remote);
@@ -91,14 +93,24 @@ public partial class SftpPanel
             }
             catch { /* 권한을 못 옮겨도 교체는 진행 (소유자·그룹은 TryMatchOwner 에서 이미 맞춤) */ }
             try { c.RenameFile(temp, remote, true); return true; }   // posix-rename: 원자적 교체 (OpenSSH)
-            catch { return false; }
+            catch { MarkSwapReplaceUnsupported(c); return false; }   // 이 연결에서는 다음부터 바로 덮어쓴다
         }, CancellationToken.None);
         if (replaced) return;
 
-        // posix-rename 미지원 등으로 교체 실패: 원본은 건드리지 않았으니 원본에 바로 덮어쓰고 임시 파일을 지운다
+        // posix-rename 미지원 등으로 교체 실패: 원본은 건드리지 않았으니 원본에 바로 덮어쓰고, 끝나면 임시 파일을 지운다.
+        // 이 두 번째 전송이 실패·취소되면 원본이 일부만 덮어써졌을 수 있다 — 임시 파일은 올릴 내용의 완전한 사본이므로 지우지 않고 경로를 알린다
         try { await UploadToAsync(c, open, remote, progress, ct); }
-        finally { await Task.Run(() => { RemoveQuietly(c, temp); }); }
+        catch (Exception ex) { throw new SftpTempKeptException(temp, ex); }
+        await Task.Run(() => { RemoveQuietly(c, temp); });
     }
+
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<object, object> NoSwapReplace = new();
+
+    /// <summary>이 연결(SftpClient)에서 바꿔치기가 안 된다고 확인했는가 — 연결이 사라지면 기억도 사라진다</summary>
+    internal static bool IsSwapReplaceUnsupported(object connection) => NoSwapReplace.TryGetValue(connection, out _);
+
+    /// <summary>이 연결에서는 바꿔치기가 안 된다고 기억한다 (다음 덮어쓰기부터 임시 파일을 거치지 않음)</summary>
+    internal static void MarkSwapReplaceUnsupported(object connection) => NoSwapReplace.AddOrUpdate(connection, connection);
 
     /// <summary>
     /// 실패 · 취소 뒤 정리용 삭제 (오류 무시). 경로를 그대로 지운다(SftpRaw.Remove) — DeleteFile 은 REALPATH 로 링크를 따라가,
@@ -167,5 +179,19 @@ public partial class SftpPanel
             c.SetAttributes(path, a);
         }
         catch { }
+    }
+}
+
+/// <summary>
+/// 교체 업로드의 두 번째 전송이 실패해 원본이 일부만 덮어써졌을 수 있다 — 올릴 내용의 완전한 사본이 서버의 임시 파일(TempPath)에 남아 있다
+/// </summary>
+public sealed class SftpTempKeptException : IOException
+{
+    public string TempPath { get; }
+
+    public SftpTempKeptException(string tempPath, Exception inner)
+        : base(L.F("업로드가 중간에 실패해 원래 파일이 일부만 덮어써졌을 수 있습니다. 올릴 내용의 완전한 사본이 서버의 {0} 에 남아 있습니다 ({1})", tempPath, inner.Message), inner)
+    {
+        TempPath = tempPath;
     }
 }

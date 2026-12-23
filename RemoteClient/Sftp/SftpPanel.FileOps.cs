@@ -39,10 +39,11 @@ public partial class SftpPanel
         {
             var c = await ClientAsync();
             var newPath = Combine(ParentPath(item.FullName), name);
-            // 링크는 경로를 그대로 보낸다 — RenameFile 은 REALPATH 로 링크를 따라가 원본을 옮겨 버린다
+            // 경로를 그대로 보낸다 — RenameFile 은 REALPATH 로 경로를 풀어, 목록을 읽은 뒤 그 이름이 링크로 바뀌었으면 링크가 가리키는 원본을 옮겨 버린다.
+            // 링크 아닌 항목도 SftpRaw 를 쓸 수 있으면 항상 그쪽으로 (못 쓰는 버전의 링크는 SftpRaw 가 거부)
             await Task.Run(() =>
             {
-                if (item.IsLink) SftpRaw.Rename(c, item.FullName, newPath);
+                if (SftpRaw.UseRawRename(item.IsLink, SftpRaw.Supported)) SftpRaw.Rename(c, item.FullName, newPath);
                 else c.RenameFile(item.FullName, newPath);
             });
             await NavigateAsync(_cwd, select: newPath);   // 정렬 위치가 바뀐 항목을 골라 보이게
@@ -55,6 +56,12 @@ public partial class SftpPanel
         var items = Selected();
         if (items.Count == 0) return;
         if (_busy) { ShowBusyHint(); return; }
+        // 링크를 따라가지 않는 삭제(LSTAT · REMOVE · RMDIR)를 쓸 수 없는 SSH.NET 이면 하지 않는다 — DeleteFile · DeleteDirectory 는 REALPATH 로 링크를 따라가 원본을 지운다
+        if (!SftpRaw.TreeDeleteSupported)
+        {
+            Dialog.Show(Window.GetWindow(this)!, L.T("이 버전에서는 심볼릭 링크를 안전하게 다룰 수 없어 삭제하지 않았습니다 (링크가 가리키는 원본이 대신 지워지는 것을 막기 위함)."), L.T("삭제"));
+            return;
+        }
         var dirs = items.Count(i => i.IsDir && !i.IsLink);   // 폴더를 가리키는 링크는 링크만 지운다 (안의 내용은 그대로)
         var msg = L.F("{0}개 항목을 서버에서 삭제할까요?", items.Count) + (dirs > 0 ? L.F("\n(폴더 {0}개는 안의 내용까지 모두 삭제)", dirs) : "") +
                   "\n\n" + string.Join("\n", items.Take(10).Select(i => i.FullName)) + (items.Count > 10 ? "\n..." : "");
@@ -67,7 +74,7 @@ public partial class SftpPanel
         try
         {
             var c = await ClientAsync();
-            await Task.Run(() => { foreach (var i in items) DeleteRecursive(c, i.FullName, i.IsDir && !i.IsLink, i.IsLink, ct); }, ct);
+            await Task.Run(() => { foreach (var i in items) SftpRaw.DeleteTree(c, i.FullName, i.IsDir && !i.IsLink, i.IsLink, ct); }, ct);
             result = L.F("삭제 완료: {0}개", items.Count);
             kind = ToastKind.Success;
         }
@@ -76,26 +83,6 @@ public partial class SftpPanel
         catch (Exception ex) { Dialog.Show(Window.GetWindow(this)!, ex.Message, L.T("삭제")); }
         finally { EndTransfer(result, kind); }
         await NavigateAsync(_cwd);
-    }
-
-    /// <summary>
-    /// 항목 하나씩 지우면서 취소 버튼을 확인한다 (이미 지운 것은 되돌릴 수 없음).
-    /// 링크는(폴더를 가리키는 링크 포함) 안으로 들어가지 않고 링크 자체만 지운다 —
-    /// DeleteFile 은 REALPATH 로 링크를 따라가 폴더 밖의 원본까지 지우므로 링크에는 쓰지 않는다.
-    /// </summary>
-    private static void DeleteRecursive(SftpClient c, string path, bool isDir, bool isLink, CancellationToken ct)
-    {
-        ct.ThrowIfCancellationRequested();
-        if (isLink) { SftpRaw.Remove(c, path); return; }
-        if (!isDir)
-        {
-            // 일반 파일도 경로를 그대로 지울 수 있으면 그렇게 한다 (목록을 읽은 뒤 링크로 바뀌었어도 원본이 지워지지 않게)
-            if (SftpRaw.Supported) SftpRaw.Remove(c, path); else c.DeleteFile(path);
-            return;
-        }
-        foreach (var f in c.ListDirectory(path).Where(f => f.Name is not "." and not ".."))
-            DeleteRecursive(c, f.FullName, f.IsDirectory && !f.IsSymbolicLink, f.IsSymbolicLink, ct);
-        c.DeleteDirectory(path);
     }
 
     private void OnCopyPath(object sender, RoutedEventArgs e)

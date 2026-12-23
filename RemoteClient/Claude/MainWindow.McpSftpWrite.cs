@@ -151,7 +151,15 @@ public partial class MainWindow
         var c = await Task.Run(() => { ct.ThrowIfCancellationRequested(); return OpenSftpClient(t); }, ct);
         try
         {
-            var (info, what, note) = await Task.Run(() => MapSftpErrors(() => inspect(c, ct), ct), ct);
+            (TInfo Info, string What, string Note) inspected;
+            try { inspected = await Task.Run(() => MapSftpErrors(() => inspect(c, ct), ct), ct); }
+            // sudo 탭은 승인 전에 root 전용 경로의 있음·종류·수정 시각을 알려 주지 않는다 — 실패 사유를 하나로 뭉치고 정확한 사유는 감사 로그에만
+            catch (Exception ex) when (t.Elevated && !ct.IsCancellationRequested)
+            {
+                AuditLog.Write(tool, targets, "승인 전 확인 실패 (sudo 탭)", ex.Message);
+                throw new McpToolException(McpSftpRules.PreApprovalFailure(true, ex.Message));
+            }
+            var (info, what, note) = inspected;
             var ok = await OnUiAsync(() => AskApprovalAsync(tool, title, description + note + t.Note, targets, what));
             AuditLog.Write(tool, targets, what, ok ? "승인" : "거부");
             if (!ok) throw new McpToolException("사용자가 거부했습니다.");
@@ -330,7 +338,8 @@ public partial class MainWindow
                     var before = deleted;
                     try
                     {
-                        DeleteRecursiveCounted(c, tg.Path, tg.IsDir, tg.IsLink, ct, () =>
+                        // 패널 삭제와 같은 안전한 재귀 삭제 (SftpRaw.DeleteTree)
+                        SftpRaw.DeleteTree(c, tg.Path, tg.IsDir, tg.IsLink, ct, () =>
                         {
                             // 승인 뒤 늘어난 항목까지 끝없이 지우지 않게 실제 삭제에도 한도를 둔다
                             if (deleted >= MaxSftpDeleteItems)
@@ -344,7 +353,7 @@ public partial class MainWindow
                     // 여러 항목이면 한 항목의 실패(권한 없음 · 그사이 없어짐 · 이상한 이름)로 나머지를 멈추지 않는다 —
                     // 한도 · 취소 · 연결 끊김 · 시간 초과 등 그 밖의 오류는 전체를 멈춘다 (끊긴 연결로 남은 항목을 하나씩 시도하지 않게)
                     catch (Exception ex) when (multi && !capHit &&
-                        ex is Renci.SshNet.Common.SftpPermissionDeniedException or Renci.SshNet.Common.SftpPathNotFoundException or McpToolException)
+                        ex is Renci.SshNet.Common.SftpPermissionDeniedException or Renci.SshNet.Common.SftpPathNotFoundException or McpToolException or SftpRaw.UnsafeNameException)
                     {
                         var msg = ex is Renci.SshNet.Common.SftpPermissionDeniedException ? "권한 없음" : ex.Message;
                         notDone.Add($"{tg.Path}: 실패 ({msg}, 그 전까지 {deleted - before}개 지움)");
@@ -362,44 +371,11 @@ public partial class MainWindow
                   (multi && donePaths.Count > 0 ? $", 다 지운 경로: {string.Join(", ", donePaths)}" : ""));
     }
 
-    /// <summary>
-    /// 목록 항목의 경로 — 요청 경로 아래로 직접 만든다. SftpFile.FullName 은 서버가 REALPATH 로 푼 폴더 기준이라
-    /// 목록을 읽는 사이 폴더가 링크로 바뀌면 링크 너머(/etc 등)의 경로가 된다. '/' 가 든 이름(비정상 서버)은 거부
-    /// </summary>
+    /// <summary>목록 항목의 경로 (SftpRaw.ChildPath) — '/' 가 든 이름이면 McpToolException</summary>
     private static string ChildPath(string dir, string name)
     {
-        if (name.Contains('/')) throw new McpToolException($"서버가 '/' 가 든 이름을 돌려줘 중단했습니다: {McpHelpers.VisibleControlChars(name)}");
-        return SftpPanel.Combine(dir, name);
-    }
-
-    /// <summary>
-    /// SftpPanel.DeleteRecursive 와 같은 규칙: 링크는(폴더를 가리키는 링크 포함) 안으로 들어가지 않고 SftpRaw 로 링크 자체만 지운다.
-    /// 일반 파일도 SftpRaw.Remove 로 경로를 그대로 지운다 (목록을 읽은 뒤 링크로 바뀌었어도 원본이 지워지지 않게).
-    /// 폴더는 들어가기 직전에 LSTAT 으로 다시 보고(그사이 링크로 바뀌었으면 링크만 지움), 하위 경로는 요청 경로 아래로 만들며,
-    /// 빈 폴더도 SftpRaw.RemoveDirectory 로 지운다 (DeleteDirectory 는 REALPATH 로 링크를 따라감). 항목마다 취소 · 한도(beforeDelete)를 본다
-    /// </summary>
-    private static void DeleteRecursiveCounted(SftpClient c, string path, bool isDir, bool isLink, CancellationToken ct, Action beforeDelete, Action deleted)
-    {
-        ct.ThrowIfCancellationRequested();
-        if (isDir && !isLink)
-        {
-            SftpFileAttributes now;
-            try { now = SftpRaw.LStat(c, path); }
-            catch (Renci.SshNet.Common.SftpPathNotFoundException) { return; }   // 그사이 없어짐
-            if (now.IsSymbolicLink || !now.IsDirectory) isDir = false;
-        }
-        if (isLink || !isDir)
-        {
-            beforeDelete();
-            SftpRaw.Remove(c, path);
-            deleted();
-            return;
-        }
-        foreach (var f in c.ListDirectory(path).Where(f => f.Name is not "." and not ".."))
-            DeleteRecursiveCounted(c, ChildPath(path, f.Name), f.IsDirectory && !f.IsSymbolicLink, f.IsSymbolicLink, ct, beforeDelete, deleted);
-        beforeDelete();
-        SftpRaw.RemoveDirectory(c, path);
-        deleted();
+        try { return SftpRaw.ChildPath(dir, name); }
+        catch (SftpRaw.UnsafeNameException) { throw new McpToolException($"서버가 '/' 가 든 이름을 돌려줘 중단했습니다: {McpHelpers.VisibleControlChars(name)}"); }
     }
 
     // ---------------- sftp_write ----------------
@@ -441,12 +417,13 @@ public partial class MainWindow
                 if (attr != null && attr.Size <= MaxSftpWriteBytes)
                 {
                     using var s = c.OpenRead(path);
-                    using var ms = new MemoryStream();
-                    s.CopyTo(ms);
-                    var old = ms.ToArray();
-                    if (!McpHelpers.LooksBinary(old)) oldText = McpHelpers.DecodeUtf8Slice(old, cutStart: false, cutEnd: false);
-                    // 원래 파일에 UTF-8 BOM 이 있었으면 유지한다 (sftp_read 결과에는 BOM 이 보이지 않아 말없이 지워지지 않게)
-                    if (old.AsSpan().StartsWith(Utf8Bom) && !bytes.AsSpan().StartsWith(Utf8Bom)) bytes = [.. Utf8Bom, .. bytes];
+                    // 목록의 크기는 읽는 동안 자랄 수 있다 (자라는 로그) — 한도 + 1 바이트까지만 읽고 넘으면 비교하지 않는다
+                    if (McpSftpRules.ReadAtMost(s, MaxSftpWriteBytes) is { } old)
+                    {
+                        if (!McpHelpers.LooksBinary(old)) oldText = McpHelpers.DecodeUtf8Slice(old, cutStart: false, cutEnd: false);
+                        // 원래 파일에 UTF-8 BOM 이 있었으면 유지한다 (sftp_read 결과에는 BOM 이 보이지 않아 말없이 지워지지 않게)
+                        if (old.AsSpan().StartsWith(Utf8Bom) && !bytes.AsSpan().StartsWith(Utf8Bom)) bytes = [.. Utf8Bom, .. bytes];
+                    }
                 }
                 var what = $"파일 쓰기: {path}\n" + McpSftpRules.DiffSummary(oldText?.TrimStart('\uFEFF'), attr?.Size ?? -1, content, bytes.Length);
                 var warn = sensitive ? L.T("\n⚠ 비밀 정보나 시스템 설정이 들어 있을 수 있는 경로입니다.") : "";
@@ -482,16 +459,25 @@ public partial class MainWindow
     /// </summary>
     private static void CreateNewRemoteFile(SftpClient c, string path, byte[] bytes, CancellationToken ct)
     {
+        using var ms = new MemoryStream(bytes, writable: false);
+        CreateNewRemoteFile(c, path, ms, ct);
+    }
+
+    /// <summary>CreateNewRemoteFile 의 스트림 버전 (sftp_upload 의 새 파일 — UploadFile 은 REALPATH 를 거쳐 CREAT|EXCL 이 아님)</summary>
+    private static void CreateNewRemoteFile(SftpClient c, string path, Stream source, CancellationToken ct)
+    {
         ct.ThrowIfCancellationRequested();
         var s = c.Open(path, FileMode.CreateNew, FileAccess.Write);
         try
         {
             try
             {
-                for (var off = 0; off < bytes.Length; off += 32 * 1024)
+                var buf = new byte[32 * 1024];
+                int n;
+                while ((n = source.Read(buf, 0, buf.Length)) > 0)
                 {
                     ct.ThrowIfCancellationRequested();
-                    s.Write(bytes, off, Math.Min(32 * 1024, bytes.Length - off));
+                    s.Write(buf, 0, n);
                 }
             }
             finally { s.Dispose(); }
