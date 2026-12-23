@@ -702,8 +702,6 @@ public class ReadOnlyBypassTests
     [InlineData("date -u")]
     [InlineData("date -Iseconds")]
     [InlineData("awk -F: '{print $1}' /etc/group")]   // /etc/passwd 는 위험 패턴(passwd)이라 원래부터 승인 대상
-    [InlineData("history 20")]
-    [InlineData("history")]
     [InlineData("ss -tlnp")]
     [InlineData("sort -rn x")]
     [InlineData("/usr/bin/ls -la")]

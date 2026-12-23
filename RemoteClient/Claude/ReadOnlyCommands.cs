@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -272,6 +273,7 @@ public static class ReadOnlyCommands
         if (noDevNull.Contains('>')) { reason = "파일로 출력(>)"; return false; }
         if (noDevNull.Replace("&&", "  ").Contains('&')) { reason = "백그라운드 실행(&)"; return false; }
 
+        var afterCd = false;   // 앞 구간에 cd 가 있었다 (이후 상대 경로는 어느 폴더 기준인지 알 수 없다)
         foreach (var seg in SplitSegments(command, BothQuotes, singleAmpIsSeparator: false))
         {
             var t = Tokens(seg, BothQuotes);
@@ -301,6 +303,8 @@ public static class ReadOnlyCommands
             if (!ShGlobOk.Contains(cmd) && StripQuoted(seg).IndexOfAny(new[] { '*', '?', '[' }) >= 0)
             { reason = $"따옴표 밖 와일드카드 (펼쳐진 파일명이 옵션이 될 수 있음): {seg}"; return false; }
             if (!ShArgsOk(cmd, args)) { reason = $"쓰기 가능한 옵션/하위 명령: {seg}"; return false; }
+            // 비밀값(키 · 자격 증명 · 환경 변수 · 셸 기록 등)을 읽는 조회는 서버를 바꾸지 않아도 자동 승인하지 않는다 (승인 창으로)
+            if (!ShSecretOk(cmd, args, ref afterCd, out var secretWhy)) { reason = $"비밀값을 읽을 수 있는 조회: {secretWhy}"; return false; }
         }
         return true;
     }
@@ -358,7 +362,10 @@ public static class ReadOnlyCommands
                                    "out", "runtime", "cpu-profile", "events-backend", "static-dir"))) return false;   // --out 은 출력을 파일로, --runtime 은 실행 파일 지정
                 if (!SubStart(a, out var i, new[] { "-D", "--debug" }, new[] { "--context", "-c", "--connection" })) return false;
                 var sub = At(a, i);
-                var ok = sub is "" or "ps" or "images" or "logs" or "inspect" or "stats" or "version" or "info" or "top" or "port" or "history" or "diff"
+                // inspect 는 컨테이너·이미지의 환경 변수(Config.Env — 비밀번호·토큰이 흔히 들어 있다)를 그대로 보여 준다 → 자동 승인하지 않는다.
+                // network · volume 의 inspect 는 환경 변수가 없어 허용
+                if (sub == "inspect" || (sub is "container" or "image" && At(a, i + 1) == "inspect")) return false;
+                var ok = sub is "" or "ps" or "images" or "logs" or "stats" or "version" or "info" or "top" or "port" or "history" or "diff"
                          || (sub is "container" or "image" or "network" or "volume" or "system" or "compose"
                              && At(a, i + 1) is "ls" or "ps" or "inspect" or "logs" or "top" or "port" or "history" or "df" or "info" or "images");
                 return ok && NoMutating(a, i + 1);
@@ -509,7 +516,25 @@ public static class ReadOnlyCommands
             case "top":
                 return a.Any(x => x == "-b" || x.StartsWith("-b", StringComparison.Ordinal));
             case "ping":
-                return a.Any(x => x == "-c" || x.StartsWith("-c", StringComparison.Ordinal));
+                return ShPingOk(a);
+            case "traceroute":
+                return ShTracerouteOk(a);
+            case "tracepath":
+                return ShTracepathOk(a);
+            case "nslookup":
+                return NslookupOk(a);   // 인자 없음(대화형)·두 번째 위치 인자(질의할 서버 지정)는 Windows 와 같이 거부
+            case "dig":
+                // @서버 는 임의 DNS 서버 지정 (Windows 의 Resolve-DnsName -Server 거부와 같은 기준). -f 는 파일을 읽어 질의, -k · -y 는 TSIG 키
+                return !a.Any(x => x.StartsWith('@') || ShortHas(x, "fky"));
+            case "host":
+                return ShHostOk(a);
+            case "printenv":
+                return false;   // 환경 변수 전체·개별 값 (AWS 키 · 토큰 · 비밀번호가 담긴다)
+            case "getent":
+                return !a.Any(x => x.Equals("shadow", StringComparison.OrdinalIgnoreCase) || x.Equals("gshadow", StringComparison.OrdinalIgnoreCase));
+            case "ps":
+                // BSD 형식 e (ps e · ps auxe · ps eww)는 각 프로세스의 환경 변수를 명령 뒤에 덧붙인다
+                return !(a.Count > 0 && Regex.IsMatch(a[0], @"^[A-Za-z]*e[A-Za-z]*$")) && !a.Any(x => Regex.IsMatch(x, @"^e+w*\z"));
             case "arp":
                 return !a.Any(x => ShortHas(x, "dsf") || LongPrefix(x, "delete", "set", "file"));
             case "route":
@@ -566,7 +591,7 @@ public static class ReadOnlyCommands
             case "ss":
                 return !a.Any(x => ShortHas(x, "KD") || LongPrefix(x, "kill", "diag"));   // -K 소켓 종료, -D 파일로 덤프
             case "history":
-                return a.All(x => x.Length > 0 && x.All(char.IsDigit));   // -c -d -w -a -r -n -s -p 는 기록 변경·파일 쓰기
+                return false;   // 이 계정이 친 명령 기록 — 명령줄에 쓴 비밀번호·토큰이 남는다 (-c -d -w -a -r -n -s -p 는 기록 변경·파일 쓰기이기도 하다)
             case "sar":
                 return !a.Any(x => ShortHas(x, "o"));   // -o 파일 쓰기
             case "file":
@@ -642,6 +667,488 @@ public static class ReadOnlyCommands
             }
         }
         return true;
+    }
+
+    // ================================================================ ping · traceroute · host (끝나고 상한이 있는 형태만)
+
+    private static readonly Regex DecimalRx = new(@"^(?:[0-9]+\.?[0-9]*|\.[0-9]+)\z", RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
+    /// <summary>min 이상 max 이하의 소수 (자릿수 8 이하, 지수 표기 없음)</summary>
+    private static bool DecimalAtMost(string s, double max, double min = 0)
+    {
+        if (s.Length > 8 || !DecimalRx.IsMatch(s)) return false;
+        var v = double.Parse(s, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture);
+        return v >= min && v <= max;
+    }
+
+    /// <summary>1 이상의 십진수이고 max 이하</summary>
+    private static bool PositiveAtMost(string s, int max) => IntAtMost(s, max) && s.Any(c => c != '0');
+
+    /// <summary>
+    /// Linux ping: Windows(PingOk)와 같이 끝나고 상한이 있는 형태만 — -c N(1~10) 필수, -s ≤1500, -i 0.2~10, -w · -W ≤10, 대상 하나.
+    /// 허용 플래그 -4 -6 -n -q -v -D -O. -f(flood) · -A(적응형) · -b(브로드캐스트) · -l(preload) · -I · -p · -R 등은 모두 거부
+    /// </summary>
+    private static bool ShPingOk(List<string> a)
+    {
+        var counted = false;
+        var targets = 0;
+        for (var i = 0; i < a.Count; i++)
+        {
+            var x = a[i];
+            if (x.Length < 2 || x[0] != '-') { targets++; continue; }
+            if (x[1] == '-') return false;
+            for (var k = 1; k < x.Length; k++)
+            {
+                var c = x[k];
+                if ("46nqvDO".IndexOf(c) >= 0) continue;
+                if ("csiwW".IndexOf(c) < 0) return false;
+                string val;
+                if (k + 1 < x.Length) val = x[(k + 1)..];
+                else if (i + 1 < a.Count) val = a[++i];
+                else return false;
+                var ok = c switch
+                {
+                    'c' => PositiveAtMost(val, 10),
+                    's' => IntAtMost(val, 1500),
+                    'i' => DecimalAtMost(val, 10, 0.2),
+                    _ => DecimalAtMost(val, 10),   // -w · -W
+                };
+                if (!ok) return false;
+                if (c == 'c') counted = true;
+                break;
+            }
+        }
+        return counted && targets == 1;
+    }
+
+    /// <summary>
+    /// traceroute: -n -4 -6 -I -T -U 와 -m · -f (1~30) · -q (1~10) · -w (≤10) · -p (포트) 만, 대상 하나 (-g 경유지 · -i · -s · -A 등은 거부, 두 번째 위치 인자(패킷 길이)도 거부)
+    /// </summary>
+    private static bool ShTracerouteOk(List<string> a)
+    {
+        var targets = 0;
+        for (var i = 0; i < a.Count; i++)
+        {
+            var x = a[i];
+            if (x.Length < 2 || x[0] != '-') { targets++; continue; }
+            if (x[1] == '-') return false;
+            for (var k = 1; k < x.Length; k++)
+            {
+                var c = x[k];
+                if ("n46ITU".IndexOf(c) >= 0) continue;
+                if ("mfqwp".IndexOf(c) < 0) return false;
+                string val;
+                if (k + 1 < x.Length) val = x[(k + 1)..];
+                else if (i + 1 < a.Count) val = a[++i];
+                else return false;
+                var ok = c switch
+                {
+                    'm' or 'f' => PositiveAtMost(val, 30),
+                    'q' => PositiveAtMost(val, 10),
+                    'w' => DecimalAtMost(val, 10),
+                    _ => PositiveAtMost(val, 65535),   // -p
+                };
+                if (!ok) return false;
+                break;
+            }
+        }
+        return targets == 1;
+    }
+
+    /// <summary>tracepath: -n -b -4 -6 와 -m (1~30) · -l (≤1500) · -p (포트) 만, 대상 하나</summary>
+    private static bool ShTracepathOk(List<string> a)
+    {
+        var targets = 0;
+        for (var i = 0; i < a.Count; i++)
+        {
+            var x = a[i];
+            if (x.Length < 2 || x[0] != '-') { targets++; continue; }
+            if (x[1] == '-') return false;
+            for (var k = 1; k < x.Length; k++)
+            {
+                var c = x[k];
+                if ("nb46".IndexOf(c) >= 0) continue;
+                if ("mlp".IndexOf(c) < 0) return false;
+                string val;
+                if (k + 1 < x.Length) val = x[(k + 1)..];
+                else if (i + 1 < a.Count) val = a[++i];
+                else return false;
+                var ok = c switch { 'm' => PositiveAtMost(val, 30), 'l' => PositiveAtMost(val, 1500), _ => PositiveAtMost(val, 65535) };
+                if (!ok) return false;
+                break;
+            }
+        }
+        return targets == 1;
+    }
+
+    /// <summary>host: 두 번째 위치 인자는 질의할 DNS 서버 지정이라 대상은 하나. 옵션은 -a -v -d -r -4 -6 · -t 형식 · -W · -R (≤10)</summary>
+    private static bool ShHostOk(List<string> a)
+    {
+        var targets = 0;
+        for (var i = 0; i < a.Count; i++)
+        {
+            var x = a[i];
+            if (x.Length < 2 || x[0] != '-') { targets++; continue; }
+            if (x is "-a" or "-v" or "-d" or "-r" or "-4" or "-6") continue;
+            if (x == "-t") { if (i + 1 >= a.Count || !Regex.IsMatch(a[++i], @"^[A-Za-z0-9]+\z")) return false; continue; }
+            if (x is "-W" or "-R") { if (i + 1 >= a.Count || !IntAtMost(a[++i], 10)) return false; continue; }
+            return false;
+        }
+        return targets == 1;
+    }
+
+    // ================================================================ 비밀값을 읽는 조회 (자동 승인 제외)
+    //
+    // 자동 승인(AutoApproveReadOnly)은 "서버를 바꾸지 않는 조회" 이면서 "비밀값을 읽지 않는 조회" 만 대상이다. 읽기 자체는 막지 않고 승인 창으로 보낸다(= false).
+    // 경로 판정은 문자열(정규식) 기준이다 — 심볼릭 링크 · 현재 폴더는 알 수 없다. 애매하면 거부 쪽으로 기운다
+    // (예: 검색어 'id_rsa' · 'api.key' 도 경로처럼 보여 승인 창으로 간다).
+
+    private const RegexOptions SecOpts = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant;
+
+    /// <summary>파일 이름 앞 경계: 이름 맨 앞 · / · = · &lt; 뒤는 맞고 x.env · a-.env 처럼 다른 이름의 일부는 아니다</summary>
+    private const string NameLb = @"(?<![\w.\-])";
+
+    /// <summary>비밀값이 든 파일·폴더 경로 (정규화한 소문자 구분 없는 경로, 구분자 /). Windows · Linux 공용</summary>
+    private static readonly string[] SecretFileParts =
+    {
+        @"/etc/(?:g?shadow|sudoers|security/opasswd|master\.passwd)",                     // 비밀번호 해시 · sudo 규칙 (sudoers.d · shadow- 포함)
+        @"/etc/ssh/ssh_host_\w*key(?!\.pub)",                                            // 호스트 개인키 (공개키 .pub 제외)
+        NameLb + @"\.ssh(?:/(?!(?:known_hosts(?:\.old)?|authorized_keys2?|[^/]+\.pub)$)|$)",   // ~/.ssh 아래 (known_hosts · authorized_keys · *.pub 만 제외)
+        NameLb + @"id_(?:rsa|dsa|ecdsa|ed25519)(?:_sk)?(?!\.pub$)",                       // 개인키 파일 이름
+        @"\.(?:pem|key|p12|pfx|kdbx|jks|ppk|keytab|tfvars|tfstate)(?!\w)",                // 키 · 인증서 묶음 · 비밀번호 보관함 · Terraform 값/상태
+        NameLb + @"\.(?:aws|kube|gnupg|azure|oci)(?:/|$)",                                // 클라우드·쿠버네티스·GPG 자격 폴더
+        NameLb + @"\.config/gcloud(?:/|$)",
+        NameLb + @"\.docker/config\.json",
+        NameLb + @"(?:\.(?:vault-token|git-credentials|netrc|pgpass|my\.cnf|npmrc|pypirc|dockercfg|s3cfg)|_netrc)",
+        NameLb + @"\.env(?:\.[^/]*)?$",                                                   // .env · .env.production
+        @"[\w\-]\.env$",                                                                  // prod.env
+        @"/proc/(?:[^/]+/)+environ(?!\w)",                                                // 프로세스 환경 변수 (cmdline 은 허용)
+        @"/var/lib/[^/]+/secrets(?:/|$)", @"/run/secrets(?:/|$)", @"kubernetes\.io~secret",
+        @"/etc/kubernetes/(?:[^/]+\.conf(?!\w)|pki(?:/|$))",
+        @"/etc/ssl/private(?:/|$)", @"/etc/wireguard(?:/|$)",
+        NameLb + @"\.(?:bash_history|zsh_history|mysql_history|psql_history|sh_history|python_history|rediscli_history|node_repl_history|sqlite_history)",   // 셸 기록
+        NameLb + @"consolehost_history\.txt", @"/psreadline(?:/|$)",                      // PowerShell 기록
+        NameLb + @"(?:auto)?unattend\.xml", NameLb + @"sysprep\.(?:xml|inf)",             // 설치 응답 파일 (관리자 비밀번호가 남는다)
+        NameLb + @"system32/config(?:/|$)", @"/repair/(?:sam|system|security)(?!\w)", NameLb + @"ntds\.dit",
+        @"/microsoft/(?:credentials|protect|vault)(?:/|$)",
+    };
+
+    /// <summary>레지스트리 경로 (구분자 / 로 정규화한 뒤): SAM · SECURITY 하이브, Winlogon(자동 로그온 평문 비밀번호), 환경 변수 키(Env: 공급자와 같은 값)</summary>
+    private static readonly string[] SecretRegParts =
+    {
+        @"(?<![\w])(?:hklm|hkey_local_machine)[:/]*(?:sam|security)(?!\w)",
+        @"currentversion/winlogon(?:/|$)",
+        @"(?<![\w])(?:hklm|hkcu|hku|hkey_local_machine|hkey_current_user|hkey_users)[:/]*(?:[^/]+/)*environment(?:/|$)",
+    };
+
+    private static readonly Regex SecretFileRx = new(string.Join("|", SecretFileParts.Select(p => "(?:" + p + ")")), SecOpts | RegexOptions.Compiled);
+    private static readonly Regex SecretRegRx = new(string.Join("|", SecretRegParts.Select(p => "(?:" + p + ")")), SecOpts | RegexOptions.Compiled);
+
+    /// <summary>와일드카드 경로가 비밀 파일과 겹치는지 보기 위한 구체 경로 표본 (집 폴더 · 루트 · Windows 사용자 폴더 아래 포함)</summary>
+    private static readonly string[] SecretSamples = BuildSecretSamples();
+
+    private static string[] BuildSecretSamples()
+    {
+        var list = new List<string>
+        {
+            "/etc/shadow", "/etc/shadow-", "/etc/gshadow", "/etc/gshadow-", "/etc/sudoers", "/etc/sudoers.d/90-cloud-init-users", "/etc/security/opasswd",
+            "/etc/ssh/ssh_host_rsa_key", "/etc/ssh/ssh_host_ecdsa_key", "/etc/ssh/ssh_host_ed25519_key", "/etc/ssh/ssh_host_dsa_key",
+            "/proc/1/environ", "/proc/self/environ", "/proc/self/task/1/environ",
+            "/var/lib/x/secrets/y", "/run/secrets/x", "/var/run/secrets/kubernetes.io/serviceaccount/token",
+            "/etc/ssl/private/server.key", "/etc/kubernetes/admin.conf", "/etc/kubernetes/pki/ca.key", "/etc/wireguard/wg0.conf",
+            "c:/windows/panther/unattend.xml", "c:/windows/system32/sysprep/unattend.xml", "c:/windows/system32/sysprep/sysprep.xml",
+            "c:/windows/system32/config/sam", "c:/windows/repair/sam", "c:/windows/ntds/ntds.dit", "c:/unattend.xml",
+            "hklm:/sam/sam", "hklm:/security/policy/secrets", "hkcu:/environment",
+            "hklm:/system/currentcontrolset/control/session manager/environment",
+            "hklm:/software/microsoft/windows nt/currentversion/winlogon",
+        };
+        var homeLeafs = new[]
+        {
+            ".ssh/id_rsa", ".ssh/id_ecdsa", ".ssh/id_ed25519", ".ssh/id_dsa", ".ssh/config", ".aws/credentials", ".aws/config", ".kube/config",
+            ".docker/config.json", ".vault-token", ".git-credentials", ".netrc", ".pgpass", ".my.cnf", ".env", ".env.local", ".npmrc",
+            ".bash_history", ".zsh_history", ".mysql_history", ".psql_history", ".gnupg/secring.gpg", ".azure/accessTokens.json", ".oci/config",
+            ".config/gcloud/credentials.db", "server.pem", "server.key",
+        };
+        foreach (var root in new[] { "/home/u", "/root", "c:/users/u" })
+            foreach (var leaf in homeLeafs) list.Add(root + "/" + leaf);
+        list.Add("c:/users/u/appdata/roaming/microsoft/windows/powershell/psreadline/consolehost_history.txt");
+        return list.ToArray();
+    }
+
+    /// <summary>
+    /// 와일드카드 마지막 이름이 폴더와 관계없이 비밀 파일 이름과 겹치는지 보는 표본.
+    /// 흔한 글롭(*.log · *.txt · *.xml · app* · sys* · c*)과 겹치지 않도록 이름을 골랐다 (server.* · id_* · .env* · *.pem 처럼 비밀 파일을 겨냥한 글롭만 걸린다).
+    /// Windows 응답 파일 · 기록 파일처럼 이름이 흔한 것은 이 표가 아니라 전체 경로 표본(SecretSamples)으로만 본다
+    /// </summary>
+    private static readonly string[] SecretLeafNames =
+    {
+        "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", ".env", ".env.local", "prod.env", "server.pem", "server.key", "server.p12", "server.pfx",
+        "server.kdbx", "server.jks", "server.ppk", "server.keytab", "server.tfvars", "terraform.tfstate", ".vault-token", ".git-credentials",
+        ".netrc", ".pgpass", ".my.cnf", ".bash_history", ".zsh_history", ".mysql_history", ".psql_history",
+    };
+
+    private static readonly char[] GlobChars = { '*', '?', '[' };
+    private static readonly Regex DriveRx = new(@"^[A-Za-z][A-Za-z0-9]*:", RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
+    /// <summary>
+    /// 경로 문자열을 비교하기 좋게 다듬는다: Windows 면 \ 를 /, ~ 와 ~사용자 는 /home/u, 중복 / · . · 폴더/.. 를 정리, 끝 / 제거.
+    /// 앞쪽에서 풀 수 없는 상대 .. 는 그대로 둔다 (../../etc/shadow 는 /etc/shadow 부분 문자열로 걸린다)
+    /// </summary>
+    internal static string NormalizeSecretPath(string raw, bool windows)
+    {
+        var p = windows ? raw.Replace('\\', '/') : raw;
+        if (p.StartsWith('~')) { var s = p.IndexOf('/'); p = "/home/u" + (s < 0 ? "" : p[s..]); }
+        var abs = p.StartsWith('/');
+        var stack = new List<string>();
+        foreach (var part in p.Split('/'))
+        {
+            if (part.Length == 0 || part == ".") continue;
+            if (part == "..")
+            {
+                if (stack.Count > 0 && stack[^1] != "..") stack.RemoveAt(stack.Count - 1);
+                else if (!abs) stack.Add("..");
+                continue;
+            }
+            stack.Add(part);
+        }
+        return (abs ? "/" : "") + string.Join("/", stack);
+    }
+
+    /// <summary>한 낱말이 경로를 품을 수 있는 자리들: 낱말 자체 · 앞의 &lt; 를 뗀 것 · --옵션=경로 · -f경로 · (Windows) -옵션:경로 · /f:경로</summary>
+    private static IEnumerable<string> SecretCandidates(string raw, bool windows)
+    {
+        yield return raw;
+        var s = raw.TrimStart('<');
+        if (s.Length != raw.Length) yield return s;
+        if (raw.StartsWith('-') || (windows && raw.StartsWith('/')))
+        {
+            var eq = raw.IndexOf('=');
+            if (eq > 0) yield return raw[(eq + 1)..];
+            if (windows) { var c = raw.IndexOf(':'); if (c > 0) yield return raw[(c + 1)..]; }
+            else if (raw.Length > 2 && raw[1] != '-') yield return raw[2..];
+        }
+    }
+
+    /// <summary>글롭(* ? [..])을 정규식으로 (* · ? 는 / 를 넘지 않는다). 이해할 수 없는 [ 는 글자 그대로</summary>
+    private static string GlobToRegex(string g)
+    {
+        var sb = new StringBuilder();
+        for (var i = 0; i < g.Length; i++)
+        {
+            var c = g[i];
+            if (c == '*') sb.Append("[^/]*");
+            else if (c == '?') sb.Append("[^/]");
+            else if (c == '[')
+            {
+                var end = g.IndexOf(']', Math.Min(i + 2, g.Length));
+                var body = end < 0 ? "" : g[(i + 1)..end];
+                if (body.StartsWith('!')) body = "^" + body[1..];
+                if (end < 0 || !Regex.IsMatch(body, @"^\^?[A-Za-z0-9_.\-]+\z", RegexOptions.CultureInvariant)) { sb.Append(@"\["); continue; }
+                sb.Append('[').Append(body).Append(']');
+                i = end;
+            }
+            else sb.Append(Regex.Escape(c.ToString()));
+        }
+        return sb.ToString();
+    }
+
+    private static bool IsRootedSecretPath(string n) => n.StartsWith('/') || DriveRx.IsMatch(n);
+
+    /// <summary>정규화한 경로에 와일드카드가 있고 그것이 비밀 경로와 겹칠 수 있다</summary>
+    private static bool SecretGlobHit(string n, bool bareWildcard)
+    {
+        var slash = n.LastIndexOf('/');
+        var last = slash < 0 ? n : n[(slash + 1)..];
+        var hasLiteral = Regex.Replace(last, @"\[[^\]]*\]|[*?]", "", RegexOptions.CultureInvariant).Length > 0;
+        var rooted = IsRootedSecretPath(n);
+        // cat * · grep x dir/* : 현재 폴더(어디인지 모름)의 모든 파일이라 키 파일이 섞일 수 있다
+        if (!rooted && !hasLiteral) return bareWildcard;
+        var g = GlobToRegex(n);
+        var full = new Regex("^" + (rooted ? "" : "(?:.*/)?") + g + "$", SecOpts);
+        if (SecretSamples.Any(full.IsMatch)) return true;
+        if (!hasLiteral) return false;
+        var lastRx = new Regex("^" + GlobToRegex(last) + "$", SecOpts);
+        return SecretLeafNames.Any(lastRx.IsMatch);
+    }
+
+    /// <summary>낱말(옵션=값 · 리디렉션 붙은 꼴 포함)이 비밀 경로 · 레지스트리를 가리킬 수 있다. files=false 면 레지스트리만 본다</summary>
+    private static bool SecretPathHit(string raw, bool windows, bool files = true, bool bareWildcard = true)
+    {
+        foreach (var cand in SecretCandidates(raw, windows))
+        {
+            var n = NormalizeSecretPath(cand, windows);
+            if (n.Length == 0) continue;
+            if (SecretRegRx.IsMatch(n)) return true;
+            if (!files) continue;
+            if (SecretFileRx.IsMatch(n)) return true;
+            if (n.IndexOfAny(GlobChars) >= 0 && SecretGlobHit(n, bareWildcard)) return true;
+        }
+        return false;
+    }
+
+    /// <summary>이 폴더 아래(재귀)를 훑으면 비밀 파일이 나올 수 있다 (루트 · /etc · /root · /home · 집 폴더 · /proc · /run · /var/lib/서비스 · Windows 루트·Users·Windows)</summary>
+    private static bool SecretAncestorDir(string n) =>
+        n is "/" or "" || Regex.IsMatch(n, @"^(?:/home(?:/[^/]+)?|/root|/proc(?:/.*)?|/var/lib/[^/]+|[A-Za-z]:/users(?:/[^/]+)?)$", SecOpts | RegexOptions.CultureInvariant)
+        || SecretSamples.Any(s => s.StartsWith(n + "/", StringComparison.OrdinalIgnoreCase)) || SecretFileRx.IsMatch(n) || SecretRegRx.IsMatch(n);
+
+    /// <summary>
+    /// 재귀 검색(grep -r · diff -r · findstr /s)의 대상 폴더들이 모두 절대 경로이고 비밀 폴더를 품지 않는다.
+    /// 대상이 없으면(= 현재 폴더) · 상대 경로면 어디를 훑는지 알 수 없어 false
+    /// </summary>
+    private static bool RecursiveOperandsOk(List<string> operands, bool windows)
+    {
+        if (operands.Count == 0) return false;
+        foreach (var raw in operands)
+        {
+            var n = NormalizeSecretPath(raw, windows);
+            if (n.Length == 0 || !IsRootedSecretPath(n)) return false;
+            if (n.IndexOfAny(GlobChars) >= 0)
+            {
+                // 마지막 이름만 와일드카드일 때 그 위 폴더를 본다 (/var/log/*.log → /var/log). 폴더 이름 자리의 와일드카드는 판단 불가
+                var slash = n.LastIndexOf('/');
+                var parent = slash <= 0 ? "/" : n[..slash];
+                if (parent.IndexOfAny(GlobChars) >= 0 || SecretAncestorDir(parent)) return false;
+            }
+            else if (SecretAncestorDir(n)) return false;
+        }
+        return true;
+    }
+
+    /// <summary>cd 한 뒤의 상대 경로에서 걸러야 하는 이름 (폴더를 알 수 없으니 이름만 본다): shadow · sudoers · environ · secrets · credentials · 호스트 개인키</summary>
+    private static readonly Regex ShBareSecretRx = new(
+        @"(?:^|/)(?:g?shadow-?|sudoers(?:\.d)?|environ|secrets|credentials|opasswd|ssh_host_\w*key(?!\.pub))(?:/|$)", SecOpts | RegexOptions.Compiled);
+
+    private static readonly Regex DockerDirRx = new(NameLb + @"\.docker(?:/|$)", SecOpts | RegexOptions.Compiled);
+
+    /// <summary>파일 내용을 읽지 않는(이름 · 크기 · 해시 · 존재만 보는) 명령 — 민감 경로를 인자로 받아도 자동 승인 (ls ~/.ssh · find / -name id_rsa)</summary>
+    private static readonly HashSet<string> ShMetaOnly = new(StringComparer.Ordinal)
+    {
+        "ls", "ll", "stat", "du", "find", "file", "wc", "realpath", "readlink", "basename", "dirname", "test", "[", "echo", "printf",
+        "md5sum", "sha1sum", "sha256sum", "sha512sum", "cksum", "lsof", "df", "which", "whereis", "type", "pwd",
+    };
+
+    /// <summary>sh 한 구간(명령 + 인자)이 비밀값을 읽지 않는다. afterCd 는 앞 구간에 cd 가 있었는지(갱신)</summary>
+    private static bool ShSecretOk(string cmd, List<string> a, ref bool afterCd, out string why)
+    {
+        why = "";
+        if (cmd == "cd")
+        {
+            foreach (var x in a.Where(x => !x.StartsWith('-')))
+                if (SecretPathHit(x, windows: false) || DockerDirRx.IsMatch(NormalizeSecretPath(x, false))) { why = $"비밀 폴더로 이동: {x}"; return false; }
+            afterCd = true;
+            return true;
+        }
+        if (ShMetaOnly.Contains(cmd)) return true;
+        foreach (var x in a)
+        {
+            if (SecretPathHit(x, windows: false)) { why = $"민감 경로 {x}"; return false; }
+            if (afterCd && SecretCandidates(x, false).Any(c => ShBareSecretRx.IsMatch(NormalizeSecretPath(c, false))))
+            { why = $"cd 뒤의 민감 이름 {x}"; return false; }
+        }
+        if (cmd is "grep" or "egrep" or "fgrep" or "zgrep" or "diff" && !ShRecursiveSearchOk(cmd, a)) { why = "비밀 폴더를 품을 수 있는 재귀 검색"; return false; }
+        return true;
+    }
+
+    private static readonly string[] GrepValueLong =
+    {
+        "include", "exclude", "exclude-dir", "exclude-from", "max-count", "context", "after-context", "before-context", "regexp", "file",
+        "directories", "devices", "label", "binary-files", "group-separator",
+    };
+
+    /// <summary>grep -r · diff -r 이 훑는 폴더가 모두 절대 경로이고 비밀을 품지 않는다 (재귀가 아니면 true)</summary>
+    private static bool ShRecursiveSearchOk(string cmd, List<string> a)
+    {
+        var isDiff = cmd == "diff";
+        var recursive = false;
+        var patternByOption = false;
+        var endOpts = false;
+        var operands = new List<string>();
+        for (var i = 0; i < a.Count; i++)
+        {
+            var x = a[i];
+            if (endOpts || x.Length < 2 || x[0] != '-') { operands.Add(x); continue; }
+            if (x == "--") { endOpts = true; continue; }
+            if (x[1] == '-')
+            {
+                var hasEq = x.Contains('=');
+                if (LongPrefix(x, "recursive", "dereference-recursive")) recursive = true;
+                if (!isDiff)
+                {
+                    if (LongPrefix(x, "directories") && (x.EndsWith("=recurse", StringComparison.Ordinal) || (!hasEq && At(a, i + 1) == "recurse"))) recursive = true;
+                    if (LongPrefix(x, "regexp", "file")) patternByOption = true;
+                    if (!hasEq && LongPrefix(x, GrepValueLong)) i++;
+                }
+                continue;
+            }
+            for (var k = 1; k < x.Length; k++)
+            {
+                var c = x[k];
+                if (c is 'r' or 'R') { recursive = true; continue; }
+                if (isDiff || "ABCDdefm".IndexOf(c) < 0) continue;
+                if (c is 'e' or 'f') patternByOption = true;
+                var val = k + 1 < x.Length ? x[(k + 1)..] : (i + 1 < a.Count ? a[++i] : "");
+                if (c == 'd' && val.StartsWith("recurse", StringComparison.Ordinal)) recursive = true;
+                break;
+            }
+        }
+        if (!recursive) return true;
+        if (!isDiff && !patternByOption && operands.Count > 0) operands.RemoveAt(0);   // 첫 위치 인자는 검색어
+        return RecursiveOperandsOk(operands, windows: false);
+    }
+
+    // ---------------------------------------------------------------- PowerShell · cmd
+
+    /// <summary>파일 이름·크기·해시·존재만 보는 cmdlet (민감 파일 경로를 받아도 자동 승인 — 레지스트리·Env: 는 별도로 본다)</summary>
+    private static readonly HashSet<string> PsMetaCmdlets = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Get-ChildItem", "Test-Path", "Resolve-Path", "Get-Acl", "Get-FileHash", "Get-AuthenticodeSignature",
+    };
+
+    /// <summary>환경 변수 공급자 드라이브 (Env: · Env:\PATH · -Path:Env:)</summary>
+    private static readonly Regex PsEnvDriveRx = new(@"(?<![A-Za-z0-9_])env:", SecOpts | RegexOptions.Compiled);
+
+    /// <summary>인증서 개인키 (HasPrivateKey 는 존재 여부만이라 제외)</summary>
+    private static readonly Regex PsPrivateKeyRx = new(@"(?<!has)privatekey", SecOpts | RegexOptions.Compiled);
+
+    /// <summary>PowerShell 한 구간이 비밀값(Env: · 비밀 파일 · SAM/SECURITY 레지스트리)을 읽지 않는다. cmdlet 이 null 이면 Windows 기본 명령</summary>
+    private static bool PsSecretArgsOk(string? cmdlet, List<PsTok> args, bool first, out string reason)
+    {
+        reason = "";
+        if (cmdlet != null && !first) return true;   // | 뒤 도구(Select-String · Where-Object …)의 낱말은 검색어·식이고 파일을 읽지 못한다
+        if (cmdlet is "Write-Output" or "Write-Host") return true;   // 글자를 그대로 출력할 뿐
+        var meta = cmdlet != null && PsMetaCmdlets.Contains(cmdlet);
+        // 낱개 * 는 '-Property *' 처럼 경로가 아닌 자리에도 쓴다 → 파일 내용을 읽는 cmdlet 일 때만 "현재 폴더 전체" 로 본다
+        var readsFiles = cmdlet == null || cmdlet is "Get-Content" or "Get-Item" or "Get-ItemProperty" or "Get-ItemPropertyValue" or "Get-PfxCertificate";
+        foreach (var t in args)
+        {
+            if (t.Kind is not (PsKind.Word or PsKind.Str)) continue;
+            if (cmdlet != null && SecretCandidates(t.Text, true).Any(PsEnvDriveRx.IsMatch))
+            { reason = "환경 변수 공급자(Env:) — 환경 변수 값이 출력된다"; return false; }
+            if (SecretPathHit(t.Text, windows: true, files: !meta, bareWildcard: readsFiles)) { reason = $"민감 경로·레지스트리: {t.Text}"; return false; }
+        }
+        return true;
+    }
+
+    /// <summary>Windows 기본 명령(cmd · PowerShell 공용)의 인자가 비밀 경로·레지스트리를 가리키지 않고, 재귀 findstr 이 비밀 폴더를 훑지 않는다</summary>
+    private static bool WinSecretOk(string exe, List<string> a, out string reason)
+    {
+        reason = "";
+        foreach (var x in a)
+            if (SecretPathHit(x, windows: true)) { reason = $"민감 경로·레지스트리: {x}"; return false; }
+        if (exe.Equals("findstr", StringComparison.OrdinalIgnoreCase) && !FindstrRecursiveOk(a)) { reason = "비밀 폴더를 품을 수 있는 findstr /s"; return false; }
+        return true;
+    }
+
+    /// <summary>findstr /s (하위 폴더까지 검색): 파일 대상이 모두 절대 경로(드라이브)이고 비밀 폴더를 품지 않는다. /s 가 없으면 true</summary>
+    private static bool FindstrRecursiveOk(List<string> a)
+    {
+        // findstr 은 /si · /spin 처럼 스위치 글자를 이어 쓸 수 있다
+        if (!a.Any(x => Regex.IsMatch(x, @"^[/-][A-Za-z]*[sS][A-Za-z]*\z"))) return true;
+        var patternByOption = a.Any(x => x.StartsWith("/c:", StringComparison.OrdinalIgnoreCase) || x.StartsWith("/g:", StringComparison.OrdinalIgnoreCase) ||
+                                         x.StartsWith("-c:", StringComparison.OrdinalIgnoreCase) || x.StartsWith("-g:", StringComparison.OrdinalIgnoreCase));
+        var ops = a.Where(x => !(x.Length > 0 && x[0] is '/' or '-')).ToList();
+        if (!patternByOption && ops.Count > 0) ops.RemoveAt(0);   // 첫 위치 인자는 검색 문자열
+        return RecursiveOperandsOk(ops, windows: true);
     }
 
     // ================================================================ PowerShell
@@ -1036,6 +1543,8 @@ public static class ReadOnlyCommands
         if (command.Contains("--%")) { reason = "인자 해석 중단(--%)"; return false; }
         // UNC 경로는 읽기만 해도 그 서버로 NTLM 인증을 보낸다. 문자열 안(작은따옴표 포함)이어도 거부
         if (HasUncPath(command)) { reason = "UNC 경로 (원격 서버로 NTLM 인증 전송)"; return false; }
+        // 인증서 개인키(Cert: 드라이브의 PrivateKey 속성). HasPrivateKey(존재 여부)는 허용
+        if (PsPrivateKeyRx.IsMatch(command)) { reason = "인증서 개인키(PrivateKey)"; return false; }
         if (!PsLex(command, out var statements, out reason)) return false;
         foreach (var pipeline in statements)
             for (var k = 0; k < pipeline.Count; k++)
@@ -1057,6 +1566,7 @@ public static class ReadOnlyCommands
         {
             if (first && !PsSources.Contains(cmdlet)) { reason = $"첫 구간에 올 수 없는 cmdlet(데이터 원본 아님): {name}"; return false; }
             if (!first && !PsSinks.Contains(cmdlet)) { reason = $"| 뒤에 올 수 없는 cmdlet(파이프라인 도구 아님): {name}"; return false; }
+            if (!PsSecretArgsOk(cmdlet, args, first, out reason)) return false;
             return PsCmdletArgsOk(cmdlet, args, out reason);
         }
 
@@ -1076,6 +1586,7 @@ public static class ReadOnlyCommands
         if (nativeArgs.Any(x => x.IndexOf('"') >= 0 || x.IndexOf('\\') >= 0 && x.IndexOf('\'') >= 0))
         { reason = $"기본 명령 인자에 따옴표: {name}"; return false; }
         if (!WinArgsOk(exe, nativeArgs)) { reason = $"쓰기 가능한 옵션: {name}"; return false; }
+        if (!WinSecretOk(exe, nativeArgs, out reason)) return false;
         return true;
     }
 
@@ -1145,8 +1656,9 @@ public static class ReadOnlyCommands
         // 부작용이 있는 WMI 클래스: Win32_PingStatus 는 Address 로 지정한 곳에 ICMP 를 보내고, Win32_Product 는 열거만 해도
         // 모든 MSI 패키지의 일관성 검사(복구)를 일으킨다. -Class · -ClassName · 위치 인자 · -Query · -Filter 어디에 있든 (따옴표 문자열 안 포함) 거부
         if ((cmdlet.Equals("Get-CimInstance", StringComparison.OrdinalIgnoreCase) || cmdlet.Equals("Get-WmiObject", StringComparison.OrdinalIgnoreCase))
-            && args.Any(a => a.Text.Contains("Win32_PingStatus", StringComparison.OrdinalIgnoreCase) || a.Text.Contains("Win32_Product", StringComparison.OrdinalIgnoreCase)))
-        { reason = $"부작용이 있는 WMI 클래스 Win32_PingStatus · Win32_Product ({cmdlet})"; return false; }
+            && args.Any(a => a.Text.Contains("Win32_PingStatus", StringComparison.OrdinalIgnoreCase) || a.Text.Contains("Win32_Product", StringComparison.OrdinalIgnoreCase) ||
+                                                                      a.Text.Contains("Win32_Environment", StringComparison.OrdinalIgnoreCase)))
+        { reason = $"부작용이 있거나 환경 변수를 읽는 WMI 클래스 Win32_PingStatus · Win32_Product · Win32_Environment ({cmdlet})"; return false; }
 
         // 클래스 이름 와일드카드(Win32_Pro*)로 위 이름 검사를 피하지 못하게: * ? 는 '-Property *' 같은 낱개 '*' 와
         // 'SELECT * FROM 클래스' 형태의 WQL 에서만 허용 (WQL 의 FROM 은 와일드카드를 받지 않는다)
@@ -1295,12 +1807,15 @@ public static class ReadOnlyCommands
             if (t.Count == 0) continue;
             var first = t[0].EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? t[0][..^4] : t[0];
             var args = t.Skip(1).ToList();
+            // 비밀 경로·레지스트리 (dir · echo 는 파일 내용을 읽지 않으므로 제외)
+            if (!first.Equals("dir", StringComparison.OrdinalIgnoreCase) && !first.Equals("echo", StringComparison.OrdinalIgnoreCase) &&
+                !WinSecretOk(first, args, out var secretWhy))
+            { reason = secretWhy; return false; }
             if (first.Equals("dir", StringComparison.OrdinalIgnoreCase) || first.Equals("type", StringComparison.OrdinalIgnoreCase) ||
                 first.Equals("echo", StringComparison.OrdinalIgnoreCase) ||
                 // sort 는 /o 출력 파일 옵션이 있어 WinArgsOk 의 인자 경계 검사·조각 분할을 거친다 (sort /+1\" /o out.txt /+1\" x 우회)
-                first.Equals("sort", StringComparison.OrdinalIgnoreCase) && WinArgsOk("sort", args) ||
-                first.Equals("set", StringComparison.OrdinalIgnoreCase) && !seg.Contains('='))
-                continue;
+                first.Equals("sort", StringComparison.OrdinalIgnoreCase) && WinArgsOk("sort", args))
+                continue;   // (set 은 인자 없이 쓰면 환경 변수 전체, set AWS 처럼 접두어를 주면 그 변수들을 출력한다 → 허용하지 않는다)
             if (WinNative.Contains(first) && WinArgsOk(first, args)) continue;
             reason = $"허용 목록에 없는 명령/옵션: {seg}";
             return false;
