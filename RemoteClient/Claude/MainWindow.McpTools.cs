@@ -287,7 +287,7 @@ public partial class MainWindow
 
         yield return new McpTool("run_command",
             "여러 서버에 같은 명령을 병렬 실행하고 서버별 출력·종료 코드를 반환한다. " +
-            "리눅스(SSH 호스트)는 SSH 로 셸 명령을, Windows(RDP 호스트)는 WinRM(5986 HTTPS 우선, 실패 시 5985)으로 PowerShell(기본) 또는 cmd 명령을 실행한다. " +
+            "리눅스(SSH 호스트)는 SSH 로 셸 명령을, Windows(RDP 호스트)는 WinRM(5986 HTTPS 우선, 실패 시 사설 주소이거나 호스트 포트가 5985 로 지정된 경우에만 5985 HTTP)으로 PowerShell(기본) 또는 cmd 명령을 실행한다. " +
             "리눅스와 Windows 는 명령 문법이 다르므로 섞지 말고 OS 별로 나눠 호출할 것 (list_hosts 의 프로토콜 ssh/rdp 로 구분). " +
             "targets 항목은 호스트 이름·IP·id 또는 'group:그룹이름'(그룹 전체). 중지된 서버는 제외된다. " +
             "실행 전에 앱이 사용자 승인 창을 띄우며, 거부되면 실행하지 않는다. " +
