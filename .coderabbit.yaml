@@ -34,6 +34,8 @@ reviews:
         - 도구 결과·감사 로그·예외 메시지에 비밀번호·키·토큰·kubeconfig 내용이 들어가면 안 된다.
         - 승인 창에 보이는 값(이름·주소·경로)은 보이지 않는 문자·양방향 문자를 드러내야 한다(`McpHelpers.VisibleControlChars` 등).
         - `ReadOnlyCommands` 허용 목록을 넓히면 쓰기 하위 명령·옵션을 막는지와 `ReadOnlyCommandTests` 반례 추가 여부를 본다. 확실하지 않으면 false 여야 한다.
+        - PowerShell 자동 승인은 아는 조회 cmdlet 허용 목록 방식이다. 동사 단위 허용 + 이름 차단 방식으로 되돌리거나, 원격 지정·파일 출력 매개변수·스플래팅 거부를 빼는 변경은 지적한다.
+        - `YamlStream.Load` 를 새로 부르는 곳은 앞에서 `YamlGuard.Check` 를 거치는지 본다. kubeconfig·클라우드에서 온 문자열을 PowerShell 스크립트 문자열에 넣으면 지적한다(환경 변수로 넘길 것).
         - 탭을 바꾸거나 여는 동작은 RDP 입력 잠금(`UnderRdpInputSectionAsync`) 안에서, 승인 대기는 잠금 밖에서.
         - MCP 도구 설명·결과·`McpToolException` 문구는 번역하지 않는다(Claude 만 읽음). 하지만 승인 창·Dialog·화면 문구는 번역 대상이다.
     - path: "RemoteClient/Remote/**"
