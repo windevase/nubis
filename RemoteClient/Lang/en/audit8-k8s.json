@@ -1,0 +1,18 @@
+{
+  "Claude 가 클러스터 '{0}' 의 파드 로그 탭 열기를 요청합니다": "Claude wants to open a pod log tab on cluster '{0}'",
+  "Claude 가 클러스터 '{0}' 의 파드 셸 탭 열기를 요청합니다": "Claude wants to open a pod shell tab on cluster '{0}'",
+  "승인하면 파드 {0} 의 로그를 이 PC 의 kubectl 로 따라 읽는 탭을 엽니다 (Claude 는 read_terminal 로 볼 수 있음).": "If approved, a tab opens that follows the logs of pod {0} with kubectl on this PC (Claude can see it with read_terminal).",
+  "승인하면 파드 {0} 안에서 셸(bash 또는 sh)이 열린 탭을 엽니다. 그 탭에 입력하는 명령은 파드 안에서 실행됩니다.": "If approved, a tab opens with a shell (bash or sh) inside pod {0}. Commands typed in that tab run inside the pod.",
+  "가져올 수 없음": "Cannot import",
+  "인증 파일 '{0}' 을(를) 읽지 않습니다: {1}": "Authentication file '{0}' is not read: {1}",
+  "네트워크 경로(UNC)·장치 경로의 인증 파일은 읽지 않습니다.": "Authentication files on network (UNC) or device paths are not read.",
+  "상대 경로 인증 파일은 kubeconfig 파일 위치를 알 때만 읽습니다.": "Relative-path authentication files are read only when the kubeconfig file location is known.",
+  "잘못된 경로입니다.": "Invalid path.",
+  "네트워크 경로(UNC)의 인증 파일은 읽지 않습니다.": "Authentication files on network (UNC) paths are not read.",
+  "네트워크 경로로 이어지는 링크는 읽지 않습니다.": "Links that lead to a network path are not read.",
+  "Nubis 데이터 폴더(계정·Vault·설정)의 파일은 인증 파일로 읽지 않습니다.": "Files in the Nubis data folder (accounts, Vault, settings) are not read as authentication files.",
+  "~/.ssh 폴더(개인키)의 파일은 인증 파일로 읽지 않습니다.": "Files in the ~/.ssh folder (private keys) are not read as authentication files.",
+  "이대로 가져올까요?": "Import as is?",
+  "파드 목록 권한을 확인하지 못함": "Could not check pod list permission",
+  "파드 · 네임스페이스 · 컨테이너 이름이 쿠버네티스 이름 규칙에 맞지 않아 열 수 없습니다.": "Cannot open: the pod, namespace or container name does not follow Kubernetes naming rules."
+}

@@ -37,46 +37,57 @@ public sealed class K8sSessionView : UserControl, ISessionView
     {
         _cluster = cluster;
         _cfg = SecureTempFile.Create(SecureTempFile.K8sDir, Kubectl.EffectiveKubeconfig(cluster));
-        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        _term = new LocalTerminalView(() => K8sTerminal.ClusterShellCommand(cluster), home, L.T("PowerShell 이 종료되었습니다."),
-            extraEnv: K8sTerminal.Environment(_cfg.Path), onClosed: () =>
-            {
-                _closed = true;
-                _panel?.Shutdown();
-                _forwards.StopAll();
-                _cfg.Dispose();
-            });
-        _term.StatusChanged += s => StatusChanged?.Invoke(s);
-
-        var grid = new Grid();
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        grid.ColumnDefinitions.Add(_panelColumn);
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        var strip = BuildToolStrip();
-        Grid.SetColumn(strip, 0);
-        _splitter = new GridSplitter
+        // 임시 kubeconfig 를 만든 뒤 화면·터미널 만들기가 실패하면 파일이 남지 않게 (탭이 열리지 못해 onClosed 가 불리지 않는다)
+        try
         {
-            Width = 4, Background = (System.Windows.Media.Brush)Application.Current.Resources["Line"],
-            HorizontalAlignment = HorizontalAlignment.Center, ResizeBehavior = GridResizeBehavior.PreviousAndNext,
-            Visibility = Visibility.Collapsed,
-        };
-        Grid.SetColumn(_splitter, 2);
-        // 오른쪽: 포트 포워딩 목록(있을 때만) 위, 터미널 아래
-        var right = new Grid();
-        right.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        right.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
-        Grid.SetRow(_term, 1);
-        right.Children.Add(_forwards);
-        right.Children.Add(_term);
-        Grid.SetColumn(right, 3);
-        grid.Children.Add(strip);
-        grid.Children.Add(_splitter);
-        grid.Children.Add(right);
-        Content = grid;
-        // 나란히 보기 등으로 탭이 좁아지면 리소스 패널이 터미널을 다 가리지 않게 절반까지만 (SshSessionView 와 같음)
-        SizeChanged += (_, e) => _panelColumn.MaxWidth = SplitLayout.SidePanelMaxWidth(e.NewSize.Width, 300);
-        TogglePanel(true);
+            var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            _term = new LocalTerminalView(() => K8sTerminal.ClusterShellCommand(cluster), home, L.T("PowerShell 이 종료되었습니다."),
+                extraEnv: K8sTerminal.Environment(_cfg.Path), onClosed: () =>
+                {
+                    _closed = true;
+                    _panel?.Shutdown();
+                    _forwards.StopAll();
+                    _cfg.Dispose();
+                });
+            _term.StatusChanged += s => StatusChanged?.Invoke(s);
+
+            var grid = new Grid();
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            grid.ColumnDefinitions.Add(_panelColumn);
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            var strip = BuildToolStrip();
+            Grid.SetColumn(strip, 0);
+            _splitter = new GridSplitter
+            {
+                Width = 4, Background = (System.Windows.Media.Brush)Application.Current.Resources["Line"],
+                HorizontalAlignment = HorizontalAlignment.Center, ResizeBehavior = GridResizeBehavior.PreviousAndNext,
+                Visibility = Visibility.Collapsed,
+            };
+            Grid.SetColumn(_splitter, 2);
+            // 오른쪽: 포트 포워딩 목록(있을 때만) 위, 터미널 아래
+            var right = new Grid();
+            right.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            right.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+            Grid.SetRow(_term, 1);
+            right.Children.Add(_forwards);
+            right.Children.Add(_term);
+            Grid.SetColumn(right, 3);
+            grid.Children.Add(strip);
+            grid.Children.Add(_splitter);
+            grid.Children.Add(right);
+            Content = grid;
+            // 나란히 보기 등으로 탭이 좁아지면 리소스 패널이 터미널을 다 가리지 않게 절반까지만 (SshSessionView 와 같음)
+            SizeChanged += (_, e) => _panelColumn.MaxWidth = SplitLayout.SidePanelMaxWidth(e.NewSize.Width, 300);
+            TogglePanel(true);
+        }
+        catch
+        {
+            _closed = true;
+            _panel?.Shutdown();
+            _cfg.Dispose();
+            throw;
+        }
     }
 
     private FrameworkElement BuildToolStrip()
@@ -246,6 +257,7 @@ public static class K8sTerminal
     /// <summary>파드 셸: bash 가 있으면 bash, 없으면 sh</summary>
     public static List<string> ShellArgs(K8sCluster c, K8sItem pod, string? container)
     {
+        CheckNames(pod, container);
         var a = ContextArgs(c);
         a.AddRange(new[] { "exec", "-it", "-n", pod.Namespace, pod.Name });
         if (!string.IsNullOrEmpty(container)) { a.Add("-c"); a.Add(container); }
@@ -255,12 +267,37 @@ public static class K8sTerminal
 
     public static List<string> LogsArgs(K8sCluster c, K8sItem pod, string? container, bool previous)
     {
+        CheckNames(pod, container);
         var a = ContextArgs(c);
         a.AddRange(new[] { "logs", "-f", "--tail=500", "-n", pod.Namespace, pod.Name });
         if (!string.IsNullOrEmpty(container)) { a.Add("-c"); a.Add(container); }
         if (previous) a.Add("--previous");
         return a;
     }
+
+    /// <summary>
+    /// 파드 이름·네임스페이스·컨테이너는 클러스터(API 서버)가 준 값이다 — kubectl 인자로 그대로 넘기므로 쿠버네티스 이름이 아니면
+    /// (--kubeconfig=\\h\s\c 같은 옵션 모양 포함) 거부한다. ArgumentException
+    /// </summary>
+    internal static void CheckNames(K8sItem pod, string? container)
+    {
+        if (!K8sResources.NamesSafe(pod) || (!string.IsNullOrEmpty(container) && !K8sPortForward.IsK8sName(container)))
+            throw new ArgumentException(L.T("파드 · 네임스페이스 · 컨테이너 이름이 쿠버네티스 이름 규칙에 맞지 않아 열 수 없습니다."));
+    }
+
+    /// <summary>
+    /// 리소스 패널 describe · YAML 보기 명령 (PowerShell 프롬프트에 입력): 값은 PowerShell 작은따옴표로 감싼다.
+    /// 이름이 쿠버네티스 이름이 아니면 null — 보내지 않는다 (K8sResources.Parse 가 이미 거르지만 이중 방어)
+    /// </summary>
+    public static string? ItemCommand(K8sItem i, bool yaml)
+    {
+        if (!K8sResources.NamesSafe(i)) return null;
+        var ns = i.Namespace.Length > 0 ? " -n " + PsQuote(i.Namespace) : "";
+        return yaml ? $"kubectl get {PsQuote(i.Ref)}{ns} -o yaml" : $"kubectl describe {PsQuote(i.Ref)}{ns}";
+    }
+
+    /// <summary>PowerShell 작은따옴표 문자열 (안의 ' 는 두 번) — 터미널에 입력하는 명령의 값에 쓴다</summary>
+    internal static string PsQuote(string s) => "'" + s.Replace("'", "''") + "'";
 
     private static List<string> ContextArgs(K8sCluster c) =>
         c.ContextName.Length > 0 ? new List<string> { "--context", c.ContextName } : new List<string>();
@@ -291,8 +328,16 @@ public static class K8sTerminal
         var exe = Kubectl.Locate(SettingsStore.Current.KubectlPath)
                   ?? throw new FileNotFoundException(L.T("kubectl 을 찾지 못했습니다. 설치하거나(winget install Kubernetes.kubectl) Kubernetes 페이지에서 경로를 지정하세요."));
         var cfg = SecureTempFile.Create(SecureTempFile.K8sDir, Kubectl.EffectiveKubeconfig(c));
-        var home = System.Environment.GetFolderPath(System.Environment.SpecialFolder.UserProfile);
-        return new LocalTerminalView(() => CommandLine(exe, args), home, exitHint, killTreeOnClose: true,
-            extraEnv: Environment(cfg.Path), onClosed: cfg.Dispose);
+        try
+        {
+            var home = System.Environment.GetFolderPath(System.Environment.SpecialFolder.UserProfile);
+            return new LocalTerminalView(() => CommandLine(exe, args), home, exitHint, killTreeOnClose: true,
+                extraEnv: Environment(cfg.Path), onClosed: cfg.Dispose);
+        }
+        catch
+        {
+            cfg.Dispose();   // 탭이 만들어지지 못하면 onClosed 가 불리지 않는다
+            throw;
+        }
     }
 }

@@ -55,7 +55,8 @@ public static class K8sResources
     public static List<string> ParseNamespaces(string json)
     {
         using var doc = JsonDocument.Parse(json);
-        return Items(doc.RootElement).Select(i => Str(i, "metadata", "name")).Where(n => n.Length > 0)
+        // 클러스터(API 서버)가 준 이름이다 — kubectl 인자·터미널 명령에 쓰이므로 쿠버네티스 이름이 아니면 뺀다
+        return Items(doc.RootElement).Select(i => Str(i, "metadata", "name")).Where(K8sPortForward.IsK8sName)
             .OrderBy(n => n, StringComparer.Ordinal).ToList();
     }
 
@@ -68,9 +69,18 @@ public static class K8sResources
             K8sKind.Deployments => Deployment(i, nowUtc),
             K8sKind.Services => Service(i, nowUtc),
             _ => Node(i, nowUtc),
-        }).ToList();
+        }).Where(NamesSafe).ToList();   // 이름이 쿠버네티스 이름이 아닌 항목은 제외 (악성 API 서버가 `x;calc` · `--kubeconfig=\\h\s\c` 같은 이름을 줘도 명령에 들어가지 않게)
         return list.OrderBy(x => x.Namespace, StringComparer.Ordinal).ThenBy(x => x.Name, StringComparer.Ordinal).ToList();
     }
+
+    /// <summary>
+    /// 행의 이름·네임스페이스(노드는 없음)·컨테이너가 모두 쿠버네티스 이름인가 — 이 값들이 kubectl 인자(exec · logs · describe · port-forward)와
+    /// 터미널에 입력하는 명령으로 들어가므로 다른 문자가 든 행은 쓰지 않는다
+    /// </summary>
+    public static bool NamesSafe(K8sItem i) =>
+        K8sPortForward.IsK8sName(i.Name) &&
+        (i.Kind == K8sKind.Nodes ? i.Namespace.Length == 0 : K8sPortForward.IsK8sName(i.Namespace)) &&
+        (i.Kind != K8sKind.Pods || i.Containers.All(K8sPortForward.IsK8sName));
 
     private static K8sItem Pod(JsonElement p, DateTime now)
     {

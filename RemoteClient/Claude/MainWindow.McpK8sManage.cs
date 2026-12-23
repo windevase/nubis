@@ -141,9 +141,9 @@ public partial class MainWindow
             throw new McpToolException("Claude 쪽에서 요청이 취소되어 연결 테스트를 멈췄습니다.");
         }
         AuditLog.Write("test_k8s_cluster", new[] { label }, command,
-            how + "·" + (r.Ok ? $"연결됨 {r.Version}" + (r.PodsOk ? "" : " (파드 목록 권한 없음)") : r.TimedOut ? "시간 초과" : "연결 실패"));
+            how + "·" + (r.Ok ? $"연결됨 {r.Version}" + (r.PodsOk ? "" : r.PodsUnknown ? " (파드 목록 권한 확인 못 함)" : " (파드 목록 권한 없음)") : r.TimedOut ? "시간 초과" : "연결 실패"));
         if (r.Ok)
-            return $"연결됨: {label} — 쿠버네티스 {r.Version} · 파드 목록 권한 {(r.PodsOk ? "있음" : "없음 (auth can-i list pods = no)")}. " +
+            return $"연결됨: {label} — 쿠버네티스 {r.Version} · 파드 목록 권한 {(r.PodsOk ? "있음" : r.PodsUnknown ? "확인 못 함 (auth can-i 가 시간 초과 또는 오류 — 없다는 뜻이 아님)" : "없음 (auth can-i list pods = no)")}. " +
                    "Kubernetes 페이지의 상태 점과 버전을 갱신했습니다.";
         return $"연결 실패: {label} — {(r.TimedOut ? "응답이 없습니다 (시간 초과)." : r.Error)}\n상태 점을 실패로 표시했습니다.";
     }
