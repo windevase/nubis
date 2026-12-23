@@ -199,11 +199,11 @@ public partial class MainWindow
         Add(L.F("Vault 계정 지정 ({0}개)...", remote), () => SetSelectedVault(hosts), remote > 0);
         if (withPublic > 0)
         {
-            Add(L.F("공인 IP로 접속 ({0}개)", withPublic), () => ApplyToSelected(new BulkEdit { UsePublicIp = true }), hosts.Any(h => h.HasPublicIp && !h.UsePublicIp));
-            Add(L.F("사설 IP로 접속 ({0}개)", withPublic), () => ApplyToSelected(new BulkEdit { UsePublicIp = false }), hosts.Any(h => h.UsePublicIp));
+            Add(L.F("공인 IP로 접속 ({0}개)", withPublic), () => { if (ConfirmHiddenSelection(hosts, L.T("공인 IP로 접속"))) ApplyToSelected(new BulkEdit { UsePublicIp = true }, hosts); }, hosts.Any(h => h.HasPublicIp && !h.UsePublicIp));
+            Add(L.F("사설 IP로 접속 ({0}개)", withPublic), () => { if (ConfirmHiddenSelection(hosts, L.T("사설 IP로 접속"))) ApplyToSelected(new BulkEdit { UsePublicIp = false }, hosts); }, hosts.Any(h => h.UsePublicIp));
         }
         var allFav = hosts.All(h => h.Favorite);
-        Add(allFav ? L.T("즐겨찾기 해제") : L.T("즐겨찾기에 추가"), () => ApplyToSelected(new BulkEdit { Favorite = !allFav }));
+        Add(allFav ? L.T("즐겨찾기 해제") : L.T("즐겨찾기에 추가"), () => { if (ConfirmHiddenSelection(hosts, allFav ? L.T("즐겨찾기 해제") : L.T("즐겨찾기에 추가"))) ApplyToSelected(new BulkEdit { Favorite = !allFav }, hosts); });
         menu.Items.Add(new Separator());
         Add(L.F("삭제 ({0}개)...", hosts.Count), DeleteSelected);
         Add(L.T("선택 해제"), ClearSelection);

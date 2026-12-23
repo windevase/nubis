@@ -84,6 +84,8 @@ public class Audit8RdpTests
                 Assert.False(c.RedirectSmartCards);
                 Assert.False(c.RedirectDrives);
             }
+            // 잠금이 풀리면 다음 호출에서 다시 읽는다 (실패 결과를 캐시하지 않음)
+            Assert.True(RdpDefaults.Load(path).RedirectClipboard);
         }
         finally
         {

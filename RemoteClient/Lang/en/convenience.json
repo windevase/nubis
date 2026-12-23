@@ -121,6 +121,8 @@
   "선택한 호스트": "Selected hosts",
   "일괄 편집...": "Bulk edit...",
   "Vault 계정 지정 ({0}개)...": "Assign Vault account ({0})...",
+  "공인 IP로 접속": "Connect via public IP",
+  "사설 IP로 접속": "Connect via private IP",
   "공인 IP로 접속 ({0}개)": "Connect via public IP ({0})",
   "사설 IP로 접속 ({0}개)": "Connect via private IP ({0})",
   "삭제 ({0}개)...": "Delete ({0})...",

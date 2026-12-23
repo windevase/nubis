@@ -384,12 +384,12 @@ public sealed partial class RdpSessionView : UserControl, ISessionView
                 ts.GatewayHostname = "";
             }
         }
-        catch (Exception ex) when (GatewayFailureIsFatal(d, _host.RdpGateway))
+        catch (Exception ex)
         {
-            // 호스트 또는 Default.rdp 에 게이트웨이를 쓰게 돼 있는데 적용하지 못함 — 게이트웨이 없이 몰래 직접 연결하지 않는다
+            // 게이트웨이를 쓰게 돼 있는데 적용하지 못했거나, 쓰지 않는 연결에서 "안 씀" 으로 덮어쓰지 못함(풀 재사용 컨트롤에
+            // 이전 호스트 게이트웨이가 남아 자격이 그리로 갈 수 있음) — 둘 다 연결을 중단한다
             throw new InvalidOperationException(L.F("RD 게이트웨이 설정을 적용하지 못했습니다: {0}", ex.Message), ex);
         }
-        catch { /* 게이트웨이를 쓰지 않는 연결에서 "안 씀" 으로 덮어쓰지 못한 경우 — 직접 연결이 원래 의도 */ }
     }
 
     /// <summary>게이트웨이를 쓰기로 한 연결(호스트 게이트웨이, 또는 Default.rdp 게이트웨이 + 사용 방식 0 아님)에서 적용 실패는 연결 중단 사유</summary>

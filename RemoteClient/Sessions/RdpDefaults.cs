@@ -87,7 +87,11 @@ public sealed class RdpDefaults
     /// <summary>수정 시각을 다시 확인하는 최소 간격 (테스트에서 줄인다)</summary>
     internal static TimeSpan RecheckInterval = TimeSpan.FromSeconds(2);
 
-    internal static void ResetCache() { lock (CacheLock) { _cachePath = null; _cacheValue = null; } }
+    // 읽기 실패 결과는 캐시(_cacheValue)에 넣지 않고 재확인 간격 동안만 짧게 들고 있는다 (연속 실패 때 매 호출 디스크 접근 방지)
+    private static string? _failPath;
+    private static RdpDefaults? _failValue;
+
+    internal static void ResetCache() { lock (CacheLock) { _cachePath = null; _cacheValue = null; _failValue = null; _failPath = null; } }
 
     public static RdpDefaults Load(string? path = null)
     {
@@ -95,6 +99,10 @@ public sealed class RdpDefaults
         lock (CacheLock)
         {
             var now = Environment.TickCount64;
+            if (_failValue != null && string.Equals(_failPath, path, StringComparison.OrdinalIgnoreCase) &&
+                now - _cacheCheckedAt < (long)RecheckInterval.TotalMilliseconds)
+                return _failValue;
+            _failValue = null;
             if (_cacheValue != null && string.Equals(_cachePath, path, StringComparison.OrdinalIgnoreCase) &&
                 now - _cacheCheckedAt < (long)RecheckInterval.TotalMilliseconds)
                 return _cacheValue;
@@ -116,7 +124,7 @@ public sealed class RdpDefaults
             else
             {
                 try { value = Parse(ReadText(path), true); }
-                catch { value = Conservative(); }
+                catch { _failPath = path; return _failValue = Conservative(); }   // 읽기 실패(일시적 잠금 등)는 캐시하지 않는다 — 이번 호출만 보수적 값, 다음 재확인 때 다시 읽는다
             }
             _cachePath = path;
             _cacheStamp = stamp;
