@@ -83,7 +83,7 @@ public partial class SftpPanel
         try
         {
             var (client, home, password) = await Task.Run(() =>
-                SudoSftp.Open(shell, user, auth.Password, _sudoPassword, reason => Dispatcher.Invoke(() => AskSudoPassword(auth, user, reason))));
+                SudoSftp.Open(shell, user, SudoLoginPassword?.Invoke() ?? auth.Password, _sudoPassword, reason => Dispatcher.Invoke(() => AskSudoPassword(auth, user, reason))));
             if (password != null) _sudoPassword = password;
             _home = home;
             return client;

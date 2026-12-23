@@ -354,7 +354,8 @@ public sealed class SshPortForwardSet
                 lock (_lock) { try { client.RemoveForwardedPort(p); } catch { } }
             try { p.Dispose(); } catch { }
         })).ToArray();
-        foreach (var p in ports) JumpTunnel.CloseListenerAfterStopStarted(p);
+        // 포트마다 기다리면 호출 스레드가 최대 포트 수 × 200ms 막힌다 — 전체에 하나의 기한으로
+        JumpTunnel.CloseListenersAfterStopStarted(ports);
         var task = Task.WhenAll(tasks);
         lock (_lock) _stopping = _stopping.IsCompleted ? task : Task.WhenAll(_stopping, task);
     }

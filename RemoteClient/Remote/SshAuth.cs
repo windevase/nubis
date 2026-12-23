@@ -170,6 +170,19 @@ public static class SshFailure
         : JumpFailure.Network;
 }
 
+/// <summary>Build 가 인증 구성에 대해 알려 주는 값 (호출하는 쪽이 만들어 넘기고, 연결을 시도한 뒤 읽는다)</summary>
+public sealed class AuthBuildInfo
+{
+    /// <summary>
+    /// 저장된 비밀번호가 SSH 키의 암호로 쓰였다 (따로 저장한 키 암호가 없었음) — 서버 비밀번호로는 보내지 않았다.
+    /// 이 값은 서버의 sudo 비밀번호도 아니므로 sudo -S 로 보내지 않는다
+    /// </summary>
+    public bool PasswordUsedAsKeyPassphrase { get; internal set; }
+
+    /// <summary>이번 연결에서 저장된 비밀번호를 서버에 실제로 보냈다 (keyboard-interactive 자동 응답 또는 password 방식)</summary>
+    public bool PasswordSent { get; internal set; }
+}
+
 public static class SshAuth
 {
     /// <summary>
@@ -178,7 +191,8 @@ public static class SshAuth
     /// 비밀번호가 없어도 keyboard-interactive 를 시도한다 (키 + OTP 를 요구하는 서버).
     /// </summary>
     /// <param name="tunnel">점프 서버 터널을 거치면 그 로컬 포트로 접속 (호스트키는 호출하는 쪽이 대상 서버 기준으로 확인)</param>
-    public static ConnectionInfo Build(HostEntry host, string user, string password, int timeoutSec = 15, AuthPrompter? prompter = null, JumpTunnel? tunnel = null)
+    /// <param name="info">인증 구성 정보를 돌려받을 상자 (비밀번호를 키 암호로 썼는지, 비밀번호를 서버에 보냈는지)</param>
+    public static ConnectionInfo Build(HostEntry host, string user, string password, int timeoutSec = 15, AuthPrompter? prompter = null, JumpTunnel? tunnel = null, AuthBuildInfo? info = null)
     {
         // 순서가 시도 순서다 (SSH.NET 은 서버가 허용한 것 중 이 목록 순서대로 시도). OpenSSH 와 같이 키 → keyboard-interactive → password.
         // password 를 먼저 하면, 2단계 인증(PAM 의 OTP·Push 등)을 keyboard-interactive 로만 받는 서버에서 password 방식이
@@ -191,6 +205,7 @@ public static class SshAuth
         // 로그인 비밀번호로 키의 암호를 풀었으면 그 값은 서버의 비밀번호가 아니다 (키 암호와 로그인 비밀번호는 다른 비밀) —
         // keyboard-interactive 자동 응답·password 방식으로 서버에 보내지 않는다 (대화형은 서버가 물으면 사용자에게, 비대화형은 키만)
         var loginPassword = keyPassphraseIsLoginPassword ? "" : password;
+        if (info != null) info.PasswordUsedAsKeyPassphrase = keyPassphraseIsLoginPassword;
         if (key != null)
         {
             // 지정한 키: SHA-2 서명 먼저, ssh-rsa(SHA-1)는 옛 서버용으로 맨 뒤 (SSH.NET 기본 순서는 ssh-rsa 가 처음).
@@ -213,14 +228,14 @@ public static class SshAuth
         if (!string.IsNullOrEmpty(loginPassword) || prompter != null)
         {
             var kbd = new KeyboardInteractiveAuthenticationMethod(user);
-            kbd.AuthenticationPrompt += (_, e) => Answer(e, loginPassword, state, prompter);
+            kbd.AuthenticationPrompt += (_, e) => Answer(e, loginPassword, state, prompter, info);
             methods.Add(kbd);
         }
         if (!string.IsNullOrEmpty(loginPassword))
         {
             var pw = new PasswordAuthenticationMethod(user, loginPassword);
             pw.PasswordExpired += (_, e) => e.NewPassword = System.Text.Encoding.UTF8.GetBytes(AskNewPassword(prompter));
-            methods.Add(new PasswordUnlessSent(pw, state, prompter));
+            methods.Add(new PasswordUnlessSent(pw, state, prompter, info));
         }
         if (methods.Count == 0) throw new InvalidOperationException("인증 정보(비밀번호 또는 키)가 없습니다.");
         var ci = new ConnectionInfo(tunnel?.LocalHost ?? host.Address, tunnel?.LocalPort ?? host.Port, user, methods.ToArray()) { Timeout = TimeSpan.FromSeconds(timeoutSec) };
@@ -306,7 +321,7 @@ public static class SshAuth
     /// (그 서버에서는 성공할 수 없음) 실패 횟수만 두 배로 쌓여 계정이 빨리 잠긴다.
     /// keyboard-interactive 를 허용하지 않는 서버(password 만)에서는 그대로 password 방식으로 보낸다.
     /// </summary>
-    private sealed class PasswordUnlessSent(PasswordAuthenticationMethod inner, KbdAuth.State state, AuthPrompter? prompter) : AuthenticationMethod(inner.Username)
+    private sealed class PasswordUnlessSent(PasswordAuthenticationMethod inner, KbdAuth.State state, AuthPrompter? prompter, AuthBuildInfo? info) : AuthenticationMethod(inner.Username)
     {
         public override string Name => inner.Name;
 
@@ -315,6 +330,7 @@ public static class SshAuth
             if (state.PasswordUsed)
                 throw new SshAuthenticationException("Permission denied (keyboard-interactive).");
             prompter?.MarkAuthStarted();   // 비밀번호를 보낸다 — 이 뒤의 실패는 다시 시도하지 않는다
+            if (info != null) info.PasswordSent = true;
             var result = inner.Authenticate(session);
             AllowedAuthentications = inner.AllowedAuthentications;
             return result;
@@ -328,13 +344,13 @@ public static class SshAuth
     }
 
     /// <summary>keyboard-interactive 질문 응답: 로그인 비밀번호 질문은 저장된 비밀번호로(한 번만), 나머지는 사용자에게</summary>
-    private static void Answer(AuthenticationPromptEventArgs e, string password, KbdAuth.State state, AuthPrompter? prompter)
+    private static void Answer(AuthenticationPromptEventArgs e, string password, KbdAuth.State state, AuthPrompter? prompter, AuthBuildInfo? info = null)
     {
         prompter?.MarkAuthStarted();
         var prompts = e.Prompts.OrderBy(p => p.Id).ToList();
         var auto = KbdAuth.AutoFill(prompts.Select(p => p.Request).ToList(), password, state);
         for (var i = 0; i < prompts.Count; i++)
-            if (auto[i] != null) prompts[i].Response = auto[i];
+            if (auto[i] != null) { prompts[i].Response = auto[i]; if (info != null) info.PasswordSent = true; }
 
         // 호스트에 기억해 둔 답 ("Choose [1] Push, or [2] TOTP" 같은 고정 선택). KbdAuth.CanRemember 참고 —
         // 예전에 저장된 OTP 같은 값은 쓰지 않는다
@@ -559,6 +575,13 @@ public static class SshAuth
         : L.F("~/.ssh 의 {0} 은(는) 암호가 걸려 있어 자동으로 시도하지 않았습니다. 쓰려면 ssh-agent 에 올리거나(ssh-add) 호스트·Vault 에 키와 키 암호를 등록하세요.",
             string.Join(", ", names));
 
+    /// <summary>
+    /// 저장된 비밀번호를 SSH 키의 암호로 썼고 서버 비밀번호로는 보내지 않았다는 안내 — 키 암호와 서버 비밀번호가 같은 값인데
+    /// 서버가 비밀번호 인증만 받으면 로그인이 안 되므로, 실패 메시지의 "비밀번호가 틀렸거나 잠김" 안내만으로는 원인을 알 수 없다
+    /// </summary>
+    public static string PasswordUsedAsKeyPassphraseNotice() =>
+        L.T("저장된 비밀번호를 SSH 키의 암호로 사용해 서버 비밀번호로는 보내지 않았습니다. 서버 비밀번호가 따로 있으면 호스트·Vault 에 키 암호를 따로 저장하고, 비밀번호 칸에는 서버 비밀번호를 저장하세요.");
+
     public static string HostKeyId(HostEntry h) => $"{h.Address}:{h.Port}";
     /// <summary>
     /// 저장·비교용 호스트키 지문 "키형식 SHA256:...". 형식은 협상된 서명 알고리즘(HostKeyName = rsa-sha2-512 등)이 아니라 키 형식(ssh-rsa)으로 —
@@ -591,12 +614,19 @@ public static class SshAuth
     /// 우선순위: Rejected > Mismatch > Match > OtherType > Unknown. 형식이 다른 키(ed25519 와 rsa)는 값을 비교할 수 없으므로
     /// 다른 주소에 신뢰한 키만 있고 형식이 다르면 OtherType (자동 신뢰하지 않음).
     /// </summary>
-    public static (SiblingVerdict Verdict, string? Id, string? Known) CheckSiblingKeys(HostEntry h, string fp)
+    /// <param name="originalAddresses">
+    /// 접속용 사본의 Address 를 다른 주소(공인 IP 등)로 바꿔 넘기는 호출부가, 바꾸기 전 원래 호스트의 주소 후보(원래 Address · PrivateIp · PublicIp)를 넘긴다.
+    /// 직접 등록한 호스트는 PrivateIp 가 비어 있어 Address 를 공인 IP 로 바꾸면 원래 주소(사설)가 후보에서 사라져,
+    /// 그 주소에 저장된 키와 다른 키가 와도 처음 보는 서버로 자동 신뢰되던 문제를 막는다. null 이면 h 의 주소만 본다
+    /// </param>
+    public static (SiblingVerdict Verdict, string? Id, string? Known) CheckSiblingKeys(HostEntry h, string fp, IEnumerable<string?>? originalAddresses = null)
     {
         var verdict = SiblingVerdict.Unknown;
         string? hitId = null, hitKnown = null;
         var addrs = new List<string>();
-        foreach (var a in new[] { h.Address, h.PrivateIp, h.PublicIp })
+        var candidates = new List<string?> { h.Address, h.PrivateIp, h.PublicIp };
+        if (originalAddresses != null) candidates.AddRange(originalAddresses);
+        foreach (var a in candidates)
             if (!string.IsNullOrWhiteSpace(a) && !string.Equals(a, h.Address, StringComparison.OrdinalIgnoreCase) &&
                 !addrs.Contains(a, StringComparer.OrdinalIgnoreCase))
                 addrs.Add(a);
@@ -641,7 +671,10 @@ public static class SshAuth
     /// 처음 보는 주소라도 같은 서버의 다른 주소에 저장된 키와 다르면(또는 거기서 거부한 키면) 거부한다.
     /// 거부 사유를 반환하고, 신뢰하면 null. (SFTP 패널 화면에도 보이므로 번역한다)
     /// </summary>
-    public static string? VerifyAcceptNew(HostEntry h, HostKeyEventArgs e)
+    public static string? VerifyAcceptNew(HostEntry h, HostKeyEventArgs e) => VerifyAcceptNew(h, e, null);
+
+    /// <param name="originalAddresses">사본의 Address 를 바꿔 넘긴 호출부가 원래 호스트의 주소 후보를 넘긴다 (<see cref="CheckSiblingKeys"/>)</param>
+    public static string? VerifyAcceptNew(HostEntry h, HostKeyEventArgs e, IEnumerable<string?>? originalAddresses)
     {
         var id = HostKeyId(h);
         var fp = Fingerprint(e);
@@ -655,7 +688,7 @@ public static class SshAuth
             // 처음 보는 서버: 같은 키면 신뢰, 다른 키면 거부 (비대화형이라 묻지 않는다)
             if (openSsh == OpenSshKnownHosts.Verdict.Mismatch)
                 return L.F("호스트키가 OpenSSH known_hosts 에 저장된 값과 다릅니다 ({0}). 앱에서 직접 접속해 키를 확인·신뢰한 뒤 다시 시도하세요.", fp);
-            var (sibling, siblingId, siblingKnown) = CheckSiblingKeys(h, fp);
+            var (sibling, siblingId, siblingKnown) = CheckSiblingKeys(h, fp, originalAddresses);
             if (sibling == SiblingVerdict.Rejected)
                 return L.F("같은 서버의 다른 주소({0})에서 사용자가 거부한 호스트키입니다. 앱에서 직접 접속해 키를 확인·신뢰한 뒤 다시 시도하세요.", siblingId!);
             if (sibling == SiblingVerdict.Mismatch)
@@ -752,10 +785,12 @@ public static class KbdAuth
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     // 새 비밀번호·확인 입력, OTP·토큰·인증 코드처럼 로그인 비밀번호가 아닌 질문
+    // OTP 는 한글·한자와 붙여 쓴 경우("OTP비밀번호:", "OTP密码:")도 — \b 는 한글·한자도 낱말 문자로 봐서 맞지 않으므로 알파벳 경계로 본다
     private static readonly Regex NotLoginPassword = new(
-        @"\bnew\b|re-?enter|re-?type|again|confirm|repeat|verif|\botp\b|one[- ]?time|token|\bcode\b|passcode|\bpin\b|2fa|mfa|duo|authenticator|" +
-        @"새\s*(비밀|암호)|다시|확인|변경|일회용|인증\s*(번호|코드)|토큰|보안\s*코드|2차|" +
-        @"ワンタイム|新しい|再入力|確認|动态|一次性|新密|确认|再次",
+        @"\bnew\b|re-?enter|re-?type|again|confirm|repeat|verif|(?<![a-z])otp(?![a-z])|one[- ]?time|token|\bcode\b|passcode|\bpin\b|2fa|mfa|duo|authenticator|" +
+        @"einmal|\bneue[snm]?\b|wiederhol|bestätig|nouveau|nouvelle|ressaisi|répét|\bnuev[ao]\b|repit|" +
+        @"새\s*(비밀|암호)|다시|확인|변경|일회용|인증\s*(번호|코드)|토큰|보안\s*코드|2차|\d\s*단계|이중\s*인증|" +
+        @"ワンタイム|新しい|再入力|確認|动态|動態|一次性|新密|确认|再次",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     /// <summary>
@@ -793,8 +828,8 @@ public static class KbdAuth
                (OptionWord.IsMatch(a) && OptionPrompt.IsMatch(prompt) && !PasswordOnlyPrompt.IsMatch(prompt));
     }
 
-    private static readonly Regex NewWord = new(@"\bnew\b|새\s*(비밀|암호)|新しい|新密", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
-    private static readonly Regex ConfirmWord = new(@"re-?enter|re-?type|again|confirm|repeat|verify|다시|확인|再入力|確認|确认|再次", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    private static readonly Regex NewWord = new(@"\bnew\b|\bneue[snm]?\b|nouveau|nouvelle|\bnuev[ao]\b|새\s*(비밀|암호)|新しい|新密", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    private static readonly Regex ConfirmWord = new(@"re-?enter|re-?type|again|confirm|repeat|verify|wiederhol|bestätig|ressaisi|répét|repit|다시|확인|再入力|確認|确认|再次", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     /// <summary>새 비밀번호를 묻는 질문인가 ("New password:", "새 비밀번호:") — 확인 질문은 제외</summary>
     public static bool IsNewPasswordPrompt(string request) =>

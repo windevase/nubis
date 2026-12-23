@@ -155,6 +155,8 @@ public static class McpHelpers
     /// <summary>
     /// 클라우드 Os 와 SSH 배너 판별(SshServerOs)을 함께 본다. 어느 쪽이든 Windows 면 sh 가 아님(승인),
     /// 둘 다 모르면 승인, 클라우드 Os 가 있거나 배너가 unix 면 sh 로 본다.
+    /// 배너는 새 토큰(SshServerOs.Unix = "unix-sh")만 인정한다 — 예전 버전이 Bitvise 등 비 OpenSSH 서버까지 넓게 저장한 "unix" 는
+    /// 다음 접속에서 다시 판정될 때까지 sh 로 보지 않는다 (자동 승인 안 함).
     /// </summary>
     public static bool ShellNotKnownSh(string? os, string? bannerOs)
     {

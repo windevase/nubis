@@ -197,6 +197,7 @@ public static class ServerOsKind
         var c = FromCloudOs(cloudOs);
         if (c != null && c != Linux) return c;
         if (d != null || c != null) return Linux;
+        // 배너가 알려 주는 것은 Windows 뿐 — Unix 표시(새 "unix-sh" · 예전 "unix" 둘 다)는 배포판을 알 수 없어 로고 없음 (SshServerOs.IsUnixToken)
         return bannerOs == SshServerOs.Windows ? Windows : null;
     }
 
