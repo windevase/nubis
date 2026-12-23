@@ -118,7 +118,8 @@ public class Audit8TabsTests
     public void IsReopenClick_OnlySameViewWithinGuard()
     {
         Assert.True(PortForwardWindow.IsReopenClick(true, 1000, 1100));
-        Assert.False(PortForwardWindow.IsReopenClick(true, 1000, 1300));   // 300ms 이상
+        Assert.True(PortForwardWindow.IsReopenClick(true, 1000, 1500));   // 버튼을 오래 눌렀다 떼도 (600ms 안)
+        Assert.False(PortForwardWindow.IsReopenClick(true, 1000, 1600));   // 600ms 이상
         Assert.False(PortForwardWindow.IsReopenClick(false, 1000, 1100));   // 다른 탭
         Assert.False(PortForwardWindow.IsReopenClick(true, 1000, 900));   // 시계가 되감김
     }

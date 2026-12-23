@@ -213,8 +213,10 @@ public sealed class PseudoConsoleProcess : IDisposable
             if (GetExitCodeProcess(_hProcess, out var exit)) code = unchecked((int)exit);
         }
         catch { }
-        // 프로세스가 끝나면 의사 콘솔을 닫아야 출력 파이프가 EOF 가 된다
-        ClosePc();
+        // 프로세스가 끝나면 의사 콘솔을 닫아야 출력 파이프가 EOF 가 된다.
+        // 스레드 풀에서 — Windows 11 24H2 이전의 ClosePseudoConsole 은 출력 파이프가 비워질 때까지 막히는데, 읽기 스레드가 흐름 제어로
+        // 멈춰 있으면 그걸 풀어 줄 렌더 ack 가 UI 스레드로 오므로 UI 스레드에서 부르면 서로 기다리며 멈춘다
+        try { await Task.Run(ClosePc); } catch { }
         // 마지막 출력이 먼저 화면에 가도록 읽기 스레드가 파이프를 비울 때까지 기다린다 (비동기 — UI 스레드를 막지 않음, 최대 2초)
         try { await Task.WhenAny(_readDone.Task, Task.Delay(2000)); } catch { }
         // 프로세스 핸들은 대기가 끝난 여기서 닫는다 (Dispose 가 먼저 닫으면 대기 중인 핸들이 무효가 됨)

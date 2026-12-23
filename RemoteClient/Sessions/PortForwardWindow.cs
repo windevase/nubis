@@ -29,7 +29,7 @@ internal sealed class PortForwardWindow : Window
 
     // 버튼을 눌러 닫을 때: 마우스를 누르는 순간 창이 비활성화돼 먼저 닫히고, 이어지는 버튼 클릭(Toggle)이 다시 열어 버린다 —
     // 방금 비활성화로 닫힌 같은 탭의 Toggle 은 다시 열지 않는다 (탭을 붙잡지 않게 약한 참조)
-    private static readonly TimeSpan ReopenGuard = TimeSpan.FromMilliseconds(300);
+    private static readonly TimeSpan ReopenGuard = TimeSpan.FromMilliseconds(600);
     private static WeakReference<SshSessionView>? _lastDeactivatedView;
     private static long _lastDeactivatedTick;
 
