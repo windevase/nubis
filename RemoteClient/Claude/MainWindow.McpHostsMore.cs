@@ -123,6 +123,7 @@ public partial class MainWindow
     {
         var v = Arg(a, name).Trim();
         if (McpHelpers.HasInvisibleChars(v)) throw new McpToolException($"{name} 에 보이지 않는 제어 문자·양방향 문자가 있습니다: {McpHelpers.VisibleControlChars(v)}");
+        if (McpHostRules.LengthError(name, v) is { } lenErr) throw new McpToolException(lenErr);
         return v;
     }
 
@@ -298,6 +299,7 @@ public partial class MainWindow
         if (Has(a, "label")) { label = VisibleArg(a, "label"); if (label.Length == 0) label = null; }
         if (Has(a, "group")) group = VisibleArg(a, "group");
         var (copy, note) = MakeDuplicate(src, label, group);
+        var vaultShown = copy.VaultId != null && VaultStore.Get(copy.VaultId) != null;   // 요청 때 이미 없던 Vault 지정(원본의 끊긴 지정)은 예전처럼 복제
         // group="" 은 "그룹 없음" — 클라우드 원본은 DetachFromCloud 가 빈 그룹을 프로필 이름으로 채우므로 다시 비운다
         if (group is { Length: 0 }) copy.Group = "";
         // update_host 와 같은 항목을 복사본에 적용 (같은 ApplyHostArgs — 검사·프로토콜 전용 값 정리·지우기 규칙이 같다).
@@ -347,6 +349,12 @@ public partial class MainWindow
             AuditLog.Write("duplicate_host", new[] { srcLabel }, summary, "승인 후 취소 (점프 서버 변경)");
             throw new McpToolException(jumpErr);
         }
+        // 승인 창에 보인 Vault 계정이 그사이 지워졌으면 저장하지 않는다
+        if (vaultShown && VaultStore.Get(copy.VaultId) == null)
+        {
+            AuditLog.Write("duplicate_host", new[] { srcLabel }, summary, "승인 후 취소 (대기 중 Vault 계정이 지워짐)");
+            throw new McpToolException("승인을 기다리는 동안 Vault 계정이 지워져 복제하지 않았습니다.");
+        }
         _hosts.Add(copy);
         SaveHosts();
         RefreshHosts();
@@ -368,6 +376,8 @@ public partial class MainWindow
                       (noPublic.Count > 0 ? $"\n공인 IP 가 없는 {noPublic.Count}개는 건너뜀: {string.Join(", ", noPublic.Take(20).Select(h => h.DisplayName))}" : "");
         if (targets.Count == 0) return "접속할 호스트가 없습니다." + skipped;
 
+        if (targets.Count > McpHostRules.MaxConnectPerCall)
+            throw new McpToolException($"한 번에 {McpHostRules.MaxConnectPerCall}개까지만 접속할 수 있습니다 (요청 {targets.Count}개). 나눠서 요청하세요.");
         var labels = targets.Select(HostTarget).ToList();
         var cmd = "(탭 열기" + (usePublic != null ? $", {mode} 주소" : "") + ")";
         var approved = targets.Count > ConnectApprovalThreshold;
