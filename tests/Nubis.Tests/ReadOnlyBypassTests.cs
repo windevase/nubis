@@ -575,9 +575,9 @@ public class ReadOnlyBypassTests
 
     [Theory]
     [InlineData("SSH-2.0-OpenSSH_for_Windows_9.5", "windows")]
-    [InlineData("SSH-2.0-OpenSSH_8.7", "unix")]
-    [InlineData("SSH-2.0-OpenSSH_8.9p1 Ubuntu-3ubuntu0.6", "unix")]
-    [InlineData("SSH-2.0-dropbear_2022.83", "unix")]
+    [InlineData("SSH-2.0-OpenSSH_8.7", SshServerOs.Unix)]
+    [InlineData("SSH-2.0-OpenSSH_8.9p1 Ubuntu-3ubuntu0.6", SshServerOs.Unix)]
+    [InlineData("SSH-2.0-dropbear_2022.83", SshServerOs.Unix)]
     [InlineData("SSH-2.0-9.31 FlowSsh: Bitvise SSH Server (WinSSHD)", "windows")]
     [InlineData("SSH-2.0-freeSSHd", null)]
     [InlineData("SSH-2.0-WeOnlyDo", null)]
@@ -592,13 +592,13 @@ public class ReadOnlyBypassTests
     // 클라우드 Os 도 배너도 모르면 승인
     [InlineData(null, null, true)]
     // 배너로 sh 서버(unix) 확인 → 자동 승인 가능
-    [InlineData(null, "unix", false)]
-    [InlineData("", "unix", false)]
+    [InlineData(null, SshServerOs.Unix, false)]
+    [InlineData("", SshServerOs.Unix, false)]
     // 배너가 Windows 면 승인
     [InlineData(null, "windows", true)]
     // 클라우드 Os 와 배너 중 하나라도 Windows 면 승인 (보수적으로)
     [InlineData("Ubuntu 22.04", "windows", true)]
-    [InlineData("Windows Server 2022", "unix", true)]
+    [InlineData("Windows Server 2022", SshServerOs.Unix, true)]
     // 클라우드 Os 가 리눅스면 배너 없이도 sh
     [InlineData("Ubuntu 22.04", null, false)]
     public void 클라우드_OS_와_SSH_배너를_함께_보고_셸을_판단한다(string? os, string? banner, bool expected) =>

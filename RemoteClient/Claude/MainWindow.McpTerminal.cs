@@ -143,8 +143,9 @@ public partial class MainWindow
                 var auto = McpHelpers.CanAutoApproveTerminalInput(SettingsStore.Current.AutoApproveReadOnly, text, enter,
                     atPromptBefore, t => ReadOnlyCommands.IsReadOnly(t, shell), localTerminal: tab.Protocol == Protocol.Local,
                     windowsHost: McpHelpers.ShellNotKnownSh(tab.Host?.Os,
-                        // 탭의 호스트는 연결 전에 만든 사본이라, 접속 뒤 배너 판별은 저장된 호스트에서 읽는다
-                        _hosts.FirstOrDefault(x => x.Id == tab.Host?.Id)?.SshBannerOs ?? tab.Host?.SshBannerOs));
+                        // 탭의 호스트는 연결 전에 만든 사본이라, 접속 뒤 배너 판별은 저장된 호스트에서 읽는다.
+                        // 목록에 있는 호스트면 저장값만 — 저장값이 지워졌는데(null) 탭 사본의 옛 값으로 되돌아가면 안 된다. 목록에 없을 때만 사본
+                        _hosts.FirstOrDefault(x => x.Id == tab.Host?.Id) is { } stored ? stored.SshBannerOs : tab.Host?.SshBannerOs));
                 // 승인 창은 제어 문자를 \xNN 으로 보여 준다 (ApprovalDialog). 탭은 창에서 공백처럼 보이므로 설명에 따로 알린다
                 var description = L.T("아래 세션의 터미널에 텍스트를 입력합니다.");
                 if (text.Contains('\t'))

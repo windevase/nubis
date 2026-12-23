@@ -16,10 +16,21 @@ namespace Nubis;
 public static class SshServerOs
 {
     public const string Windows = "windows";
-    public const string Unix = "unix";
+    /// <summary>
+    /// 배너로 sh 서버(OpenSSH · Dropbear)임을 확인했다는 표시. 값을 예전 "unix" 에서 바꿨다 — 예전 버전은 Bitvise 등 비 OpenSSH 배너까지
+    /// 넓게 "unix" 로 저장했으므로, 새 토큰만 sh 로 인정하면(McpHelpers.ShellNotKnownSh) 옛 "unix" 는 다음 접속에서 다시 판정될 때까지
+    /// 읽기 전용 자동 승인에 쓰이지 않는다 (별도 마이그레이션 없이)
+    /// </summary>
+    public const string Unix = "unix-sh";
+
+    /// <summary>예전 버전이 저장한 넓은 판정값 — 자동 승인에는 쓰지 않는다. 로고(ServerOsKind)에서는 <see cref="Unix"/> 와 같게 본다</summary>
+    public const string LegacyUnix = "unix";
+
+    /// <summary>배너 판별값이 "Unix 계열" 표시인가 (새 토큰 · 옛 "unix" 둘 다) — 로고처럼 sh 확인이 필요 없는 곳에서</summary>
+    public static bool IsUnixToken(string? bannerOs) => bannerOs is Unix or LegacyUnix;
 
     /// <summary>
-    /// 배너 → "windows" / "unix" / null(모름). Unix 는 OpenSSH · Dropbear 처럼 sh 서버로 확인된 배너만 —
+    /// 배너 → "windows" / "unix-sh" / null(모름). Unix 는 OpenSSH · Dropbear 처럼 sh 서버로 확인된 배너만 —
     /// Bitvise · freeSSHd · Cisco · MikroTik 등 그 밖의 배너는 Windows 서드파티 SSH 서버일 수 있어 모름(null)으로 두고(항상 승인),
     /// "OpenSSH_for_Windows" · "windows" · WinSSHD · FlowSsh(Bitvise) 는 Windows
     /// </summary>
@@ -35,8 +46,8 @@ public static class SshServerOs
     }
 
     /// <summary>
-    /// 판별 결과 알림 (호스트 Id, "windows"/"unix", 알 수 없는 배너면 null) — MainWindow 가 받아 저장된 호스트에 반영한다.
-    /// null 도 알린다: 예전 판정이 넓게 "unix" 로 저장한 값을 다음 접속 때 지워 다시 승인을 받게. 아무 스레드에서나 올 수 있다
+    /// 판별 결과 알림 (호스트 Id, "windows"/"unix-sh", 알 수 없는 배너면 null) — MainWindow 가 받아 저장된 호스트에 반영한다.
+    /// null 도 알린다: 예전 판정이 넓게 "unix" 로 저장한 값을 다음 접속 때 지우거나(알 수 없는 배너) 새 토큰으로 바꿔(OpenSSH · Dropbear) 다시 승인을 받게. 아무 스레드에서나 올 수 있다
     /// </summary>
     public static event Action<Guid, string?>? Detected;
 

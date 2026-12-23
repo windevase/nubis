@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using Renci.SshNet;
 using Renci.SshNet.Common;
 
@@ -149,19 +150,33 @@ public sealed class JumpTunnel : IDisposable
     /// 곧바로 같은 로컬 포트를 다시 열어도 겹치지 않게. 상태가 Stopping 이 된 것을 확인한 뒤에만 닫는다(그 전에 닫으면 CloseListener 의 크래시 경합).
     /// Stop 이 아직 시작하지 못했으면 waitMs 까지만 기다리고 포기한다 (Stop 이 리스너를 닫는다)
     /// </summary>
-    internal static void CloseListenerAfterStopStarted(ForwardedPortLocal forward, int waitMs = 200)
+    internal static void CloseListenerAfterStopStarted(ForwardedPortLocal forward, int waitMs = 200) =>
+        CloseListenersAfterStopStarted([forward], waitMs);
+
+    /// <summary>
+    /// 여러 포트의 리스너를 같은 방식으로 닫는다 — 기다림은 포트마다가 아니라 전체에 하나의 기한(waitMs)만 둔다
+    /// (포트가 많을 때 호출 스레드가 포트 수 × 200ms 를 막지 않게). 기한까지 Stop 이 시작하지 못한 포트는 포기한다 (Stop 이 리스너를 닫는다)
+    /// </summary>
+    internal static void CloseListenersAfterStopStarted(IReadOnlyCollection<ForwardedPortLocal> forwards, int waitMs = 200)
     {
-        if (!CanReadStatus || ListenerField == null) return;
+        if (forwards.Count == 0 || !CanReadStatus || ListenerField == null) return;
         try
         {
+            var pending = new List<ForwardedPortLocal>(forwards);
             var sw = System.Diagnostics.Stopwatch.StartNew();
             var spin = new System.Threading.SpinWait();
-            while (!IsStoppingOrStopped(forward))
+            while (true)
             {
-                if (sw.ElapsedMilliseconds >= waitMs) return;
+                // Stopping 이 된 포트부터 닫는다 (그 전에 닫으면 CloseListener 의 크래시 경합)
+                for (var i = pending.Count - 1; i >= 0; i--)
+                {
+                    if (!IsStoppingOrStopped(pending[i])) continue;
+                    try { (ListenerField.GetValue(pending[i]) as System.Net.Sockets.Socket)?.Dispose(); } catch { }
+                    pending.RemoveAt(i);
+                }
+                if (pending.Count == 0 || sw.ElapsedMilliseconds >= waitMs) return;
                 if (spin.NextSpinWillYield) System.Threading.Thread.Sleep(1); else spin.SpinOnce();
             }
-            (ListenerField.GetValue(forward) as System.Net.Sockets.Socket)?.Dispose();
         }
         catch { }
     }

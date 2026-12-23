@@ -73,12 +73,35 @@ public static class SshExec
     /// <summary>인증을 시도한 결과 — 같은 계정 묶음의 나머지 서버를 이어서 실행할지 정한다</summary>
     internal enum AuthVerdict
     {
-        /// <summary>인증까지 가지 못함 (연결 실패·호스트키 거부·계정 정보 없음 등) — 계정이 맞는지 알 수 없다</summary>
+        /// <summary>
+        /// 계정이 맞는지 알 수 없다 — 인증까지 가지 못함(연결 실패·호스트키 거부·계정 정보 없음), 그 서버만의 문제일 수 있는 실패
+        /// (대화형 질문(OTP 등) 필요·그 서버에 계정 없음·인증 단계 중 끊김·시도 횟수 초과). 묶음은 다음 서버로 확인을 이어 간다 (최대 <see cref="MaxPilots"/> 대 순차)
+        /// </summary>
         Unknown,
         /// <summary>인증에 성공함</summary>
         Accepted,
-        /// <summary>서버가 인증을 거부했거나 인증 단계에서 실패함 (인증 실패·키 입력 필요·시도 횟수 초과·인증 중 끊김)</summary>
+        /// <summary>저장된 비밀번호·키를 서버에 실제로 보냈는데 서버가 명확히 거부함 — 같은 계정으로 더 보내지 않고 묶음의 나머지는 건너뛴다</summary>
         Rejected,
+    }
+
+    /// <summary>
+    /// 인증 실패를 "계정 거부" 로 볼지 정한다. 저장된 비밀번호·키를 실제로 보낸 뒤 서버가 거부("Permission denied (...)")한 경우만 Rejected —
+    /// 대화형 질문 필요(OTP)·로컬 키 오류·에이전트 서명 실패는 그 서버(또는 이쪽)만의 문제일 수 있어 Unknown.
+    /// 비밀번호는 보냈을 때(<paramref name="passwordSent"/>), 키는 저장된 키가 있고 서버가 공개키 방식을 허용했을 때(실제로 내밀었을 때) 보낸 것으로 본다
+    /// </summary>
+    internal static AuthVerdict ClassifyAuthFailure(Exception ex, bool passwordSent, bool hasStoredKey)
+    {
+        if (ex is not SshAuthenticationException || ex is SshAgentSignException or AuthPromptCancelledException) return AuthVerdict.Unknown;
+        if (!ex.Message.StartsWith("Permission denied", StringComparison.OrdinalIgnoreCase)) return AuthVerdict.Unknown;
+        if (passwordSent) return AuthVerdict.Rejected;
+        return hasStoredKey && AllowsPublicKey(ex.Message) ? AuthVerdict.Rejected : AuthVerdict.Unknown;
+    }
+
+    private static bool AllowsPublicKey(string message)
+    {
+        var m = System.Text.RegularExpressions.Regex.Match(message, @"\(([a-z0-9@.,\-]+)\)\s*\.?\s*$", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        return m.Success && m.Groups[1].Value.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Contains("publickey", StringComparer.OrdinalIgnoreCase);
     }
 
     /// <summary>RunOne 이 인증 결과를 알려 주는 상자</summary>
@@ -91,14 +114,19 @@ public static class SshExec
     internal const int MaxPilots = 3;
 
     /// <summary>
-    /// 접속 계정 식별 키 (사용자명 + 비밀번호 + 키 파일·내용·암호의 해시). 계정 정보가 없으면 null (묶지 않음).
-    /// 같은 값이면 같은 계정으로 서버에 인증하는 것이다. 비밀번호가 문자열로 남지 않게 해시로만 보관한다
+    /// 접속 계정 식별 키 (사용자명 + 비밀번호 + 키 파일·내용·암호 + 점프 서버(호스트 Id + 그 계정)의 해시). 저장된 비밀번호·키가 하나도 없으면 null (묶지 않음 —
+    /// 에이전트·기본 키(~/.ssh)로 붙는 서버는 서버마다 사정이 달라 같은 계정이라 할 수 없다).
+    /// 같은 값이면 같은 계정으로(같은 점프 서버를 거쳐) 서버에 인증하는 것이다. 비밀번호가 문자열로 남지 않게 해시로만 보관한다
     /// </summary>
     internal static string? CredentialKey(HostEntry h)
     {
         if (string.IsNullOrWhiteSpace(h.Username)) return null;
-        var raw = string.Join("\0", h.Username, h.Password ?? "", h.KeyPath ?? "", h.KeyMaterial ?? "", h.KeyPassphrase ?? "");
-        return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(raw)));
+        if (string.IsNullOrEmpty(h.Password) && !h.HasKey) return null;
+        var parts = new List<string> { h.Username, h.Password ?? "", h.KeyPath ?? "", h.KeyMaterial ?? "", h.KeyPassphrase ?? "" };
+        // 점프 서버: 같은 점프 서버에 같은 계정으로 인증하는 서버끼리만 묶는다 — 점프 서버 인증이 거부되면 그 뒤 서버도 같은 점프 서버에 같은 실패를 보내게 된다
+        if (h.Jump is { } j)
+            parts.AddRange(["J", j.Id.ToString("N"), j.IsMissingJump ? "missing" : "", j.Username ?? "", j.Password ?? "", j.KeyPath ?? "", j.KeyMaterial ?? "", j.KeyPassphrase ?? ""]);
+        return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(string.Join("\0", parts))));
     }
 
     /// <summary>
@@ -208,7 +236,15 @@ public static class SshExec
                 return new ExecResult(h, false, null, "", "저장된 계정 정보가 없습니다 (호스트 또는 클라우드 프로필 설정에 계정 저장 필요)", sw.ElapsedMilliseconds);
 
             // 점프 서버(ProxyJump)를 거치면 터널로 사설 주소에만 (비대화형 — 점프 서버가 OTP 를 요구하면 실패)
-            using var tunnel = h.Jump is { } jump ? JumpTunnel.Open(jump, h.Address, h.Port, null, SshAuth.VerifyAcceptNew) : null;
+            JumpTunnel? tunnel = null;
+            try { tunnel = h.Jump is { } jump ? JumpTunnel.Open(jump, h.Address, h.Port, null, SshAuth.VerifyAcceptNew) : null; }
+            catch (JumpTunnelException jex)
+            {
+                // 점프 서버의 인증 거부 — 같은 점프 서버에 같은 계정으로 가는 묶음의 나머지도 같은 실패를 점프 서버에 보내게 되므로 거부로 알린다
+                if (outcome != null && jex.IsAuth) outcome.Value = AuthVerdict.Rejected;
+                return new ExecResult(h, false, null, "", jex.Message, sw.ElapsedMilliseconds);
+            }
+            using var tunnelScope = tunnel;
 
             // 시도 순서: 사설 IP → 공인 IP (호스트가 공인 IP 사용이면 반대). 연결이 안 될 때만 다음 주소로 (인증 실패·호스트키 불일치는 바로 중단)
             SshClient? client = null;
@@ -220,11 +256,13 @@ public static class SshExec
                 if (ct.IsCancellationRequested) return new ExecResult(h, false, null, "", "취소되어 실행하지 않았습니다.", sw.ElapsedMilliseconds);
                 var target = h.Clone();
                 target.Address = addr;
-                var c = new SshClient(SshAuth.Build(target, h.Username, h.Password, tunnel: tunnel));
+                var info = new AuthBuildInfo();
+                var c = new SshClient(SshAuth.Build(target, h.Username, h.Password, tunnel: tunnel, info: info));
                 string? hostKeyError = null;
                 var reachedAuth = false;
-                // 비대화형이므로 처음 보는 서버는 저장 후 신뢰(accept-new), 저장값과 다르면 거부
-                c.HostKeyReceived += (_, e) => { reachedAuth = true; e.CanTrust = (hostKeyError = SshAuth.VerifyAcceptNew(target, e)) == null; };
+                // 비대화형이므로 처음 보는 서버는 저장 후 신뢰(accept-new), 저장값과 다르면 거부.
+                // 사본의 주소를 바꿨으므로 원래 호스트의 주소들(Address · PrivateIp · PublicIp)도 같은 서버의 다른 주소로 비교한다
+                c.HostKeyReceived += (_, e) => { reachedAuth = true; e.CanTrust = (hostKeyError = SshAuth.VerifyAcceptNew(target, e, OriginalAddresses(h))) == null; };
                 try
                 {
                     c.Connect();
@@ -242,15 +280,14 @@ public static class SshExec
                     if (hostKeyError != null) return new ExecResult(h, false, null, "", $"{addr}: {hostKeyError}", sw.ElapsedMilliseconds);
                     if (ex is SshAuthenticationException)
                     {
-                        if (outcome != null) outcome.Value = AuthVerdict.Rejected;
-                        return new ExecResult(h, false, null, "", $"{addr}: 인증 실패 — {ex.Message}", sw.ElapsedMilliseconds);
+                        // 저장된 비밀번호·키를 보낸 뒤 서버가 명확히 거부한 경우만 "계정 거부" — 대화형 질문(OTP) 필요 등은 이 서버만의 문제일 수 있다
+                        if (outcome != null) outcome.Value = ClassifyAuthFailure(ex, info.PasswordSent, h.HasKey);
+                        return new ExecResult(h, false, null, "", $"{addr}: 인증 실패 — {ex.Message}{KeyPassphraseNote(info)}", sw.ElapsedMilliseconds);
                     }
-                    // 호스트키를 받은 뒤(인증 단계)의 시간 초과·끊김(인증 시도 횟수 초과 포함)은 다른 주소로 다시 시도하지 않는다 — 같은 계정으로 인증이 한 번 더 나가 잠금 위험
+                    // 호스트키를 받은 뒤(인증 단계)의 시간 초과·끊김(인증 시도 횟수 초과 포함)은 다른 주소로 다시 시도하지 않는다 — 같은 계정으로 인증이 한 번 더 나가 잠금 위험.
+                    // 계정이 거부된 것은 아니므로(Unknown) 묶음의 나머지는 다음 서버로 확인을 이어 간다
                     if (SshFailure.IsPermanent(ex, reachedAuth))
-                    {
-                        if (outcome != null) outcome.Value = AuthVerdict.Rejected;
-                        return new ExecResult(h, false, null, "", $"{addr}: 인증 단계에서 실패 — {ex.Message} (다른 주소로 재시도하지 않음)", sw.ElapsedMilliseconds);
-                    }
+                        return new ExecResult(h, false, null, "", $"{addr}: 인증 단계에서 실패 — {ex.Message} (다른 주소로 재시도하지 않음){KeyPassphraseNote(info)}", sw.ElapsedMilliseconds);
                     errors.Add($"{addr} {ex.Message}");
                 }
             }
@@ -271,6 +308,14 @@ public static class SshExec
             return new ExecResult(h, false, null, "", ex.Message, sw.ElapsedMilliseconds);
         }
     }
+
+    /// <summary>호스트의 원래 주소들 — 접속용 사본의 Address 를 바꿔 호스트키를 확인할 때 같은 서버의 다른 주소로 비교한다</summary>
+    internal static string?[] OriginalAddresses(HostEntry h) => [h.Address, h.PrivateIp, h.PublicIp];
+
+    /// <summary>저장된 비밀번호를 키 암호로 썼다면 실패 메시지에 덧붙일 안내 (Claude 가 읽음)</summary>
+    internal static string KeyPassphraseNote(AuthBuildInfo info) => info.PasswordUsedAsKeyPassphrase
+        ? "\n저장된 비밀번호를 SSH 키의 암호로 사용해 서버 비밀번호로는 보내지 않았습니다. 서버 비밀번호가 따로 있으면 호스트·Vault 에 키 암호를 따로 저장하고 비밀번호 칸에는 서버 비밀번호를 저장하세요."
+        : "";
 
     private static string JoinError(string? failure, string error) =>
         (failure == null ? error : error.Trim().Length > 0 ? failure + "\n" + error : failure).Trim();
@@ -352,13 +397,15 @@ public static class SshExec
             var target = h.Clone();
             target.Address = addr;
             TunneledSftpClient c;
+            var info = new AuthBuildInfo();
             // 계정 정보(키 읽기 등)에서 실패해도 점프 터널을 남기지 않는다
             // OperationTimeout 은 연결(서브시스템 열기·초기화) 전에 — 기본값 무제한이면 응답 없는 서버에서 스레드가 영원히 멈춘다
-            try { c = new TunneledSftpClient(SshAuth.Build(target, h.Username, h.Password, timeoutSec, tunnel: tunnel), tunnel) { OperationTimeout = SharedSftpClient.RequestTimeout }; }
+            try { c = new TunneledSftpClient(SshAuth.Build(target, h.Username, h.Password, timeoutSec, tunnel: tunnel, info: info), tunnel) { OperationTimeout = SharedSftpClient.RequestTimeout }; }
             catch { tunnel?.Dispose(); throw; }
             string? hostKeyError = null;
             var reachedAuth = false;
-            c.HostKeyReceived += (_, e) => { reachedAuth = true; e.CanTrust = (hostKeyError = SshAuth.VerifyAcceptNew(target, e)) == null; };
+            // 사본의 주소를 바꿨으므로 원래 호스트의 주소들도 같은 서버의 다른 주소로 비교한다
+            c.HostKeyReceived += (_, e) => { reachedAuth = true; e.CanTrust = (hostKeyError = SshAuth.VerifyAcceptNew(target, e, OriginalAddresses(h))) == null; };
             try
             {
                 c.Connect();
@@ -368,7 +415,7 @@ public static class SshExec
             {
                 c.Dispose();
                 if (hostKeyError != null) throw new InvalidOperationException($"{addr}: {hostKeyError}");
-                if (ex is SshAuthenticationException) throw new InvalidOperationException($"{addr}: 인증 실패 — {ex.Message}");
+                if (ex is SshAuthenticationException) throw new InvalidOperationException($"{addr}: 인증 실패 — {ex.Message}{KeyPassphraseNote(info)}");
                 // 인증 단계의 시간 초과·끊김은 다른 주소로 다시 시도하지 않는다 (같은 계정으로 인증이 한 번 더 나감)
                 if (SshFailure.IsPermanent(ex, reachedAuth))
                     throw new InvalidOperationException($"{addr}: 인증 단계에서 실패 — {ex.Message} (다른 주소로 재시도하지 않음)");
