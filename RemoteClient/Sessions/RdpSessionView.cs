@@ -33,6 +33,8 @@ public sealed partial class RdpSessionView : UserControl, ISessionView
 
     private readonly Action<string, string>? _saveCredentials;
     private bool _pendingSave;
+    // 이번 연결이 NLA(CredSSP)를 끄고 연결했는가 (호스트 설정 또는 Default.rdp)
+    private bool _credSspOff;
 
     private readonly SessionSource? _source;
 
@@ -66,7 +68,7 @@ public sealed partial class RdpSessionView : UserControl, ISessionView
     /// <summary>RDP 컨트롤 이벤트 연결 (생성 때, 그리고 치명적 오류 뒤 컨트롤을 바꿀 때)</summary>
     private void WireEvents()
     {
-        _rdp.Connected += () => { if (_closed) return; HideOverlay(); SetStatus(SessionStatus.Connected); if (IsVisible) _rdp.Focus(); };
+        _rdp.Connected += () => { if (_closed) return; HideOverlay(); SetStatus(SessionStatus.Connected); if (ShouldFocusOnConnected(IsVisible, HasOwnFocus(), System.Windows.Input.Keyboard.FocusedElement == null)) _rdp.Focus(); };
         _rdp.LoginComplete += () =>
         {
             if (_closed) return;
@@ -77,6 +79,8 @@ public sealed partial class RdpSessionView : UserControl, ISessionView
             if (_pendingSave && _user != null && _password != null)
             {
                 _pendingSave = false;
+                // NLA 를 끈 연결은 틀린 비밀번호로도 로그인 화면까지 연결되므로, 로그인에 성공했다고 계정이 맞다는 보장이 없다 — 저장하지 않는다
+                if (!ShouldSaveOnLogin(_credSspOff)) return;
                 _host.Username = _user;
                 _host.Password = _password;
                 _saveCredentials?.Invoke(_user, _password);
@@ -325,7 +329,8 @@ public sealed partial class RdpSessionView : UserControl, ISessionView
             adv.RDPPort = _host.Port;
             // NLA(CredSSP): 기본은 켬. Entra ID 가입 PC 처럼 끄라고 한 호스트(또는 Default.rdp 의 enablecredsspsupport:i:0)만 끈다 —
             // 끄면 접속 전 인증 없이 원격 로그인 화면까지 연결되고, 계정은 그 화면에서 확인된다
-            adv.EnableCredSspSupport = d.CredSspFor(_host);
+            _credSspOff = !d.CredSspFor(_host);
+            adv.EnableCredSspSupport = !_credSspOff;
             // 서버 인증(인증서) 검증: 2 = 확인 실패 시 경고 후 선택(기본), 0 = 경고 없이 연결(자체 서명 인증서 환경용 설정)
             adv.AuthenticationLevel = SettingsStore.Current.RdpCertWarning ? 2 : 0;
             adv.SmartSizing = true;              // 해상도 갱신 전까지는 창 크기에 맞춰 축소/확대 (Nubis 탭 동작)
@@ -379,13 +384,27 @@ public sealed partial class RdpSessionView : UserControl, ISessionView
                 ts.GatewayHostname = "";
             }
         }
-        catch (Exception ex) when (!string.IsNullOrWhiteSpace(_host.RdpGateway))
+        catch (Exception ex) when (GatewayFailureIsFatal(d, _host.RdpGateway))
         {
-            // 호스트에 게이트웨이를 적었는데 적용하지 못함 — 게이트웨이 없이 몰래 직접 연결하지 않는다
+            // 호스트 또는 Default.rdp 에 게이트웨이를 쓰게 돼 있는데 적용하지 못함 — 게이트웨이 없이 몰래 직접 연결하지 않는다
             throw new InvalidOperationException(L.F("RD 게이트웨이 설정을 적용하지 못했습니다: {0}", ex.Message), ex);
         }
-        catch { /* Default.rdp 게이트웨이를 적용하지 못한 경우는 mstsc 처럼 직접 연결 */ }
+        catch { /* 게이트웨이를 쓰지 않는 연결에서 "안 씀" 으로 덮어쓰지 못한 경우 — 직접 연결이 원래 의도 */ }
     }
+
+    /// <summary>게이트웨이를 쓰기로 한 연결(호스트 게이트웨이, 또는 Default.rdp 게이트웨이 + 사용 방식 0 아님)에서 적용 실패는 연결 중단 사유</summary>
+    internal static bool GatewayFailureIsFatal(RdpDefaults d, string? hostGateway) => d.GatewayFor(hostGateway) != null;
+
+    /// <summary>연결 완료 때 RDP 컨트롤로 포커스를 옮길지: 보이는 탭이고, 이미 이 탭에 포커스가 있었거나 키보드 포커스 소유자가 없을 때만 (다른 곳에서 입력 중이면 빼앗지 않는다)</summary>
+    internal static bool ShouldFocusOnConnected(bool visible, bool hadOwnFocus, bool noFocusOwner) => visible && (hadOwnFocus || noFocusOwner);
+
+    private bool HasOwnFocus()
+    {
+        try { return IsKeyboardFocusWithin || _rdp.ContainsFocus || _wfh.IsKeyboardFocusWithin; } catch { return false; }
+    }
+
+    /// <summary>로그인 성공 때 입력한 계정을 저장해도 되는가: NLA 를 끈 연결은 계정이 검증되지 않았으므로 저장하지 않는다</summary>
+    internal static bool ShouldSaveOnLogin(bool credSspOff) => !credSspOff;
 
     /// <summary>로그인 후·창 크기 변경 시 원격 해상도를 창에 맞춘다 (Windows 8.1/2012R2 이상 서버).</summary>
     private void UpdateDisplay() => TryUpdateDisplay();

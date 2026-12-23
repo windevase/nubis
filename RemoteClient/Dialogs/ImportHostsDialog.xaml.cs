@@ -477,6 +477,7 @@ public partial class ImportHostsDialog : Window
         if (_replanTimer.IsEnabled) { _replanTimer.Stop(); Replan(); }
         var selected = _plan.Rows.Where(r => r.IsSelected).ToList();
         if (selected.Count == 0) return;
+        if (!ConfirmRdpRisks(selected)) return;
         _final = new ImportPlanResult(_plan, selected, ExistingUpdate.IsChecked == true);
         DialogResult = true;
     }

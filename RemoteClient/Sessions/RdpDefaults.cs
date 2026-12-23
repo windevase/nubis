@@ -65,14 +65,64 @@ public sealed class RdpDefaults
     public static string DefaultPath =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "Default.rdp");
 
+    /// <summary>
+    /// 파일이 있는데 읽지 못했을 때 쓰는 보수적 값: 클립보드·프린터·스마트카드·드라이브 리디렉션을 모두 끈다
+    /// (사용자가 꺼 둔 설정을 읽지 못했다고 켜 버리지 않는다). 파일이 아예 없을 때의 mstsc 기본값(new RdpDefaults())과 다르다
+    /// </summary>
+    internal static RdpDefaults Conservative() => new()
+    {
+        RedirectClipboard = false,
+        RedirectPrinters = false,
+        RedirectDrives = false,
+        RedirectSmartCards = false,
+    };
+
+    // 파일 경로 + 수정 시각·크기 기준 캐시. 연결·편집기 키 입력마다 UI 스레드에서 파일을 읽지 않게 하고,
+    // 수정 시각 확인(stat)도 RecheckInterval 안에서는 건너뛴다
+    private static readonly object CacheLock = new();
+    private static string? _cachePath;
+    private static (bool Exists, DateTime Written, long Length) _cacheStamp;
+    private static long _cacheCheckedAt;
+    private static RdpDefaults? _cacheValue;
+    /// <summary>수정 시각을 다시 확인하는 최소 간격 (테스트에서 줄인다)</summary>
+    internal static TimeSpan RecheckInterval = TimeSpan.FromSeconds(2);
+
+    internal static void ResetCache() { lock (CacheLock) { _cachePath = null; _cacheValue = null; } }
+
     public static RdpDefaults Load(string? path = null)
     {
         path ??= DefaultPath;
-        try
+        lock (CacheLock)
         {
-            return File.Exists(path) ? Parse(ReadText(path), true) : new RdpDefaults();
+            var now = Environment.TickCount64;
+            if (_cacheValue != null && string.Equals(_cachePath, path, StringComparison.OrdinalIgnoreCase) &&
+                now - _cacheCheckedAt < (long)RecheckInterval.TotalMilliseconds)
+                return _cacheValue;
+
+            (bool, DateTime, long) stamp;
+            try
+            {
+                var fi = new FileInfo(path);
+                stamp = fi.Exists ? (true, fi.LastWriteTimeUtc, fi.Length) : (false, default, 0L);
+            }
+            catch { stamp = (true, default, -1L); }   // 확인 자체가 실패 — 파일이 있다고 보고 아래에서 읽어 본다
+
+            _cacheCheckedAt = now;
+            if (_cacheValue != null && string.Equals(_cachePath, path, StringComparison.OrdinalIgnoreCase) && _cacheStamp == stamp)
+                return _cacheValue;
+
+            RdpDefaults value;
+            if (!stamp.Item1) value = new RdpDefaults();
+            else
+            {
+                try { value = Parse(ReadText(path), true); }
+                catch { value = Conservative(); }
+            }
+            _cachePath = path;
+            _cacheStamp = stamp;
+            _cacheValue = value;
+            return value;
         }
-        catch { return new RdpDefaults(); }
     }
 
     /// <summary>.rdp 는 보통 UTF-16LE(BOM) 이지만 UTF-8 로 저장된 것도 있다</summary>

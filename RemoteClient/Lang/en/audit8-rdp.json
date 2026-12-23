@@ -1,0 +1,4 @@
+{
+  "가져올 RDP 호스트 중에 RD 게이트웨이를 거치거나 NLA 를 끈 항목이 있습니다.": "Some of the RDP hosts to import go through an RD gateway or have NLA turned off.",
+  "RD 게이트웨이에는 접속할 때 입력한 계정이 함께 전달됩니다. 믿을 수 있는 파일인지 확인하세요. 계속 등록할까요?": "The account you enter when connecting is also sent to the RD gateway. Make sure the file is trustworthy. Continue importing?"
+}
