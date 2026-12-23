@@ -166,12 +166,8 @@ public sealed class RdpAxHost : AxHost
         while (Pool.Count > 0)
         {
             var ax = Pool.Pop();
-            if (ax.IsDisposed) continue;
-            if (ax.Faulted) { ax.Shutdown(); continue; }
-            int state;
-            try { state = (int)ax.Ocx.Connected; } catch { ax.Shutdown(); continue; }
             // 끊기가 끝내 끝나지 않는 컨트롤은 풀 자리를 영원히 막아, 그 뒤 반납되는 컨트롤이 모두 해제(핸들·스레드 누수)된다 → 버린다
-            if (IsStuck(state, DateTime.UtcNow - ax._releasedAt)) { ax.Shutdown(); continue; }
+            if (ax.IsDeadInPool(out var state)) { ax.Shutdown(); continue; }
             if (state == 0 && IsReusable(ax._staleDisconnectPending, DateTime.UtcNow - ax._releasedAt))
             {
                 ax._staleDisconnectPending = false;
@@ -192,6 +188,7 @@ public sealed class RdpAxHost : AxHost
         ax._sessionActive = false;   // 이제부터 오는 OnDisconnected 는 이전 세션 것 — 다음 탭에 전달하지 않는다
         try { if ((bool)ax.Ocx.FullScreen) ax.Ocx.FullScreen = false; } catch { }
         ax._releasedAt = DateTime.UtcNow;
+        var ocxFailed = false;   // Ocx 접근 예외 — 상태를 알 수 없는 컨트롤은 풀에 넣지 않고 해제한다
         try
         {
             if ((int)ax.Ocx.Connected != 0)
@@ -200,11 +197,38 @@ public sealed class RdpAxHost : AxHost
                 ax.Ocx.Disconnect();
             }
         }
-        catch { }
+        catch { ocxFailed = true; }
         // 풀에 보관하는 동안 이전 탭의 비밀번호가 컨트롤에 남지 않게 지운다 (다음 연결은 Connect 에서 항상 다시 설정)
+        // (연결이 막 끊기는 중이면 거부될 수 있다 — 치명으로 보지 않는다. 다음 Connect 가 항상 새로 설정하므로 풀에 넣어도 된다)
         try { ax.Ocx.AdvancedSettings9.ClearTextPassword = ""; } catch { }
-        if (ax.IsDisposed || ax.Faulted || Pool.Count >= MaxPooled) { ax.Shutdown(); return; }
+        if (ocxFailed || ax.IsDisposed || ax.Faulted) { ax.Shutdown(); return; }
+        // 상한 검사 전에 풀의 죽은 항목을 먼저 비운다 — 안 그러면 죽은 항목이 자리를 막아 정상 컨트롤이 해제(핸들·스레드 누수)된다
+        PruneDeadPooled();
+        if (Pool.Count >= MaxPooled) { ax.Shutdown(); return; }
         Pool.Push(ax);   // 부모에서 떼어도 WinForms 주차 창이 핸들을 유지한다
+    }
+
+    /// <summary>풀에 있는 컨트롤이 더 쓸 수 없는가 (해제됨·오류·Ocx 접근 불가·끊기가 끝내 안 끝남). state 는 읽은 연결 상태</summary>
+    private bool IsDeadInPool(out int state)
+    {
+        state = 0;
+        if (IsDisposed || Faulted) return true;
+        try { state = (int)Ocx.Connected; } catch { return true; }
+        return IsStuck(state, DateTime.UtcNow - _releasedAt);
+    }
+
+    /// <summary>풀에서 죽은 항목을 해제하고 나머지는 원래 순서대로 남긴다</summary>
+    private static void PruneDeadPooled()
+    {
+        if (Pool.Count == 0) return;
+        var alive = new List<RdpAxHost>(Pool.Count);   // 스택 꼭대기부터
+        foreach (var p in Pool.ToArray())
+        {
+            if (p.IsDeadInPool(out _)) { try { p.Shutdown(); } catch { } }
+            else alive.Add(p);
+        }
+        Pool.Clear();
+        for (var i = alive.Count - 1; i >= 0; i--) Pool.Push(alive[i]);
     }
 
     /// <summary>

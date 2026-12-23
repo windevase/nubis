@@ -67,7 +67,7 @@ public partial class MainWindow
         if (_hosts.Contains(saved))
         {
             saved.LastConnected = DateTime.Now;
-            SaveHosts();
+            SaveHostsSoon();   // 연결 시각은 몇 초 늦게 저장돼도 된다 — 일괄 연결이 호스트 수만큼 저장하지 않게 묶는다
         }
         return tab;
     }

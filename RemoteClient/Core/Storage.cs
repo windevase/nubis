@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -262,13 +263,62 @@ public static class SafeFile
         if (!File.Exists(path)) return true;
         try
         {
-            File.Copy(path, $"{path}.corrupt-{DateTime.Now:yyyyMMdd-HHmmss}", overwrite: true);
+            KeepCorruptCopy(path);
         }
         catch { return false; }
         string key;
         try { key = Path.GetFullPath(path); } catch { key = path; }
         lock (CorruptCopied) CorruptCopied[key] = true;
         return true;
+    }
+
+    /// <summary>
+    /// 손상된 원본의 .corrupt 사본을 보관하고 그 경로를 돌려준다. 내용이 같은 사본이 이미 있으면 새로 만들지 않고(앱을 켤 때마다 사본이 쌓이지 않게)
+    /// 그 경로를 돌려준다. 원본·기존 사본은 지우지 않는다 — 읽지 못한 사용자 데이터의 유일한 백업일 수 있다. 복사 실패는 예외.
+    /// </summary>
+    internal static string KeepCorruptCopy(string path)
+    {
+        var kept = FindIdenticalCorruptCopy(path);
+        if (kept == null)
+        {
+            kept = $"{path}.corrupt-{DateTime.Now:yyyyMMdd-HHmmss}";
+            File.Copy(path, kept, overwrite: true);
+        }
+        return kept;
+    }
+
+    /// <summary>같은 원본의 기존 .corrupt 사본 중 내용(크기+바이트)이 같은 것. 없으면 null</summary>
+    internal static string? FindIdenticalCorruptCopy(string path)
+    {
+        try
+        {
+            var length = new FileInfo(path).Length;
+            byte[]? original = null;
+            foreach (var copy in ListCorruptCopies(path))
+            {
+                try
+                {
+                    if (new FileInfo(copy).Length != length) continue;
+                    original ??= File.ReadAllBytes(path);
+                    if (File.ReadAllBytes(copy).AsSpan().SequenceEqual(original.AsSpan())) return copy;
+                }
+                catch { }
+            }
+        }
+        catch { }
+        return null;
+    }
+
+    private static string[] ListCorruptCopies(string path)
+    {
+        try
+        {
+            var full = Path.GetFullPath(path);
+            var dir = Path.GetDirectoryName(full);
+            if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) return Array.Empty<string>();
+            return Directory.GetFiles(dir, Path.GetFileName(full) + ".corrupt-*");
+        }
+        catch { return Array.Empty<string>(); }
     }
 
     // 이미 .corrupt 사본을 만들고 경고한 손상 파일 (경로 → 수정 시각·크기). .bak 을 원본 자리로 되돌려 쓰지 못한 경우 등
@@ -305,7 +355,7 @@ public static class SafeFile
         string? copyError = null;
         if (first)
         {
-            try { File.Copy(path, backup, overwrite: true); }
+            try { backup = KeepCorruptCopy(path); }
             catch (Exception ex) { copyError = ex.Message.Split('\n')[0]; }
             string key;
             try { key = Path.GetFullPath(path); } catch { key = path; }

@@ -115,8 +115,14 @@ public sealed class LocalTerminalView : UserControl, ISessionView
     {
         if (_closed) return;
         _closed = true;
-        _pty?.Dispose();
-        _term.Close();
-        try { _onClosed?.Invoke(); } catch { }
+        // 한 단계가 예외를 던져도 다음 단계(터미널 닫기·닫힘 알림)는 반드시 실행한다
+        try { _pty?.Dispose(); }
+        catch { }
+        finally
+        {
+            try { _term.Close(); }
+            catch { }
+            finally { try { _onClosed?.Invoke(); } catch { } }
+        }
     }
 }

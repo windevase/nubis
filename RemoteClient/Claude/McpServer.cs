@@ -139,11 +139,19 @@ public sealed class McpServer : IDisposable
 
     private async Task AcceptLoop()
     {
-        while (_listener.IsListening)
+        var failures = 0;   // 연속 실패 횟수 — 같은 오류가 반복되면 로그는 처음 한 번만
+        while (_listener.IsListening && !_disposed)
         {
             HttpListenerContext ctx;
-            try { ctx = await _listener.GetContextAsync(); }
-            catch { break; }
+            try { ctx = await _listener.GetContextAsync(); failures = 0; }
+            catch (Exception ex)
+            {
+                // 종료 중이면 끝낸다. 그 밖의 일시 오류(연결 하나의 실패 등)로 서버 전체가 앱 재시작 전까지 죽지 않게 계속 받는다
+                if (_disposed || !_listener.IsListening || ex is ObjectDisposedException) break;
+                if (failures++ == 0) Log($"MCP 연결 수락 오류 (계속 대기): {ex.Message}");
+                await Task.Delay(100);
+                continue;
+            }
             _ = Task.Run(() => Handle(ctx));
         }
     }
@@ -425,8 +433,11 @@ public sealed class McpServer : IDisposable
             File.AppendAllText(Path.Combine(AppPaths.DataDir, "error.log"), $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] {msg}\r\n"); } catch { }
     }
 
+    private volatile bool _disposed;
+
     public void Dispose()
     {
+        _disposed = true;
         // 처리 중인 도구(승인 대기·명령 실행 포함)를 멈추고 기록을 비운다 — 서버를 닫은 뒤 핸들러·토큰이 남아 돌지 않게
         CancelAll();
         _earlyCancels.Clear();

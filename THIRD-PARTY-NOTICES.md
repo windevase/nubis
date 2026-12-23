@@ -5,6 +5,9 @@ Nubis 는 아래 오픈소스 구성요소를 포함하거나 사용합니다.
 ## xterm.js 5.5.0 / @xterm/addon-fit 0.10.0 — MIT
 
 `RemoteClient/wwwroot/xterm.js`, `xterm.css`, `addon-fit.js` 에 번들됨.
+`xterm.js` 는 한 군데 수정했다(`/* Nubis patch */` 주석): 내부 `SortedList.delete` 가 키로 항목을 못 찾으면 객체로 찾아 지운다 —
+5.5.0 의 `Marker.dispose` 가 줄 번호를 -1 로 바꾼 뒤 정리 이벤트를 보내, 지운 데코레이션이 목록에 영영 남던 문제.
+xterm.js 를 올릴 때 이 문제가 고쳐졌는지 확인하고, 아니면 패치를 다시 적용한다.
 
 ```
 Copyright (c) 2017-2019, The xterm.js authors (https://github.com/xtermjs/xterm.js)

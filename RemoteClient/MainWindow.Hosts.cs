@@ -257,8 +257,70 @@ public partial class MainWindow
 
     private void SaveHosts()
     {
-        try { HostStore.Save(_hosts); }
+        // 대기 중인 디바운스 저장은 이 저장이 대신한다 (같은 _hosts 전체를 쓴다). 실패하면 대기 표시를 남겨 다음 저장·종료 때 다시 쓴다
+        // (동기화 결과는 메모리 비교로 '변경 없음'이 되면 다시 저장을 요청하지 않는다)
+        try { HostStore.Save(_hosts); _hostSavePending = false; }
         catch (Exception ex) { Dialog.Show(this, L.F("호스트 목록 저장 실패: {0}", ex.Message), "Nubis"); }
+    }
+
+    // ----- 디바운스 저장 -----
+    // hosts.json 저장은 직렬화 + DPAPI + 디스크 쓰기라 호스트 수천 개에서 UI 스레드에서 약 150ms 걸린다.
+    // 연결 시각(LastConnected)·동기화 결과처럼 몇 초 늦어져도 되는 변경은 SaveHostsSoon / SaveProfilesSoon 으로 모아 한 번에 저장한다.
+    // 대기 중인 저장은 창을 닫을 때(Closing · Closed) FlushPendingHostSave 가 반드시 즉시 쓴다.
+    // 사용자가 직접 바꾼 값(편집 · 삭제 · MCP 도구)은 예전처럼 SaveHosts 로 바로 저장한다.
+    private static readonly TimeSpan PendingSaveDelay = TimeSpan.FromMilliseconds(1500);
+    private System.Windows.Threading.DispatcherTimer? _pendingSaveTimer;
+    private bool _hostSavePending;
+    private bool _profileSavePending;
+    /// <summary>대기 중인 저장이 처음 생긴 시각 — 전체 동기화 중에도 이보다 오래 미루지 않는다 (비정상 종료 때 잃는 양 상한)</summary>
+    private DateTime _pendingSince;
+    private static readonly TimeSpan PendingSaveMaxDefer = TimeSpan.FromSeconds(30);
+
+    /// <summary>호스트 목록을 잠시 뒤(마지막 요청 1.5초 뒤) 한 번에 저장 — 연속된 요청은 하나로 묶인다 (UI 스레드에서만)</summary>
+    private void SaveHostsSoon()
+    {
+        _hostSavePending = true;
+        ArmPendingSave();
+    }
+
+    /// <summary>클라우드 프로필 목록을 잠시 뒤 한 번에 저장 (UI 스레드에서만)</summary>
+    private void SaveProfilesSoon()
+    {
+        _profileSavePending = true;
+        ArmPendingSave();
+    }
+
+    private void ArmPendingSave()
+    {
+        if (_pendingSaveTimer == null || !_pendingSaveTimer.IsEnabled) _pendingSince = DateTime.UtcNow;
+        if (_pendingSaveTimer == null)
+        {
+            _pendingSaveTimer = new System.Windows.Threading.DispatcherTimer { Interval = PendingSaveDelay };
+            _pendingSaveTimer.Tick += OnPendingSaveTick;
+        }
+        // 다시 시작 — 요청이 이어지는 동안은 미루고, 조용해진 뒤 한 번만 저장
+        _pendingSaveTimer.Stop();
+        _pendingSaveTimer.Start();
+    }
+
+    private void OnPendingSaveTick(object? sender, EventArgs e)
+    {
+        _pendingSaveTimer?.Stop();
+        // 전체 동기화 중에는 프로필이 끝날 때마다 쓰지 않고 끝난 뒤 한 번에 (창을 닫을 때는 FlushPendingHostSave 가 그대로 씀)
+        if (_syncingAll && DateTime.UtcNow - _pendingSince < PendingSaveMaxDefer) { _pendingSaveTimer?.Start(); return; }
+        FlushPendingHostSave();
+    }
+
+    /// <summary>대기 중인 디바운스 저장을 지금 쓴다 (창 닫기 · 앱 종료 경로). 대기 중인 것이 없으면 아무것도 하지 않는다</summary>
+    private void FlushPendingHostSave()
+    {
+        _pendingSaveTimer?.Stop();
+        if (_hostSavePending) SaveHosts();   // SaveHosts 가 대기 표시를 지운다
+        if (_profileSavePending)
+        {
+            _profileSavePending = false;
+            SaveProfiles();
+        }
     }
 
     /// <summary>카드(또는 공유 우클릭 메뉴의 대상 카드)의 호스트</summary>

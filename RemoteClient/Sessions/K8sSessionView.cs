@@ -101,7 +101,7 @@ public sealed class K8sSessionView : UserControl, ISessionView
         {
             if (_panel == null)
             {
-                _panel = new K8sResourcePanel(_cluster);
+                _panel = new K8sResourcePanel(_cluster, _cfg.Path);
                 _panel.CloseRequested += () => TogglePanel(false);
                 _panel.ShellRequested += (pod, c) => ShellRequested?.Invoke(_cluster, pod, c);
                 _panel.LogsRequested += (pod, c, prev) => LogsRequested?.Invoke(_cluster, pod, c, prev);

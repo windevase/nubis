@@ -602,16 +602,60 @@ public static class Kubectl
     public static string EffectiveKubeconfig(K8sCluster c) =>
         string.IsNullOrWhiteSpace(c.DefaultNamespace) ? c.Kubeconfig : Nubis.Kubeconfig.WithNamespace(c.Kubeconfig, c.ContextName, c.DefaultNamespace.Trim());
 
+    /// <summary>넘겨 받은 임시 kubeconfig 를 쓸 수 있는가 — 경로가 있고 파일이 아직 있을 때만 (판정만, 테스트용)</summary>
+    internal static bool UsableKubeconfig(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return false;
+        try { return File.Exists(path); } catch { return false; }
+    }
+
+    private static readonly object CacheLock = new();
+    private static (string Key, string? Exe, long At)? _locateCache;
+    private static (HashSet<string> Names, long At)? _persistentCache;
+    private const int RunCacheMs = 30_000;
+
+    /// <summary>Locate 결과를 30초 캐시 (자동 새로고침마다 PATH 를 뒤지지 않게). 캐시된 파일이 사라졌으면 다시 찾는다</summary>
+    private static string? LocateCached(string? configured)
+    {
+        var key = (configured ?? "") + "|" + (Environment.GetEnvironmentVariable("PATH") ?? "");
+        var now = Environment.TickCount64;
+        lock (CacheLock)
+            if (_locateCache is { } c && c.Key == key && now - c.At < RunCacheMs && c.Exe != null && File.Exists(c.Exe))
+                return c.Exe;
+        var exe = Locate(configured);
+        lock (CacheLock) _locateCache = (key, exe, now);
+        return exe;
+    }
+
+    /// <summary>레지스트리의 영구 환경 변수 이름을 30초 캐시 (읽기 전용으로만 쓴다)</summary>
+    private static HashSet<string> PersistentNamesCached()
+    {
+        var now = Environment.TickCount64;
+        lock (CacheLock)
+            if (_persistentCache is { } c && now - c.At < RunCacheMs) return c.Names;
+        var names = ChildEnvironment.PersistentNames();
+        lock (CacheLock) _persistentCache = (names, now);
+        return names;
+    }
+
     /// <summary>
     /// kubectl 을 셸 없이 실행한다 (인자는 ArgumentList, kubeconfig 는 KUBECONFIG 임시 파일, --context 고정).
     /// 출력은 앞뒤만 남기고 자른다. 시간이 넘거나 취소하면 프로세스 트리를 끝낸다
     /// </summary>
-    public static async Task<Result> RunAsync(K8sCluster cluster, IReadOnlyList<string> args, TimeSpan timeout, CancellationToken ct, int maxOutput = 60000)
+    /// <param name="kubeconfigPath">
+    /// 이미 만들어 둔 임시 kubeconfig 경로 (탭이 쥔 것). 주어지고 파일이 있으면 복호화·임시 파일 생성을 건너뛰고 그 경로를 쓴다.
+    /// 파일이 없으면 기존처럼 직접 만든다 (이 파일은 호출자가 수명을 맡으므로 여기서 지우지 않는다)
+    /// </param>
+    public static async Task<Result> RunAsync(K8sCluster cluster, IReadOnlyList<string> args, TimeSpan timeout, CancellationToken ct, int maxOutput = 60000, string? kubeconfigPath = null)
     {
         if (KubectlArgs.Validate(args) is { } err) throw new ArgumentException(err);
-        var exe = Locate(SettingsStore.Current.KubectlPath)
+        var exe = LocateCached(SettingsStore.Current.KubectlPath)
                   ?? throw new FileNotFoundException(L.T("kubectl 을 찾지 못했습니다. 설치하거나(winget install Kubernetes.kubectl) Kubernetes 페이지에서 경로를 지정하세요."));
-        using var cfg = SecureTempFile.Create(SecureTempFile.K8sDir, EffectiveKubeconfig(cluster));
+        SecureTempFile? own = null;
+        string cfgPath;
+        if (UsableKubeconfig(kubeconfigPath)) cfgPath = kubeconfigPath!;
+        else { own = SecureTempFile.Create(SecureTempFile.K8sDir, EffectiveKubeconfig(cluster)); cfgPath = own.Path; }
+        using var cfg = own;   // null 이면 using 은 아무것도 하지 않는다
         var psi = new ProcessStartInfo(exe)
         {
             UseShellExecute = false,
@@ -625,10 +669,10 @@ public static class Kubectl
         };
         if (cluster.ContextName.Length > 0) { psi.ArgumentList.Add("--context"); psi.ArgumentList.Add(cluster.ContextName); }
         foreach (var a in args) psi.ArgumentList.Add(a);
-        var persistent = ChildEnvironment.PersistentNames();
+        var persistent = PersistentNamesCached();
         foreach (var k in psi.Environment.Keys.ToList())
             if (ChildEnvironment.ShouldDrop(k, persistent)) psi.Environment.Remove(k);
-        psi.Environment["KUBECONFIG"] = cfg.Path;
+        psi.Environment["KUBECONFIG"] = cfgPath;
         // 1.33+ 의 kuberc(~/.kube/kuberc · KUBERC)는 별칭·기본 옵션을 더해 위 인자 검사를 비껴갈 수 있다 → 끈다
         psi.Environment["KUBERC"] = "off";
 
