@@ -37,6 +37,7 @@ public static class Kubeconfig
     {
         if (string.IsNullOrWhiteSpace(yaml)) throw new FormatException(L.T("kubeconfig 내용이 비어 있습니다."));
         if (yaml.Length > MaxChars) throw new FormatException(L.T("kubeconfig 가 너무 큽니다 (1MB 이하)."));
+        YamlGuard.Check(yaml);
         var stream = new YamlStream();
         try { stream.Load(new StringReader(yaml)); }
         catch (YamlException ex) { throw new FormatException(L.F("kubeconfig 를 읽지 못했습니다: {0}", ex.Message)); }

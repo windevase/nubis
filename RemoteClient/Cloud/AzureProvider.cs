@@ -389,6 +389,7 @@ public sealed class AzureProvider : ICloudProvider
     /// <summary>kubeconfig 의 첫 context(없으면 첫 cluster)가 가리키는 cluster 의 server · certificate-authority-data</summary>
     internal static (string? Server, string? CaData) ClusterOfKubeconfig(string yaml)
     {
+        YamlGuard.Check(yaml);
         var stream = new YamlStream();
         try { stream.Load(new StringReader(yaml)); }
         catch (YamlException ex) { throw new InvalidOperationException("invalid kubeconfig: " + ex.Message); }
