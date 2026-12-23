@@ -1,0 +1,5 @@
+{
+  "YAML 에서 같은 앵커 이름({0})을 두 번 정의할 수 없습니다": "The same YAML anchor name ({0}) cannot be defined twice",
+  "YAML 인벤토리가 너무 복잡해 읽기를 중단했습니다 (별칭·병합 키 과다)": "The YAML inventory is too complex and reading was stopped (too many aliases or merge keys)",
+  "context '{0}' 을(를) 가져오는 중 내용이 달라져 중단했습니다 (같은 앵커 이름 등 YAML 구조 문제).": "Importing context '{0}' was stopped because its content changed during the import (a YAML structure problem such as a repeated anchor name)."
+}
