@@ -117,6 +117,9 @@ public sealed partial class SshSessionView : UserControl, ISessionView
             if (SettingsStore.Current.SftpFollowTerminal && _sftp is { IsVisible: true }) _ = _sftp.FollowAsync(cwd);
         };
         _term.PromptScreen += OnPromptScreen;
+        // 화면의 절대 경로를 Ctrl+클릭하면 SFTP 패널로 보여 준다 (SshSessionView.Sftp.cs)
+        _term.PathLinks = true;
+        _term.PathClicked += OnPathClicked;
         // 끊기면 터미널 아래쪽에 "다시 연결" 버튼 (상태 알림은 UI 스레드로 오지만 순서가 섞일 수 있어 지금 상태로 판단)
         StatusChanged += _ =>
         {
