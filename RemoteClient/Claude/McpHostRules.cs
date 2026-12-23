@@ -22,6 +22,31 @@ internal static class McpHostRules
     /// <summary>저장된 SSH 포트 포워딩 규칙 (SSH 가 아닌 프로토콜로 바꾸면 지운다 — 편집 창과 같음)</summary>
     public const string ForwardsLabel = "포트 포워딩";
 
+    /// <summary>이름·그룹·사용자명 등 문자열 인자의 길이 상한</summary>
+    public const int MaxTextLength = 200;
+    /// <summary>주소(address · public_ip) 길이 상한 (DNS 이름 최대 길이)</summary>
+    public const int MaxAddressLength = 255;
+    /// <summary>connect_hosts 한 번에 열 수 있는 탭 수 상한</summary>
+    public const int MaxConnectPerCall = 30;
+
+    /// <summary>
+    /// 주소 인자 검사: ASCII 영숫자 · . _ : - 만 (MainWindow QuickRegex 와 같은 규칙, IPv6 는 콜론으로 허용), '@'·공백·비ASCII 동형 문자 거부,
+    /// 길이 255 상한. 올바르면 null, 아니면 오류 문구. allowEmpty 는 public_ip 지우기용
+    /// </summary>
+    public static string? AddressError(string field, string value, bool allowEmpty = false)
+    {
+        if (value.Length == 0) return allowEmpty ? null : $"{field} 가 올바르지 않습니다.";
+        if (value.Length > MaxAddressLength) return $"{field} 가 너무 깁니다 (최대 {MaxAddressLength}자).";
+        foreach (var ch in value)
+            if (!(ch is >= 'a' and <= 'z' or >= 'A' and <= 'Z' or >= '0' and <= '9' or '.' or '_' or ':' or '-'))
+                return $"{field} 는 영문·숫자와 . _ : - 만 쓸 수 있습니다 (비ASCII 문자·@·공백 불가).";
+        return null;
+    }
+
+    /// <summary>문자열 인자 길이 검사 (기본 200자). 올바르면 null</summary>
+    public static string? LengthError(string field, string value, int max = MaxTextLength) =>
+        value.Length > max ? $"{field} 가 너무 깁니다 (최대 {max}자)." : null;
+
     /// <summary>
     /// 편집 창(SaveEditor)과 같게: SSH 가 아닌 호스트면 저장된 포트 포워딩 규칙을 지운다. 지운 규칙 수 (지운 것이 없으면 0)
     /// </summary>

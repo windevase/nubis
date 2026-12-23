@@ -19,7 +19,14 @@ public partial class MainWindow
     private async Task<string> TestConnectionAsync(JsonElement a)
     {
         var ct = McpRequest.Token;
-        var (h, conn) = await OnUi(() => { var x = ResolveOneHost(Arg(a, "host")); return (x, WithProfileDefaults(x)); });
+        var (h, conn, viaNote) = await OnUi(() =>
+        {
+            var x = ResolveOneHost(Arg(a, "host"));
+            // 점프 서버·RD 게이트웨이를 거치는 호스트는 이 PC 에서의 직접 TCP 시험이 실제 접속 경로가 아니다 — 결과에 밝힌다
+            var via = x.JumpHostId != null ? $"점프 서버 {JumpName(x.JumpHostId)} 경유"
+                    : x.RdpGateway != null ? $"RD 게이트웨이 {McpHelpers.VisibleControlChars(x.RdpGateway)} 경유" : null;
+            return (x, WithProfileDefaults(x), via);
+        });
         var timeout = TimeSpan.FromSeconds(Math.Clamp(IntArg(a, "timeout_sec") ?? 4, 1, 20));
         var custom = a.ValueKind == JsonValueKind.Object && a.TryGetProperty("ports", out var pe) && pe.ValueKind == JsonValueKind.Array
             ? McpHelpers.ParsePorts(pe.EnumerateArray().Select(x => x.ToString())) : Array.Empty<int>();
@@ -29,6 +36,8 @@ public partial class MainWindow
 
         var sb = new StringBuilder($"[{h.DisplayName}] {h.ProtocolText}, 시도 순서: {string.Join(" → ", h.AddressCandidates())}" +
                                    (h.IsStopped ? $"  ⚠ 클라우드 상태: {h.CloudState}" : "") + "\n");
+        if (viaNote != null)
+            sb.AppendLine($"⚠ 직접 연결 경로가 아님 ({viaNote}) — 아래는 이 PC 에서 호스트 주소로 직접 TCP 를 시험한 결과이며 실제 접속은 경유 서버를 지납니다.");
         // 주소 2개 × 포트 10개 × 최대 20초라 길어질 수 있다 — Claude 가 요청을 취소하면 다음 시도 전에 멈춘다
         void StopIfCancelled()
         {
@@ -69,7 +78,8 @@ public partial class MainWindow
                             bcts.CancelAfter(TimeSpan.FromSeconds(3));
                             var n = await tcp.GetStream().ReadAsync(buf, bcts.Token);
                             var banner = Encoding.ASCII.GetString(buf, 0, n).Split('\n')[0].Trim();
-                            line += banner.StartsWith("SSH-") ? $" — 배너 {banner}" : $" — SSH 배너가 아님: '{banner}'";
+                            // 원문은 서버가 임의로 보낸 것 — SSH- 로 시작하지 않으면 내용을 결과에 싣지 않고, 배너도 제어 문자는 드러내 싣는다
+                            line += banner.StartsWith("SSH-", StringComparison.Ordinal) ? $" — 배너 {McpHelpers.VisibleControlChars(banner)}" : " — SSH 배너 아님";
                         }
                         catch { line += " — 배너 없음 (SSH 가 아니거나 응답 지연)"; }
                     }
@@ -97,6 +107,15 @@ public partial class MainWindow
 
     private async Task<string> WaitForOutputAsync(JsonElement a)
     {
+        try { return await WaitForOutputCoreAsync(a); }
+        catch (System.Text.RegularExpressions.RegexMatchTimeoutException)
+        {
+            throw new McpToolException("패턴 검사가 시간 초과되었습니다 (정규식이 너무 복잡함). 더 단순한 패턴을 쓰세요.");
+        }
+    }
+
+    private async Task<string> WaitForOutputCoreAsync(JsonElement a)
+    {
         // 인자는 기다리기 전에 모두 읽는다 (잘못된 값은 기본값, 예외 없음)
         var ct = McpRequest.Token;
         var pattern = Arg(a, "pattern");
@@ -118,8 +137,14 @@ public partial class MainWindow
             return $"[{label}] {outcome} ({elapsed.TotalSeconds:0.0}초)\n{Tail(screen)}";
         }
 
-        async Task<string> Read(int n) => await OnUiAsync(async () => await tab.Session.ReadTerminalAsync(n) ?? "");
-        Task<bool> AtPrompt() => OnUiAsync(async () => await tab.Session.IsAtPromptAsync());
+        // 터미널(WebView2) 읽기가 멈춰도 이 도구가 매달리지 않게: 요청 취소 + 짧은 제한 (제한 안에 못 읽으면 도구 오류)
+        static async Task<T> Bounded<T>(Task<T> t, CancellationToken token)
+        {
+            try { return await t.WaitAsync(TimeSpan.FromSeconds(10), token); }
+            catch (TimeoutException) { throw new McpToolException("터미널 화면을 읽지 못했습니다 (응답 없음). 세션 상태를 확인하세요."); }
+        }
+        Task<string> Read(int n) => Bounded(OnUiAsync(async () => await tab.Session.ReadTerminalAsync(n) ?? ""), ct);
+        Task<bool> AtPrompt() => Bounded(OnUiAsync(async () => await tab.Session.IsAtPromptAsync()), ct);
 
         var start = await Read(scan);
         var baseline = McpHelpers.CountMatches(start, pattern, regex);

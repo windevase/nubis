@@ -129,7 +129,8 @@ public partial class ApprovalDialog : Window
             dlg.ToolBadge.Visibility = Visibility.Visible;
         }
         dlg.SetWaiting(waiting);
-        dlg.DescText.Text = description;
+        // 설명에도 제어·양방향 문자를 드러낸다 (줄바꿈·탭은 그대로 — 설명은 여러 줄)
+        dlg.DescText.Text = McpHelpers.VisibleControlChars(description);
         dlg.TargetsLabel.Text = L.F("대상 {0}개", targets.Count);
         dlg.TargetsText.Text = TargetsDisplay(targets);
         // 보이지 않는 제어 문자(Ctrl-U·ESC 시퀀스 등)는 \xNN 으로 드러낸다 — 화면에 보이는 명령과 실제로 실행되는 명령이 달라지는 것을 사용자가 알아보게

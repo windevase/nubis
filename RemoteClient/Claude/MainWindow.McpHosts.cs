@@ -79,7 +79,7 @@ public partial class MainWindow
         if (Has(a, "address"))
         {
             var addr = Arg(a, "address").Trim();
-            if (addr.Length == 0 || addr.Any(char.IsWhiteSpace) || McpHelpers.HasInvisibleChars(addr)) throw new McpToolException("address 가 올바르지 않습니다.");
+            if (McpHostRules.AddressError("address", addr) is { } addrErr) throw new McpToolException(addrErr);
             if (h.IsCloud) throw new McpToolException("클라우드 동기화 호스트의 주소는 동기화로만 바뀝니다.");
             Note("주소", h.Address, addr);
             h.Address = addr;
@@ -96,6 +96,7 @@ public partial class MainWindow
         {
             var v = Arg(a, field).Trim();
             if (McpHelpers.HasInvisibleChars(v)) throw new McpToolException($"{field} 에 보이지 않는 제어 문자·양방향 문자가 있습니다: {McpHelpers.VisibleControlChars(v)}");
+            if (McpHostRules.LengthError(field, v) is { } lenErr) throw new McpToolException(lenErr);
             return v;
         }
         if (Has(a, "label")) { var v = Visible("label"); Note("이름", h.Label, v); h.Label = v; }
@@ -129,7 +130,7 @@ public partial class MainWindow
         if (Has(a, "public_ip"))
         {
             var v = Arg(a, "public_ip").Trim();
-            if (v.Any(char.IsWhiteSpace) || McpHelpers.HasInvisibleChars(v)) throw new McpToolException("public_ip 가 올바르지 않습니다.");
+            if (McpHostRules.AddressError("public_ip", v, allowEmpty: true) is { } ipErr) throw new McpToolException(ipErr);
             if (h.IsCloud) throw new McpToolException("클라우드 호스트의 공인 IP 는 동기화로만 바뀝니다.");
             Note("공인 IP", h.PublicIp, v.Length > 0 ? v : null);
             h.PublicIp = v.Length > 0 ? v : null;
@@ -264,6 +265,7 @@ public partial class MainWindow
         ApplyHostArgs(h, a, isNew: true);
         var dup = _hosts.FirstOrDefault(x => x.Address.Equals(h.Address, StringComparison.OrdinalIgnoreCase) && x.Port == h.Port && x.Protocol == h.Protocol);
         var summary = HostSummary(h);
+        var vaultShown = h.VaultId != null && VaultStore.Get(h.VaultId) != null;
         if (!await AskApprovalAsync("add_host", L.T("Claude 가 호스트 등록을 요청합니다"),
                 L.T("아래 호스트를 등록합니다. Vault 계정을 연결하면 이 주소로 접속할 때 그 계정의 비밀번호·키가 쓰입니다. 주소가 맞는지 확인하세요.") +
                 (dup != null ? L.F("\n⚠ 같은 주소·포트의 호스트 '{0}' 가 이미 있습니다.", dup.DisplayName) : "") +
@@ -279,6 +281,11 @@ public partial class MainWindow
         {
             AuditLog.Write("add_host", new[] { h.DisplayName }, summary, $"승인 후 취소 (대기 중 같은 주소·포트의 '{dupNow.DisplayName}' 가 생김)");
             throw new McpToolException($"승인을 기다리는 동안 같은 주소·포트의 호스트 '{dupNow.DisplayName}' 가 생겨 등록하지 않았습니다. 확인한 뒤 다시 요청하세요.");
+        }
+        if (vaultShown && VaultStore.Get(h.VaultId) == null)
+        {
+            AuditLog.Write("add_host", new[] { h.DisplayName }, summary, "승인 후 취소 (대기 중 Vault 계정이 지워짐)");
+            throw new McpToolException("승인을 기다리는 동안 Vault 계정이 지워져 등록하지 않았습니다.");
         }
         if (JumpStillValid(h, h.JumpHostId, null) is { } jumpErr)
         {
@@ -312,6 +319,8 @@ public partial class MainWindow
             // 이 호스트를 점프 서버로 쓰는 호스트가 있는데 이 호스트에 점프를 붙이면 — 점프는 한 단계만이라 그 호스트들은 새 점프를 거치지 않는다
             if (copy.JumpHostId != null && copy.JumpHostId != h.JumpHostId && MainWindow.JumpUsers(_hosts, h) is > 0 and var users)
                 desc += "\n" + L.F("이 호스트를 점프 서버로 쓰는 호스트 {0}개는 새 점프 서버를 거치지 않고 이 호스트에 바로 연결합니다 (점프는 한 단계만 지원).", users);
+            // SSH 가 아닌 프로토콜로 바꾸면 이 호스트를 점프 서버로 쓰는 호스트는 점프를 못 쓴다 (UI 삭제 확인과 같은 안내)
+            if (h.Protocol == Protocol.Ssh && copy.Protocol != Protocol.Ssh) desc += JumpDependentsNote(new[] { h });
             // 비밀번호 · 키 파일 경로 지우기: 되돌릴 수 없고, 남은 값이 없으면 기본 Vault 계정(있으면)이 쓰이게 된다 (ResolveVault)
             if (changes.Any(c => c.StartsWith(McpHostParity.PasswordLabel + ":", StringComparison.Ordinal) || c.StartsWith(McpHostParity.KeyPathLabel + ":", StringComparison.Ordinal)))
             {
@@ -334,6 +343,12 @@ public partial class MainWindow
             AuditLog.Write("update_host", new[] { h.DisplayName }, text, "승인 후 취소 (대기 중 호스트가 지워짐)");
             throw new McpToolException("승인을 기다리는 동안 호스트가 목록에서 지워져 바꾸지 않았습니다.");
         }
+        // 새로 고른 Vault 계정이 그사이 지워졌으면 반영하지 않는다 (지워진 계정 id 가 호스트에 남지 않게)
+        if (!favoriteOnly && changes.Any(c => c.StartsWith("Vault 계정:", StringComparison.Ordinal)) && copy.VaultId != null && VaultStore.Get(copy.VaultId) == null)
+        {
+            AuditLog.Write("update_host", new[] { h.DisplayName }, text, "승인 후 취소 (대기 중 Vault 계정이 지워짐)");
+            throw new McpToolException("승인을 기다리는 동안 Vault 계정이 지워져 바꾸지 않았습니다.");
+        }
         // 새로 고른 점프 서버가 그사이 지워졌거나 쓸 수 없게 됐으면 반영하지 않는다 (지워진 점프 → 연결 불가, 중첩 점프 → 점프 없이 직접 연결)
         if (JumpStillValid(copy, copy.JumpHostId, h.JumpHostId) is { } jumpErr)
         {
@@ -345,16 +360,21 @@ public partial class MainWindow
             h.Favorite = copy.Favorite;
         else
         {
-            if (h.Address != copy.Address) { h.SshBannerOs = null; h.OsDistro = null; SshServerOs.ForgetProbes(h.Id); }   // 다른 서버일 수 있어 다음 접속 때 다시 판별
-            else if (h.Port != copy.Port) { h.OsDistro = null; SshServerOs.ForgetProbes(h.Id); }   // 같은 주소의 다른 포트 (NAT 뒤 다른 서버일 수 있음)
-            h.Protocol = copy.Protocol; h.Address = copy.Address; h.Port = copy.Port; h.Label = copy.Label; h.Group = copy.Group;
-            h.Username = copy.Username; h.PublicIp = copy.PublicIp; h.UsePublicIp = copy.UsePublicIp; h.VaultId = copy.VaultId;
-            // 새 항목은 요청에서 실제로 바뀐 것만 — 승인을 기다리는 동안 사용자가 화면에서 바꾼 즐겨찾기·점프·게이트웨이를 되돌리지 않게
+            // 요청에서 실제로 바뀐 필드만 원본에 반영 — 승인을 기다리는 동안 다른 경로(병렬 update·클라우드 동기화·편집 창)가 바꾼 값을 옛 값으로 덮어쓰지 않게
             bool Changed(string label) => changes.Any(c => c.StartsWith(label + ":", StringComparison.Ordinal));
-            if (Changed(McpHostRules.FavoriteLabel)) h.Favorite = copy.Favorite;
-            if (Changed(McpHostRules.JumpLabel)) h.JumpHostId = copy.JumpHostId;
-            if (Changed(McpHostRules.GatewayLabel)) h.RdpGateway = copy.RdpGateway;
-            if (Changed(McpHostRules.NlaLabel)) h.RdpDisableNla = copy.RdpDisableNla;
+            // 주소·포트·프로토콜은 접속 대상을 정하는 한 묶음 — 하나라도 바뀌었으면 셋을 함께 (한쪽만 옛 값이면 엉뚱한 서버·포트로 이어질 수 있음)
+            if (Changed("프로토콜") || Changed("주소") || Changed("포트"))
+            {
+                if (h.Address != copy.Address) { h.SshBannerOs = null; h.OsDistro = null; SshServerOs.ForgetProbes(h.Id); }   // 다른 서버일 수 있어 다음 접속 때 다시 판별
+                else if (h.Port != copy.Port) { h.OsDistro = null; SshServerOs.ForgetProbes(h.Id); }   // 같은 주소의 다른 포트 (NAT 뒤 다른 서버일 수 있음)
+                h.Protocol = copy.Protocol; h.Address = copy.Address; h.Port = copy.Port;
+            }
+            if (Changed("이름")) h.Label = copy.Label;
+            if (Changed("그룹")) h.Group = copy.Group;
+            if (Changed("사용자명")) h.Username = copy.Username;
+            if (Changed("공인 IP")) h.PublicIp = copy.PublicIp;
+            if (Changed("공인 IP 로 접속")) h.UsePublicIp = copy.UsePublicIp;
+            if (Changed("Vault 계정")) h.VaultId = copy.VaultId;
             // 위에서 반영한 프로토콜이 SSH 가 아니면 포트 포워딩 규칙도 지운다 (편집 창과 같음). 승인 창에 보인 개수와 달라도
             // (대기 중 편집 창에서 규칙을 바꿈) SSH 가 아닌 호스트의 규칙은 쓰이지 않으므로 같이 지운다
             McpHostRules.ClearForwardsIfNotSsh(h);
@@ -403,7 +423,7 @@ public partial class MainWindow
             (h.IsCloud ? ui ? L.T(", 클라우드 — 다음 동기화에서도 숨김") : ", 클라우드 — 다음 동기화에서도 숨김" : "") + ")";
         var labels = targets.Select(h => Label(h, ui: false)).ToList();
         if (!await AskApprovalAsync("delete_host", L.F("Claude 가 호스트 {0}개 삭제를 요청합니다", targets.Count),
-                L.T("Nubis 목록에서 지웁니다. 서버 자체에는 영향이 없습니다."), targets.Select(h => Label(h, ui: true)).ToList(), "delete_host"))
+                L.T("Nubis 목록에서 지웁니다. 서버 자체에는 영향이 없습니다.") + JumpDependentsNote(targets), targets.Select(h => Label(h, ui: true)).ToList(), "delete_host"))
         {
             AuditLog.Write("delete_host", labels, "delete_host", "거부");
             throw new McpToolException("사용자가 삭제를 거부했습니다.");
