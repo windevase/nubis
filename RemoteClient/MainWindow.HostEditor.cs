@@ -44,7 +44,9 @@ public partial class MainWindow
 
         var proto = h?.Protocol ?? Protocol.Ssh;
         EdPort.Text = (h?.Port ?? HostEntry.PreferredPort(proto)).ToString();
-        (proto == Protocol.Ssh ? ProtoSsh : ProtoRdp).IsChecked = true;
+        _loadingEditor = true;   // 라디오를 켜는 동안 OnProtoChanged 가 방금 채운 포트를 덮어쓰지 않게
+        try { (proto == Protocol.Ssh ? ProtoSsh : ProtoRdp).IsChecked = true; }
+        finally { _loadingEditor = false; }
         UpdateProtoUi();
 
         EdAddress.Text = h?.PrimaryAddress ?? "";
@@ -81,6 +83,7 @@ public partial class MainWindow
     }
 
     private HostEntry? _template;
+    private bool _loadingEditor;
     // 편집 패널이 화면 밖으로 빠지는 거리: 패널 폭 390 + 왼쪽으로 번지는 그림자(Shadow16) 자리
     private const double EditorSlideOut = 430;
     // 편집 패널이 열려 있는지 — 닫기 애니메이션(140ms) 동안은 EditorLayer 가 아직 Visible 이지만 false.
@@ -142,7 +145,7 @@ public partial class MainWindow
 
     private void OnProtoChanged(object sender, RoutedEventArgs e)
     {
-        if (EdPort == null) return;
+        if (EdPort == null || _loadingEditor) { if (EdPort != null) UpdateProtoUi(); return; }
         var proto = ProtoRdp.IsChecked == true ? Protocol.Rdp : Protocol.Ssh;
         var other = proto == Protocol.Ssh ? Protocol.Rdp : Protocol.Ssh;
         if (string.IsNullOrWhiteSpace(EdPort.Text) || EdPort.Text == HostEntry.PreferredPort(other).ToString())

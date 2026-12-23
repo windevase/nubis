@@ -91,6 +91,19 @@ public class CommandPaletteTests
     }
 
     [Fact]
+    public void 주소_정확_일치가_최근_접속한_앞부분_일치보다_먼저()
+    {
+        var idx = new PaletteIndex(new[]
+        {
+            Host("web-prod-30", addr: "10.1.2.30", last: Now.AddHours(-1), fav: true),
+            Host("web-prod-3", addr: "10.1.2.3", last: Now.AddDays(-200)),
+        });
+        Assert.Equal(new[] { "web-prod-3", "web-prod-30" }, Titles(idx, "10.1.2.3"));
+        Assert.True(PaletteIndex.AddrExact > PaletteIndex.AddrPrefix + PaletteIndex.Bonus(
+            new PaletteItem { Kind = PaletteKind.Tab, Title = "x", Favorite = true, LastUsed = Now }, Now));
+    }
+
+    [Fact]
     public void 여러_단어는_모두_맞아야_한다()
     {
         var idx = new PaletteIndex(new[]
