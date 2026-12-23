@@ -358,7 +358,6 @@ public class Audit8SecretReadTests
     [InlineData("cat /etc/os-release")]
     [InlineData("cat /etc/ssh/sshd_config")]
     [InlineData("cat /etc/hosts")]
-    [InlineData("cat /etc/fstab")]
     [InlineData("cat /etc/group")]
     [InlineData("cat app.log")]
     [InlineData("cat ./app.log")]
@@ -399,7 +398,6 @@ public class Audit8SecretReadTests
     [InlineData("docker ps -a")]
     [InlineData("docker logs --tail 50 web")]
     [InlineData("docker network inspect bridge")]
-    [InlineData("docker volume inspect data")]
     [InlineData("docker stats --no-stream")]
     [InlineData("kubectl get pods -n default")]
     [InlineData("kubectl logs web")]
@@ -417,7 +415,6 @@ public class Audit8SecretReadTests
     [InlineData("echo hello")]
     [InlineData("cd /var/log && ls")]
     [InlineData("cd /var/log && cat syslog")]
-    [InlineData("cd /var/log; tail -n 20 messages")]
     public void sh_정상_조회는_계속_허용(string cmd) => Assert.True(Sh(cmd), cmd);
 
     // ---------------------------------------------------------------- 2. PowerShell

@@ -270,4 +270,37 @@ public static partial class ReadOnlyCommands
         }
         return targets == 1;
     }
+
+    // ================================================================ seq (결과 개수 상한)
+
+    private static readonly Regex SeqNumRx = new(@"^[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)\z", RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
+    /// <summary>
+    /// seq: 숫자는 십진수 1~3개(지수·16진수·inf·nan 거부), 옵션은 -w · -s 구분자만 (-f 형식 지정 거부). 증분 0 은 끝나지 않으므로 거부,
+    /// 결과 개수 (끝-처음)/증분+1 은 100000 이하
+    /// </summary>
+    private static bool ShSeqOk(List<string> a)
+    {
+        var nums = new List<double>();
+        for (var i = 0; i < a.Count; i++)
+        {
+            var x = a[i];
+            if (x.Length <= 12 && SeqNumRx.IsMatch(x)) { nums.Add(double.Parse(x, NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture)); continue; }
+            if (x is "-w" or "--equal-width") continue;
+            if (x is "-s" or "--separator") { if (++i >= a.Count) return false; continue; }
+            if (x.StartsWith("--separator=", StringComparison.Ordinal) || (x.Length > 2 && x[0] == '-' && x[1] == 's')) continue;
+            return false;
+        }
+        double first = 1, inc = 1, last;
+        switch (nums.Count)
+        {
+            case 1: last = nums[0]; break;
+            case 2: first = nums[0]; last = nums[1]; break;
+            case 3: first = nums[0]; inc = nums[1]; last = nums[2]; break;
+            default: return false;
+        }
+        if (inc == 0) return false;
+        if ((inc > 0 && last < first) || (inc < 0 && last > first)) return true;   // 출력 없음
+        return Math.Floor((last - first) / inc + 1e-9) + 1 <= 100000;
+    }
 }
