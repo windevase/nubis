@@ -274,7 +274,8 @@ public sealed class TencentProvider : ICloudProvider
         if (contexts.Count == 0) throw new FormatException(L.T("kubeconfig 에 context 가 없습니다."));
         var current = Kubeconfig.CurrentContext(kubeconfig);
         var ctx = contexts.FirstOrDefault(c => c.Name == current) ?? contexts[0];
-        var single = contexts.Count > 1 ? Kubeconfig.Extract(kubeconfig, ctx.Name, null) : kubeconfig;
+        // context 수와 관계없이 Extract 를 거친다 (파일 참조 · 경로 검사가 같은 규칙으로 — 하나뿐이라고 원문을 그대로 저장하지 않는다)
+        var single = Kubeconfig.Extract(kubeconfig, ctx.Name, null);
         var id = cluster.Str("ClusterId");
         var name = cluster.Str("ClusterName");
         return new CloudCluster("tke:" + id, name.Length > 0 ? name : id, region, ctx.Server ?? "", cluster.Str("ClusterVersion"),

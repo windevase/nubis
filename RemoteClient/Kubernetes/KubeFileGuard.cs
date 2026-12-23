@@ -27,9 +27,11 @@ public static class KubeFileGuard
     /// 파일 참조 하나 검사. raw 는 kubeconfig 원문, path 는 ~ · 상대 경로를 푼 경로. 읽으면 안 되는 이유(화면 문구) 또는 null.
     /// 거부: 환경 변수 표기 · UNC·장치 경로 · 상대 경로(기준 폴더 모름) · Nubis 데이터 폴더 · .ssh/.aws/.azure/.oci 폴더 · .config\gcloud · .docker\config.json ·
     /// id_rsa 등 개인키 이름 · .vault-token · .git-credentials · .netrc · Windows 자격 증명 저장소(Microsoft\Credentials · Protect).
-    /// Windows 경로라 대소문자는 구분하지 않는다. 링크·단축 이름은 최종 경로(FinalPath)로도 본다
+    /// Windows 경로라 대소문자는 구분하지 않는다. 링크·단축 이름은 최종 경로(FinalPath)로도 본다.
+    /// field 가 tokenFile 이면 허용 목록도 적용한다 — 해석된 최종 경로가 kubeconfig 파일이 있는 폴더(baseDir) · ~/.kube · ~/.minikube 아래일 때만 읽는다
+    /// (tokenFile 내용은 토큰으로 서버에 그대로 가므로, 인증서 필드와 달리 "그 밖의 모든 파일" 을 열어 두지 않는다)
     /// </summary>
-    public static string? Blocked(string raw, string path, string dataDir, string? rootDir)
+    public static string? Blocked(string raw, string path, string dataDir, string? rootDir, string? field = null, string? baseDir = null)
     {
         if (HasEnvNotation(raw) || HasEnvNotation(path))
             return L.T("환경 변수 표기(%X% · $X)가 든 경로는 읽지 않습니다. 실제 경로로 바꿔 주세요.");
@@ -40,7 +42,36 @@ public static class KubeFileGuard
         try { full = Path.GetFullPath(path.Trim()); }
         catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { return L.T("잘못된 경로입니다."); }
         var final = McpHelpers.FinalPath(full);
-        return SegmentReason(full) ?? (final.Equals(full, StringComparison.OrdinalIgnoreCase) ? null : SegmentReason(final));
+        var reason = SegmentReason(full) ?? (final.Equals(full, StringComparison.OrdinalIgnoreCase) ? null : SegmentReason(final));
+        if (reason != null) return reason;
+        if (field == "tokenFile" && !TokenFileAllowed(full, final, baseDir))
+            return L.T("tokenFile 은 kubeconfig 파일이 있는 폴더, ~/.kube, ~/.minikube 안의 파일만 읽습니다.");
+        return null;
+    }
+
+    /// <summary>tokenFile 허용 폴더: kubeconfig 파일이 있는 폴더(드라이브 루트는 제외) · ~/.kube · ~/.minikube</summary>
+    private static bool TokenFileAllowed(string full, string final, string? baseDir)
+    {
+        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        var roots = new List<string> { Path.Combine(home, ".kube"), Path.Combine(home, ".minikube") };
+        if (!string.IsNullOrWhiteSpace(baseDir)) roots.Add(baseDir);
+        foreach (var root in roots)
+        {
+            string d;
+            try { d = Path.GetFullPath(root); }
+            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { continue; }
+            if (Path.GetPathRoot(d) is { } pr && pr.TrimEnd('\\', '/').Equals(d.TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase)) continue;   // C:\ 전체를 허용하지 않는다
+            var dFinal = McpHelpers.FinalPath(d);
+            // 이름 경로와 최종 경로(링크를 푼 실제 위치)가 모두 허용 폴더 안이어야 한다 — 폴더 안 링크로 밖의 파일을 가리키는 것을 막는다
+            if ((IsUnder(full, d) || IsUnder(full, dFinal)) && (IsUnder(final, d) || IsUnder(final, dFinal))) return true;
+        }
+        return false;
+    }
+
+    private static bool IsUnder(string p, string dir)
+    {
+        var d = dir.TrimEnd('\\', '/') + Path.DirectorySeparatorChar;
+        return p.StartsWith(d, StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>경로 조각으로 보는 민감 위치 검사 (디렉터리 · 파일 이름 · 연속 조각)</summary>
@@ -82,6 +113,7 @@ public static class KubeFileGuard
         "네트워크 경로로 이어지는 링크는 읽지 않습니다." => L.T("네트워크 경로로 이어지는 링크는 읽지 않습니다."),
         "Nubis 데이터 폴더(계정·Vault·설정)의 파일은 인증 파일로 읽지 않습니다." => L.T("Nubis 데이터 폴더(계정·Vault·설정)의 파일은 인증 파일로 읽지 않습니다."),
         "~/.ssh 폴더(개인키)의 파일은 인증 파일로 읽지 않습니다." => L.T("~/.ssh 폴더(개인키)의 파일은 인증 파일로 읽지 않습니다."),
+        "드라이브·루트 기준 상대 경로(C:x · \\x)는 읽지 않습니다. 전체 경로로 적어 주세요." => L.T("드라이브·루트 기준 상대 경로(C:x · \\x)는 읽지 않습니다. 전체 경로로 적어 주세요."),
         _ => why,
     };
 
@@ -89,20 +121,64 @@ public static class KubeFileGuard
     public static string ConfirmHeader() =>
         L.T("⚠ 이 kubeconfig 는 다음 로컬 파일을 읽어 해당 클러스터 서버로 보냅니다 (tokenFile 의 내용은 토큰으로 그대로 전송됩니다). 서버 주소와 파일이 모두 아는 것인지 확인하세요.");
 
-    /// <summary>확인 문구의 파일 한 줄: "context · 필드: 경로 → 서버". 보이지 않는 문자는 드러낸다</summary>
-    public static string ConfirmLine(KubeFileRef r)
+    /// <summary>확인 창 한 번에 보이는 파일 줄 수 상한 — 넘으면 일부를 숨기지 않고 가져오기를 거부한다 (TooManyReason)</summary>
+    public const int MaxConfirmLines = 30;
+
+    /// <summary>화면에 보일 경로: 전체 경로로 정규화한 것 (.. 등을 풀어 실제로 읽을 위치를 보인다). 정규화할 수 없으면 그대로</summary>
+    private static string Shown(string p)
     {
-        static string One(string v) => McpHelpers.VisibleControlChars(v).Replace("\n", "\\n").Replace("\t", "\\t");
-        return $"{One(r.Context)} · {r.Field}: {One(r.Path)} → {(r.Server is { Length: > 0 } s ? One(s) : "?")}";
+        try { return Path.IsPathFullyQualified(p) ? Path.GetFullPath(p) : p; }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { return p; }
     }
 
-    /// <summary>확인 문구 본문: 머리글 + 파일 줄들 (max 개에서 자른다). 참조가 없으면 빈 문자열</summary>
-    public static string ConfirmText(IReadOnlyList<KubeFileRef> refs, int max = 20)
+    /// <summary>
+    /// 확인 문구에 보일 줄들: (필드 · 해석된 경로 · 서버) 가 같은 것은 한 줄로 합치고(Contexts 에 합친 context 수), tokenFile 줄을 맨 위에 둔다
+    /// (내용이 토큰으로 그대로 전송되는 가장 위험한 필드). 순서는 그 밖에는 원래 순서
+    /// </summary>
+    public static List<(KubeFileRef Ref, int Contexts)> Distinct(IEnumerable<KubeFileRef> refs)
+    {
+        var map = new Dictionary<(string, string, string), (KubeFileRef Ref, HashSet<string> Contexts)>();
+        var order = new List<(string, string, string)>();
+        foreach (var r in refs)
+        {
+            var key = (r.Field, Shown(r.Path).ToLowerInvariant(), r.Server ?? "");
+            if (!map.TryGetValue(key, out var e)) { map[key] = e = (r, new HashSet<string>(StringComparer.Ordinal)); order.Add(key); }
+            e.Contexts.Add(r.Context);
+        }
+        return order.Select(k => (map[k].Ref, map[k].Contexts.Count))
+                    .OrderBy(x => x.Ref.Field == "tokenFile" ? 0 : 1)
+                    .ToList();
+    }
+
+    /// <summary>
+    /// 확인 창에 다 보일 수 없을 만큼 파일 참조가 많으면 가져오기를 거부하는 이유 (null 이면 괜찮음). 일부를 "… 외 N개" 로 숨기면
+    /// 숨겨진 줄에 tokenFile 이 들어 있어도 사용자가 알 수 없다 — 그래서 자르지 않고 거부한다
+    /// </summary>
+    public static string? TooManyReason(IEnumerable<KubeFileRef> refs)
+    {
+        var n = Distinct(refs).Count;
+        return n > MaxConfirmLines
+            ? L.F("파일 참조가 너무 많습니다 ({0}개 — 한 번에 {1}개까지 확인할 수 있습니다). 가져올 context 를 나눠서 가져오세요.", n, MaxConfirmLines)
+            : null;
+    }
+
+    /// <summary>확인 문구의 파일 한 줄: "context · 필드: 경로 → 서버". 보이지 않는 문자는 드러내고, 경로는 전체 경로로 정규화해 보인다</summary>
+    public static string ConfirmLine(KubeFileRef r, int contexts = 1)
+    {
+        static string One(string v) => McpHelpers.VisibleControlChars(v).Replace("\n", "\\n").Replace("\t", "\\t");
+        var line = $"{One(r.Context)} · {r.Field}: {One(Shown(r.Path))} → {(r.Server is { Length: > 0 } s ? One(s) : "?")}";
+        return contexts > 1 ? line + " " + L.F("(외 context {0}개 동일)", contexts - 1) : line;
+    }
+
+    /// <summary>
+    /// 확인 문구 본문: 머리글 + 중복을 합친 파일 줄들 (tokenFile 먼저). 자르지 않는다 — 호출하는 쪽이 먼저 TooManyReason 으로 거부한다.
+    /// 참조가 없으면 빈 문자열
+    /// </summary>
+    public static string ConfirmText(IReadOnlyList<KubeFileRef> refs)
     {
         if (refs.Count == 0) return "";
         var sb = new StringBuilder(ConfirmHeader());
-        foreach (var r in refs.Take(max)) sb.Append('\n').Append(ConfirmLine(r));
-        if (refs.Count > max) sb.Append('\n').Append(L.F("… 외 {0}개", refs.Count - max));
+        foreach (var (r, n) in Distinct(refs)) sb.Append('\n').Append(ConfirmLine(r, n));
         return sb.ToString();
     }
 }

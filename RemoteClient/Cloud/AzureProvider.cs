@@ -392,7 +392,8 @@ public sealed class AzureProvider : ICloudProvider
             var contexts = Kubeconfig.ReadContexts(kubeconfig);
             if (contexts.Count == 0) throw new InvalidOperationException("kubeconfig has no context");
             context = contexts[0].Name;
-            yaml = contexts.Count == 1 ? kubeconfig : Kubeconfig.Extract(kubeconfig, context, null);
+            // context 수와 관계없이 Extract 를 거친다 (파일 참조 · 경로 검사가 같은 규칙으로 — 하나뿐이라고 원문을 그대로 저장하지 않는다)
+            yaml = Kubeconfig.Extract(kubeconfig, context, null);
             auth = Kubeconfig.DetectAuth(yaml);
         }
         return new CloudCluster(AksClusterId(a.Id), a.Name, a.Location, endpoint, a.Version, a.State,

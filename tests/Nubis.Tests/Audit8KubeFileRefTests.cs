@@ -239,7 +239,8 @@ public class Audit8KubeFileRefTests
     [InlineData(@"D:\work\id_rsa_pub.txt")]          // 개인키 이름과 정확히 같을 때만
     public void 일반_인증서_경로는_거부하지_않는다(string path)
     {
-        foreach (var field in Fields)
+        // tokenFile 은 허용 목록(kubeconfig 폴더 · ~/.kube · ~/.minikube)이라 여기서 뺀다 — Audit8KubeFileRef2Tests
+        foreach (var field in Fields.Where(f => f != "tokenFile"))
             Assert.Null(Blocked(field, path));
     }
 
@@ -281,13 +282,14 @@ public class Audit8KubeFileRefTests
     }
 
     [Fact]
-    public void 확인_문구는_길면_자르고_보이지_않는_문자를_드러낸다()
+    public void 확인_문구는_자르지_않고_보이지_않는_문자를_드러낸다()
     {
-        var many = Enumerable.Range(0, 25).Select(i => new KubeFileRef("c", "tokenFile", $"x{i}", $@"C:\t\{i}", "https://s")).ToList();
-        var text = KubeFileGuard.ConfirmText(many, max: 20);
-        Assert.Contains(@"C:\t\19", text);
-        Assert.DoesNotContain(@"C:\t\20", text);
-        Assert.Contains("5", text.Split('\n')[^1]);
+        // 30줄(한도)까지는 하나도 숨기지 않고 다 보인다 — 이전의 "… 외 N개" 자르기는 없다
+        var many = Enumerable.Range(0, 30).Select(i => new KubeFileRef("c", "client-key", $"x{i}", $@"C:\t\{i}", "https://s")).ToList();
+        var text = KubeFileGuard.ConfirmText(many);
+        Assert.Contains(@"C:\t\0", text);
+        Assert.Contains(@"C:\t\29", text);
+        Assert.DoesNotContain("외", text.Split('\n')[^1]);
         var line = KubeFileGuard.ConfirmLine(new KubeFileRef("c\u202Ed", "tokenFile", "x", "C:\\a\u202Eb", "https://s"));
         Assert.DoesNotContain("\u202E", line, StringComparison.Ordinal);
         Assert.Contains("\\u{202E}", line, StringComparison.Ordinal);
