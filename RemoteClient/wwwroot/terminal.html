@@ -121,7 +121,13 @@
   term.loadAddon(fit);
   const el = document.getElementById('t');
   term.open(el);
-  fit.fit();
+  // 영역 크기가 0 에 가까울 때(숨김·최소화·분할 중) addon-fit 은 cols=2, rows=1 을 제안한다 → 서버에 2x1 SIGWINCH, 스크롤백 reflow 파괴
+  // 그런 크기면 맞추지 않고 이전 크기를 유지한다 (다시 보이면 ResizeObserver 가 맞춘다)
+  function safeFit() {
+    if (el.clientWidth < 40 || el.clientHeight < 20) return;
+    try { fit.fit(); } catch (e) { }
+  }
+  safeFit();
 
   const post = m => window.chrome.webview.postMessage(m);
   // 셀을 읽을 때 쓰는 재사용 객체 — getCell(x) 는 부를 때마다 새 객체를 만든다 (줄마다 수십~수백 개)
@@ -130,7 +136,25 @@
 
   term.onData(d => post({ t: 'in', d }));
   // 셸이 알려주는 현재 폴더 (OSC 7: ESC ] 7 ; file://host/path BEL) → SFTP 패널이 따라감
-  term.parser.registerOscHandler(7, data => { post({ t: 'cwd', d: data }); return true; });
+  // 서버가 마음대로 보내는 값이라 4096자 넘는 값은 버리고, 초당 최대 4회로 제한한다 (마지막 값은 지연 전송)
+  let osc7Last = 0, osc7Timer = 0, osc7Pending = null;
+  term.parser.registerOscHandler(7, data => {
+    if (typeof data !== 'string' || data.length > 4096) return true;
+    const now = Date.now();
+    if (now - osc7Last >= 250) {
+      osc7Last = now; osc7Pending = null; clearTimeout(osc7Timer); osc7Timer = 0;
+      post({ t: 'cwd', d: data });
+    } else {
+      osc7Pending = data;
+      if (!osc7Timer) osc7Timer = setTimeout(() => {
+        osc7Timer = 0;
+        if (osc7Pending === null) return;
+        const d = osc7Pending; osc7Pending = null; osc7Last = Date.now();
+        post({ t: 'cwd', d });
+      }, Math.max(0, 250 - (now - osc7Last)));
+    }
+    return true;
+  });
   // 창 크기를 끄는 동안에는 프레임마다 크기가 바뀐다 — 앱(→ 서버의 SIGWINCH)에는 멈춘 뒤 마지막 크기만 알린다
   // (vim·htop 등이 드래그 내내 화면 전체를 다시 그려 보내지 않게)
   let resizePostTimer = 0;
@@ -138,7 +162,7 @@
     clearTimeout(resizePostTimer);
     resizePostTimer = setTimeout(() => post({ t: 'resize', cols: term.cols, rows: term.rows }), 80);
   });
-  new ResizeObserver(() => { try { fit.fit(); } catch (e) { } }).observe(el);
+  new ResizeObserver(() => safeFit()).observe(el);
 
   // 붙여넣기 요청: 서버가 bracketed paste 를 켰으면(줄마다 바로 실행되지 않음) 앱이 확인 창을 띄우지 않는다
   // 클립보드는 항상 앱(C#)이 읽어 제어 문자를 걸러 낸 뒤 'paste' 메시지로 돌려준다 — 브라우저 기본 붙여넣기는 쓰지 않음
@@ -157,7 +181,7 @@
   function setZoom(z) {
     zoom = Math.max(-6, Math.min(24, z));
     term.options.fontSize = Math.max(6, baseFontSize + zoom);
-    try { fit.fit(); } catch (e) { }
+    safeFit();
     // 앱이 기억해 두었다가 화면을 다시 불러올 때(렌더러 복구) 되돌린다
     post({ t: 'zoom', z: zoom });
   }
@@ -179,7 +203,8 @@
     if (ev.ctrlKey && ev.shiftKey && ev.code === 'KeyV') return pasteKey(ev);
     if (ev.shiftKey && ev.code === 'Insert') return pasteKey(ev);
     if (smartCopy && ev.ctrlKey && !ev.shiftKey && !ev.altKey) {
-      if (ev.code === 'KeyC' && term.hasSelection()) { post({ t: 'copy', d: term.getSelection() }); term.clearSelection(); return false; }
+      // 선택 즉시 복사(copyOnSelect)가 켜져 있으면 Ctrl+C 는 복사가 아니라 인터럽트(^C)로 보낸다
+      if (ev.code === 'KeyC' && !copyOnSelect && term.hasSelection()) { post({ t: 'copy', d: term.getSelection() }); term.clearSelection(); return false; }
       if (ev.code === 'KeyV' && term.buffer.active.type !== 'alternate') return pasteKey(ev);
     }
     // 글자 크기: Ctrl+= / Ctrl+- / Ctrl+0 (이 탭만)
@@ -655,7 +680,7 @@
     document.body.classList.toggle('light', !!s.light);
     pathLinks = !!s.pathLinks;
     applyUiTexts(s.ui);
-    try { fit.fit(); } catch (e) { }
+    safeFit();
 
     hl = { ip: s.hlIp, num: s.hlNum, kw: s.hlKeywords };
     const t = s.theme;

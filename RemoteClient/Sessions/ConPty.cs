@@ -75,6 +75,8 @@ public sealed class PseudoConsoleProcess : IDisposable
     private volatile bool _disposed;
     /// <summary>WaitExitAsync 가 시작됨 — 그때부터 프로세스 핸들은 그쪽이 닫는다</summary>
     private volatile bool _waitStarted;
+    /// <summary>ReadLoop 가 파이프를 다 비우고 끝남 — Exited 를 올리기 전에 마지막 출력이 화면에 넘어갔는지 확인하는 용도</summary>
+    private readonly TaskCompletionSource _readDone = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     /// <summary>
     /// 닫을 때 하위 프로세스 트리까지 모두 끝낼지 (Claude 패널: cmd → node(claude) → MCP 자식 등이 남지 않게 KILL_ON_JOB_CLOSE Job 사용).
@@ -193,6 +195,7 @@ public sealed class PseudoConsoleProcess : IDisposable
             }
         }
         catch { /* 파이프 닫힘 */ }
+        finally { _readDone.TrySetResult(); }
     }
 
     private async Task WaitExitAsync()
@@ -212,6 +215,8 @@ public sealed class PseudoConsoleProcess : IDisposable
         catch { }
         // 프로세스가 끝나면 의사 콘솔을 닫아야 출력 파이프가 EOF 가 된다
         ClosePc();
+        // 마지막 출력이 먼저 화면에 가도록 읽기 스레드가 파이프를 비울 때까지 기다린다 (비동기 — UI 스레드를 막지 않음, 최대 2초)
+        try { await Task.WhenAny(_readDone.Task, Task.Delay(2000)); } catch { }
         // 프로세스 핸들은 대기가 끝난 여기서 닫는다 (Dispose 가 먼저 닫으면 대기 중인 핸들이 무효가 됨)
         // Dispose 의 TerminateProcess 와 겹치지 않게 (닫힌 핸들 값이 재사용된 다른 프로세스를 끝내지 않도록)
         lock (_procLock)

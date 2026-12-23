@@ -130,21 +130,56 @@ public sealed class XtermView : UserControl
         Content = _web;
         Loaded += async (_, _) => await InitWebAsync();
         // 안 보이는 탭은 브라우저 엔진 메모리 사용을 낮춘다
-        IsVisibleChanged += (_, _) =>
+        IsVisibleChanged += (_, _) => UpdateVisibility();
+        // 창이 최소화돼도 WPF 의 IsVisible 은 true 로 남는다 — 소속 창의 StateChanged 도 봐서 숨은 탭 기준으로 흐름 제어를 한다
+        // (트리에서 빠지면 Unloaded 에서 풀고, 다시 들어오면 Loaded 에서 단다 — 정적 이벤트가 아니라 창 인스턴스 이벤트)
+        Loaded += (_, _) => HookWindow();
+        Unloaded += (_, _) => UnhookWindow();
+    }
+
+    private Window? _hostWindow;
+
+    private void HookWindow()
+    {
+        if (_closed) return;
+        var w = Window.GetWindow(this);
+        if (ReferenceEquals(w, _hostWindow)) { UpdateVisibility(); return; }
+        UnhookWindow();
+        if (w == null) return;
+        _hostWindow = w;
+        w.StateChanged += OnHostWindowStateChanged;
+        UpdateVisibility();
+    }
+
+    private void UnhookWindow()
+    {
+        if (_hostWindow == null) return;
+        _hostWindow.StateChanged -= OnHostWindowStateChanged;
+        _hostWindow = null;
+    }
+
+    private void OnHostWindowStateChanged(object? sender, EventArgs e) => UpdateVisibility();
+
+    /// <summary>실제로 보이는가: 화면에 보이고 소속 창이 최소화되지 않음</summary>
+    internal static bool EffectiveVisible(bool isVisible, WindowState? windowState) =>
+        isVisible && windowState != WindowState.Minimized;
+
+    private void UpdateVisibility()
+    {
+        if (_closed) return;   // 닫힌 뒤(탭을 목록에서 뺄 때) — Dispose 된 WebView2 를 건드리지 않는다
+        var vis = EffectiveVisible(IsVisible, _hostWindow?.WindowState);
+        if (vis == _visible) return;
+        // 숨겨지면 멈춰 둔 출력을 그대로 보내고 읽기 스레드를 풀어 준다 (흐름 제어는 보이는 동안만)
+        _visible = vis;
+        ResetThrottle();
+        try
         {
-            if (_closed) return;   // 닫힌 뒤(탭을 목록에서 뺄 때) — Dispose 된 WebView2 를 건드리지 않는다
-            // 숨겨지면 멈춰 둔 출력을 그대로 보내고 읽기 스레드를 풀어 준다 (흐름 제어는 보이는 동안만)
-            _visible = IsVisible;
-            ResetThrottle();
-            try
-            {
-                if (_web.CoreWebView2 != null)
-                    _web.CoreWebView2.MemoryUsageTargetLevel = IsVisible
-                        ? CoreWebView2MemoryUsageTargetLevel.Normal
-                        : CoreWebView2MemoryUsageTargetLevel.Low;
-            }
-            catch { }
-        };
+            if (_web.CoreWebView2 != null)
+                _web.CoreWebView2.MemoryUsageTargetLevel = vis
+                    ? CoreWebView2MemoryUsageTargetLevel.Normal
+                    : CoreWebView2MemoryUsageTargetLevel.Low;
+        }
+        catch { }
     }
 
     private async Task InitWebAsync()
@@ -261,9 +296,10 @@ public sealed class XtermView : UserControl
             case CoreWebView2ProcessFailedKind.RenderProcessExited:
                 break;
             case CoreWebView2ProcessFailedKind.RenderProcessUnresponsive:
-                // 방금 다시 불러오기 시작했으면 반복되는 멈춤 알림은 넘긴다 (계속 멈춰 있으면 10초 뒤 다시 시도 → 한도에서 포기)
-                if (_recovering && _recoveries.Count > 0 && now - _recoveries[^1] < TimeSpan.FromSeconds(10)) return;
-                break;
+                // 잠깐 느려진 것(무거운 출력 처리 등)일 수 있어 바로 다시 불러오지 않는다 — 한 번에 모든 탭이 지워지지 않게.
+                // 약 8초 뒤에도 응답이 없을 때만 복구한다 (그 사이 응답하면 취소, 그 사이 렌더러가 죽으면 아래 RenderProcessExited 로 즉시)
+                StartUnresponsiveWait();
+                return;
             case CoreWebView2ProcessFailedKind.BrowserProcessExited:
                 // 브라우저 프로세스가 죽으면 이 WebView2 는 되살릴 수 없다. 다음에 여는 탭은 새 환경으로 만든다
                 _failed = true;
@@ -276,6 +312,47 @@ public sealed class XtermView : UserControl
                 return;   // GPU·유틸리티 프로세스 등은 WebView2 가 알아서 다시 띄운다
         }
 
+        RecoverRenderer(now);
+    }
+
+    /// <summary>렌더러 멈춤 알림 후 복구하기까지 기다리는 시간</summary>
+    internal static readonly TimeSpan UnresponsiveGrace = TimeSpan.FromSeconds(8);
+    private System.Windows.Threading.DispatcherTimer? _unresponsiveTimer;
+
+    private void StartUnresponsiveWait()
+    {
+        if (_unresponsiveTimer is { IsEnabled: true }) return;   // 반복되는 멈춤 알림은 한 번만 센다
+        _unresponsiveTimer ??= new System.Windows.Threading.DispatcherTimer { Interval = UnresponsiveGrace };
+        _unresponsiveTimer.Tick -= OnUnresponsiveTick;
+        _unresponsiveTimer.Tick += OnUnresponsiveTick;
+        _unresponsiveTimer.Start();
+    }
+
+    private void CancelUnresponsiveWait() => _unresponsiveTimer?.Stop();
+
+    private async void OnUnresponsiveTick(object? sender, EventArgs e)
+    {
+        _unresponsiveTimer?.Stop();
+        if (_closed || _failed) return;
+        // 아직 멈춰 있나: 렌더러가 스크립트에 응답하는지 확인 (멈춰 있으면 2초 안에 못 돌아온다)
+        try
+        {
+            var core = _web.CoreWebView2;
+            if (core == null) return;
+            var probe = core.ExecuteScriptAsync("1");
+            if (await Task.WhenAny(probe, Task.Delay(TimeSpan.FromSeconds(2))) == probe && !_closed) return;   // 응답함 — 복구하지 않는다
+        }
+        catch { /* 확인 자체가 실패하면 멈춘 것으로 본다 */ }
+        if (_closed || _failed) return;
+        // 방금 다시 불러오기 시작했으면 넘긴다 (계속 멈춰 있으면 다음 알림에서 다시 시도 → 한도에서 포기)
+        var now = DateTime.UtcNow;
+        if (_recovering && _recoveries.Count > 0 && now - _recoveries[^1] < TimeSpan.FromSeconds(10)) return;
+        RecoverRenderer(now);
+    }
+
+    private void RecoverRenderer(DateTime now)
+    {
+        CancelUnresponsiveWait();
         _recoveries.RemoveAll(t => now - t > RecoveryWindow);
         if (_recoveries.Count >= MaxRecoveries)
         {
@@ -337,6 +414,7 @@ public sealed class XtermView : UserControl
         // 앱 페이지가 아닌 곳(혹시 열린 다른 문서)에서 온 메시지는 무시 — 키 입력·붙여넣기로 이어질 수 있다.
         // 닫힌 뒤 늦게 온 메시지도 무시 — 특히 "ready" 가 SettingsStore.Changed 를 다시 구독하면 닫힌 탭이 정적 이벤트에 영영 붙잡힌다
         if (_closed || !IsAppPage(e.Source)) return;
+        CancelUnresponsiveWait();   // 페이지가 메시지를 보냈다 = 렌더러가 응답한다
         using var doc = JsonDocument.Parse(e.WebMessageAsJson);
         var m = doc.RootElement;
         switch (m.GetProperty("t").GetString())
@@ -825,6 +903,8 @@ public sealed class XtermView : UserControl
     {
         if (_closed) return;
         _closed = true;
+        UnhookWindow();
+        if (_unresponsiveTimer != null) { _unresponsiveTimer.Stop(); _unresponsiveTimer.Tick -= OnUnresponsiveTick; _unresponsiveTimer = null; }
         // 화면이 따라오길 기다리던 읽기 스레드를 풀어 준다 (닫힌 뒤 출력은 버려진다)
         _room.Set();
         SettingsStore.Changed -= OnSettingsChanged;
