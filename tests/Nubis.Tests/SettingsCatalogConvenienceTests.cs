@@ -7,6 +7,7 @@ using Xunit;
 namespace Nubis.Tests;
 
 /// <summary>Claude 가 바꿀 수 있는 편의 설정 · 여러 줄 붙여넣기 확인(보안) · 자동 동기화 간격 검증</summary>
+[Collection("settings")]
 public class SettingsCatalogConvenienceTests
 {
     private static JsonElement J(string json) => JsonDocument.Parse(json).RootElement.Clone();

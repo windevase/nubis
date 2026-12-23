@@ -11,6 +11,7 @@ using Xunit;
 namespace Nubis.Tests;
 
 /// <summary>전수 검수 8: WinRM 셸 삭제 재시도 · Receive 대기 시간 · HTTPS 핀 저장 시점, 서버 모니터 출력 상한 · 지원 서버 · 가상 NIC 제외</summary>
+[Collection("settings")]
 public class Audit8WinRmMonitorTests
 {
     [Theory]
