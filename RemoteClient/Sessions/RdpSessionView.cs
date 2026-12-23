@@ -261,7 +261,17 @@ public sealed partial class RdpSessionView : UserControl, ISessionView
 
         // 저장된 호스트·Vault 의 계정이 바뀌었으면(이 탭을 연 뒤 Vault 비밀번호를 고친 경우 등) 그 값으로 다시 읽는다
         // 계정이 새로 바뀌었으면 인증 실패 때의 비밀번호가 아니므로 저장된 값으로 바로 시도한다
-        if (_source?.Reload() is { } fresh && _host.RefreshCredentialsFrom(fresh)) { _user = null; _forcePrompt = false; }
+        // Vault 파일을 읽지 못해 지정 계정을 확인할 수 없으면(VaultUnavailableException) 다른 계정으로 대신 접속하지 않고 멈춘다
+        try
+        {
+            if (_source?.Reload() is { } fresh && _host.RefreshCredentialsFrom(fresh)) { _user = null; _forcePrompt = false; }
+        }
+        catch (Exception ex)
+        {
+            SetStatus(SessionStatus.Disconnected);
+            ShowOverlay(L.T("연결 실패"), ex.Message, OverlayKind.Error);
+            return;
+        }
 
         if (_user == null || _forcePrompt)
         {

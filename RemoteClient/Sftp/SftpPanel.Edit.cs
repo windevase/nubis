@@ -51,7 +51,7 @@ public partial class SftpPanel
     private static readonly TimeSpan EditSlowRetry = TimeSpan.FromSeconds(30);
 
     private readonly Dictionary<string, EditSession> _edits = new(StringComparer.Ordinal);
-    private static string EditTempRoot => Path.Combine(Path.GetTempPath(), "Nubis", "sftp-edit");
+    internal static string EditTempRoot => Path.Combine(Path.GetTempPath(), "Nubis", "sftp-edit");
 
     /// <summary>
     /// 이 프로세스의 모든 패널(탭)이 지금 편집 중인 임시 폴더 — CleanupEditTemp 가 다른 탭의 편집 폴더를 지우지 않게.

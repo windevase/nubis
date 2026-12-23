@@ -135,7 +135,8 @@ public partial class MainWindow : Window
         // 다른 창 뒤에 있으면 앞으로 (Activate 만으로는 작업 표시줄만 깜빡일 수 있다)
         Topmost = true;
         Topmost = false;
-        if (args.Length > 1) ConnectFromArgs(args);
+        // 종료 중(편집 업로드 대기)에는 새 탭을 열지 않는다 — 곧 정리 없이 프로세스와 함께 끊긴다
+        if (args.Length > 1 && !_appCloseWaiting) ConnectFromArgs(args);
     }
 
     // =================== 사이드바 ===================
@@ -261,12 +262,28 @@ public partial class MainWindow : Window
     private async Task WaitFlushThenCloseAsync(List<Task> flushing)
     {
         _appCloseWaiting = true;
-        IsEnabled = false;   // 기다리는 동안 새 작업을 시작하지 못하게
-        Toast.Show(L.T("SFTP 로 편집한 파일을 서버에 올리는 중입니다…"), ToastKind.Info, (int)AppCloseFlushWait.TotalMilliseconds + 2000);
-        try { await WaitForFlushAsync(flushing, AppCloseFlushWait); }
+        try
+        {
+            IsEnabled = false;   // 기다리는 동안 새 작업을 시작하지 못하게
+            Toast.Show(L.T("SFTP 로 편집한 파일을 서버에 올리는 중입니다…"), ToastKind.Info, (int)AppCloseFlushWait.TotalMilliseconds + 2000);
+            var done = false;
+            try { done = await WaitForFlushAsync(flushing, AppCloseFlushWait); }
+            catch { }
+            // 업로드 실패는 SFTP 패널이 알림 창으로 알린다 — 그 창을 사용자가 닫기 전에 주 창을 닫으면 알림이 함께 사라진다
+            await Task.Delay(150);
+            while (OwnedWindows.OfType<MessageDialog>().Any()) await Task.Delay(200);
+            if (!done)
+                Dialog.Show(this, L.T("SFTP 로 편집한 파일을 시간 안에 서버에 올리지 못했습니다. 편집한 파일은 이 PC 의 임시 폴더에 7일 동안 남아 있습니다."),
+                    L.T("편집 업로드"), MessageBoxButton.OK, MessageBoxImage.Warning,
+                    SftpPanel.EditTempRoot);
+        }
         catch { }
-        _appCloseDone = true;
-        Close();
+        finally
+        {
+            // 무엇이 실패해도 닫기는 끝낸다 — 창이 비활성인 채 닫기만 막히는 상태로 남지 않게
+            _appCloseDone = true;
+            Close();
+        }
     }
 
     /// <summary>tasks 가 모두 끝나길 최대 max 기다린다. 다 끝났으면 true (실패한 Task 도 끝난 것으로 본다), 시간이 지났으면 false</summary>
