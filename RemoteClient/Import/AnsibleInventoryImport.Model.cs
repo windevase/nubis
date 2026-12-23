@@ -45,6 +45,19 @@ public static partial class AnsibleInventoryImport
         /// <summary>범위 패턴을 펼쳐 만든 이름 수 (전체 합 — MaxExpansions 한도)</summary>
         private int _expanded;
 
+        /// <summary>병합을 푼 변수 매핑의 읽기 결과 (노드 참조 기준 — 공유된 노드를 다시 읽지 않는다)</summary>
+        public Dictionary<YamlMappingNode, Dictionary<string, VarValue>> VarCache { get; } = new(ReferenceEqualityComparer.Instance);
+        private int _readBudget = MaxReadItems;
+        /// <summary>YAML 읽기 예산을 모두 썼는지 (group_vars · host_vars 파일 읽기를 멈추는 기준)</summary>
+        public bool ReadBudgetExceeded => _readBudget < 0;
+
+        /// <summary>읽은 항목 수를 예산에서 뺀다. 넘으면 FormatException</summary>
+        public void Charge(int items)
+        {
+            _readBudget -= items;
+            if (_readBudget < 0) throw new FormatException(L.T("YAML 인벤토리가 너무 복잡해 읽기를 중단했습니다 (별칭·병합 키 과다)"));
+        }
+
         public void Warn(string message)
         {
             if (_warned.Add(message)) _warnings.Add(message);

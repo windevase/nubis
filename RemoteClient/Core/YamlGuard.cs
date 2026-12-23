@@ -15,7 +15,9 @@ namespace Nubis;
 /// YamlStream.Load 와 같은 <see cref="Parser"/> 의 이벤트를 하나씩 읽으며 검사한다 (Parser 는 재귀 없이 스택으로 동작하므로
 /// 깊은 입력에서도 안전하고, 상한을 넘는 순간 끝까지 읽지 않고 거부한다).
 /// 거부 대상: 루트 컬렉션 아래 중첩(블록 · 흐름 합계)이 <see cref="MaxDepth"/> 단계를 넘는 입력 (YamlDotNet 자체 한도는 노드 100단계 — 그 전에 막는다) · 별칭이 <see cref="MaxAliases"/> 를 넘는 입력 ·
-/// 매핑 키 자리의 컬렉션·별칭 (kubeconfig · Ansible 인벤토리에는 필요 없는 문법이다. 병합 키 `&lt;&lt;: *x` 의 값 자리 별칭은 값이므로 허용).
+/// 매핑 키 자리의 컬렉션·별칭 (kubeconfig · Ansible 인벤토리에는 필요 없는 문법이다. 병합 키 `&lt;&lt;: *x` 의 값 자리 별칭은 값이므로 허용) ·
+/// 한 문서 안에서 같은 앵커 이름을 다시 정의하는 입력 (`&amp;a` 를 두 번 쓰면 YamlStream 은 별칭을 가장 가까운 앞 정의로 풀지만, 저장할 때는
+/// 이름이 같은 두 번째 노드를 첫 번째의 별칭(`*a`)으로 써서 저장본이 화면에 보인 것과 다른 내용이 된다 — 앵커 이름은 문서마다 유일해야 한다).
 /// 문법 오류는 여기서 판정하지 않는다 — 같은 파서가 Load 에서 같은 오류를 내므로 호출부의 기존 catch 가 그대로 처리한다.
 /// </summary>
 public static class YamlGuard
@@ -26,7 +28,7 @@ public static class YamlGuard
     /// <summary>문서 전체 별칭(*이름) 사용 수 상한. 정상 인벤토리는 수십 개 안팎(병합 키 `&lt;&lt;: *x`)</summary>
     public const int MaxAliases = 1000;
 
-    /// <summary>읽는 이벤트 수 상한 (보조) — 1MB 입력이 만들 수 있는 이벤트보다 훨씬 많다. 비정상적으로 큰 입력이 오래 걸리지 않게</summary>
+    /// <summary>읽는 이벤트 수 상한 (보조) — `[:,:,…]` 1MB 가 약 210만 이벤트를 만든다(실측). 정상 kubeconfig · 인벤토리는 수천 안팎이라 이 값에 닿지 않는다. 비정상적으로 큰 입력이 오래 걸리지 않게</summary>
     public const int MaxEvents = 2_000_000;
 
     // 스택 항목: 매핑이면 키 차례 · 값 차례, 시퀀스면 InSequence
@@ -38,6 +40,7 @@ public static class YamlGuard
         if (string.IsNullOrEmpty(text)) return;
 
         var stack = new List<byte>();   // 열린 컬렉션 (시퀀스 / 매핑: 키 차례 · 값 차례)
+        var anchors = new HashSet<string>(StringComparer.Ordinal);   // 현재 문서에서 정의한 앵커 이름
         int aliases = 0, events = 0;
         try
         {
@@ -45,6 +48,11 @@ public static class YamlGuard
             while (parser.MoveNext())
             {
                 if (++events > MaxEvents) throw TooBig();
+                if (parser.Current is Scalar or MappingStart or SequenceStart)
+                {
+                    var anchor = ((NodeEvent)parser.Current).Anchor;
+                    if (!anchor.IsEmpty && !anchors.Add(anchor.Value)) throw DuplicateAnchor(anchor.Value);
+                }
                 switch (parser.Current)
                 {
                     case Scalar:
@@ -68,11 +76,12 @@ public static class YamlGuard
                         break;
                     case DocumentStart:
                         stack.Clear();
+                        anchors.Clear();   // 앵커 이름은 문서마다 따로
                         break;
                 }
             }
         }
-        catch (Exception ex) when (ex is YamlException or InvalidOperationException)
+        catch (Exception ex) when (ex is YamlException or InvalidOperationException or ArgumentException)
         {
             // 문법 오류 — YamlStream.Load 가 같은 자리에서 같은 오류를 낸다 (호출부 catch 가 처리). 그 앞의 위험한 구조는 이미 거부했다
         }
@@ -104,6 +113,8 @@ public static class YamlGuard
     private static FormatException ComplexKey() => new(L.T("YAML 의 복합 키·별칭 키 또는 과도한 별칭은 지원하지 않습니다"));
 
     private static FormatException TooDeep() => new(L.T("YAML 중첩이 너무 깊습니다"));
+
+    private static FormatException DuplicateAnchor(string name) => new(L.F("YAML 에서 같은 앵커 이름({0})을 두 번 정의할 수 없습니다", name));
 
     private static FormatException TooBig() => new(L.T("YAML 이 너무 큽니다"));
 }

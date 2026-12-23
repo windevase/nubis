@@ -39,7 +39,7 @@ public static partial class AnsibleInventoryImport
         if (hasGroupDir)
             foreach (var g in inv.GroupNames())
             {
-                if (read >= MaxVarsFiles) break;
+                if (read >= MaxVarsFiles || inv.ReadBudgetExceeded) break;
                 if (!MayHaveVars(groupNames, g)) continue;
                 foreach (var file in VarsFiles(groupDir, g))
                     if (read < MaxVarsFiles && LoadVarsFile(inv, file, inv.GetGroup(g).Vars, blockPath)) read++;
@@ -47,7 +47,7 @@ public static partial class AnsibleInventoryImport
         if (hasHostDir)
             foreach (var (name, vars) in inv.HostVarTargets())
             {
-                if (read >= MaxVarsFiles) break;
+                if (read >= MaxVarsFiles || inv.ReadBudgetExceeded) break;
                 if (!MayHaveVars(hostNames, name)) continue;
                 foreach (var file in VarsFiles(hostDir, name))
                     if (read < MaxVarsFiles && LoadVarsFile(inv, file, vars, blockPath)) read++;
@@ -122,7 +122,15 @@ public static partial class AnsibleInventoryImport
             inv.Warn(L.F("변수 파일을 읽지 못했습니다: {0} ({1})", name, ex.Message));
             return false;
         }
-        if (stream.Documents.Count > 0 && stream.Documents[0].RootNode is YamlMappingNode map) ReadYamlVars(inv, map, target);
+        try
+        {
+            if (stream.Documents.Count > 0 && stream.Documents[0].RootNode is YamlMappingNode map) ReadYamlVars(inv, map, target);
+        }
+        catch (FormatException ex)   // 읽기 예산 초과
+        {
+            inv.Warn(L.F("변수 파일을 읽지 못했습니다: {0} ({1})", name, ex.Message));
+            return false;
+        }
         return true;
     }
 }

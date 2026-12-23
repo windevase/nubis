@@ -40,7 +40,7 @@ public static class Kubeconfig
         YamlGuard.Check(yaml);
         var stream = new YamlStream();
         try { stream.Load(new StringReader(yaml)); }
-        catch (Exception ex) when (ex is YamlException or InvalidOperationException)   // InvalidOperationException: YamlDotNet 자체 깊이 한도
+        catch (Exception ex) when (ex is YamlException or InvalidOperationException or ArgumentException)   // InvalidOperationException: YamlDotNet 자체 깊이 한도 · ArgumentException: `!![` 같은 잘못된 전역 태그
         { throw new FormatException(L.F("kubeconfig 를 읽지 못했습니다: {0}", ex.Message)); }
         if (stream.Documents.Count == 0 || stream.Documents[0].RootNode is not YamlMappingNode root)
             throw new FormatException(L.T("kubeconfig 형식이 아닙니다."));
@@ -193,7 +193,24 @@ public static class Kubeconfig
         }
         doc.Add("contexts", new YamlSequenceNode(new YamlMappingNode { { "name", Q(context) }, { "context", CopyContext(ctx) } }));
         doc.Add("current-context", Q(context));
-        return Save(doc);
+        var text = Save(doc);
+        VerifyExtracted(d, text, context, baseDir);
+        return text;
+    }
+
+    /// <summary>
+    /// 추출본을 다시 읽어 화면에 보인 값(인증 방식 · exec 명령 · server)이 원본과 같은지 확인한다 — 저장 과정(앵커 · 별칭 등)에서
+    /// 의미가 바뀌어 사용자가 확인한 것과 다른 명령이 저장되는 일을 막는 마지막 방어선. 다르면 FormatException
+    /// </summary>
+    private static void VerifyExtracted(KubeconfigDoc original, string extracted, string context, string? baseDir)
+    {
+        var copy = Load(extracted);
+        var before = ContextAuth(original, context, baseDir);
+        var after = ContextAuth(copy, context, null);
+        var serverBefore = ReadContexts(original).FirstOrDefault(c => c.Name == context)?.Server;
+        var serverAfter = ReadContexts(copy).FirstOrDefault(c => c.Name == context)?.Server;
+        if (before != after || serverBefore != serverAfter)
+            throw new FormatException(L.F("context '{0}' 을(를) 가져오는 중 내용이 달라져 중단했습니다 (같은 앵커 이름 등 YAML 구조 문제).", context));
     }
 
     /// <summary>
@@ -508,8 +525,47 @@ public static class Kubeconfig
         }
     }
 
+    /// <summary>
+    /// 출력 문서의 앵커 이름을 유일하게 만든다. 저장(Emitter)은 앵커 이름만 보고 "이미 쓴 이름이면 별칭(*이름)" 으로 쓰므로, 서로 다른 노드가
+    /// 같은 이름을 가지면(여러 파일을 합칠 때 파일마다 `&amp;a` 를 쓴 경우) 두 번째 노드가 첫 번째 노드의 별칭이 되어 내용이 바뀐다.
+    /// 노드마다 한 번씩만(참조 기준) 보고, 이미 쓰인 이름과 겹치면 다른 이름으로 바꾼다 — 앵커를 지워 펼치지 않는다 (별칭을 겹쳐 쓴 입력이 지수로 커진다)
+    /// </summary>
+    private static void EnsureUniqueAnchors(YamlNode root)
+    {
+        var seen = new HashSet<YamlNode>(ReferenceEqualityComparer.Instance);
+        var used = new HashSet<string>(StringComparer.Ordinal);
+        var renames = new List<YamlNode>();
+        var stack = new Stack<YamlNode>();
+        stack.Push(root);
+        while (stack.Count > 0)
+        {
+            var node = stack.Pop();
+            if (!seen.Add(node)) continue;
+            if (!node.Anchor.IsEmpty && !used.Add(node.Anchor.Value)) renames.Add(node);
+            switch (node)
+            {
+                case YamlMappingNode m:
+                    foreach (var (k, v) in m.Children) { stack.Push(v); stack.Push(k); }
+                    break;
+                case YamlSequenceNode sq:
+                    foreach (var c in sq.Children) stack.Push(c);
+                    break;
+            }
+        }
+        // 이미 있는 이름(used)과 새로 지은 이름이 모두 겹치지 않게
+        foreach (var node in renames)
+        {
+            var baseName = node.Anchor.Value;
+            string name;
+            var n = 2;
+            do name = baseName + "_" + n++; while (!used.Add(name));
+            node.Anchor = new AnchorName(name);
+        }
+    }
+
     private static string Save(YamlMappingNode doc)
     {
+        EnsureUniqueAnchors(doc);
         var sw = new StringWriter { NewLine = "\n" };
         new YamlStream(new YamlDocument(doc)).Save(sw, assignAnchors: false);
         var text = sw.ToString().TrimEnd();
