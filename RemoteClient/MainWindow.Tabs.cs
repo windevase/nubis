@@ -26,8 +26,33 @@ public partial class MainWindow
 
     private bool? TabUsePublic(SessionTab tab) => _tabUsePublic.TryGetValue(tab, out var v) ? (bool)v : null;
 
+    /// <summary>
+    /// 호스트에 연결(탭 열기). vault.json 을 읽지 못해 호스트에 지정한 Vault 계정을 확인할 수 없으면 사용자에게 알리고 null —
+    /// 시작 때 <c>--connect</c> 나 여러 호스트 연결 루프가 첫 실패에서 끊기지 않게 한다. 그 밖의 예외는 그대로 던진다.
+    /// MCP 도구처럼 실패 사유를 직접 받아야 하는 곳은 <see cref="ConnectCore"/> 를 쓴다.
+    /// </summary>
     /// <param name="usePublic">null = 호스트 설정대로, true/false = 이번만 공인/사설 IP 로</param>
-    private SessionTab Connect(HostEntry saved, bool? usePublic = null)
+    private SessionTab? Connect(HostEntry saved, bool? usePublic = null) =>
+        GuardVaultUnavailable(() => ConnectCore(saved, usePublic), _ =>
+            Toast.Show(L.F("'{0}' 호스트에 지정한 Vault 계정을 확인할 수 없어 연결하지 않았습니다. vault.json 을 복구한 뒤 Nubis 를 다시 시작하세요.", saved.DisplayName),
+                ToastKind.Error, 8000));
+
+    /// <summary>
+    /// connect 를 실행하되 <see cref="VaultUnavailableException"/> 만 잡아 onUnavailable 로 알리고 null (UI 독립 — Audit8Fix2Tests).
+    /// 다른 예외는 그대로 전파한다
+    /// </summary>
+    internal static T? GuardVaultUnavailable<T>(Func<T> connect, Action<VaultUnavailableException> onUnavailable) where T : class
+    {
+        try { return connect(); }
+        catch (VaultUnavailableException ex)
+        {
+            try { onUnavailable(ex); } catch { }
+            return null;
+        }
+    }
+
+    /// <summary>탭 열기 본체 — 실패하면 예외를 던진다 (<see cref="Connect"/> 가 Vault 실패를 알리고 삼킨다)</summary>
+    private SessionTab ConnectCore(HostEntry saved, bool? usePublic = null)
     {
         // 클라우드 호스트는 비어 있는 계정을 프로필 기본 계정으로 채우고, 사설/공인 중 실제 접속 주소로
         var host = saved.ForConnection(_profiles.FirstOrDefault(p => p.Id == saved.CloudProfileId), usePublic);

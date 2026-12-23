@@ -166,7 +166,7 @@ public partial class MainWindow
                 {
                     if (!_hosts.Contains(found[0])) throw new McpToolException($"'{found[0].DisplayName}' 이 기다리는 사이 목록에서 지워졌습니다.");
                     if (mode == "public" && !found[0].HasPublicIp) throw new McpToolException($"'{found[0].DisplayName}' 의 공인 IP 가 기다리는 사이 없어졌습니다.");
-                    try { return Connect(found[0], mode switch { "public" => true, "private" => false, _ => null }); }
+                    try { return ConnectCore(found[0], mode switch { "public" => true, "private" => false, _ => null }); }
                     catch (Exception ex) when (ex is not McpToolException)
                     {
                         AuditLog.Write("open_session", new[] { $"{McpHelpers.VisibleControlChars(found[0].DisplayName)}  ({found[0].ProtocolText} {found[0].Address}:{found[0].Port})" },
@@ -354,7 +354,13 @@ public partial class MainWindow
         }
 
         var others = plan.Except(ports).ToList();
-        if (others.Count > 0) SettingsStore.Update(s => { foreach (var p in others) p.Def.Set(s, p.New); });
+        if (others.Count > 0 && !ApplySettingsChanges(others))
+        {
+            // settings.json 에 쓰지 못함 — 메모리 값은 되돌렸다. 바뀐 것처럼 성공·변경으로 알리거나 기록하지 않는다
+            var reason = SettingsStore.LastWriteError ?? "알 수 없음";
+            AuditLog.Write("update_settings", new[] { "Nubis 설정" }, command, "실패: 저장하지 못함 (" + reason + ")");
+            throw new McpToolException($"settings.json 에 저장하지 못해 설정을 바꾸지 않았습니다: {reason}");
+        }
         var note = "";
         if (ports.Count > 0)
         {
@@ -368,6 +374,15 @@ public partial class MainWindow
         if (plan.Any(p => p.Def.Key == nameof(AppSettings.TerminalGpu))) note += "\nGPU 가속은 앱을 다시 시작해야 적용됩니다.";
         return "설정을 바꿨습니다:\n" + command + note;
     }
+
+    /// <summary>
+    /// 설정 변경 목록을 한 번에 저장 (UI 독립 — Audit8Fix2Tests). 저장에 실패하면 false 이고 메모리 값은 변경 전(Old)으로 되돌린다 —
+    /// 저장되지 않은 값이 이번 실행에만 적용돼 있으면 안 된다 (Claude 가 "바꿨다" 고 보고하고 재시작하면 원래대로 돌아가므로)
+    /// </summary>
+    internal static bool ApplySettingsChanges(IReadOnlyList<SettingsCatalog.Change> changes) =>
+        SettingsStore.Update(
+            s => { foreach (var c in changes) c.Def.Set(s, c.New); },
+            revertOnFailure: s => { foreach (var c in changes) c.Def.Set(s, c.Old); });
 
     /// <summary>
     /// 기본 포트를 (ssh, rdp) 로 바꾸면 ApplyDefaultPorts 가 함께 바꿀 클라우드 호스트 수 (바꾸지 않고 세기만).
