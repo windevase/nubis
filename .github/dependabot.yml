@@ -1,0 +1,19 @@
+version: 2
+updates:
+  - package-ecosystem: nuget
+    directory: /RemoteClient
+    schedule:
+      interval: weekly
+    ignore:
+      # 패치한 포크(third_party\SSH.NET\packages, 로컬 소스) — tools\build-sshnet.ps1 로 직접 올린다
+      - dependency-name: SSH.NET
+  - package-ecosystem: nuget
+    directory: /tests/Nubis.Tests
+    schedule:
+      interval: weekly
+    ignore:
+      - dependency-name: SSH.NET
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
