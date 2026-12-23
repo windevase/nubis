@@ -172,11 +172,13 @@ public static class ClaudeGuard
     /// </summary>
     public static string ContextHookCommand(string contextFile)
     {
-        var p = Path.GetFullPath(contextFile).Replace('\\', '/').Replace("'", "''");
-        var script = $"[Console]::OutputEncoding=[Text.Encoding]::UTF8; if (Test-Path -LiteralPath '{p}') {{ Get-Content -Raw -Encoding UTF8 -LiteralPath '{p}' }}";
+        var p = Path.GetFullPath(contextFile).Replace('\\', '/');
+        // PowerShell 은 U+2018 · U+2019 · U+201A · U+201B 도 작은따옴표로 취급한다 — 공용 인용으로 모두 두 번 (경로가 인용을 벗어나 명령이 되지 않게)
+        var q = PowerShellQuote.Single(p);
+        var script = $"[Console]::OutputEncoding=[Text.Encoding]::UTF8; if (Test-Path -LiteralPath {q}) {{ Get-Content -Raw -Encoding UTF8 -LiteralPath {q} }}";
         // 경로에 셸이 해석하는 문자($ ` " % ! — bash 큰따옴표 안의 변수·명령 치환, cmd 의 %변수%·!변수!)가 있으면
         // 이스케이프 대신 -EncodedCommand(UTF-16LE base64: 영숫자와 + / = 만)로 넘겨 어느 셸이 실행해도 그대로 전달되게 한다
-        if (p.Any(ch => ch is '$' or '`' or '"' or '%' or '!' || char.IsControl(ch)))
+        if (p.Any(ch => ch is '$' or '`' or '"' or '%' or '!' || char.IsControl(ch) || (ch != '\'' && PowerShellQuote.IsSingleQuote(ch))))
             return "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand " +
                    Convert.ToBase64String(Encoding.Unicode.GetBytes(script));
         return $"powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command \"{script}\"";

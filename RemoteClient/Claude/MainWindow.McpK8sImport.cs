@@ -75,18 +75,19 @@ public partial class MainWindow
         }
         if (await Task.Run(CheckFiles) is { } blocked) throw new McpToolException(blocked);
 
-        var execs = importable.Where(i => i.ExecCommand != null).ToList();
+        var execs = importable.Where(i => i.NeedsAuthConfirm).ToList();
         var lines = new List<string> { $"import_k8s_clusters source={label}" + (group.Length > 0 ? $" group=\"{group}\"" : "") };
         foreach (var i in importable)
         {
             lines.Add($"{McpHelpers.VisibleControlChars(i.Context.Name)} → {McpHelpers.VisibleControlChars(i.Context.Server ?? "-")} · {new K8sCluster { AuthKind = i.Auth }.AuthBadge}" +
-                      (i.ExecCommand is { } cmd ? $" · exec 명령: {McpHelpers.VisibleControlChars(cmd)}" : ""));
+                      (i.ExecCommand is { } cmd ? $" · exec 명령: {McpHelpers.VisibleControlChars(cmd)}" : "") +
+                      (i.AuthProvider is { } ap ? $" · auth-provider: {McpHelpers.VisibleControlChars(ap)}" : ""));
             foreach (var f in files[i.Context.Name]) lines.Add($"    인증 파일: {McpHelpers.VisibleControlChars(f)}");
         }
         var command = string.Join("\n", lines);
         var description = L.T("kubeconfig 의 context 를 Nubis 쿠버네티스 클러스터로 등록합니다. 인증(토큰·인증서·키)은 이 PC 에 암호화해 저장하고 Claude 에게 보내지 않습니다.") +
                           "\n" + L.F("출처: {0}", McpHelpers.VisibleControlChars(label)) +
-                          (execs.Count > 0 ? "\n" + L.T("⚠ exec 인증 명령이 있습니다. 이 클러스터에 kubectl 을 실행할 때마다 이 PC 에서 그 명령이 실행되니 아는 명령인지 확인하세요.") +
+                          (execs.Count > 0 ? "\n" + McpK8sRules.AuthConfirmHeader(execs.Any(i => i.ExecCommand != null), execs.Any(i => i.AuthProvider != null)) +
                                              "\n" + ExecDetailText(execs) : "");
         // exec 인자 · 환경 변수 이름은 사용자가 실행될 내용을 판단하도록 승인 창 설명에만 넣는다 — 인자에 값(토큰 등)이 있을 수 있어
         // 명령 칸(요청 취소 때 감사 로그에 기록됨)·감사 로그·Claude 에게 돌려주는 결과에는 넣지 않는다. 길면 줄·개수를 자른다
@@ -95,8 +96,7 @@ public partial class MainWindow
             const int maxContexts = 10;
             var detail = list.Take(maxContexts).Select(i =>
             {
-                var (args, env) = McpK8sRules.ExecDetail(doc, i.Context.Name);
-                return McpK8sRules.ExecApprovalText(i.Context.Name, i.ExecCommand!, args, env);
+                return McpK8sRules.AuthConfirmText(doc, i.Context.Name, i.ExecCommand, i.AuthProvider);
             }).ToList();
             if (list.Count > maxContexts) detail.Add(L.F("… 외 {0}개", list.Count - maxContexts));
             return L.T("실행될 exec 명령 (환경 변수는 이름만):") + "\n" + string.Join("\n", detail);

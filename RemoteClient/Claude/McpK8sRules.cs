@@ -203,7 +203,8 @@ internal static class McpK8sRules
 
     /// <summary>인증 방식 표시 (exec 명령은 파일 이름만 — 인자에는 값이 들어 있을 수 있어 넣지 않는다)</summary>
     public static string AuthText(KubeconfigImport.ContextInfo i) =>
-        new K8sCluster { AuthKind = i.Auth }.AuthBadge + (i.ExecCommand is { } cmd ? $" (exec: {McpHelpers.VisibleControlChars(Path.GetFileName(cmd))})" : "");
+        new K8sCluster { AuthKind = i.Auth }.AuthBadge + (i.ExecCommand is { } cmd ? $" (exec: {McpHelpers.VisibleControlChars(Path.GetFileName(cmd))})" : "") +
+        (i.AuthProvider is { } ap ? $" (auth-provider: {McpHelpers.VisibleControlChars(ap)})" : "");
 
     /// <summary>
     /// context 의 exec 인증 인자와 환경 변수 이름 (Kubeconfig.ContextAuth 와 같은 조회: contexts → user → users[].user.exec).
@@ -211,7 +212,7 @@ internal static class McpK8sRules
     /// </summary>
     public static (List<string> Args, List<string> EnvNames) ExecDetail(KubeconfigDoc doc, string context)
     {
-        static YamlNode? Get(YamlMappingNode m, string key) => m.Children.TryGetValue(new YamlScalarNode(key), out var n) ? n : null;
+        static YamlNode? Get(YamlMappingNode m, string key) => Kubeconfig.Get(m, key);   // 검사·읽기와 같은 키 조회
         static string? Str(YamlMappingNode m, string key) => Get(m, key) is YamlScalarNode s ? s.Value : null;
         static YamlMappingNode? Named(YamlMappingNode root, string key, string name) =>
             Get(root, key) is YamlSequenceNode seq ? seq.Children.OfType<YamlMappingNode>().FirstOrDefault(i => Str(i, "name") == name) : null;
@@ -243,6 +244,45 @@ internal static class McpK8sRules
         var line = OneLine(context) + ": " + Clip(OneLine(string.Join(" ", new[] { command }.Concat(args).Select(Quote))), max);
         if (envNames.Count > 0) line += "\n    env: " + Clip(OneLine(string.Join(", ", envNames)), max);
         return line;
+    }
+
+    /// <summary>
+    /// 승인·확인 창에 붙일 auth-provider 한 줄: "context: auth-provider 이름 · 키=값 · 키 (값 숨김)". 토큰류 값은 숨긴다 (Kubeconfig.AuthProviderOf).
+    /// 보이지 않는 문자는 드러내고 max 자에서 자른다
+    /// </summary>
+    public static string AuthProviderApprovalText(string context, Kubeconfig.AuthProviderInfo info, int max = 300)
+    {
+        static string OneLine(string v) => McpHelpers.VisibleControlChars(v).Replace("\n", "\\n").Replace("\t", "\\t");
+        static string Clip(string v, int max) => v.Length > max ? v[..max] + " …" : v;
+        var items = info.Config.Select(c => c.Value != null ? $"{c.Key}={c.Value}" : $"{c.Key} ({L.T("값 숨김")})");
+        var line = OneLine(context) + ": auth-provider " + OneLine(info.Name);
+        if (info.Config.Count > 0) line += "\n    config: " + Clip(OneLine(string.Join(", ", items)), max);
+        return line;
+    }
+
+    /// <summary>
+    /// 가져오기 확인 문구의 context 한 항목 — exec 명령(인자 · 환경 변수 이름)과 auth-provider 설정을 같은 형식으로 (UI 확인 창 · MCP 승인 창 공용).
+    /// 둘 다 없으면 빈 문자열
+    /// </summary>
+    public static string AuthConfirmText(KubeconfigDoc doc, string context, string? execCommand, string? authProvider)
+    {
+        var parts = new List<string>();
+        if (execCommand != null)
+        {
+            var (args, env) = ExecDetail(doc, context);
+            parts.Add(ExecApprovalText(context, execCommand, args, env));
+        }
+        if (authProvider != null && Kubeconfig.AuthProviderOf(doc, context) is { } info) parts.Add(AuthProviderApprovalText(context, info));
+        return string.Join("\n", parts);
+    }
+
+    /// <summary>확인 문구 머리글: exec 가 있으면 exec 경고, auth-provider 가 있으면 그 경고 (둘 다면 두 줄). 없으면 빈 문자열</summary>
+    public static string AuthConfirmHeader(bool anyExec, bool anyAuthProvider)
+    {
+        var lines = new List<string>();
+        if (anyExec) lines.Add(L.T("⚠ exec 인증 명령이 있습니다. 이 클러스터에 kubectl 을 실행할 때마다 이 PC 에서 그 명령이 실행되니 아는 명령인지 확인하세요."));
+        if (anyAuthProvider) lines.Add(L.T("⚠ auth-provider 인증 설정이 있습니다. 이 클러스터에 kubectl 을 실행할 때 그 설정의 명령(cmd-path 등)이 이 PC 에서 실행될 수 있으니 아는 설정인지 확인하세요."));
+        return string.Join("\n", lines);
     }
 
     /// <summary>

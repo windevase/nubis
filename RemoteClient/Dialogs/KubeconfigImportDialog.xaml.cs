@@ -26,6 +26,9 @@ public partial class KubeconfigImportDialog : Window
         public string Reason { get; init; } = "";
         /// <summary>exec 인증 명령 (있으면 가져오기 전에 명령·인자를 보여 주고 확인받는다)</summary>
         public string? ExecCommand { get; init; }
+        /// <summary>auth-provider 이름 (있으면 exec 처럼 설정을 보여 주고 확인받는다)</summary>
+        public string? AuthProvider { get; init; }
+        public bool NeedsAuthConfirm => ExecCommand != null || AuthProvider != null;
         public bool CanImport { get; init; } = true;
         private bool _selected;
         public bool Selected { get => _selected; set { _selected = value; PropertyChanged?.Invoke(this, new(nameof(Selected))); } }
@@ -183,6 +186,7 @@ public partial class KubeconfigImportDialog : Window
                     Note = i.AlreadyImported ? L.T("이미 있음") : blocked != null ? L.T("가져올 수 없음") : "",
                     Reason = blocked ?? "",
                     ExecCommand = i.ExecCommand,
+                    AuthProvider = i.AuthProvider,
                     CanImport = !i.AlreadyImported && blocked == null,
                     Selected = i.DefaultSelected && blocked == null,
                 };
@@ -261,8 +265,8 @@ public partial class KubeconfigImportDialog : Window
         // 읽기 직전에 인증 파일 참조를 다시 검사한다 (목록을 만든 뒤 달라졌거나 목록 검사를 건너뛴 경로가 없게)
         foreach (var r in picked)
             if (KubeconfigImport.BlockedFile(doc, r.Context.Name, _loaded.BaseDir, _loaded.Pasted) is { } why) { ShowError($"{r.Context.Name}: {why}"); return; }
-        // exec 인증 명령: 이 클러스터에 kubectl 을 실행할 때마다 이 PC 에서 그 명령이 실행된다 — 명령·인자·환경 변수 이름을 보이고 확인받는다
-        if (picked.Where(r => r.ExecCommand != null).ToList() is { Count: > 0 } execs && !ConfirmExec(doc, execs)) return;
+        // exec 인증 명령 · auth-provider: 이 클러스터에 kubectl 을 실행할 때 이 PC 에서 그 명령이 실행된다 — 명령·인자·환경 변수 이름(설정 키)을 보이고 확인받는다
+        if (picked.Where(r => r.NeedsAuthConfirm).ToList() is { Count: > 0 } execs && !ConfirmExec(doc, execs)) return;
         var group = GroupBox.Text.Trim();
         var list = new List<K8sCluster>();
         foreach (var r in picked)
@@ -281,12 +285,11 @@ public partial class KubeconfigImportDialog : Window
         const int maxContexts = 10;
         var detail = execs.Take(maxContexts).Select(r =>
         {
-            var (args, env) = McpK8sRules.ExecDetail(doc, r.Context.Name);
-            return McpK8sRules.ExecApprovalText(r.Context.Name, r.ExecCommand!, args, env);
+            return McpK8sRules.AuthConfirmText(doc, r.Context.Name, r.ExecCommand, r.AuthProvider);
         }).ToList();
         if (execs.Count > maxContexts) detail.Add(L.F("… 외 {0}개", execs.Count - maxContexts));
         return Dialog.Show(this,
-            L.T("⚠ exec 인증 명령이 있습니다. 이 클러스터에 kubectl 을 실행할 때마다 이 PC 에서 그 명령이 실행되니 아는 명령인지 확인하세요.") +
+            McpK8sRules.AuthConfirmHeader(execs.Any(r => r.ExecCommand != null), execs.Any(r => r.AuthProvider != null)) +
             "\n\n" + L.T("실행될 exec 명령 (환경 변수는 이름만):") + "\n" + string.Join("\n", detail) + "\n\n" + L.T("이대로 가져올까요?"),
             "Kubernetes", MessageBoxButton.YesNo, MessageBoxImage.Warning) == MessageBoxResult.Yes;
     }

@@ -41,8 +41,8 @@ public sealed class K8sSessionView : UserControl, ISessionView
         try
         {
             var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-            _term = new LocalTerminalView(() => K8sTerminal.ClusterShellCommand(cluster), home, L.T("PowerShell 이 종료되었습니다."),
-                extraEnv: K8sTerminal.Environment(_cfg.Path), onClosed: () =>
+            _term = new LocalTerminalView(K8sTerminal.ClusterShellCommand, home, L.T("PowerShell 이 종료되었습니다."),
+                extraEnv: K8sTerminal.ClusterEnvironment(cluster, _cfg.Path), onClosed: () =>
                 {
                     _closed = true;
                     _panel?.Shutdown();
@@ -84,7 +84,10 @@ public sealed class K8sSessionView : UserControl, ISessionView
         catch
         {
             _closed = true;
+            // 이미 만든 터미널(PowerShell 프로세스·WebView2)도 닫는다 — 탭이 열리지 못하면 닫힐 기회가 없다
+            try { _term?.CloseSession(); } catch { }
             _panel?.Shutdown();
+            _forwards.StopAll();
             _cfg.Dispose();
             throw;
         }
@@ -244,14 +247,40 @@ public static class K8sTerminal
         return env;
     }
 
-    /// <summary>클러스터 터미널: PowerShell 에 이 클러스터를 알리는 안내 두 줄을 찍고 대기 (-EncodedCommand 라 이름에 따옴표가 있어도 안전)</summary>
-    public static string ClusterShellCommand(K8sCluster c)
+    /// <summary>안내 문구를 담는 자식 프로세스 환경 변수 이름 (스크립트가 $env: 로 읽는다)</summary>
+    internal const string BannerVar1 = "NUBIS_K8S_BANNER1", BannerVar2 = "NUBIS_K8S_BANNER2";
+
+    /// <summary>
+    /// 클러스터 터미널: PowerShell 에 이 클러스터를 알리는 안내 두 줄을 찍고 대기.
+    /// 이름(kubeconfig 에서 온 값)을 스크립트 문자열에 넣지 않는다 — 안내 문구는 환경 변수(ClusterEnvironment)로 넘기고
+    /// 스크립트는 고정이다 (유니코드 작은따옴표 등으로 인용을 벗어나 명령이 실행되는 것을 구조적으로 막는다)
+    /// </summary>
+    public static string ClusterShellCommand()
     {
-        static string Ps(string s) => "'" + s.Replace("'", "''") + "'";
-        var line1 = L.F("⎈ {0}  ·  네임스페이스 {1}", c.Name, c.NamespaceOrDefault);
-        var line2 = L.T("이 탭의 kubectl · k9s · helm 은 이 클러스터를 가리킵니다.");
-        var script = $"[Console]::OutputEncoding=[Text.Encoding]::UTF8; Write-Host {Ps(line1)} -ForegroundColor Cyan; Write-Host {Ps(line2)} -ForegroundColor DarkGray";
+        var script = $"[Console]::OutputEncoding=[Text.Encoding]::UTF8; Write-Host $env:{BannerVar1} -ForegroundColor Cyan; Write-Host $env:{BannerVar2} -ForegroundColor DarkGray";
         return "powershell.exe -NoLogo -NoExit -EncodedCommand " + Convert.ToBase64String(Encoding.Unicode.GetBytes(script));
+    }
+
+    /// <summary>클러스터 탭 터미널의 환경: Environment + 안내 문구 변수</summary>
+    public static IReadOnlyDictionary<string, string> ClusterEnvironment(K8sCluster c, string kubeconfigPath)
+    {
+        var env = new Dictionary<string, string>(Environment(kubeconfigPath), StringComparer.OrdinalIgnoreCase)
+        {
+            [BannerVar1] = EnvText(L.F("⎈ {0}  ·  네임스페이스 {1}", c.Name, c.NamespaceOrDefault)),
+            [BannerVar2] = EnvText(L.T("이 탭의 kubectl · k9s · helm 은 이 클러스터를 가리킵니다.")),
+        };
+        return env;
+    }
+
+    /// <summary>
+    /// 환경 변수 값으로 쓰기 전에 제어 문자(NUL · 줄바꿈 · ESC 등)를 뺀다 — 환경 블록은 NUL 로 항목을 나누므로
+    /// 값 안의 NUL 이 다른 변수 설정(PATH 등)이 되지 못하게, 터미널 제어 시퀀스가 화면에 나가지 못하게
+    /// </summary>
+    internal static string EnvText(string s)
+    {
+        var sb = new StringBuilder(s.Length);
+        foreach (var ch in s) sb.Append(char.IsControl(ch) ? ' ' : ch);
+        return sb.ToString();
     }
 
     /// <summary>파드 셸: bash 가 있으면 bash, 없으면 sh</summary>
@@ -296,8 +325,8 @@ public static class K8sTerminal
         return yaml ? $"kubectl get {PsQuote(i.Ref)}{ns} -o yaml" : $"kubectl describe {PsQuote(i.Ref)}{ns}";
     }
 
-    /// <summary>PowerShell 작은따옴표 문자열 (안의 ' 는 두 번) — 터미널에 입력하는 명령의 값에 쓴다</summary>
-    internal static string PsQuote(string s) => "'" + s.Replace("'", "''") + "'";
+    /// <summary>PowerShell 작은따옴표 문자열 (안의 작은따옴표 글자 — ' ‘ ’ ‚ ‛ — 는 두 번) — 터미널에 입력하는 명령의 값에 쓴다</summary>
+    internal static string PsQuote(string s) => PowerShellQuote.Single(s);
 
     private static List<string> ContextArgs(K8sCluster c) =>
         c.ContextName.Length > 0 ? new List<string> { "--context", c.ContextName } : new List<string>();

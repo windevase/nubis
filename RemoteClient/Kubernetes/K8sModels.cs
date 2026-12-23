@@ -69,7 +69,7 @@ public sealed class K8sCluster
 
     /// <summary>네임스페이스 이름 규칙 (RFC 1123 label) — kubeconfig 에 그대로 들어가므로 다른 값은 받지 않는다</summary>
     public static bool IsValidNamespace(string? ns) =>
-        !string.IsNullOrEmpty(ns) && System.Text.RegularExpressions.Regex.IsMatch(ns, "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$");
+        !string.IsNullOrEmpty(ns) && System.Text.RegularExpressions.Regex.IsMatch(ns, @"^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?\z");
 
     /// <summary>kubeconfig context 의 namespace 를 가져올 때 쓸 기본 네임스페이스 (규칙에 맞지 않거나 없으면 "")</summary>
     public static string ImportedNamespace(string? contextNamespace) =>
