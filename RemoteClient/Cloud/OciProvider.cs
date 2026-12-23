@@ -256,8 +256,10 @@ public sealed partial class OciProvider : ICloudProvider
         Process? proc = null;
         try
         {
-            var psi = new ProcessStartInfo("cmd.exe")
+            // 작업 폴더를 사용자 폴더로, cmd 는 전체 경로로 — 현재 폴더(앱 실행 위치)의 oci.bat 등이 먼저 실행되지 않게
+            var psi = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "cmd.exe"))
             {
+                WorkingDirectory = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
                 UseShellExecute = false,
                 CreateNoWindow = true,
                 WindowStyle = ProcessWindowStyle.Hidden,

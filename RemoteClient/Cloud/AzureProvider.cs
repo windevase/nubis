@@ -99,6 +99,15 @@ public sealed class AzureProvider : ICloudProvider
     /// <summary>az login 후 다른 계정으로 바뀌었을 수 있으므로 캐시 비우기</summary>
     public static void ClearTokenCache() => TokenCache.Clear();
 
+    /// <summary>
+    /// 목록 응답의 value 배열. 200 인데 value 가 없거나 배열이 아니면 0개 성공으로 오인하지 않게 예외 (빈 목록 [] 은 정상).
+    /// 구독 · VM · NIC 가 0개로 보여 호스트가 지워지는 것을 막는다
+    /// </summary>
+    internal static IEnumerable<JsonElement> RequireValue(JsonElement r) =>
+        r.ValueKind == JsonValueKind.Object && r.TryGetProperty("value", out var v) && v.ValueKind == JsonValueKind.Array
+            ? v.EnumerateArray()
+            : throw new InvalidOperationException("Azure list: unexpected response (no value array)");
+
     private static async Task<List<JsonElement>> ListAsync(string url, string token, CancellationToken ct)
     {
         var all = new List<JsonElement>();
@@ -106,7 +115,7 @@ public sealed class AzureProvider : ICloudProvider
         while (!string.IsNullOrEmpty(next))
         {
             var r = await CloudProviders.GetJsonAsync(next, token, ct);
-            all.AddRange(r.Arr("value"));
+            all.AddRange(RequireValue(r));
             next = r.Str("nextLink");
         }
         return all;
@@ -192,23 +201,38 @@ public sealed class AzureProvider : ICloudProvider
             throw;
         }
 
+        return new CloudFetchResult(BuildInstances(vmsTask.Result, statusTask.Result, nicsTask.Result, pipsTask.Result), new List<string>());
+    }
+
+    /// <summary>객체에 불리언 속성이 true 로 있는지 (객체가 아니거나 속성이 없으면 false — default(JsonElement) 에 TryGetProperty 하면 예외라 먼저 막는다)</summary>
+    private static bool IsTrue(JsonElement e, string name) =>
+        e.ValueKind == JsonValueKind.Object && e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.True;
+
+    /// <summary>
+    /// VM · 전원 상태 · NIC · 공용 IP 목록 → 인스턴스 (화면·네트워크 무관, 테스트 대상).
+    /// properties 가 없는 항목(NIC 참조의 properties 생략 등)이 있어도 그 항목만 비워 두고 구독 전체를 실패시키지 않는다
+    /// </summary>
+    internal static List<CloudInstance> BuildInstances(IEnumerable<JsonElement> vms, IEnumerable<JsonElement> statuses,
+        IEnumerable<JsonElement> nicList, IEnumerable<JsonElement> pipList)
+    {
         var power = new Dictionary<string, string>();
-        foreach (var s in statusTask.Result)
+        foreach (var s in statuses)
         {
             var code = s.Obj("properties").Obj("instanceView").Arr("statuses")
                 .Select(x => x.Str("code")).FirstOrDefault(c => c.StartsWith("PowerState/"));
             if (code != null) power[s.Str("id").ToLowerInvariant()] = code["PowerState/".Length..];
         }
 
-        var pips = pipsTask.Result.ToDictionary(x => x.Str("id").ToLowerInvariant(), x => x.Obj("properties").Str("ipAddress"));
+        var pips = new Dictionary<string, string>();
+        foreach (var x in pipList) pips[x.Str("id").ToLowerInvariant()] = x.Obj("properties").Str("ipAddress");
         var nics = new Dictionary<string, (string priv, string pub)>();
-        foreach (var n in nicsTask.Result)
+        foreach (var n in nicList)
         {
             string priv = "", pub = "";
             foreach (var cfg in n.Obj("properties").Arr("ipConfigurations"))
             {
                 var props = cfg.Obj("properties");
-                var primary = props.TryGetProperty("primary", out var pr) && pr.ValueKind == JsonValueKind.True;
+                var primary = IsTrue(props, "primary");
                 if (!primary && priv.Length > 0) continue;
                 priv = props.Str("privateIPAddress");
                 var pipId = props.Obj("publicIPAddress").Str("id").ToLowerInvariant();
@@ -218,7 +242,7 @@ public sealed class AzureProvider : ICloudProvider
         }
 
         var result = new List<CloudInstance>();
-        foreach (var vm in vmsTask.Result)
+        foreach (var vm in vms)
         {
             var props = vm.Obj("properties");
             var state = power.GetValueOrDefault(vm.Str("id").ToLowerInvariant()) ?? "unknown";
@@ -229,7 +253,7 @@ public sealed class AzureProvider : ICloudProvider
             string priv = "", pub = "";
             foreach (var r in props.Obj("networkProfile").Arr("networkInterfaces"))
             {
-                var primary = r.Obj("properties").TryGetProperty("primary", out var pr) && pr.ValueKind == JsonValueKind.True;
+                var primary = IsTrue(r.Obj("properties"), "primary");
                 if (!primary && priv.Length > 0) continue;
                 if (nics.TryGetValue(r.Str("id").ToLowerInvariant(), out var ip)) (priv, pub) = ip;
             }
@@ -244,7 +268,7 @@ public sealed class AzureProvider : ICloudProvider
             result.Add(new CloudInstance(props.Str("vmId"), name, purpose, state, vm.Str("location"),
                 priv, pub, (osType + os).Contains("windows", StringComparison.OrdinalIgnoreCase), os));
         }
-        return new CloudFetchResult(result, new List<string>());
+        return result;
     }
 
     // ----- 쿠버네티스 (AKS) -----
