@@ -201,7 +201,9 @@ public sealed class AzureProvider : ICloudProvider
             throw;
         }
 
-        return new CloudFetchResult(BuildInstances(vmsTask.Result, statusTask.Result, nicsTask.Result, pipsTask.Result), new List<string>());
+        var errors = new List<string>();
+        var list = BuildInstances(vmsTask.Result, statusTask.Result, nicsTask.Result, pipsTask.Result, errors);
+        return new CloudFetchResult(list, errors);
     }
 
     /// <summary>객체에 불리언 속성이 true 로 있는지 (객체가 아니거나 속성이 없으면 false — default(JsonElement) 에 TryGetProperty 하면 예외라 먼저 막는다)</summary>
@@ -210,10 +212,11 @@ public sealed class AzureProvider : ICloudProvider
 
     /// <summary>
     /// VM · 전원 상태 · NIC · 공용 IP 목록 → 인스턴스 (화면·네트워크 무관, 테스트 대상).
-    /// properties 가 없는 항목(NIC 참조의 properties 생략 등)이 있어도 그 항목만 비워 두고 구독 전체를 실패시키지 않는다
+    /// properties 가 없는 항목(NIC 참조의 properties 생략 등)이 있어도 그 항목만 비워 두고 구독 전체를 실패시키지 않는다.
+    /// vmId 가 빈 VM 은 CloudSync 가 조용히 건너뛰어 그 호스트를 지울 수 있으므로 errors 에 남겨 부분 실패(IsPartial)로 만든다 (항목 자체는 그대로 둔다 — CloudSync 는 빈 ID 를 무시)
     /// </summary>
     internal static List<CloudInstance> BuildInstances(IEnumerable<JsonElement> vms, IEnumerable<JsonElement> statuses,
-        IEnumerable<JsonElement> nicList, IEnumerable<JsonElement> pipList)
+        IEnumerable<JsonElement> nicList, IEnumerable<JsonElement> pipList, List<string>? errors = null)
     {
         var power = new Dictionary<string, string>();
         foreach (var s in statuses)
@@ -245,6 +248,10 @@ public sealed class AzureProvider : ICloudProvider
         foreach (var vm in vms)
         {
             var props = vm.Obj("properties");
+            if (props.Str("vmId").Length == 0)
+            {
+                errors?.Add(L.F("{0}: VM ID(vmId)가 비어 있어 동기화에서 제외했습니다 (삭제 판단 안 함)", vm.Str("name")));
+            }
             var state = power.GetValueOrDefault(vm.Str("id").ToLowerInvariant()) ?? "unknown";
             var osType = props.Obj("storageProfile").Obj("osDisk").Str("osType");
             var img = props.Obj("storageProfile").Obj("imageReference");

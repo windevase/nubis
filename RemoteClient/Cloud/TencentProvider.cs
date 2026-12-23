@@ -109,6 +109,9 @@ public sealed class TencentProvider : ICloudProvider
                 foreach (var inst in resp.Arr("InstanceSet"))
                 {
                     rawCount++;
+                    // ID 가 빈 항목은 CloudSync 가 조용히 건너뛰어 그 호스트를 지울 수 있다 → 이 리전을 실패(부분 결과)로
+                    if (inst.Str("InstanceId").Length == 0)
+                        throw new InvalidOperationException(L.T("인스턴스 ID 가 비어 있는 항목이 있어 이 리전 조회를 실패로 처리했습니다"));
                     if (!ids.Add(inst.Str("InstanceId"))) inconsistent = true;
                     if (IsGone(inst.Str("InstanceState"))) continue;
                     var tags = inst.Arr("Tags").GroupBy(t => t.Str("Key")).ToDictionary(g => g.Key, g => g.First().Str("Value"));

@@ -174,28 +174,40 @@ public sealed class GcpProvider : ICloudProvider
                 var warn = scope.Value.Obj("warning");
                 if (warn.Str("code") == "UNREACHABLE") errors.Add($"{scope.Name}: {warn.Str("message")}");
             }
-            foreach (var scope in items.EnumerateObject())
-            foreach (var inst in scope.Value.Arr("instances"))
-            {
-                var nic = inst.Arr("networkInterfaces").FirstOrDefault();
-                var pub = nic.Arr("accessConfigs").Select(a => a.Str("natIP")).FirstOrDefault(x => x.Length > 0) ?? "";
-                var boot = inst.Arr("disks").FirstOrDefault(d => d.TryGetProperty("boot", out var b) && b.GetBoolean());
-                var licenses = boot.Arr("licenses").Select(l => Last(l.GetString())).ToList();
-                var os = licenses.FirstOrDefault(l => l.Contains("windows")) ?? licenses.FirstOrDefault() ?? "";
-                var win = os.Contains("windows") ||
-                          boot.Arr("guestOsFeatures").Any(g => g.Str("type") == "WINDOWS");
-                var labels = inst.Obj("labels");
-                var purpose = labels.Str("purpose");
-                if (purpose.Length == 0) purpose = labels.Str("servertype");
-                result.Add(new CloudInstance(
-                    inst.Str("id"), inst.Str("name"), purpose, inst.Str("status"), Last(inst.Str("zone")),
-                    nic.Str("networkIP"), pub, win, os));
-            }
+            foreach (var scope in items.EnumerateObject()) AddInstances(scope.Value, result, errors);
             foreach (var u in r.Arr("unreachables")) errors.Add($"{u.GetString()}: unreachable");
             page = r.Str("nextPageToken");
             if (page.Length == 0) page = null;
         } while (page != null);
         return new CloudFetchResult(result, errors);
+    }
+
+    /// <summary>
+    /// 영역 하나의 instances → 공통 형식. id 가 빈 항목은 CloudSync 가 조용히 건너뛰어 그 호스트를 지울 수 있으므로
+    /// errors 에 남겨 부분 실패(IsPartial)로 만든다 (항목 자체는 그대로 둔다 — CloudSync 는 빈 ID 를 무시)
+    /// </summary>
+    internal static void AddInstances(JsonElement scope, List<CloudInstance> result, List<string> errors)
+    {
+        foreach (var inst in scope.Arr("instances"))
+        {
+            if (inst.Str("id").Length == 0)
+            {
+                errors.Add(L.F("{0}: 인스턴스 ID 가 비어 있어 동기화에서 제외했습니다 (삭제 판단 안 함)", inst.Str("name")));
+            }
+            var nic = inst.Arr("networkInterfaces").FirstOrDefault();
+            var pub = nic.Arr("accessConfigs").Select(a => a.Str("natIP")).FirstOrDefault(x => x.Length > 0) ?? "";
+            var boot = inst.Arr("disks").FirstOrDefault(d => d.TryGetProperty("boot", out var b) && b.GetBoolean());
+            var licenses = boot.Arr("licenses").Select(l => Last(l.GetString())).ToList();
+            var os = licenses.FirstOrDefault(l => l.Contains("windows")) ?? licenses.FirstOrDefault() ?? "";
+            var win = os.Contains("windows") ||
+                      boot.Arr("guestOsFeatures").Any(g => g.Str("type") == "WINDOWS");
+            var labels = inst.Obj("labels");
+            var purpose = labels.Str("purpose");
+            if (purpose.Length == 0) purpose = labels.Str("servertype");
+            result.Add(new CloudInstance(
+                inst.Str("id"), inst.Str("name"), purpose, inst.Str("status"), Last(inst.Str("zone")),
+                nic.Str("networkIP"), pub, win, os));
+        }
     }
 
     /// <summary>aggregated 목록 응답의 최상위 items(영역별 객체). 없거나 객체가 아니면 0대 성공으로 오인하지 않게 예외</summary>
