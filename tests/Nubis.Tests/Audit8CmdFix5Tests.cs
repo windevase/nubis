@@ -35,6 +35,18 @@ public class Audit8CmdFix5Tests
     public void powershell_findstr_묶음_스위치의_값도_검사(string c) => Assert.False(Ps(c), c);
 
     [Theory]
+    [InlineData("findstr foo")]
+    [InlineData("findstr /i error")]
+    [InlineData("find \"x\"")]
+    [InlineData("sort")]
+    public void powershell_첫_구간_필터가_표준_입력을_기다리면_거부(string c) => Assert.False(Ps(c), c);
+
+    [Theory]
+    [InlineData("ipconfig | findstr /i ipv4")]
+    [InlineData("findstr /n error C:\\Windows\\Logs\\CBS\\CBS.log")]
+    public void powershell_파일이_있거나_파이프_뒤_findstr_는_허용(string c) => Assert.True(Ps(c), c);
+
+    [Theory]
     [InlineData("ipconfig /all | findstr /i ipv4")]
     [InlineData("findstr /i /c:\"error\" C:\\app\\logs\\app.log")]
     [InlineData("findstr /n error C:\\Windows\\Logs\\CBS\\CBS.log")]
