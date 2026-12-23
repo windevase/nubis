@@ -151,10 +151,12 @@ public sealed class LoginState
     /// </summary>
     public static LoginState? Load()
     {
+        // 이 앱은 login.json 의 .bak 을 만들지 않는다 — 예전 버전이 남긴 .bak(다른 계정의 기록·평문일 수 있음)이 "복구" 로 되살아나지 않게 지운다
+        try { File.Delete(SafeFile.BackupPath(FilePath)); } catch { }
         if (!File.Exists(FilePath)) return null;
         try { if (!SafeFile.IsProtected(File.ReadAllBytes(FilePath))) return null; }
         catch { /* 읽지 못함 — 아래 LoadProtected 가 오류 처리(잠금이면 원본을 건드리지 않음) */ }
-        return SafeFile.LoadProtected<LoginState>(FilePath, s => JsonSerializer.Deserialize<LoginState>(s), () => new LoginState());
+        return SafeFile.LoadProtected<LoginState>(FilePath, s => JsonSerializer.Deserialize<LoginState>(s), () => new LoginState(), out _, out _, restoreBackup: false);
     }
 
     /// <summary>

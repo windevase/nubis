@@ -285,8 +285,200 @@ public class Audit8StorageTests : IDisposable
         Assert.Equal(bakBefore, File.ReadAllBytes(bak));   // .bak 으로 덮어쓰지 않았다
         Assert.Empty(Directory.GetFiles(_dir, "locked-hosts.json.corrupt-*"));
         Assert.True(Warnings("locked-hosts.json") >= 1);
-        // 잠금이 풀리면 원본 사본을 만들 수 있어 저장도 허용된다
-        Assert.True(SafeFile.EnsureOriginalPreserved(path));
+        // 잠금이 풀려도 이번 실행 내내 저장하지 않는다 — 시작 경고("다시 시작하기 전에는 저장하지 않습니다")와 같게.
+        // 허용하면 빈 목록이 원본을 덮고 원본은 .corrupt 사본으로만 남는다
+        Assert.False(SafeFile.OriginalPreserved(path));
+        Assert.False(SafeFile.EnsureOriginalPreserved(path));
+        Assert.Empty(Directory.GetFiles(_dir, "locked-hosts.json.corrupt-*"));   // 사본도 만들지 않는다
+        Assert.Equal(original, File.ReadAllBytes(path));
+    }
+
+    // ----- 시작 때 잠겨 읽지 못한 Vault: 이번 실행 내내 LoadFailed 유지 · 저장 거부 -----
+
+    private static string VaultPath => VaultStore.FilePath;
+
+    private static (byte[]? file, byte[]? bak) SnapshotVault() =>
+        (File.Exists(VaultPath) ? File.ReadAllBytes(VaultPath) : null,
+         File.Exists(SafeFile.BackupPath(VaultPath)) ? File.ReadAllBytes(SafeFile.BackupPath(VaultPath)) : null);
+
+    private static void RestoreVault((byte[]? file, byte[]? bak) snap)
+    {
+        var bak = SafeFile.BackupPath(VaultPath);
+        File.Delete(VaultPath); File.Delete(bak);
+        if (snap.file != null) File.WriteAllBytes(VaultPath, snap.file);
+        if (snap.bak != null) File.WriteAllBytes(bak, snap.bak);
+        SafeFile.ForgetLoadState(VaultPath);
+        VaultStore.ResetForTests();
+    }
+
+    [Fact]
+    public void 시작_때_잠겨_읽지_못한_vault_json_은_잠금이_풀려도_LoadFailed_가_유지되고_저장을_거부한다()
+    {
+        var snap = SnapshotVault();
+        try
+        {
+            VaultStore.Preload();
+            VaultStore.ResetForTests();
+            SafeFile.ForgetLoadState(VaultPath);
+            if (!File.Exists(VaultPath)) SafeFile.WriteProtected(VaultPath, "[]");
+            var before = File.ReadAllBytes(VaultPath);
+            var host = new HostEntry { Address = "10.0.0.9", Protocol = Protocol.Ssh, VaultId = Guid.NewGuid() };
+
+            using (new FileStream(VaultPath, FileMode.Open, FileAccess.Read, FileShare.None))
+            {
+                // 아직 적재 전인 첫 호출에서도 던진다 (WithDefaults 가 LoadFailed 를 Get 보다 먼저 보면 단락돼 대체 계정으로 넘어갔다)
+                Assert.Throws<VaultUnavailableException>(() => host.WithDefaults(null));
+                Assert.True(VaultStore.LoadFailed);
+            }
+
+            // 잠금이 풀린 뒤에도 이번 실행 동안은 그대로
+            Assert.True(VaultStore.LoadFailed);
+            Assert.Throws<IOException>(() => VaultStore.Upsert(new VaultEntry { Name = "a8-blocked", Username = "u" }));
+            Assert.True(VaultStore.LoadFailed);
+            Assert.Throws<VaultUnavailableException>(() => host.WithDefaults(null));
+            Assert.Equal(before, File.ReadAllBytes(VaultPath));   // 원본은 그대로
+        }
+        finally { RestoreVault(snap); }
+    }
+
+    // ----- .bak 으로 복구한 Vault: 지정 계정을 못 찾으면 다른 계정으로 대체하지 않는다 -----
+
+    [Fact]
+    public void LoadProtected_는_bak_으로_복구했는지_알려_준다()
+    {
+        var missing = TempFile("restored-missing.json");
+        SafeFile.WriteProtected(missing, "[\"a\"]");
+        SafeFile.WriteProtected(missing, "[\"b\"]");
+        File.Delete(missing);
+        SafeFile.LoadProtected(missing, s => JsonSerializer.Deserialize<string[]>(s), () => Array.Empty<string>(), out var failed1, out var restored1);
+        Assert.False(failed1);
+        Assert.True(restored1);
+
+        var broken = TempFile("restored-broken.json");
+        SafeFile.WriteProtected(broken, "[\"a\"]");
+        SafeFile.WriteProtected(broken, "[\"b\"]");
+        File.WriteAllText(broken, "{ not json");
+        SafeFile.LoadProtected(broken, s => JsonSerializer.Deserialize<string[]>(s), () => Array.Empty<string>(), out var failed2, out var restored2);
+        Assert.False(failed2);
+        Assert.True(restored2);
+
+        var fine = TempFile("restored-fine.json");
+        SafeFile.WriteProtected(fine, "[\"a\"]");
+        SafeFile.LoadProtected(fine, s => JsonSerializer.Deserialize<string[]>(s), () => Array.Empty<string>(), out var failed3, out var restored3);
+        Assert.False(failed3);
+        Assert.False(restored3);
+
+        var none = TempFile("restored-none.json");   // 원본도 .bak 도 없음
+        SafeFile.LoadProtected(none, s => JsonSerializer.Deserialize<string[]>(s), () => Array.Empty<string>(), out var failed4, out var restored4);
+        Assert.False(failed4);
+        Assert.False(restored4);
+    }
+
+    [Fact]
+    public void vault_json_이_없어_bak_으로_복구됐으면_못_찾은_지정_계정을_기본_계정으로_대체하지_않는다()
+    {
+        var snap = SnapshotVault();
+        var s = SettingsStore.Current;
+        var oldDefault = s.DefaultSshVaultId;
+        try
+        {
+            VaultStore.Preload();
+            File.Delete(VaultPath); File.Delete(SafeFile.BackupPath(VaultPath));
+            VaultStore.ResetForTests();
+            SafeFile.ForgetLoadState(VaultPath);
+            var old = new VaultEntry { Name = "a8-old-" + Guid.NewGuid().ToString("N")[..6], Username = "old-user", Password = "pw" };
+            var fallback = new VaultEntry { Name = "a8-def-" + Guid.NewGuid().ToString("N")[..6], Username = "other", Password = "other-pw" };
+            VaultStore.Upsert(old);
+            VaultStore.Upsert(fallback);
+            var recent = new VaultEntry { Name = "a8-recent-" + Guid.NewGuid().ToString("N")[..6], Username = "recent-user", Password = "pw" };
+            VaultStore.Upsert(recent);   // 마지막 저장 — .bak 은 recent 가 없는 목록 (old · fallback 만)
+            s.DefaultSshVaultId = fallback.Id;
+
+            File.Delete(VaultPath);   // 원본만 사라짐 → 다음 읽기가 .bak 으로 복구
+            VaultStore.ResetForTests();
+            var hostRecent = new HostEntry { Address = "10.0.0.9", Protocol = Protocol.Ssh, VaultId = recent.Id };
+            var hostOld = new HostEntry { Address = "10.0.0.10", Protocol = Protocol.Ssh, VaultId = old.Id };
+
+            // 복구된 .bak 에 없는 최근 계정: 정말 지워진 것인지 알 수 없으니 기본 계정(other)으로 넘어가지 않는다 (첫 호출 = 적재 전)
+            Assert.Throws<VaultUnavailableException>(() => hostRecent.WithDefaults(null));
+            Assert.True(VaultStore.LoadRecovered);
+            Assert.False(VaultStore.LoadFailed);
+            // .bak 에 있던 계정은 그대로 쓴다
+            Assert.Equal("old-user", hostOld.WithDefaults(null).Username);
+
+            // 저장하면(지금 목록이 원본) 풀린다
+            VaultStore.Upsert(new VaultEntry { Name = "a8-x-" + Guid.NewGuid().ToString("N")[..6], Username = "x" });
+            Assert.False(VaultStore.LoadRecovered);
+        }
+        finally
+        {
+            s.DefaultSshVaultId = oldDefault;
+            RestoreVault(snap);
+        }
+    }
+
+    // ----- 원본이 없고 .bak 을 읽지 못할 때 -----
+
+    [Fact]
+    public void 원본이_없고_bak_이_잠겨_읽지_못하면_failed_이고_잠금이_풀려도_저장을_막는다()
+    {
+        var path = TempFile("missing-locked-bak.json");
+        SafeFile.WriteProtected(path, "[\"a\"]");
+        SafeFile.WriteProtected(path, "[\"b\"]");   // .bak = a (유일한 사본이 될 것)
+        File.Delete(path);
+        var bak = SafeFile.BackupPath(path);
+        var bakBefore = File.ReadAllBytes(bak);
+
+        using (new FileStream(bak, FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            var list = SafeFile.LoadProtected(path, s => JsonSerializer.Deserialize<string[]>(s), () => Array.Empty<string>(), out var failed, out var restored);
+            Assert.True(failed);
+            Assert.False(restored);
+            Assert.Empty(list);
+        }
+
+        Assert.False(SafeFile.EnsureOriginalPreserved(path));   // 저장하면 .bak 이 덮여 유일한 사본이 사라진다
+        Assert.Equal(bakBefore, File.ReadAllBytes(bak));
+        Assert.False(File.Exists(path));
+    }
+
+    [Fact]
+    public void 원본이_없고_bak_이_손상됐으면_failed_로_알린다()
+    {
+        var path = TempFile("missing-broken-bak.json");
+        File.WriteAllText(SafeFile.BackupPath(path), "not a protected file {");
+
+        var list = SafeFile.LoadProtected(path, s => JsonSerializer.Deserialize<string[]>(s), () => Array.Empty<string>(), out var failed, out var restored);
+
+        Assert.True(failed);
+        Assert.False(restored);
+        Assert.Empty(list);
+    }
+
+    [Fact]
+    public void known_hosts_원본이_없고_bak_을_읽지_못하면_호스트키를_확인할_수_없는_상태로_본다()
+    {
+        var path = AppPaths.KnownHostsFile;
+        var bak = SafeFile.BackupPath(path);
+        var snapFile = File.Exists(path) ? File.ReadAllBytes(path) : null;
+        var snapBak = File.Exists(bak) ? File.ReadAllBytes(bak) : null;
+        try
+        {
+            File.Delete(path);
+            File.WriteAllText(bak, "not a protected file {");
+            SafeFile.ForgetLoadState(path);
+
+            Assert.Equal(KnownHostStore.UnavailableMark, KnownHostStore.Get("10.8.8.8:22"));   // 처음 보는 서버로 자동 신뢰하지 않는다
+            Assert.True(KnownHostStore.LoadFailed);
+        }
+        finally
+        {
+            File.Delete(path); File.Delete(bak);
+            if (snapFile != null) File.WriteAllBytes(path, snapFile);
+            if (snapBak != null) File.WriteAllBytes(bak, snapBak);
+            SafeFile.ForgetLoadState(path);
+            KnownHostStore.Get("x:1");   // 상태를 지금 파일 기준으로 다시 읽게
+        }
     }
 
     [Fact]
@@ -485,5 +677,147 @@ public class Audit8StorageTests : IDisposable
         var left = AppPaths.FindPlaintextLeftovers(legacy).Select(Path.GetFileName).OrderBy(x => x).ToList();
 
         Assert.Equal(new[] { "hosts.json", "vault.json.bak" }, left);
+    }
+
+    // ----- 예전 폴더 평문 정리 (정적 초기화 순서) -----
+
+    [Fact]
+    public void MigrateFiles_는_복사가_끝난_예전_평문_계정_파일과_bak_을_지우고_암호화해_둔다()
+    {
+        var legacy = Path.Combine(_dir, "mig-legacy");
+        var current = Path.Combine(_dir, "mig-current");
+        Directory.CreateDirectory(legacy);
+        File.WriteAllText(Path.Combine(legacy, "hosts.json"), "[\"10.1.1.1\"]");
+        File.WriteAllText(Path.Combine(legacy, "hosts.json.bak"), "[\"10.1.1.0\"]");
+        File.WriteAllText(Path.Combine(legacy, "vault.json"), "[]");
+        File.WriteAllText(Path.Combine(legacy, "settings.json"), "{}");   // 목록에 없는 파일은 복사만 하고 둔다
+
+        AppPaths.MigrateFiles(legacy, current);
+
+        Assert.False(File.Exists(Path.Combine(legacy, "hosts.json")));
+        Assert.False(File.Exists(Path.Combine(legacy, "hosts.json.bak")));
+        Assert.False(File.Exists(Path.Combine(legacy, "vault.json")));
+        Assert.True(File.Exists(Path.Combine(legacy, "settings.json")));
+        Assert.Equal("[\"10.1.1.1\"]", SafeFile.UnprotectBytes(File.ReadAllBytes(Path.Combine(current, "hosts.json"))));
+        Assert.True(SafeFile.IsProtected(File.ReadAllBytes(Path.Combine(current, "hosts.json"))));
+        Assert.True(SafeFile.IsProtected(File.ReadAllBytes(Path.Combine(current, "hosts.json.bak"))));
+        Assert.Empty(AppPaths.FindPlaintextLeftovers(legacy));
+    }
+
+    [Fact]
+    public void MigratedSecretFiles_는_RootDir_보다_먼저_선언돼_Migrate_시점에_비어_있지_않다()
+    {
+        // 정적 필드 초기화는 선언 순서 — RootDir 초기화(Migrate)가 MigratedSecretFiles 를 쓰므로 그보다 위에 있어야 한다 (메타데이터 토큰 = 선언 순서)
+        var flags = System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public;
+        var list = typeof(AppPaths).GetField("MigratedSecretFiles", flags)!;
+        var root = typeof(AppPaths).GetField("<RootDir>k__BackingField", flags)!;
+        Assert.True(list.MetadataToken < root.MetadataToken);
+    }
+
+    // ----- 프로필로 옮길 때 .bak -----
+
+    [Fact]
+    public void ClaimLegacy_는_원본을_옮기면_bak_도_함께_옮긴다()
+    {
+        var root = Path.Combine(_dir, "cl1-root");
+        var profile = Path.Combine(_dir, "cl1-profile");
+        Directory.CreateDirectory(root);
+        File.WriteAllText(Path.Combine(root, "hosts.json"), "cur");
+        File.WriteAllText(Path.Combine(root, "hosts.json.bak"), "old");
+
+        Assert.Equal(1, Profiles.ClaimLegacy(root, profile));
+
+        Assert.Equal("cur", File.ReadAllText(Path.Combine(profile, "hosts.json")));
+        Assert.Equal("old", File.ReadAllText(Path.Combine(profile, "hosts.json.bak")));
+        Assert.False(File.Exists(Path.Combine(root, "hosts.json.bak")));   // 공통 폴더에 남은 오래된 .bak 이 나중에 "복구" 되지 않게
+    }
+
+    [Fact]
+    public void ClaimLegacy_는_프로필에_이미_같은_파일이_있으면_공통_폴더의_고아_bak_을_지운다()
+    {
+        var root = Path.Combine(_dir, "cl2-root");
+        var profile = Path.Combine(_dir, "cl2-profile");
+        Directory.CreateDirectory(root);
+        Directory.CreateDirectory(profile);
+        File.WriteAllText(Path.Combine(profile, "vault.json"), "mine");
+        File.WriteAllText(Path.Combine(root, "vault.json.bak"), "stale");   // 원본은 이미 어디론가 옮겨졌다
+
+        Profiles.ClaimLegacy(root, profile);
+
+        Assert.Equal("mine", File.ReadAllText(Path.Combine(profile, "vault.json")));
+        Assert.False(File.Exists(Path.Combine(profile, "vault.json.bak")));   // 프로필의 데이터에 남의 .bak 을 붙이지 않는다
+        Assert.False(File.Exists(Path.Combine(root, "vault.json.bak")));
+    }
+
+    [Fact]
+    public void ClaimLegacy_는_프로필에_이미_bak_이_있으면_옮긴_뒤_공통_폴더_bak_만_지운다()
+    {
+        var root = Path.Combine(_dir, "cl3-root");
+        var profile = Path.Combine(_dir, "cl3-profile");
+        Directory.CreateDirectory(root);
+        Directory.CreateDirectory(profile);
+        File.WriteAllText(Path.Combine(root, "known_hosts.json"), "cur");
+        File.WriteAllText(Path.Combine(root, "known_hosts.json.bak"), "rootbak");
+        File.WriteAllText(Path.Combine(profile, "known_hosts.json.bak"), "profilebak");
+
+        Profiles.ClaimLegacy(root, profile);
+
+        Assert.Equal("cur", File.ReadAllText(Path.Combine(profile, "known_hosts.json")));
+        Assert.Equal("profilebak", File.ReadAllText(Path.Combine(profile, "known_hosts.json.bak")));
+        Assert.False(File.Exists(Path.Combine(root, "known_hosts.json.bak")));
+    }
+
+    [Fact]
+    public void ClaimLegacy_는_원본이_공통_폴더에_남아_있으면_그_bak_도_그대로_둔다()
+    {
+        var root = Path.Combine(_dir, "cl4-root");
+        var profile = Path.Combine(_dir, "cl4-profile");
+        Directory.CreateDirectory(root);
+        Directory.CreateDirectory(profile);
+        File.WriteAllText(Path.Combine(profile, "hosts.json"), "mine");
+        File.WriteAllText(Path.Combine(root, "hosts.json"), "rootcur");
+        File.WriteAllText(Path.Combine(root, "hosts.json.bak"), "rootbak");
+
+        Profiles.ClaimLegacy(root, profile);
+
+        Assert.Equal("rootcur", File.ReadAllText(Path.Combine(root, "hosts.json")));
+        Assert.Equal("rootbak", File.ReadAllText(Path.Combine(root, "hosts.json.bak")));
+        Assert.Equal("mine", File.ReadAllText(Path.Combine(profile, "hosts.json")));
+    }
+
+    // ----- login.json 은 .bak 복구를 타지 않는다 -----
+
+    [Fact]
+    public void login_json_읽기는_남은_bak_으로_복구하지_않고_bak_을_지운다()
+    {
+        var file = Path.Combine(AppPaths.RootDir, LoginState.FileName);
+        var bak = SafeFile.BackupPath(file);
+        try
+        {
+            File.Delete(file); File.Delete(bak);
+            var (who, cfg) = Sample();
+            LoginState.Save(who, cfg);
+            var good = File.ReadAllBytes(file);
+
+            // 1) 원본이 없고 예전 버전이 남긴 .bak 만 있다: 되살리지 않고 지운다
+            File.Delete(file);
+            File.WriteAllBytes(bak, good);
+            Assert.Null(LoginState.Load());
+            Assert.False(File.Exists(file));
+            Assert.False(File.Exists(bak));
+
+            // 2) 원본이 손상됐고 .bak 이 멀쩡하다: .bak 으로 복구하지 않는다 (다시 로그인)
+            File.WriteAllBytes(file, SafeFile.ProtectBytes("{ not json").AsSpan(0, 20).ToArray());
+            File.WriteAllBytes(bak, good);
+            var state = LoginState.Load();
+            Assert.True(state == null || state.Account.Length == 0);
+            Assert.False(File.Exists(bak));
+
+            // 3) 평문 .bak 도 마찬가지
+            File.WriteAllText(bak, "{\"Account\":\"stranger\"}");
+            LoginState.Load();
+            Assert.False(File.Exists(bak));
+        }
+        finally { File.Delete(file); File.Delete(bak); }
     }
 }

@@ -14,6 +14,11 @@ public static class AppPaths
     public const string AppName = "Nubis";
     private const string LegacyName = "RemoteClient";   // 이름 변경 전 데이터 폴더
 
+    // 주의: 이 필드는 RootDir 초기화(Migrate)가 쓰므로 반드시 RootDir 보다 위에 선언한다 — 정적 필드 초기화는 선언 순서대로라
+    // 아래쪽에 두면 Migrate 시점에 null 이라 예전 폴더의 평문 정리가 예외로 삼켜져 전혀 동작하지 않았다.
+    /// <summary>예전 폴더에서 복사해 온 계정·서버 목록 파일 (평문이면 새 폴더에서 암호화한 뒤 예전 평문을 지운다)</summary>
+    internal static readonly string[] MigratedSecretFiles = { "hosts.json", "cloud_profiles.json", "known_hosts.json", "vault.json", "login.json" };
+
     /// <summary>NUBIS_DATA_DIR 환경변수로 데이터 폴더를 바꿀 수 있다 (포터블 실행·테스트용)</summary>
     private static readonly string? OverrideDir = Environment.GetEnvironmentVariable("NUBIS_DATA_DIR") is { Length: > 0 } d
         ? Path.GetFullPath(Environment.ExpandEnvironmentVariables(d)) : null;
@@ -60,24 +65,30 @@ public static class AppPaths
         catch { }
         try
         {
-            if (Directory.Exists(legacy))
-            {
-                Directory.CreateDirectory(dir);
-                foreach (var f in Directory.GetFiles(legacy))
-                {
-                    var target = Path.Combine(dir, Path.GetFileName(f));
-                    try
-                    {
-                        if (!File.Exists(target)) File.Copy(f, target);
-                        RemoveMigratedPlaintext(f, target);
-                    }
-                    catch { /* 이 파일은 다음 실행에서 다시 시도 */ }
-                }
-                NoteLegacyLeftovers(legacy);
-            }
+            if (Directory.Exists(legacy)) MigrateFiles(legacy, dir);
         }
         catch { }
         return dir;
+    }
+
+    /// <summary>
+    /// 예전 폴더(legacy)의 파일 중 새 폴더(dir)에 없는 것을 복사하고, 복사가 끝난 평문 계정·서버 목록 파일을 지운다.
+    /// 경로를 인자로 받아 정적 초기화 순서와 무관하게 테스트할 수 있다.
+    /// </summary>
+    internal static void MigrateFiles(string legacy, string dir)
+    {
+        Directory.CreateDirectory(dir);
+        foreach (var f in Directory.GetFiles(legacy))
+        {
+            var target = Path.Combine(dir, Path.GetFileName(f));
+            try
+            {
+                if (!File.Exists(target)) File.Copy(f, target);
+                RemoveMigratedPlaintext(f, target);
+            }
+            catch { /* 이 파일은 다음 실행에서 다시 시도 */ }
+        }
+        NoteLegacyLeftovers(legacy);
     }
 
     // 예전 폴더에 평문으로 남은 계정·서버 목록 파일 (Migrate 가 정적 초기화 중에 채운다 — 초기값을 주지 않는다: 필드 초기화가 다시 비우지 않게)
@@ -122,9 +133,6 @@ public static class AppPaths
             SafeFile.LoadWarnings.Add(L.F("예전 폴더에 평문으로 저장된 서버·계정 파일이 남아 있습니다 (자동으로 지우지 못함):\n{0}\n\n다른 프로그램이 쓰고 있지 않은지 확인하고 Nubis 를 다시 시작하면 다시 정리합니다. 그래도 남으면 직접 지우세요.",
                 string.Join("\n", left)));
     }
-
-    /// <summary>예전 폴더에서 복사해 온 계정·서버 목록 파일 (평문이면 새 폴더에서 암호화한 뒤 예전 평문을 지운다)</summary>
-    internal static readonly string[] MigratedSecretFiles = { "hosts.json", "cloud_profiles.json", "known_hosts.json", "vault.json", "login.json" };
 
     /// <summary>
     /// 복사가 끝난 예전 폴더의 평문 데이터 파일을 지운다 (복사 대체 경로가 평문 hosts.json 등을 남기던 문제).
@@ -221,16 +229,25 @@ public static class SafeFile
         LoadProtected(path, parse, fallback, out _);
 
     /// <param name="failed">원본도 .bak 도 읽지 못해 fallback 을 돌려줬으면 true (파일이 없을 때는 false)</param>
-    public static T LoadProtected<T>(string path, Func<string, T?> parse, Func<T> fallback, out bool failed) where T : class
+    public static T LoadProtected<T>(string path, Func<string, T?> parse, Func<T> fallback, out bool failed) where T : class =>
+        LoadProtected(path, parse, fallback, out failed, out _);
+
+    /// <param name="restoredFromBackup">
+    /// 원본이 없거나 읽지 못해 직전 저장본(.bak)으로 복구해 읽었으면 true — .bak 은 최신 저장보다 오래된 것일 수 있어
+    /// (예: 최근에 추가한 Vault 계정이 없을 수 있다) 호출하는 쪽은 "목록이 온전하지 않을 수 있음" 으로 다룬다
+    /// </param>
+    /// <param name="restoreBackup">false = 읽지 못해도 .bak 으로 되돌리지 않는다 (login.json 처럼 예전 기록이 되살아나면 안 되는 파일)</param>
+    public static T LoadProtected<T>(string path, Func<string, T?> parse, Func<T> fallback, out bool failed, out bool restoredFromBackup, bool restoreBackup = true) where T : class
     {
         failed = false;
+        restoredFromBackup = false;
         Func<byte[], T?> parseBytes = bytes => parse(UnprotectBytes(bytes));
-        if (!File.Exists(path)) return LoadMissing(path, parseBytes, fallback, true, out failed);
+        if (!File.Exists(path)) return LoadMissing(path, parseBytes, fallback, restoreBackup, out failed, out restoredFromBackup);
         byte[] bytes;
         try { bytes = ReadAllBytesRetry(path); }
         catch (Exception ex) when (IsTransientReadError(ex)) { return Unreadable(path, ex, fallback, out failed); }
-        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException) { return LoadMissing(path, parseBytes, fallback, true, out failed); }
-        catch (Exception ex) { return Recover(path, parseBytes, fallback, ex.Message.Split('\n')[0], out failed); }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException) { return LoadMissing(path, parseBytes, fallback, restoreBackup, out failed, out restoredFromBackup); }
+        catch (Exception ex) { return Recover(path, parseBytes, fallback, ex.Message.Split('\n')[0], out failed, out restoredFromBackup, restoreBackup); }
         try
         {
             var value = parse(UnprotectBytes(bytes)) ?? fallback();
@@ -245,7 +262,7 @@ public static class SafeFile
         catch (Exception ex)
         {
             var why = ex is CryptographicException ? L.T("이 PC·이 Windows 계정에서 만든 파일이 아니라 풀 수 없습니다") : ex.Message.Split('\n')[0];
-            return Recover(path, parseBytes, fallback, why, out failed);
+            return Recover(path, parseBytes, fallback, why, out failed, out restoredFromBackup, restoreBackup);
         }
     }
 
@@ -268,13 +285,15 @@ public static class SafeFile
 
     /// <summary>
     /// 읽기 오류(잠금·권한)로 읽지 못한 경우: 손상이 아니므로 원본을 .bak 으로 덮거나 사본을 만들지 않고, 빈 값(failed = true)으로 시작한다.
-    /// 이 파일 위에 저장하면 원본을 잃으므로 사본을 만들 수 있을 때까지(EnsureOriginalPreserved) 저장을 막아 둔다.
+    /// 시작 경고가 "다시 시작하기 전에는 저장하지 않습니다" 라고 하므로, 이 파일에는 이번 실행 내내 저장하지 않는다
+    /// (잠금이 풀린 뒤에도 — 비어 있는 목록으로 원본을 덮지 않게. EnsureOriginalPreserved 가 false).
+    /// blockPath = 저장을 막을 파일 (기본은 path. 원본이 없어 .bak 을 읽다 실패했으면 원본 경로)
     /// </summary>
-    private static T Unreadable<T>(string path, Exception ex, Func<T> fallback, out bool failed) where T : class
+    private static T Unreadable<T>(string path, Exception ex, Func<T> fallback, out bool failed, string? blockPath = null) where T : class
     {
-        string key;
-        try { key = Path.GetFullPath(path); } catch { key = path; }
+        var key = KeyOf(blockPath ?? path);
         lock (CorruptCopied) CorruptCopied[key] = false;
+        lock (LockedUnread) LockedUnread.Add(key);
         if (FirstReport(path))
             lock (LoadWarnings)
                 LoadWarnings.Add(L.F("{0} 을(를) 읽지 못해 빈 상태로 시작했습니다. 다른 프로그램이 파일을 쓰고 있거나 접근 권한이 없어, 손상으로 보지 않고 원본은 건드리지 않았습니다.\n그 파일을 쓰는 프로그램을 닫고 Nubis 를 다시 시작하세요. 그 전에는 원본을 지키기 위해 이 파일에 저장하지 않습니다.\n({1})",
@@ -290,14 +309,16 @@ public static class SafeFile
     /// 원본 파일이 없을 때: 직전 저장본(.bak)만 남아 있으면 빈 목록으로 시작하지 않고 Recover 처럼 .bak 으로 복구하고 알린다
     /// (File.Replace 도중 중단·원본만 지워진 경우). 의도해서 지운 것이면 .bak 도 지워야 한다 — 경고에 안내.
     /// .bak 이 없거나 restoreBackup 이 false 면 fallback (failed = false).
+    /// .bak 으로 복구했으면 restored = true. .bak 을 읽지 못하면 failed = true — 잠금·권한이면 원본 자리에 저장하지 않고(.bak 이
+    /// 유일한 사본이라 덮으면 사라진다), 손상이면 빈 값으로 시작한다. 어느 쪽이든 빈 목록을 "정상" 으로 보지 않게 호출하는 쪽에 알린다.
     /// </summary>
-    private static T LoadMissing<T>(string path, Func<byte[], T?> parseBytes, Func<T> fallback, bool restoreBackup, out bool failed) where T : class
+    private static T LoadMissing<T>(string path, Func<byte[], T?> parseBytes, Func<T> fallback, bool restoreBackup, out bool failed, out bool restored) where T : class
     {
         failed = false;
+        restored = false;
         var bak = BackupPath(path);
         if (!restoreBackup || !File.Exists(bak)) return fallback();
-        string key;
-        try { key = Path.GetFullPath(path); } catch { key = path; }
+        var key = KeyOf(path);
         bool first;
         lock (ReportedMissing) first = ReportedMissing.Add(key);
         try
@@ -309,13 +330,16 @@ public static class SafeFile
                     lock (LoadWarnings)
                         LoadWarnings.Add(L.F("{0} 이(가) 없어 직전 저장본({1})으로 복구했습니다.\n일부러 지운 것이면 {1} 도 함께 지우세요.",
                             Path.GetFileName(path), bak));
+                restored = true;
                 return recovered;
             }
         }
-        catch { /* .bak 도 읽지 못함 — 빈 값으로 */ }
+        catch (Exception ex) when (IsTransientReadError(ex)) { return Unreadable(bak, ex, fallback, out failed, blockPath: path); }
+        catch { /* .bak 이 손상됨 — 빈 값으로 */ }
         if (first)
             lock (LoadWarnings)
                 LoadWarnings.Add(L.F("{0} 이(가) 없고 직전 저장본({1})도 읽지 못해 빈 상태로 시작했습니다.", Path.GetFileName(path), bak));
+        failed = true;
         return fallback();
     }
 
@@ -350,19 +374,19 @@ public static class SafeFile
     {
         failed = false;
         Func<byte[], T?> parseBytes = bytes => parse(DecodeText(bytes));
-        if (!File.Exists(path)) return LoadMissing(path, parseBytes, fallback, restoreBackup, out failed);
+        if (!File.Exists(path)) return LoadMissing(path, parseBytes, fallback, restoreBackup, out failed, out _);
         byte[] bytes;
         try { bytes = ReadAllBytesRetry(path); }
         catch (Exception ex) when (IsTransientReadError(ex)) { return Unreadable(path, ex, fallback, out failed); }
-        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException) { return LoadMissing(path, parseBytes, fallback, restoreBackup, out failed); }
-        catch (Exception ex) { return Recover(path, parseBytes, fallback, ex.Message.Split('\n')[0], out failed, restoreBackup); }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException) { return LoadMissing(path, parseBytes, fallback, restoreBackup, out failed, out _); }
+        catch (Exception ex) { return Recover(path, parseBytes, fallback, ex.Message.Split('\n')[0], out failed, out _, restoreBackup); }
         try
         {
             return parseBytes(bytes) ?? fallback();
         }
         catch (Exception ex)
         {
-            return Recover(path, parseBytes, fallback, ex.Message.Split('\n')[0], out failed, restoreBackup);
+            return Recover(path, parseBytes, fallback, ex.Message.Split('\n')[0], out failed, out _, restoreBackup);
         }
     }
 
@@ -382,27 +406,48 @@ public static class SafeFile
     /// </summary>
     public static bool OriginalPreserved(string path)
     {
-        string key;
-        try { key = Path.GetFullPath(path); } catch { key = path; }
+        var key = KeyOf(path);
+        lock (LockedUnread) if (LockedUnread.Contains(key)) return false;
         lock (CorruptCopied) return !CorruptCopied.TryGetValue(key, out var copied) || copied;
+    }
+
+    // 잠금·접근 거부로 읽지 못해 이번 실행 내내 저장하지 않는 파일 (경로)
+    private static readonly HashSet<string> LockedUnread = new(StringComparer.OrdinalIgnoreCase);
+
+    private static string KeyOf(string path)
+    {
+        try { return Path.GetFullPath(path); } catch { return path; }
+    }
+
+    /// <summary>테스트용: 이 경로의 읽기 실패 기록(저장 차단·경고 중복 방지)을 잊는다 — 같은 경로를 다른 테스트가 다시 쓰게</summary>
+    internal static void ForgetLoadState(string path)
+    {
+        var key = KeyOf(path);
+        lock (LockedUnread) LockedUnread.Remove(key);
+        lock (CorruptCopied) CorruptCopied.Remove(key);
+        lock (ReportedCorrupt) ReportedCorrupt.Remove(key);
+        lock (ReportedMissing) ReportedMissing.Remove(key);
     }
 
     /// <summary>
     /// 저장 직전 확인: 덮어써도 원본을 잃지 않으면 true. 사본을 만들지 못했던 파일이면
     /// - 그 사이 파일이 없어졌으면(사용자가 옮기거나 지움) 잃을 것이 없으므로 true
-    /// - 아니면 사본을 다시 만들어 본다 (백신 검사 등 잠깐의 잠금으로 실패했던 경우 이번 실행 내내 저장이 막히지 않게)
+    /// - 아니면 사본을 다시 만들어 본다 (.corrupt 사본을 만들지 못했던 손상 파일)
+    /// 잠금·접근 거부로 읽지 못한 파일은 사본 여부와 상관없이 이번 실행 내내 false 다 (시작 경고가 "다시 시작하기 전에는 저장하지 않습니다" 라고 한다) —
+    /// 원본과 .bak 이 모두 없어진 경우만 예외.
     /// </summary>
     public static bool EnsureOriginalPreserved(string path)
     {
         if (OriginalPreserved(path)) return true;
+        var key = KeyOf(path);
+        // 잠겨 읽지 못한 파일: 원본(또는 그 .bak)이 남아 있는 동안은 계속 막는다. 둘 다 없어졌으면(사용자가 옮기거나 지움) 잃을 것이 없다
+        lock (LockedUnread) if (LockedUnread.Contains(key)) return !File.Exists(path) && !File.Exists(BackupPath(path));
         if (!File.Exists(path)) return true;
         try
         {
             KeepCorruptCopy(path);
         }
         catch { return false; }
-        string key;
-        try { key = Path.GetFullPath(path); } catch { key = path; }
         lock (CorruptCopied) CorruptCopied[key] = true;
         return true;
     }
@@ -483,8 +528,9 @@ public static class SafeFile
     /// 직전 저장본(.bak)이 읽히면 그 내용을 원본 자리로 되돌려 쓴다 (전원이 꺼져 0바이트가 된 경우 등).
     /// 같은 손상 파일(수정 시각·크기)을 다시 읽으면 사본·경고는 다시 만들지 않는다.
     /// </summary>
-    private static T Recover<T>(string path, Func<byte[], T?> parseBytes, Func<T> fallback, string why, out bool failed, bool restoreBackup = true) where T : class
+    private static T Recover<T>(string path, Func<byte[], T?> parseBytes, Func<T> fallback, string why, out bool failed, out bool restored, bool restoreBackup = true) where T : class
     {
+        restored = false;
         var first = FirstReport(path);
         var backup = $"{path}.corrupt-{DateTime.Now:yyyyMMdd-HHmmss}";
         string? copyError = null;
@@ -492,8 +538,7 @@ public static class SafeFile
         {
             try { backup = KeepCorruptCopy(path); }
             catch (Exception ex) { copyError = ex.Message.Split('\n')[0]; }
-            string key;
-            try { key = Path.GetFullPath(path); } catch { key = path; }
+            var key = KeyOf(path);
             lock (CorruptCopied) CorruptCopied[key] = copyError == null;
         }
         // 사본을 만들지 못했으면 "보관했습니다" 라고 하지 않는다
@@ -515,6 +560,7 @@ public static class SafeFile
                             LoadWarnings.Add(L.F("{0} 을(를) 읽지 못해 직전 저장본({1})으로 복구했습니다.\n{2}\n({3})",
                                 Path.GetFileName(path), bak, kept, why));
                     failed = false;
+                    restored = true;
                     return recovered;
                 }
             }

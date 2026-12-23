@@ -22,7 +22,7 @@ public class Review3VaultStorageTests
     // ----- 원본 사본을 만들지 못한 파일 -----
 
     [Fact]
-    public void 사본을_못_만든_파일은_잠금이_풀리면_다시_사본을_만들고_저장을_허용한다()
+    public void 잠겨서_못_읽은_파일은_잠금이_풀려도_이번_실행_내내_저장을_막는다()
     {
         var dir = TempDir();
         var path = Path.Combine(dir, "locked.json");
@@ -37,11 +37,11 @@ public class Review3VaultStorageTests
         }
         Assert.Empty(Directory.GetFiles(dir, "locked.json.corrupt-*"));
 
-        // 잠금이 풀리면 저장 직전 확인에서 사본을 만들고 허용 (이번 실행 내내 막히지 않게)
-        Assert.True(SafeFile.EnsureOriginalPreserved(path));
-        Assert.True(SafeFile.OriginalPreserved(path));
-        var copy = Assert.Single(Directory.GetFiles(dir, "locked.json.corrupt-*"));
-        Assert.Equal("[\"a\"]", File.ReadAllText(copy));
+        // 잠금이 풀려도 막는다 — 시작 경고("다시 시작하기 전에는 저장하지 않습니다")와 같게. 빈 목록이 원본을 덮지 않는다
+        Assert.False(SafeFile.EnsureOriginalPreserved(path));
+        Assert.False(SafeFile.OriginalPreserved(path));
+        Assert.Empty(Directory.GetFiles(dir, "locked.json.corrupt-*"));
+        Assert.Equal("[\"a\"]", File.ReadAllText(path));
     }
 
     [Fact]

@@ -64,9 +64,13 @@ public static class Profiles
         {
             var src = Path.Combine(rootDir, f);
             var dst = Path.Combine(profileDir, f);
-            if (!File.Exists(src) || File.Exists(dst)) continue;
-            try { File.Move(src, dst); moved++; }
-            catch (Exception ex) { failed.Add($"{f} ({ex.Message.Split('\n')[0]})"); }
+            var movedThis = false;
+            if (File.Exists(src) && !File.Exists(dst))
+            {
+                try { File.Move(src, dst); moved++; movedThis = true; }
+                catch (Exception ex) { failed.Add($"{f} ({ex.Message.Split('\n')[0]})"); }
+            }
+            ClaimBackup(src, dst, movedThis, failed);
         }
         foreach (var d in DataDirs)
         {
@@ -80,6 +84,24 @@ public static class Profiles
             warn?.Invoke(L.F("로그인 전 데이터 일부를 프로필로 옮기지 못했습니다:\n{0}\n{1}\n→ {2}\n\n다른 프로그램이 파일을 쓰고 있지 않은지 확인한 뒤 Nubis 를 다시 시작하면 다시 옮깁니다. 그 전에 같은 데이터를 새로 만들면 자동으로 옮기지 않으니 직접 옮기세요.",
                 string.Join("\n", failed), rootDir, profileDir));
         return moved;
+    }
+
+    /// <summary>
+    /// 공통 폴더에 남은 직전 저장본(.bak)을 정리한다. 원본이 공통 폴더에 그대로 있으면(못 옮겼거나 프로필에 이미 있음) 짝이 맞으니 건드리지 않는다.
+    /// 원본이 공통 폴더에서 없어졌는데 .bak 만 남으면, 나중에 공통 폴더로 시작할 때 오래된 .bak 이 "복구" 로 되살아난다 —
+    /// 방금 원본을 옮겼거나 프로필에 같은 파일이 아직 없으면 .bak 도 프로필로 옮기고, 프로필에 이미 자기 데이터가 있으면 지운다.
+    /// </summary>
+    private static void ClaimBackup(string src, string dst, bool movedThis, System.Collections.Generic.List<string> failed)
+    {
+        var srcBak = SafeFile.BackupPath(src);
+        var dstBak = SafeFile.BackupPath(dst);
+        if (!File.Exists(srcBak) || File.Exists(src)) return;
+        try
+        {
+            if (!File.Exists(dstBak) && (movedThis || !File.Exists(dst))) File.Move(srcBak, dstBak);
+            else File.Delete(srcBak);
+        }
+        catch (Exception ex) { failed.Add($"{Path.GetFileName(srcBak)} ({ex.Message.Split('\n')[0]})"); }
     }
 
     /// <summary>
