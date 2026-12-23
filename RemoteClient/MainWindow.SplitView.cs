@@ -69,6 +69,9 @@ public partial class MainWindow
             // 머리줄 제목 바인딩이 탭(→ 세션 뷰)을 붙잡지 않게 푼다
             BindingOperations.ClearBinding(SplitLeftTitle, TextBlock.TextProperty);
             BindingOperations.ClearBinding(SplitRightTitle, TextBlock.TextProperty);
+            // 머리줄 Tag 도 — 마지막으로 나란히 보던 탭(→ 세션 뷰)을 닫은 뒤에도 붙잡고 있었다
+            SplitLeftHeader.Tag = null;
+            SplitRightHeader.Tag = null;
             return;
         }
         SetSplitHeader(SplitLeftHeader, SplitLeftTitle, left!, left == selected);

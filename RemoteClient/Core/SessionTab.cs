@@ -14,6 +14,11 @@ public interface ISessionView
     event Action<SessionStatus>? StatusChanged;
     void FocusSession();
     void CloseSession();
+    /// <summary>
+    /// 앱 종료용: 세션을 닫고, 닫으면서 마무리해야 할 일(SFTP 편집 마지막 업로드)이 끝나면 완료되는 Task.
+    /// 기본은 CloseSession 후 바로 완료 — 마무리할 일이 있는 SshSessionView 만 다시 정의한다. 탭 닫기는 기다리지 않고 CloseSession 을 쓴다
+    /// </summary>
+    System.Threading.Tasks.Task CloseSessionAsync() { CloseSession(); return System.Threading.Tasks.Task.CompletedTask; }
     /// <summary>터미널 화면의 마지막 N 줄. 터미널이 아니면(RDP) null. UI 스레드에서 호출</summary>
     System.Threading.Tasks.Task<string?> ReadTerminalAsync(int lines);
     /// <summary>터미널에서 선택한 텍스트. 터미널이 아니면 null. UI 스레드에서 호출</summary>
