@@ -78,8 +78,9 @@ public partial class MainWindow
                             bcts.CancelAfter(TimeSpan.FromSeconds(3));
                             var n = await tcp.GetStream().ReadAsync(buf, bcts.Token);
                             var banner = Encoding.ASCII.GetString(buf, 0, n).Split('\n')[0].Trim();
-                            // 원문은 서버가 임의로 보낸 것 — SSH- 로 시작하지 않으면 내용을 결과에 싣지 않고, 배너도 제어 문자는 드러내 싣는다
-                            line += banner.StartsWith("SSH-", StringComparison.Ordinal) ? $" — 배너 {McpHelpers.VisibleControlChars(banner)}" : " — SSH 배너 아님";
+                            // 원문은 서버가 임의로 보낸 것 — SSH- 로 시작하지 않으면 내용을 결과에 싣지 않고, 배너도 80자로 자르고
+                            // 인쇄 가능한 ASCII 만 싣는다 (나머지는 ?) — 긴 문장·비ASCII 로 Claude 에게 지시문을 끼워 넣지 못하게
+                            line += banner.StartsWith("SSH-", StringComparison.Ordinal) ? $" — 배너 {McpHelpers.SanitizeBanner(banner)}" : " — SSH 배너 아님";
                         }
                         catch { line += " — 배너 없음 (SSH 가 아니거나 응답 지연)"; }
                     }

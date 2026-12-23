@@ -22,12 +22,20 @@ public class Audit8ReadOnlyTests
     [InlineData("echo %USERNAME%%CMDCMDLINE%")]
     [InlineData("echo %USERNAME:~0,1%")]
     [InlineData("echo %PATH:a=b%")]
+    // 사용자가 값을 정할 수 있어 & · 공백이 들어갈 수 있는 변수 (값이 확장되며 명령이 쪼개진다)
+    [InlineData("echo %PATH%")]
+    [InlineData("echo %TEMP%")]
+    [InlineData("echo %TMP%")]
+    [InlineData("echo %USERPROFILE%")]
+    [InlineData("echo %HOMEPATH%")]
+    [InlineData("echo %USERNAME%")]
+    [InlineData("echo \"%USERNAME%\"")]
     public void cmd_허용_목록_밖_변수는_거부(string cmd) => Assert.False(Cmd(cmd));
 
     [Theory]
-    [InlineData("echo %USERNAME%")]
     [InlineData("echo %COMPUTERNAME% %USERDOMAIN%")]
-    [InlineData("echo \"%USERNAME%\"")]
+    [InlineData("echo \"%COMPUTERNAME%\"")]
+    [InlineData("echo %ERRORLEVEL% %RANDOM% %DATE% %TIME% %CD%")]
     [InlineData("echo %SystemRoot%")]
     [InlineData("dir %WINDIR%")]
     [InlineData("echo %PROCESSOR_ARCHITECTURE%")]

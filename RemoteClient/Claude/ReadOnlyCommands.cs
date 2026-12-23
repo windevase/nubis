@@ -676,6 +676,35 @@ public static class ReadOnlyCommands
     private static readonly HashSet<string> PsGetDenied = new(StringComparer.OrdinalIgnoreCase)
     {
         "Get-WindowsUpdate", "Get-WUList", "Get-WUInstall",
+        // 파일을 쓰는 보고서·로그 생성 (-LogPath · -Path · -DestinationPath · -OutputDirectory)
+        "Get-WindowsUpdateLog", "Get-GPOReport", "Get-GPResultantSetOfPolicy", "Get-StorageDiagnosticInfo", "Get-NetView",
+        // 인증서 요청 발급(-CertStoreLocation) · 원격 클러스터/브로커 이름(그 서버로 인증 전송) · 로그인 컨텍스트 전환
+        "Get-Certificate", "Get-Cluster", "Get-RDUserSession",
+        "Select-AzSubscription", "Select-AzContext", "Select-AzureSubscription", "Select-AzureRmSubscription", "Select-AzureRmContext", "Select-MgProfile",
+    };
+
+    /// <summary>
+    /// Get · Test · Resolve 동사 cmdlet 중 -Path · -LogPath · -DestinationPath · -OutputDirectory · -OutFile · -FilePath 류 매개변수를
+    /// (접두 약어 포함) 줘도 읽기만 하는 것. 이 목록 밖의 Get-* 에 그런 매개변수가 붙으면 파일을 쓰는 cmdlet 일 수 있어 거부한다
+    /// </summary>
+    private static readonly HashSet<string> PsPathReaders = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Get-Content", "Get-ChildItem", "Get-Item", "Get-ItemProperty", "Get-ItemPropertyValue", "Get-FileHash", "Get-Acl",
+        "Get-AuthenticodeSignature", "Get-PfxCertificate", "Get-WinEvent", "Get-EventLog", "Get-Location", "Get-Help", "Get-Command",
+        "Get-PSDrive", "Test-Path", "Resolve-Path",
+    };
+
+    /// <summary>출력·대상 경로를 받는 매개변수 이름 (앞부분만 쓴 약어도 같은 매개변수로 해석되므로 접두 일치로 본다)</summary>
+    private static readonly string[] PsPathParams =
+    {
+        "path", "literalpath", "logpath", "destinationpath", "destination", "outputdirectory", "outputpath", "outputfile", "outfile",
+        "filepath", "outputfolder", "savepath", "exportpath", "targetpath", "reportpath",
+    };
+
+    /// <summary>Select 동사는 아는 cmdlet 만 (Select-AzSubscription 처럼 로그인 컨텍스트를 바꾸는 것이 있음)</summary>
+    private static readonly HashSet<string> PsSelectAllowed = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Select-Object", "Select-String", "Select-Xml",
     };
 
     /// <summary>
@@ -687,6 +716,7 @@ public static class ReadOnlyCommands
         "Format-Table", "Format-List", "Format-Wide", "Format-Custom", "Format-Hex",
         "ConvertTo-Json", "ConvertTo-Csv", "ConvertTo-Html", "ConvertTo-Xml", "ConvertTo-SecureString",
         "ConvertFrom-Json", "ConvertFrom-Csv", "ConvertFrom-StringData", "ConvertFrom-SecureString", "ConvertFrom-SddlString", "ConvertFrom-Markdown",
+        "ConvertFrom-Yaml", "ConvertTo-Yaml",
     };
 
     private static readonly HashSet<string> PsSpecific = new(StringComparer.OrdinalIgnoreCase)
@@ -734,7 +764,7 @@ public static class ReadOnlyCommands
         if (DoubleQuotedInner(command).Any(i => i.Contains('$'))) { reason = "큰따옴표 안 변수 확장"; return false; }
         if (PsAdjacentToken(command)) { reason = "이어 붙은 토큰 (문자열·변수 연결)"; return false; }
         // -ComputerName · -CimSession · -Session 은 원격 컴퓨터에 접속(인증)한다 (gwmi -ComputerName 공격자 서버 → NTLM 해시 전송)
-        if (Regex.IsMatch(bare, @"(?<![\w$-])-(?:cn|co(?:m(?:p(?:u(?:t(?:e(?:r(?:n(?:a(?:m(?:e)?)?)?)?)?)?)?)?)?)?|cims\w*|pssession\w*|session\w*)(?![\w-])", RegexOptions.IgnoreCase))
+        if (Regex.IsMatch(bare, @"(?<![\w$-])-(?:cn|co(?:m(?:p(?:u(?:t(?:e(?:r(?:n(?:a(?:m(?:e)?)?)?)?)?)?)?)?)?)?|cims\w*|pssession\w*|session\w*|connectionbroker|cluster)(?![\w-])", RegexOptions.IgnoreCase))
         { reason = "원격 컴퓨터 지정(-ComputerName·-CimSession·-Session)"; return false; }
         // ComputerName 이 위치 인자인 cmdlet 도 있다: Test-WSMan 공격자 -Authentication Negotiate 는 그 서버로 인증을 보낸다.
         // AD cmdlet 의 -Server(Get-ADUser -Server 공격자)는 LDAP 로 현재 계정 인증을 보낸다. 접두어 약어(-ser · -auth)도 같이
@@ -773,10 +803,28 @@ public static class ReadOnlyCommands
             var name = m.Value;
             if (PsSpecific.Contains(name)) continue;
             if (!PsVerbs.Contains(m.Groups[1].Value) || PsGetDenied.Contains(name)) { reason = $"읽기 전용이 아닌 cmdlet: {name}"; return false; }
+            if (m.Groups[1].Value.Equals("Select", StringComparison.OrdinalIgnoreCase) && !PsSelectAllowed.Contains(name))
+            { reason = $"확인되지 않은 Select cmdlet: {name}"; return false; }
             if (m.Groups[1].Value.Equals("Test", StringComparison.OrdinalIgnoreCase) && !PsTestAllowed.Contains(name))
             { reason = $"확인되지 않은 Test cmdlet: {name}"; return false; }
             if (m.Groups[1].Value.ToLowerInvariant() is "format" or "convertto" or "convertfrom" && !PsFormatConvertAllowed.Contains(name))
             { reason = $"확인되지 않은 Format·Convert cmdlet: {name}"; return false; }
+        }
+
+        // 파일을 쓰거나 외부로 보내는 출력 매개변수(-Path · -LogPath · -DestinationPath · -OutputDirectory · -OutFile · -FilePath 와 그 약어)가 붙은
+        // Get·Test·Resolve cmdlet 은 읽기 전용 확인된 것(PsPathReaders)만 — Get-WindowsUpdateLog -LogPath 처럼 이름만 Get 인 것을 거른다.
+        // 파이프라인 구간별로 본다 (Sort-Object -Descending 의 -De 가 다른 구간 cmdlet 에 번지지 않게)
+        foreach (var stage in Regex.Split(bare, @"[|;&\r\n{}()]"))
+        {
+            var risky = Regex.Matches(stage, @"(?<![\w$-])([A-Za-z]+)-([A-Za-z][A-Za-z0-9]*)\b").Cast<Match>()
+                .Where(m => m.Groups[1].Value.ToLowerInvariant() is "get" or "test" or "resolve" && !PsPathReaders.Contains(m.Value)).ToList();
+            if (risky.Count == 0) continue;
+            foreach (Match pm in Regex.Matches(stage, @"(?<![\w$-])-([A-Za-z]+)(?![\w-])"))
+            {
+                var pn = pm.Groups[1].Value.ToLowerInvariant();
+                if (PsPathParams.Any(n => n.StartsWith(pn, StringComparison.Ordinal)))
+                { reason = $"출력·경로 매개변수 {pm.Value} 를 받는 확인되지 않은 cmdlet: {risky[0].Value}"; return false; }
+            }
         }
 
         // ( ) { } 도 구분자로 나눠, 인자 자리의 (rm x) · $(del x) · 스크립트 블록 안의 명령까지 각각 명령으로 검사
@@ -826,11 +874,16 @@ public static class ReadOnlyCommands
 
     // ================================================================ cmd
 
-    /// <summary>cmd 에서 %이름% 으로 써도 되는 환경 변수 (값에 큰따옴표·&amp;·|·&lt;·&gt; 가 들어갈 수 없는 시스템 변수). CMDCMDLINE · CMDEXTVERSION · 사용자 정의 변수는 제외</summary>
+    /// <summary>
+    /// cmd 에서 %이름% 으로 써도 되는 환경 변수 (값에 큰따옴표·&amp;·|·&lt;·&gt; 가 들어갈 수 없는 시스템 변수·동적 변수).
+    /// 사용자가 값을 정할 수 있는 PATH · TEMP · TMP · USERPROFILE · HOMEPATH · USERNAME 과 CMDCMDLINE · CMDEXTVERSION · 사용자 정의 변수는 제외
+    /// (ERRORLEVEL · RANDOM 은 숫자, DATE · TIME 은 날짜·시간 형식. CD 는 현재 폴더 — 이 판정기가 보지 못하는 폴더 이름의 &amp; 는 가정 밖)
+    /// </summary>
     private static readonly HashSet<string> CmdSafeVars = new(StringComparer.OrdinalIgnoreCase)
     {
-        "COMPUTERNAME", "USERNAME", "USERDOMAIN", "OS", "PROCESSOR_ARCHITECTURE", "NUMBER_OF_PROCESSORS", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR",
-        "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMDATA", "TEMP", "TMP", "PATH", "PATHEXT", "USERPROFILE", "HOMEDRIVE", "APPDATA", "LOCALAPPDATA",
+        "COMPUTERNAME", "USERDOMAIN", "OS", "PROCESSOR_ARCHITECTURE", "NUMBER_OF_PROCESSORS", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR",
+        "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMDATA", "PATHEXT", "HOMEDRIVE", "APPDATA", "LOCALAPPDATA",
+        "ERRORLEVEL", "RANDOM", "DATE", "TIME", "CD",
     };
 
     private static bool CheckCmd(string command, out string reason)

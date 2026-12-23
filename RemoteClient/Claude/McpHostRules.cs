@@ -85,6 +85,97 @@ internal static class McpHostRules
             .Where(k => b.GetValueOrDefault(k) != a.GetValueOrDefault(k)).ToList();
     }
 
+    /// <summary>changes(ApplyHostArgs 의 변경 목록)에 label 항목이 있는가 ("라벨: 이전 → 이후" 형식의 머리말 비교)</summary>
+    public static bool HasChange(IEnumerable<string> changes, string label) =>
+        changes.Any(c => c.StartsWith(label + ":", StringComparison.Ordinal));
+
+    /// <summary>
+    /// 승인을 기다리는 동안 원본(current)의 접속 대상·필드가 요청 시점(snapshot)과 달라졌는데 이 요청이 그 필드를 덮어쓰려 하면, 그 필드 이름들.
+    /// 비어 있으면 안전하게 반영 가능. 요청이 건드리지 않는 필드의 변경(대기 중 다른 경로가 바꾼 값)은 무시한다.
+    /// 프로토콜·주소·포트는 접속 대상 한 묶음 — 하나라도 요청에 있으면 셋 모두 비교한다
+    /// </summary>
+    public static List<string> StaleFields(HostEntry snapshot, HostEntry current, IReadOnlyCollection<string> changes)
+    {
+        var stale = new List<string>();
+        if ((HasChange(changes, "프로토콜") || HasChange(changes, "주소") || HasChange(changes, "포트")) &&
+            (snapshot.Protocol != current.Protocol || snapshot.Address != current.Address || snapshot.Port != current.Port))
+            stale.Add("접속 대상(프로토콜·주소·포트)");
+        void Check(string label, bool differs) { if (differs && HasChange(changes, label)) stale.Add(label); }
+        Check("이름", snapshot.Label != current.Label);
+        Check("그룹", snapshot.Group != current.Group);
+        Check("사용자명", snapshot.Username != current.Username);
+        Check("공인 IP", snapshot.PublicIp != current.PublicIp);
+        Check("공인 IP 로 접속", snapshot.UsePublicIp != current.UsePublicIp);
+        Check("Vault 계정", snapshot.VaultId != current.VaultId);
+        Check(FavoriteLabel, snapshot.Favorite != current.Favorite);
+        Check(JumpLabel, snapshot.JumpHostId != current.JumpHostId);
+        Check(GatewayLabel, snapshot.RdpGateway != current.RdpGateway);
+        Check(NlaLabel, snapshot.RdpDisableNla != current.RdpDisableNla);
+        return stale;
+    }
+
+    /// <summary>
+    /// update_host 승인 뒤: 요청에서 실제로 바뀐 항목(changes)만 사본(copy)에서 원본(original)으로 반영한다 — 승인을 기다리는 동안
+    /// 다른 경로가 바꾼 다른 필드는 되돌리지 않게. changes 에 있는 모든 라벨은 반드시 반영된다 (ApplyHostArgs 의 Note 라벨과 1:1).
+    /// 프로토콜을 바꿔 ApplyHostArgs 가 정리한 프로토콜 전용 값(점프 서버·RD 게이트웨이·NLA·포트 포워딩·키 파일 경로)도 같이 반영된다.
+    /// tagsBefore · pwBefore · keyBefore 는 요청 시점의 원본 값 (태그는 바뀐 키만, 비밀번호·키 경로는 그사이 새로 저장된 값을 지우지 않기 위해).
+    /// 반환: 사용자에게 알릴 "지우지 않았음" 안내 (없으면 빈 목록)
+    /// </summary>
+    public static List<string> ApplyChanges(HostEntry original, HostEntry copy, IReadOnlyCollection<string> changes,
+        IReadOnlyDictionary<string, string>? tagsBefore, string? pwBefore, string? keyBefore)
+    {
+        var kept = new List<string>();
+        bool Changed(string label) => HasChange(changes, label);
+        // 주소·포트·프로토콜은 접속 대상을 정하는 한 묶음 — 하나라도 바뀌었으면 셋을 함께 (한쪽만 옛 값이면 엉뚱한 서버·포트로 이어질 수 있음)
+        if (Changed("프로토콜") || Changed("주소") || Changed("포트"))
+        {
+            if (original.Address != copy.Address) { original.SshBannerOs = null; original.OsDistro = null; SshServerOs.ForgetProbes(original.Id); }   // 다른 서버일 수 있어 다음 접속 때 다시 판별
+            else if (original.Port != copy.Port) { original.OsDistro = null; SshServerOs.ForgetProbes(original.Id); }   // 같은 주소의 다른 포트 (NAT 뒤 다른 서버일 수 있음)
+            original.Protocol = copy.Protocol; original.Address = copy.Address; original.Port = copy.Port;
+        }
+        if (Changed("이름")) original.Label = copy.Label;
+        if (Changed("그룹")) original.Group = copy.Group;
+        if (Changed("사용자명")) original.Username = copy.Username;
+        if (Changed("공인 IP")) original.PublicIp = copy.PublicIp;
+        if (Changed("공인 IP 로 접속")) original.UsePublicIp = copy.UsePublicIp;
+        if (Changed("Vault 계정")) original.VaultId = copy.VaultId;
+        if (Changed(FavoriteLabel)) original.Favorite = copy.Favorite;
+        if (Changed(JumpLabel)) original.JumpHostId = copy.JumpHostId;
+        if (Changed(GatewayLabel)) original.RdpGateway = copy.RdpGateway;
+        if (Changed(NlaLabel)) original.RdpDisableNla = copy.RdpDisableNla;
+        // 위에서 반영한 프로토콜이 SSH 가 아니면 포트 포워딩 규칙도 지운다 (편집 창과 같음). 승인 창에 보인 개수와 달라도
+        // (대기 중 편집 창에서 규칙을 바꿈) SSH 가 아닌 호스트의 규칙은 쓰이지 않으므로 같이 지운다
+        ClearForwardsIfNotSsh(original);
+        // 태그는 요청에서 바뀐 키만 원본에 반영 (대기 중 다른 경로로 바뀐 다른 키는 유지)
+        var tagKeys = ChangedTagKeys(tagsBefore, copy.Tags);
+        if (tagKeys.Count > 0)
+        {
+            var merged = original.Tags == null ? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) : new Dictionary<string, string>(original.Tags, StringComparer.OrdinalIgnoreCase);
+            foreach (var key in tagKeys)
+            {
+                if (copy.Tags != null && copy.Tags.TryGetValue(key, out var v)) merged[key] = v;
+                else merged.Remove(key);
+            }
+            original.Tags = merged.Count > 0 ? merged : null;
+        }
+        // 기억한 답 지우기는 승인 시점의 답 전체를 지운다 (대기 중 새로 기억한 답 포함 — 사용자가 지우기를 승인했으므로)
+        if (copy.PromptAnswers == null && Changed(AnswersLabel)) original.PromptAnswers = null;
+        // 비밀번호 · 키 파일 경로는 승인한 지우기만. 승인을 기다리는 동안 사용자가 새로 저장한 값(접속 때 입력·편집 창)은
+        // 승인 창에 보인 값이 아니므로 지우지 않는다
+        if (Changed(McpHostParity.PasswordLabel))
+        {
+            if (original.ProtectedPassword == pwBefore) original.ProtectedPassword = null;
+            else kept.Add("대기 중 새로 저장된 비밀번호는 지우지 않았습니다.");
+        }
+        if (Changed(McpHostParity.KeyPathLabel))
+        {
+            if (original.KeyPath == keyBefore) original.KeyPath = null;
+            else kept.Add("대기 중 새로 저장된 키 파일 경로는 지우지 않았습니다.");
+        }
+        if (original.PrivateIp != null && !original.IsCloud) original.PrivateIp = original.Address;
+        return kept;
+    }
+
     private static readonly string[] RiskyLabels = { "주소", "공인", "Vault", "포트", JumpLabel, GatewayLabel, NlaLabel };
 
     /// <summary>접속 대상·계정·경로를 바꾸는 변경 (승인 창에 경고)</summary>
