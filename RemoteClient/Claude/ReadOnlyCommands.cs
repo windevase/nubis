@@ -751,8 +751,9 @@ public static class ReadOnlyCommands
     /// <summary>접두 약어(-Dest · -Dir · -Pa · -O)가 위 매개변수가 될 수 있는 전체 이름</summary>
     private static readonly string[] PsWriteFullNames = { "path", "file", "directory", "folder", "destination", "output" };
 
-    /// <summary>끝나지 않고 기다리는 매개변수 (Get-Content -Wait · Get-Counter -Continuous · -Tail). 접두 약어 포함</summary>
-    private static readonly string[] PsWaitParams = { "wait", "continuous", "tail" };
+    /// <summary>끝나지 않고 기다리는 매개변수 (Get-Content -Wait · Get-Counter -Continuous). 접두 약어 포함.
+    /// -Tail 은 마지막 N 줄을 읽고 끝나므로 허용 (-Wait 과 함께면 -Wait 으로 거부)</summary>
+    private static readonly string[] PsWaitParams = { "wait", "continuous" };
 
     /// <summary>Where-Object 의 단순 형태(Where-Object 속성 -eq 값)에서 허용하는 매개변수 — 비교 연산자와 -Property · -Value 만</summary>
     private static readonly HashSet<string> PsWhereParams = new(StringComparer.OrdinalIgnoreCase)
