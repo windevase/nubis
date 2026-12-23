@@ -158,7 +158,8 @@ public partial class MainWindow
                 }
                 if (!_tabs.Contains(tab)) throw new McpToolException("승인을 기다리는 동안 탭이 닫혀 입력하지 않았습니다.");
                 var before = await tab.Session.ReadTerminalAsync(200) ?? "";
-                var ok = tab.Session.SendText(text + (enter ? "\r" : ""));
+                // 자동 승인은 끝 줄바꿈을 뗀 줄만 판정했다 → 그 줄만 보내고 Enter 는 한 번 (원문 + \r 이면 Enter 두 번)
+                var ok = tab.Session.SendText((auto ? McpHelpers.StripOneTrailingNewline(text) : text) + (enter ? "\r" : ""));
                 AuditLog.Write("send_to_terminal", new[] { target }, logged,
                     ok ? (auto ? "자동 승인(읽기 전용)·입력" : "승인·입력") : "실패(세션 끊김)");
                 if (!ok) throw new McpToolException("세션이 연결되어 있지 않아 입력하지 못했습니다.");

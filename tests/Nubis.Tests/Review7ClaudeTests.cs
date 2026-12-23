@@ -90,7 +90,6 @@ public class Review7ClaudeTests
     [Theory]
     [InlineData("Get-Service -Name w32time | Format-Table -AutoSize")]
     [InlineData("Get-EventLog -LogName System -Source EventLog -Newest 5")]
-    [InlineData("Test-Connection 8.8.8.8 -Count 1")]
     [InlineData("Get-Process | Sort-Object CPU -Descending | Select-Object -First 5")]
     public void PowerShell_조회는_여전히_읽기_전용(string cmd) =>
         Assert.True(ReadOnlyCommands.IsReadOnly(cmd, CommandShell.PowerShell), cmd);

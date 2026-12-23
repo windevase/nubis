@@ -64,7 +64,7 @@ public partial class MainWindow
                 _ => throw new McpToolException("protocol 은 ssh 또는 rdp 입니다."),
             };
             // 클라우드 호스트도 편집 창처럼 바꿀 수 있다 — 동기화는 새 호스트에만 OS 로 프로토콜을 정하고 기존 호스트의 값은 유지한다 (CloudSync.Apply)
-            Note("프로토콜", h.ProtocolText, p == Protocol.Ssh ? "SSH" : "RDP");
+            Note(McpHostRules.ProtocolLabel, h.ProtocolText, p == Protocol.Ssh ? "SSH" : "RDP");
             if (isNew || p != h.Protocol)
             {
                 protocolChanged = !isNew;
@@ -73,7 +73,7 @@ public partial class MainWindow
                 h.Protocol = p;
                 if (!Has(a, "port") && (isNew || h.Port == oldDefault)) h.Port = HostEntry.PreferredPort(p);
                 // 프로토콜을 바꾸며 기본 포트로 따라 바뀐 포트도 승인 창·결과에 보인다 (조용히 바뀌지 않게)
-                if (!isNew && h.Port != oldPort) Note("포트", oldPort, h.Port);
+                if (!isNew && h.Port != oldPort) Note(McpHostRules.PortLabel, oldPort, h.Port);
             }
         }
         if (Has(a, "address"))
@@ -81,14 +81,14 @@ public partial class MainWindow
             var addr = Arg(a, "address").Trim();
             if (McpHostRules.AddressError("address", addr) is { } addrErr) throw new McpToolException(addrErr);
             if (h.IsCloud) throw new McpToolException("클라우드 동기화 호스트의 주소는 동기화로만 바뀝니다.");
-            Note("주소", h.Address, addr);
+            Note(McpHostRules.AddressLabel, h.Address, addr);
             h.Address = addr;
         }
         if (Has(a, "port"))
         {
             var port = IntArg(a, "port") ?? 0;
             if (port is < 1 or > 65535) throw new McpToolException("port 는 1~65535 입니다.");
-            Note("포트", h.Port, port);
+            Note(McpHostRules.PortLabel, h.Port, port);
             h.Port = port;
         }
         // 이름·그룹·사용자명에 보이지 않는 제어·양방향 문자(U+202E 등)를 넣으면 목록·승인 창에서 다른 서버처럼 보이게 꾸밀 수 있다 → 거부
@@ -99,7 +99,7 @@ public partial class MainWindow
             if (McpHostRules.LengthError(field, v) is { } lenErr) throw new McpToolException(lenErr);
             return v;
         }
-        if (Has(a, "label")) { var v = Visible("label"); Note("이름", h.Label, v); h.Label = v; }
+        if (Has(a, "label")) { var v = Visible("label"); Note(McpHostRules.NameLabel, h.Label, v); h.Label = v; }
         if (Has(a, "tags") || BoolArg(a, "replace_tags") == true)
         {
             var updates = new List<KeyValuePair<string, string?>>();
@@ -124,29 +124,29 @@ public partial class MainWindow
         if (Has(a, "group"))
         {
             if (h.IsCloud) throw new McpToolException("클라우드 호스트의 그룹은 클라우드 프로필입니다 (group 을 바꿀 수 없음).");
-            var v = Visible("group"); Note("그룹", h.Group, v); h.Group = v;
+            var v = Visible("group"); Note(McpHostRules.GroupLabel, h.Group, v); h.Group = v;
         }
-        if (Has(a, "username")) { var v = Visible("username"); Note("사용자명", h.Username, v); h.Username = v; }
+        if (Has(a, "username")) { var v = Visible("username"); Note(McpHostRules.UsernameLabel, h.Username, v); h.Username = v; }
         if (Has(a, "public_ip"))
         {
             var v = Arg(a, "public_ip").Trim();
             if (McpHostRules.AddressError("public_ip", v, allowEmpty: true) is { } ipErr) throw new McpToolException(ipErr);
             if (h.IsCloud) throw new McpToolException("클라우드 호스트의 공인 IP 는 동기화로만 바뀝니다.");
-            Note("공인 IP", h.PublicIp, v.Length > 0 ? v : null);
+            Note(McpHostRules.PublicIpLabel, h.PublicIp, v.Length > 0 ? v : null);
             h.PublicIp = v.Length > 0 ? v : null;
         }
         if (Has(a, "use_public_ip"))
         {
             var v = BoolArg(a, "use_public_ip") == true;
             if (v && !h.HasPublicIp) throw new McpToolException("공인 IP 가 없는 호스트입니다.");
-            Note("공인 IP 로 접속", h.UsePublicIp, v);
+            Note(McpHostRules.UsePublicIpLabel, h.UsePublicIp, v);
             h.UsePublicIp = v;
         }
         if (Has(a, "vault"))
         {
             var spec = Arg(a, "vault").Trim();
             var v = spec.Length == 0 || spec.Equals("none", StringComparison.OrdinalIgnoreCase) ? null : ResolveVault(spec);
-            Note("Vault 계정", VaultStore.Get(h.VaultId)?.Name ?? (h.VaultId != null ? "(삭제됨)" : "없음"), v?.Name ?? "없음");
+            Note(McpHostRules.VaultLabel, VaultStore.Get(h.VaultId)?.Name ?? (h.VaultId != null ? "(삭제됨)" : "없음"), v?.Name ?? "없음");
             h.VaultId = v?.Id;
         }
         if (Has(a, "favorite"))
@@ -351,7 +351,7 @@ public partial class MainWindow
             throw new McpToolException($"승인을 기다리는 동안 {string.Join(", ", stale)} 이(가) 바뀌어 적용하지 않았습니다. 현재 값을 확인한 뒤 다시 요청하세요.");
         }
         // 새로 고른 Vault 계정이 그사이 지워졌으면 반영하지 않는다 (지워진 계정 id 가 호스트에 남지 않게)
-        if (!favoriteOnly && changes.Any(c => c.StartsWith("Vault 계정:", StringComparison.Ordinal)) && copy.VaultId != null && VaultStore.Get(copy.VaultId) == null)
+        if (!favoriteOnly && McpHostRules.HasChange(changes, McpHostRules.VaultLabel) && copy.VaultId != null && VaultStore.Get(copy.VaultId) == null)
         {
             AuditLog.Write("update_host", new[] { h.DisplayName }, text, "승인 후 취소 (대기 중 Vault 계정이 지워짐)");
             throw new McpToolException("승인을 기다리는 동안 Vault 계정이 지워져 바꾸지 않았습니다.");

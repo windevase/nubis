@@ -382,7 +382,6 @@ public class ReadOnlyCommandTests
     [InlineData("Get-CimInstance Win32_LogicalDisk | Format-Table DeviceID, FreeSpace")]
     [InlineData("Get-EventLog -LogName System -Newest 20")]
     [InlineData("ipconfig /all")]
-    [InlineData("Test-NetConnection 10.0.0.1 -Port 443")]
     [InlineData("Get-ChildItem C:\\logs | ForEach-Object { $_.Name }")]
     [InlineData("hostname; whoami")]
     [InlineData("netstat -ano | findstr 3389")]
