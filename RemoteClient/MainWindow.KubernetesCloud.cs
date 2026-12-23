@@ -191,16 +191,20 @@ public partial class MainWindow
         }
     }
 
-    /// <summary>바뀐 클러스터 목록을 저장하고 연결 테스트 결과를 정리한다. 저장에 실패하면 예외 (저장소는 그대로)</summary>
-    private void CommitClusters(List<K8sCluster> list, IReadOnlyCollection<CloudProfile> profiles)
+    /// <summary>
+    /// 바뀐 클러스터 목록을 저장하고 연결 테스트 결과를 정리한다. 저장에 실패하면 예외 (저장소는 그대로).
+    /// 내용이 그대로면 저장하지 않는다 (false)
+    /// </summary>
+    private bool CommitClusters(List<K8sCluster> list, IReadOnlyCollection<CloudProfile> profiles)
     {
-        K8sStore.ReplaceAll(list);
+        var saved = K8sStore.ReplaceAll(list);
         var ids = profiles.Select(p => p.Id).ToHashSet();
         foreach (var c in list)
             if (c.CloudProfileId is { } pid && ids.Contains(pid) && c.IsStopped) _k8sHealth.Remove(c.Id);
         // 목록에서 빠진 클러스터의 연결 테스트 결과도 정리
         var alive = list.Select(c => c.Id).ToHashSet();
         foreach (var id in _k8sHealth.Keys.Where(id => !alive.Contains(id)).ToList()) _k8sHealth.Remove(id);
+        return saved;
     }
 
     /// <summary>
@@ -233,14 +237,16 @@ public partial class MainWindow
         // 클라우드에서 찾기가 시작됐으면 그쪽이 새 결과를 반영한다
         if (_k8sFindBusy.Contains(p.Id)) return L.T("클러스터는 클라우드에서 찾기 중이라 이번엔 건너뜀");
         int added, removed;
+        bool changed;
         try
         {
             var list = K8sStore.All().Select(c => c.Clone()).ToList();
             (added, _, removed) = K8sSync.Apply(p, r, list);
-            CommitClusters(list, new[] { p });
+            changed = CommitClusters(list, new[] { p });
         }
         catch (Exception ex) { return L.F("클러스터 목록 저장 실패: {0}", CloudProviders.FirstLine(ex.Message)); }
-        if (K8sPage.Visibility == Visibility.Visible) RefreshK8s();
+        // 바뀐 게 없으면 화면도 다시 만들지 않는다 (자동 동기화마다 클러스터 카드가 깜박이지 않게)
+        if (changed && K8sPage.Visibility == Visibility.Visible) RefreshK8s();
         var parts = new List<string>();
         if (added + removed > 0) parts.Add(L.F("클러스터 추가 {0} · 제거 {1}", added, removed));
         if (r.HasUnexpectedErrors) parts.Add(L.F("클러스터 일부 조회 실패 {0}건 — 이번엔 삭제하지 않음", r.Errors.Count));

@@ -568,7 +568,11 @@ public sealed class XtermView : UserControl
 
     internal const int HighWater = 256 * 1024;
     internal const int LowWater = 64 * 1024;
-    internal const int ChunkMax = 64 * 1024;
+    /// <summary>
+    /// 페이지로 보내는 메시지 한 개의 최대 글자 수. 16K 글자(32KB)면 원문·JSON(ASCII 약 1.3배) 문자열이
+    /// 큰 객체 힙(LOH, 85KB) 아래에 머문다 — 64K 일 때 출력이 쏟아지면 gen2 GC 가 수백 번 났다
+    /// </summary>
+    internal const int ChunkMax = 16 * 1024;
     internal const int HeldMax = 4_000_000;
     /// <summary>
     /// 숨은 탭에서 아직 안 그려진 글자 한도. 숨은 페이지는 브라우저가 타이머를 늦춰(오래 숨으면 1분에 한 번) 그리기가 거의 멈추는데,
@@ -594,6 +598,15 @@ public sealed class XtermView : UserControl
         if (sb.Length <= max) return sb.Length;
         var n = max;
         if (n > 0 && char.IsHighSurrogate(sb[n - 1])) n--;
+        return n;
+    }
+
+    /// <summary>sb 의 pos 부터 최대 max 글자(그러나 남은 avail 글자 이하)를 떼어 낼 길이. 서로게이트 쌍 가운데서 자르지 않는다</summary>
+    public static int ChunkLength(System.Text.StringBuilder sb, int pos, int avail, int max)
+    {
+        if (avail <= max) return avail;
+        var n = max;
+        if (n > 1 && char.IsHighSurrogate(sb[pos + n - 1])) n--;
         return n;
     }
 
@@ -658,11 +671,13 @@ public sealed class XtermView : UserControl
             }
             return;
         }
-        // 화면이 따라오는 만큼만 보낸다. 보낼 분량은 한 번에 떼어 내고(큰 _outBuf 앞부분을 조각마다 Remove 하면
-        // 남은 MB 를 매번 복사한다 — 출력이 쏟아질 때 CPU) 조각(ChunkMax)으로 나눠 보낸다
+        // 화면이 따라오는 만큼만 보낸다. 보낼 분량은 _outBuf 에서 조각(ChunkMax)째로 바로 떼어 내고 앞부분은 한 번만 Remove 한다
+        // (큰 _outBuf 앞부분을 조각마다 Remove 하면 남은 MB 를 매번 복사한다 — CPU. 보낼 분량 전체를 문자열 하나로 만들면
+        // 256K~2M 글자가 큰 객체 힙(LOH)에 생겨 출력이 쏟아질 때 gen2 GC 가 잦아진다)
+        var parts = new System.Collections.Generic.List<string>();
         while (true)
         {
-            string text;
+            parts.Clear();
             lock (_outLock)
             {
                 _flushQueued = false;
@@ -671,21 +686,26 @@ public sealed class XtermView : UserControl
                 var budget = SendBudget(_unacked, _visible);
                 if (budget == 0) { _throttled = true; UpdateRoomLocked(); return; }
                 var n = ChunkLength(_outBuf, Math.Max(budget, ChunkMax));
-                text = _outBuf.ToString(0, n);
+                for (var pos = 0; pos < n;)
+                {
+                    var len = ChunkLength(_outBuf, pos, n - pos, ChunkMax);
+                    parts.Add(_outBuf.ToString(pos, len));
+                    pos += len;
+                }
                 _outBuf.Remove(0, n);
                 _unacked += n;
                 UpdateRoomLocked();
             }
-            for (var pos = 0; pos < text.Length;)
+            for (var i = 0; i < parts.Count; i++)
             {
-                var n = SliceLength(text, pos, ChunkMax);
-                if (!PostOut(pos == 0 && n == text.Length ? text : text.Substring(pos, n)))
+                if (!PostOut(parts[i]))
                 {
                     // 보내지 못함(닫힘 등) — 남은 분량은 그리기 응답이 오지 않으므로 세지 않는다
-                    lock (_outLock) { _unacked = Math.Max(0, _unacked - (text.Length - pos)); UpdateRoomLocked(); }
+                    var left = 0;
+                    for (var j = i; j < parts.Count; j++) left += parts[j].Length;
+                    lock (_outLock) { _unacked = Math.Max(0, _unacked - left); UpdateRoomLocked(); }
                     return;
                 }
-                pos += n;
             }
         }
     }

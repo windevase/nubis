@@ -84,8 +84,20 @@ public partial class MainWindow
             _syncingAll = false;
             SyncAllButton.IsEnabled = true;
             SyncAllText.Text = L.T("전체 동기화");
+            // 프로필마다 미뤄 둔 목록 다시 만들기를 끝에서 한 번만 (저장은 디바운스 타이머가 이어서 한 번에 쓴다)
+            if (_syncRefreshPending)
+            {
+                _syncRefreshPending = false;
+                RefreshHosts();
+            }
         }
     }
+
+    // 전체 동기화 중 프로필이 끝날 때마다 목록을 다시 만들지 않고 끝에서 한 번 만들기 위한 표시 (UI 스레드에서만)
+    private bool _syncRefreshPending;
+
+    /// <summary>프로필 하나의 동기화 전체 제한 시간 — SDK 호출 하나가 멈춰도 _syncingAll 이 영영 true 로 남지 않게</summary>
+    internal static readonly TimeSpan ProfileSyncTimeout = TimeSpan.FromMinutes(10);
 
     // 진행 중인 프로필 동기화 (UI 스레드에서만 접근). 이미 동기화 중인 프로필을 다시 부르면 같은 작업을 기다린다
     private readonly Dictionary<CloudProfile, Task> _syncTasks = new(ReferenceEqualityComparer.Instance);
@@ -109,12 +121,16 @@ public partial class MainWindow
 
     private async Task SyncProfileCoreAsync(CloudProfile p, System.Threading.CancellationToken cancel)
     {
-        // 동기화 버튼(취소) · 프로필 제거 · 이 동기화를 시작한 MCP 요청의 취소 중 하나라도 오면 취소
-        using var cts = System.Threading.CancellationTokenSource.CreateLinkedTokenSource(cancel);
+        // 동기화 버튼(취소) · 프로필 제거 · 이 동기화를 시작한 MCP 요청의 취소 · 전체 제한 시간 중 하나라도 오면 취소.
+        // 제한 시간은 따로 둬서(timeout) 사용자 취소와 시간 초과를 메시지로 구분한다 (timeout 이 울렸으면 시간 초과)
+        using var timeout = new System.Threading.CancellationTokenSource(ProfileSyncTimeout);
+        using var cts = System.Threading.CancellationTokenSource.CreateLinkedTokenSource(cancel, timeout.Token);
         _syncCancels[p] = cts;
         p.IsSyncing = true;
         // 리전·영역을 모두 도는 조회는 수 초~수십 초 걸리므로 진행 중임을 상태 줄(프로필 행 · 그룹 헤더)에 보여 준다
         p.StatusText = L.T("서버 목록을 조회하는 중...");
+        // 호스트 목록을 다시 만들어야 하는지 (서버가 바뀌었거나 처음 동기화) — 바뀐 게 없으면 목록 재구성을 건너뛴다
+        var needRefresh = false;
         try
         {
             var provider = CloudProviders.Get(p.Provider);
@@ -133,20 +149,31 @@ public partial class MainWindow
                 _ = fetch.ContinueWith(t => { _ = t.Exception; }, TaskContinuationOptions.OnlyOnFaulted);
                 if (_profiles.Contains(p))
                 {
-                    p.StatusText = L.T("동기화를 취소했습니다 (변경 없음)");
+                    p.StatusText = timeout.IsCancellationRequested
+                        ? L.F("시간 초과 ({0}분) — 동기화를 중단했습니다 (변경 없음)", (int)ProfileSyncTimeout.TotalMinutes)
+                        : L.T("동기화를 취소했습니다 (변경 없음)");
                     p.LastResult = "";
                 }
                 return;
             }
-            if (!_profiles.Contains(p)) return;   // 조회 중 제거됨
+            if (!_profiles.Contains(p)) { needRefresh = true; return; }   // 조회 중 제거됨
 
             // 반영 전 주소: 주소가 바뀐 서버 수를 알려 주기 위해 (Id 가 겹치는 이상한 데이터에도 예외 없이)
             var beforeAddress = new Dictionary<Guid, string>();
             foreach (var h in _hosts.Where(h => h.CloudProfileId == p.Id)) beforeAddress.TryAdd(h.Id, h.Address);
+            var firstSync = p.LastSync == null;   // 처음 동기화하면 서버가 없는 프로필 그룹이 사라지므로 목록을 다시 만든다 (RefreshHosts)
+            var beforeSnap = CloudSyncChange.Snapshot(_hosts, p.Id);
             var removedHosts = new List<HostEntry>();
             // 실제 조회 실패가 있으면 지우지 않고, 권한 거부 리전만 있으면 그 리전 서버만 남긴다 (CloudSync.ApplyResult)
             var (added, _, removed) = CloudSync.ApplyResult(p, fetched, _hosts, removedHosts);
             var addressChanged = _hosts.Count(h => h.CloudProfileId == p.Id && beforeAddress.TryGetValue(h.Id, out var a) && a != h.Address);
+            // 저장·목록 재구성은 실제로 바뀐 게 있을 때만. 프로필(LastSync · 미확인 횟수 · 숨긴 인스턴스)은 매번 바뀌므로
+            // 바로 쓰지 않고 디바운스로 묶는다 (전체 동기화면 프로필 수만큼 쓰지 않고 끝난 뒤 한 번에).
+            // 저장·갱신 표시는 Apply 직후에 — 아래 문구 만들기에서 예외가 나도 반영된 변경이 저장에서 빠지지 않게
+            var hostsChanged = removedHosts.Count > 0 || !CloudSyncChange.Same(beforeSnap, CloudSyncChange.Snapshot(_hosts, p.Id));
+            if (hostsChanged) SaveHostsSoon();
+            SaveProfilesSoon();
+            needRefresh = hostsChanged || firstSync;
 
             var parts = new List<string>();
             if (added + removed > 0) parts.Add(L.F("추가 {0} · 제거 {1}", added, removed));
@@ -175,8 +202,6 @@ public partial class MainWindow
                     status.Add(L.F("주의: 제거된 서버를 점프 호스트로 쓰던 호스트 {0}개 — 호스트 편집에서 점프 호스트를 다시 지정하세요: {1}",
                         dangling.Count, NameList(dangling.Select(h => h.DisplayName))));
             }
-            SaveHosts();
-            SaveProfiles();
             // 클러스터도 동기화하는 프로필 (Kubernetes 페이지에서 클러스터를 찾은 프로필) — 실패해도 VM 결과는 그대로
             if (p.SyncClusters && await SyncProfileClustersAsync(p, cts.Token) is { } k8s) status.Add(k8s);
             p.StatusText = string.Join("  ·  ", status);
@@ -191,9 +216,54 @@ public partial class MainWindow
             _syncCancels.Remove(p);
             _syncTasks.Remove(p);
             p.IsSyncing = false;
+            // 서버 수·동기화 결과 문구는 싸게(메모리만) 갱신, 비싼 목록 재구성은 바뀐 게 있을 때만 — 전체 동기화 중이면 끝에서 한 번
             UpdateProfileCounts();
-            RefreshHosts();
+            if (needRefresh)
+            {
+                if (_syncingAll) _syncRefreshPending = true;
+                else RefreshHosts();
+            }
         }
+    }
+}
+
+/// <summary>
+/// 동기화가 프로필의 호스트를 실제로 바꿨는지 판정 (UI 와 무관, SaveDebounceTests).
+/// 바뀐 게 없는 자동 동기화가 hosts.json 전체 저장 · 목록 재구성을 하지 않게 한다.
+/// 호스트는 저장되는 형태(JSON) 전체로 비교하므로 CloudSync.Apply 가 새 필드를 갱신해도 따로 맞출 것이 없다.
+/// </summary>
+internal static class CloudSyncChange
+{
+    internal readonly struct HostSnap
+    {
+        public HostSnap(HostEntry host)
+        {
+            Host = host;
+            // 저장되는 모든 필드를 그대로 비교한다 (필드 목록을 손으로 적으면 동기화가 새 필드를 갱신할 때 빠뜨려 저장이 누락된다).
+            // 직렬화만이라 DPAPI·디스크 쓰기(저장 비용의 대부분)보다 훨씬 싸다
+            Fields = System.Text.Json.JsonSerializer.Serialize(host);
+        }
+
+        public HostEntry Host { get; }
+        public string Fields { get; }
+    }
+
+    /// <summary>프로필의 클라우드 호스트(순서 포함) 상태를 복사해 둔다</summary>
+    public static List<HostSnap> Snapshot(IEnumerable<HostEntry> hosts, Guid profileId)
+    {
+        var list = new List<HostSnap>();
+        foreach (var h in hosts)
+            if (h.CloudProfileId == profileId) list.Add(new HostSnap(h));
+        return list;
+    }
+
+    /// <summary>두 스냅샷이 같은지 — 호스트 객체(추가·제거·순서)와 동기화가 갱신하는 필드가 모두 같을 때만 true</summary>
+    public static bool Same(IReadOnlyList<HostSnap> a, IReadOnlyList<HostSnap> b)
+    {
+        if (a.Count != b.Count) return false;
+        for (var i = 0; i < a.Count; i++)
+            if (!ReferenceEquals(a[i].Host, b[i].Host) || !a[i].Fields.Equals(b[i].Fields)) return false;
+        return true;
     }
 }
 

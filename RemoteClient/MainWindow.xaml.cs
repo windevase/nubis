@@ -77,6 +77,10 @@ public partial class MainWindow : Window
         // 저장된 최대화 상태로 시작하면 StateChanged 가 오지 않을 수 있다 — 여백·최대화 버튼 모양을 지금 맞춘다
         ApplyWindowState();
         Closing += OnWindowClosing;
+        // Closing 에서 이미 썼으므로 보통은 할 일이 없다 — Closing 중 예외 등으로 건너뛴 경우의 안전망
+        Closed += (_, _) => { try { FlushPendingHostSave(); } catch { } };
+        // Windows 로그오프 · 종료: 창 Closing 이 실행된다는 보장이 없어 여기서도 쓴다
+        if (Application.Current != null) Application.Current.SessionEnding += (_, _) => { try { FlushPendingHostSave(); } catch { } };
         PreviewKeyDown += OnWindowKeyDown;
 
         RefreshHosts();
@@ -205,6 +209,8 @@ public partial class MainWindow : Window
 
     private void OnWindowClosing(object? sender, CancelEventArgs e)
     {
+        // 디바운스로 미뤄 둔 호스트 · 프로필 저장을 확인 창보다 먼저 쓴다 — Windows 종료 · 로그오프 때 확인 창에서 멈춘 채 강제 종료돼도 남게
+        FlushPendingHostSave();
         // SFTP 로 편집 중인 파일이 있으면 설정과 상관없이 묻는다 (닫은 뒤 저장분은 올라가지 않음) — 이 확인이 세션 확인을 대신한다
         if (ConfirmCloseWithSftpEdits(_tabs, closingApp: true) is { } ok)
         {
@@ -220,6 +226,7 @@ public partial class MainWindow : Window
             return;
         }
         SaveWindowState();
+        FlushPendingHostSave();   // 디바운스로 미뤄 둔 호스트 · 프로필 저장을 닫기 전에 즉시 쓴다
         ShutdownSplitView();   // 나란히 보기 포커스 훅 해제 (MainWindow.SplitView.cs)
         foreach (var t in _tabs.ToList())
         {

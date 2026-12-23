@@ -29,6 +29,8 @@ public partial class SftpPanel
         public long RemoteSize { get; set; }
         public string Hash { get; set; } = "";
         public bool Uploading { get; set; }
+        /// <summary>읽기(IOException) 연속 실패 횟수 — MaxReadRetries 부터는 느린 간격으로 재시도, 감시 이벤트가 오면 0 으로</summary>
+        public int ReadFailures { get; set; }
         public FileSystemWatcher? Watcher { get; set; }
         public DispatcherTimer? Debounce { get; set; }
         /// <summary>정리됨 — 감시 스레드에서 정리 직전에 올린 Poke 가 디바운스 타이머를 다시 켜지 않게 (켜진 DispatcherTimer 는 Dispatcher 가 붙잡는다)</summary>
@@ -42,6 +44,11 @@ public partial class SftpPanel
             ReleaseEditDir(Path.GetDirectoryName(Local));
         }
     }
+
+    /// <summary>편집 파일 읽기가 IOException 으로 연속 실패해도 다시 시도하는 최대 횟수 (800ms 간격)</summary>
+    private const int MaxReadRetries = 5;
+    private static readonly TimeSpan EditDebounce = TimeSpan.FromMilliseconds(800);
+    private static readonly TimeSpan EditSlowRetry = TimeSpan.FromSeconds(30);
 
     private readonly Dictionary<string, EditSession> _edits = new(StringComparer.Ordinal);
     private static string EditTempRoot => Path.Combine(Path.GetTempPath(), "Nubis", "sftp-edit");
@@ -129,7 +136,7 @@ public partial class SftpPanel
 
     private void Watch(EditSession s)
     {
-        var debounce = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(800) };
+        var debounce = new DispatcherTimer { Interval = EditDebounce };
         debounce.Tick += async (_, _) => { debounce.Stop(); if (!s.Disposed) await SyncEditAsync(s); };
         s.Debounce = debounce;
         // 편집기에 따라 직접 쓰거나(VS Code·메모장) 임시 파일로 쓴 뒤 이름을 바꾼다 → 폴더 전체를 보고 이름으로 거른다
@@ -149,7 +156,9 @@ public partial class SftpPanel
             {
                 Volatile.Write(ref queued, 0);
                 if (s.Disposed) return;   // 정리된 뒤 도착 — 타이머를 다시 켜지 않는다
+                s.ReadFailures = 0;       // 파일이 다시 바뀜 — 읽기 재시도 횟수를 새로 센다
                 debounce.Stop();
+                debounce.Interval = EditDebounce;   // 느린 재시도 중이었으면 빠른 간격으로 되돌린다
                 debounce.Start();
             });
         }
@@ -171,7 +180,21 @@ public partial class SftpPanel
             // 읽기·해시는 백그라운드에서 — 큰 파일을 저장할 때마다 UI 스레드가 멈췄다
             (byte[] Data, string Hash)? read;
             try { read = await Task.Run(() => ReadEditFile(s.Local)); }
-            catch (IOException) { if (!s.Disposed) s.Debounce?.Start(); return; }   // 편집기가 아직 쓰는 중 → 잠시 뒤 다시
+            catch (IOException)
+            {
+                // 편집기가 아직 쓰는 중 → 잠시 뒤 다시. 연속 MaxReadRetries 번 실패하면 알리고 느린 간격(30초)으로만 다시 본다
+                // (편집기가 잠금만 풀고 변경 이벤트를 주지 않는 경우도 결국 올라가게. 파일이 바뀌면 감시 이벤트가 빠른 간격으로 되돌린다)
+                if (s.Disposed) return;
+                if (++s.ReadFailures == MaxReadRetries)
+                    ShowStatus(L.F("파일을 읽지 못해 자동 업로드가 늦어지고 있습니다: {0} (30초마다 다시 시도)", name), keepIfBusy: true, kind: ToastKind.Warning);
+                if (s.Debounce is { } d)
+                {
+                    d.Interval = s.ReadFailures >= MaxReadRetries ? EditSlowRetry : EditDebounce;
+                    d.Start();
+                }
+                return;
+            }
+            s.ReadFailures = 0;
             if (read is not { } r || s.Disposed) return;   // 파일이 지워졌거나 읽는 사이 탭이 닫힘 (Close 가 마지막으로 올린다)
             var (data, hash) = r;
             if (hash == s.Hash) return;   // 내용이 같으면(저장만 누름) 올리지 않음
@@ -275,11 +298,22 @@ public partial class SftpPanel
     {
         if (!File.Exists(path)) return null;
         byte[] data;
-        using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
-        using (var ms = new MemoryStream())
+        using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1, FileOptions.SequentialScan))
         {
-            fs.CopyTo(ms);
-            data = ms.ToArray();
+            // 파일 크기만큼 배열을 한 번만 만든다 (MemoryStream + ToArray 는 크기의 3배 넘게 LOH 에 잡았다)
+            var len = fs.Length;
+            if (len > int.MaxValue || len > Array.MaxLength)
+                throw new InvalidOperationException(L.T("파일이 너무 커서(2GB 초과) 자동으로 올릴 수 없습니다."));
+            data = new byte[len];
+            var got = 0;
+            while (got < data.Length)
+            {
+                var n = fs.Read(data, got, data.Length - got);
+                if (n <= 0) break;
+                got += n;
+            }
+            if (got < data.Length) Array.Resize(ref data, got);   // 읽는 사이 파일이 줄어듦 → 실제로 읽은 만큼
+            else if (fs.ReadByte() >= 0) throw new IOException(L.T("읽는 사이 파일이 커졌습니다."));   // 아직 쓰는 중 → 재시도 사유
         }
         return (data, Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(data)));
     }
@@ -420,17 +454,38 @@ public partial class SftpPanel
 
     private static string OpenTempRoot => Path.Combine(Path.GetTempPath(), "Nubis", "sftp");
 
-    /// <summary>하루 지난 열기용 임시 폴더 정리 (&lt;루트&gt;\&lt;호스트&gt;\&lt;임의 이름&gt;)</summary>
+    /// <summary>
+    /// 열기 사본 폴더를 정리 대상으로 보는 나이 — 이보다 오래 손대지 않은 폴더.
+    /// 잠그지 않는 뷰어(메모장 등)로 열어 둔 사본이 금방 사라지지 않게 넉넉히 둔다
+    /// </summary>
+    public static readonly TimeSpan OpenCopyMaxAge = TimeSpan.FromHours(2);
+
+    /// <summary>
+    /// 열기 사본 폴더가 정리 대상인가 — root 아래(root 자신 제외)이고, 폴더·안의 파일 중 가장 늦은 쓰기 시각이 maxAge 보다 오래됨.
+    /// (받는 중인 파일은 시각이 계속 갱신되므로 지워지지 않는다)
+    /// </summary>
+    public static bool IsStaleOpenCopy(string dir, string root, DateTime latestWriteUtc, DateTime nowUtc, TimeSpan maxAge)
+    {
+        if (!IsUnder(dir, root)) return false;
+        return latestWriteUtc < nowUtc - maxAge;
+    }
+
+    /// <summary>OpenCopyMaxAge(2시간) 넘게 지난 열기용 임시 폴더 정리 (&lt;루트&gt;\&lt;호스트&gt;\&lt;임의 이름&gt;) — 다른 프로그램이 열고 있어 지우지 못하면 조용히 건너뜀</summary>
     private static void CleanupOpenTemp()
     {
         try
         {
             if (!Directory.Exists(OpenTempRoot)) return;
+            var now = DateTime.UtcNow;
             foreach (var hostDir in Directory.GetDirectories(OpenTempRoot))
             {
                 foreach (var d in Directory.GetDirectories(hostDir))
-                    if (Directory.GetLastWriteTimeUtc(d) < DateTime.UtcNow.AddDays(-1))
+                {
+                    var latest = LatestFileWriteUtc(d);
+                    var dirTime = Directory.GetLastWriteTimeUtc(d);
+                    if (IsStaleOpenCopy(d, OpenTempRoot, dirTime > latest ? dirTime : latest, now, OpenCopyMaxAge))
                         ForceDeleteDir(d);   // 읽기 전용 사본이 들어 있다
+                }
                 try { if (!Directory.EnumerateFileSystemEntries(hostDir).Any()) Directory.Delete(hostDir); } catch { }
             }
         }

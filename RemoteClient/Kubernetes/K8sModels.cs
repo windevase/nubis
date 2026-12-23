@@ -170,16 +170,34 @@ public static class K8sStore
         }
     }
 
-    /// <summary>여러 개를 한 번에 바꾼다 (동기화·가져오기). 실패하면 되돌린다</summary>
-    public static void ReplaceAll(List<K8sCluster> clusters)
+    /// <summary>
+    /// 여러 개를 한 번에 바꾼다 (동기화·가져오기). 실패하면 되돌린다.
+    /// 저장 내용이 지금과 같으면(자동 동기화에서 바뀐 게 없을 때) 파일을 다시 쓰지 않는다 — 암호화 저장은 매번 비싸다.
+    /// </summary>
+    /// <returns>실제로 저장했으면 true, 같은 내용이라 건너뛰었으면 false</returns>
+    public static bool ReplaceAll(List<K8sCluster> clusters)
     {
         lock (Gate)
         {
-            var old = Clusters.ToList();
+            var current = Clusters;
+            if (SameContent(current, clusters))
+            {
+                _clusters = clusters;   // 호출한 쪽이 넘긴 목록을 그대로 저장소 목록으로 (저장한 경우와 같은 상태)
+                return false;
+            }
+            var old = current.ToList();
             _clusters = clusters;
             try { Save(); }
             catch { _clusters = old; throw; }
+            return true;
         }
+    }
+
+    /// <summary>저장되는 JSON 이 같은지 (순서 포함). kubeconfig 는 암호화된 문자열 그대로 비교 — 바뀌지 않았으면 같은 문자열이 유지된다</summary>
+    internal static bool SameContent(IReadOnlyList<K8sCluster> a, IReadOnlyList<K8sCluster> b)
+    {
+        if (a.Count != b.Count) return false;
+        return string.Equals(JsonSerializer.Serialize(a, Options), JsonSerializer.Serialize(b, Options), StringComparison.Ordinal);
     }
 
     public static void Remove(Guid id)

@@ -48,10 +48,12 @@ public partial class K8sResourcePanel : UserControl
     public event Action<string>? TerminalCommand;
     public event Action? CloseRequested;
 
-    public K8sResourcePanel(K8sCluster cluster)
+    /// <param name="kubeconfigPath">탭이 쥔 임시 kubeconfig 경로 (수명은 탭이 맡는다). 없으면 호출마다 직접 만든다</param>
+    public K8sResourcePanel(K8sCluster cluster, string? kubeconfigPath = null)
     {
         InitializeComponent();
         _cluster = cluster;
+        _kubeconfigPath = kubeconfigPath;
         ClusterTitle.Text = cluster.Name;
         ClusterTitle.ToolTip = cluster.Endpoint.Length > 0 ? $"{cluster.Name}\n{cluster.Endpoint}" : cluster.Name;
         _namespace = cluster.NamespaceOrDefault;
@@ -91,8 +93,15 @@ public partial class K8sResourcePanel : UserControl
         try { _cts.Cancel(); } catch { }
     }
 
-    private Task<Kubectl.Result> RunAsync(IReadOnlyList<string> args, CancellationToken? ct = null) =>
-        Kubectl.RunAsync(_cluster, args, TimeSpan.FromSeconds(30), ct ?? _cts.Token, maxOutput: 8_000_000);
+    private readonly string? _kubeconfigPath;
+
+    private Task<Kubectl.Result> RunAsync(IReadOnlyList<string> args, CancellationToken? ct = null)
+    {
+        // 탭이 닫힌 뒤에는 임시 kubeconfig 가 지워졌으니 새로 만들지 않고 멈춘다
+        if (_shutdown) return Task.FromCanceled<Kubectl.Result>(new CancellationToken(true));
+        // 파일이 사라졌으면 Kubectl.RunAsync 가 기존처럼 직접 만들어 폴백한다
+        return Kubectl.RunAsync(_cluster, args, TimeSpan.FromSeconds(30), ct ?? _cts.Token, maxOutput: 8_000_000, kubeconfigPath: _kubeconfigPath);
+    }
 
     // ----- 자동 새로고침 타이머 -----
 

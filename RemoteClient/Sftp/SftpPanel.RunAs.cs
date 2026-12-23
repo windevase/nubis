@@ -49,6 +49,7 @@ public partial class SftpPanel
             if (RunAsFailed(user) || _busy) return false;
             var previous = _runAs;
             _runAs = user;
+            _followFailed = null;   // 다른 사용자 권한이면 같은 폴더도 열릴 수 있다
             var old = _client;
             _client = null;
             DisposeLater(old);
@@ -116,6 +117,7 @@ public partial class SftpPanel
         _runAs = null;
         _runAsFailed.Clear();
         _separateAuthFailed = null;
+        _followFailed = null;
         UpdateRunAsBadge();
         // 끊긴 옛 연결 위의 채널은 바로 놓는다 — 패널이 숨겨져 있어 새로 고치지 않으면 다음에 쓸 때까지
         // 닫힌 옛 SSH 세션(버퍼·소켓 개체 등)을 _client 가 붙잡고 있었다. 아직 연결돼 있는 것(새 세션 위에 이미 연 것)은 그대로 둔다

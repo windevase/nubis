@@ -265,7 +265,7 @@ public partial class SftpPanel
         string dir;
         try
         {
-            CleanupOpenTemp();
+            _ = Task.Run(CleanupOpenTemp);   // 이전에 연 사본 폴더 정리 (새 폴더는 아래에서 만들므로 겹치지 않는다)
             // 주소는 경로에 그대로 쓰지 않는다 (IPv6 의 ':' 등)
             var host = SafeLocalName(_getAuth()?.Host.Address ?? "sftp");
             dir = Path.Combine(OpenTempRoot, host, Guid.NewGuid().ToString("N")[..8]);

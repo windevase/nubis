@@ -101,7 +101,8 @@ public partial class MainWindow
         started = false;
         try
         {
-            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd.exe", $"/k {cmd}") { UseShellExecute = true });
+            // 반환된 Process 는 쓰지 않으므로 바로 Dispose (핸들을 남기지 않는다 — cmd 창은 계속 실행된다)
+            using (System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd.exe", $"/k {cmd}") { UseShellExecute = true })) { }
             started = true;
             return L.F("새 창에서 '{0}' 를 실행했습니다. 로그인을 마친 뒤 동기화하세요.", cmd);
         }

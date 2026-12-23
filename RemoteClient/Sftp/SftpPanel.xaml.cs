@@ -109,11 +109,21 @@ public partial class SftpPanel : UserControl
     public async Task FollowAsync(string path)
     {
         if (_cwd.Length == 0) return;
-        if (path == (_navTarget ?? _cwd)) { _pendingFollow = null; return; }
+        // 이미 있는(가는 중인) 폴더 — 터미널이 다른 폴더로 옮겼으니 실패 기억도 지운다 (권한을 고친 뒤 그 폴더로 다시 가면 따라가게)
+        if (path == (_navTarget ?? _cwd)) { _pendingFollow = null; _followFailed = null; return; }
+        // 직전에 따라가다 열지 못한 폴더 — 프롬프트마다 오는 OSC 7 이 같은 실패 목록 읽기를 반복하지 않게
+        if (!ShouldFollow(path, _navTarget ?? _cwd, _followFailed)) return;
         // 전송 중에는 바로 가지 않고 기억해 뒀다가 전송이 끝나면 간다 (EndTransfer) — 전송 중 cd 가 무시돼 패널이 옛 폴더에 남지 않게
         if (_busy) { _pendingFollow = path; return; }
-        await NavigateAsync(path);
+        await NavigateAsync(path, fromFollow: true);
     }
+
+    /// <summary>따라가기로 열다 실패한 마지막 폴더 — 같은 폴더로 연달아 따라가지 않는다. 다른 폴더·이동 성공·직접 이동·연결 재생성 때 지운다</summary>
+    private string? _followFailed;
+
+    /// <summary>따라가기 대상을 시도할지 (직전에 따라가다 실패한 폴더와 같으면 false). UI 독립 판정</summary>
+    internal static bool ShouldFollow(string path, string? current, string? failed) =>
+        path.Length > 0 && path != current && path != failed;
 
     /// <summary>전송 중에 터미널이 이동한 폴더 — 전송이 끝나면 그리로 간다 (사용자가 직접 이동하면 버린다)</summary>
     private string? _pendingFollow;
@@ -272,10 +282,11 @@ public partial class SftpPanel : UserControl
     private string? _navTarget;
 
     /// <param name="select">목록을 연 뒤 이 경로의 항목을 골라 보이게 (방금 만든 폴더·이름을 바꾼 항목)</param>
-    private async Task NavigateAsync(string path, string? select = null)
+    private async Task NavigateAsync(string path, string? select = null, bool fromFollow = false)
     {
         var seq = ++_navSeq;
         _navTarget = path;
+        if (!fromFollow) _followFailed = null;   // 사용자가 직접 이동·새로 고침 — 막지 않고 기억도 지운다
         _pendingFollow = null;   // 직접 이동했거나 따라가는 중 — 전송 중 기억해 둔 터미널 폴더는 버린다
         try
         {
@@ -317,6 +328,7 @@ public partial class SftpPanel : UserControl
             if (seq != _navSeq || _closed) return;   // 만드는 동안 더 나중 이동이 들어왔거나 탭이 닫힘
 
             _navTarget = null;
+            _followFailed = null;
             var sameFolder = path == _cwd;
             _cwd = path;
             PathBox.Text = path;
@@ -326,6 +338,7 @@ public partial class SftpPanel : UserControl
         {
             if (seq != _navSeq) return;   // 더 나중 이동이 진행 중
             _navTarget = null;
+            if (fromFollow) _followFailed = path;
             PathBox.Text = _cwd;
             ShowMessage(L.F("열 수 없습니다: {0}", ex.Message));
         }
@@ -485,7 +498,7 @@ public partial class SftpPanel : UserControl
         if (_pendingFollow is { } follow)
         {
             _pendingFollow = null;
-            _ = Dispatcher.InvokeAsync(async () => { if (!_busy && !_closed) await NavigateAsync(follow); }, DispatcherPriority.Background);
+            _ = Dispatcher.InvokeAsync(async () => { if (!_busy && !_closed) await NavigateAsync(follow, fromFollow: true); }, DispatcherPriority.Background);
         }
         var seq = ++_statusSeq;
         if (result == null) { TransferBar.Visibility = Visibility.Collapsed; return; }

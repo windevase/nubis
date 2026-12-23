@@ -115,8 +115,17 @@ public sealed partial class SshSessionView
                     tunnel = JumpTunnel.Open(jump, _host.Address, _host.Port, jumpPrompter, VerifyJumpHostKey);
                     // 점프 서버가 비밀번호 변경을 요구해 바꿈 — 터널이 열렸으니 인증(변경)에 성공했다. 대상 서버 연결 결과를 기다리지 않고 바로 저장한다
                     // (대상 서버에서 실패해도 점프 서버 비밀번호는 이미 바뀌었다 — 다음 연결이 옛 비밀번호를 보내 계정이 잠기지 않게)
-                    if (jumpPrompter.NewPassword is { } jumpNewPassword)
-                        Dispatcher.Invoke(() => OnJumpPasswordChanged(jump, jumpNewPassword));
+                    try
+                    {
+                        if (jumpPrompter.NewPassword is { } jumpNewPassword)
+                            Dispatcher.Invoke(() => OnJumpPasswordChanged(jump, jumpNewPassword));
+                    }
+                    catch
+                    {
+                        // 이 구간은 아래 try 밖이라 예외가 나면 열린 터널이 닫히지 않는다
+                        try { tunnel?.Dispose(); } catch { }
+                        throw;
+                    }
                 }
                 SshClient? client = null;
                 ShellStream? shell = null;
