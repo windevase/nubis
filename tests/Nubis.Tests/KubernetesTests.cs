@@ -141,7 +141,7 @@ public class KubernetesTests
     [Theory]
     [InlineData("get pods -n kube-system", true)]
     [InlineData("kubectl get pods -A -o wide", true)]
-    [InlineData("describe pod web-1", true)]
+    [InlineData("describe pod web-1", false)]   // describe 는 Pod 환경 변수 값을 그대로 보여 준다
     [InlineData("logs web-1 --tail=100", true)]
     [InlineData("top pods", true)]
     [InlineData("exec web-1 -- ls", false)]

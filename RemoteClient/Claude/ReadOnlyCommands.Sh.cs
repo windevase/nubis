@@ -68,6 +68,9 @@ public static partial class ReadOnlyCommands
         if (bare.IndexOfAny(new[] { '`', '\\', '!', '{', '}' }) >= 0 || bare.Contains("$(") || bare.Contains("${") || bare.Contains("$[") ||
             bare.Contains("$''") || bare.Contains("<(") || bare.Contains(">(") || bare.Contains("<<"))
         { reason = "명령 치환·확장·here-doc·이스케이프"; return false; }
+        // 입력 리디렉션: cat < /dev/tcp/호스트/포트 · head -c 64 </dev/tcp/… 는 bash 가 소켓을 열어 아무 서버에나 접속한다 (파일 읽기도 파일 인자로 충분하다)
+        if (bare.Contains('<')) { reason = "입력 리디렉션(<)"; return false; }
+        if (DevNetRx.IsMatch(command)) { reason = "/dev/tcp · /dev/udp (bash 소켓)"; return false; }
         // 따옴표 밖 괄호: 서브셸 ( cmd ), zsh glob 한정자 *(e:'cmd':) 는 코드를 실행하고, PowerShell·cmd 원격 셸에서는 하위 식이 된다
         if (bare.IndexOfAny(new[] { '(', ')' }) >= 0) { reason = "따옴표 밖 괄호 (서브셸·glob 한정자)"; return false; }
         // 옵션 자리의 와일드카드는 현재 폴더 파일명(-delete 등)으로 펼쳐질 수 있다
@@ -101,6 +104,8 @@ public static partial class ReadOnlyCommands
                 cmd = cmd[dir.Length..];
             }
             var args = t.Skip(1).ToList();
+            // 끝나지 않는 입력 (/dev/zero · /dev/urandom · /dev/random · 커널 로그 스트림 …) 은 어떤 명령이 읽어도 멈추지 않는다
+            if (args.Any(x => EndlessSourceRx.IsMatch(x))) { reason = $"끝나지 않는 입력 장치: {seg}"; return false; }
             if (!ShSimple.Contains(cmd) && !ShSubcommands.Contains(cmd)) { reason = $"허용 목록에 없는 명령: {cmd}"; return false; }
             // 따옴표 밖 와일드카드는 현재 폴더 파일명으로 펼쳐진다 → 파일명(-delete, -ofile 등)이 옵션·하위 명령·추가 인자가 될 수 있어
             // ShArgsOk 의 검사(펼치기 전 토큰 기준)가 무의미해진다. 쓰기 옵션이 없는 명령(ShGlobOk)만 허용
@@ -112,6 +117,19 @@ public static partial class ReadOnlyCommands
         }
         return true;
     }
+
+    /// <summary>bash 의 /dev/tcp · /dev/udp 가짜 장치 (경로를 돌려 쓴 /dev/./tcp 포함)</summary>
+    private static readonly Regex DevNetRx = new(@"/dev/+(?:\./+)*(?:tcp|udp)(?![\w])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
+    /// <summary>읽어도 끝나지 않는 장치·스트림 (zero · random · urandom · full · kmsg · trace_pipe · tty · stdin)</summary>
+    private static readonly Regex EndlessSourceRx = new(
+        @"/dev/+(?:\./+)*(?:zero|u?random|full|kmsg|tty|stdin|fd/+0)(?![\w])|/proc/+kmsg|trace_pipe",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
+    /// <summary>systemctl · service 의 유닛(서비스) 이름: 경로 구분자·.. 없이 영숫자 _ . @ - 만, 맨 앞은 . · - 불가 (service 는 /etc/init.d/&lt;이름&gt; 을 실행한다)</summary>
+    private static readonly Regex UnitNameRx = new(@"^[A-Za-z0-9_@][A-Za-z0-9_.@-]*\z", RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
+    private static bool UnitNameOk(string x) => UnitNameRx.IsMatch(x) && !x.Contains("..", StringComparison.Ordinal);
 
     private static readonly string[] SystemctlFlags =
     {
@@ -137,7 +155,89 @@ public static partial class ReadOnlyCommands
     /// 다른 서버에 접속하고, -M/--machine 은 다른 컨테이너를 대상으로 한다. getopt 라 하위 명령 뒤에 와도 적용되므로 위치와 관계없이 거부
     /// </summary>
     private static bool SystemdRemote(List<string> a) =>
-        a.Any(x => ShortHas(x, "HM") || LongPrefix(x, "host", "machine"));
+        a.Any(x => SystemdShortRemote(x) || LongPrefix(x, "host", "machine"));
+
+    /// <summary>짧은 옵션 묶음에 -H/-M 이 있다. -p 는 뒤 글자가 속성 이름(값)이라 거기서 멈춘다 (-pExecMainPID 의 M 은 옵션이 아니다)</summary>
+    private static bool SystemdShortRemote(string x)
+    {
+        if (!IsShortOpt(x)) return false;
+        for (var k = 1; k < x.Length; k++)
+        {
+            if (x[k] is 'H' or 'M') return true;
+            if (x[k] == 'p') return false;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// systemctl show: 옵션은 -p/--property(=)/-pX · --value · --no-pager · -l/--full 만 (-P · --prop= · -ap 묶음 · -a 거부).
+    /// 속성은 Environment·Exec*·Credential 계열이 비밀값·명령줄을 담으므로 거부하되, ExecMain{PID,Status,Code,StartTimestamp,ExitTimestamp} 는 정확히 일치할 때만 허용.
+    /// </summary>
+    private static bool SystemctlShowOk(List<string> a, int from)
+    {
+        var props = new List<string>();
+        for (var k = from; k < a.Count; k++)
+        {
+            var x = a[k];
+            if (x is "-p" or "--property") { if (k + 1 >= a.Count || a[k + 1].StartsWith('-')) return false; props.Add(a[++k]); }
+            else if (x.StartsWith("--property=", StringComparison.Ordinal)) props.Add(x["--property=".Length..]);
+            else if (x.Length > 2 && x[0] == '-' && x[1] == 'p' && x[2] != '-') props.Add(x[2..]);
+            else if (x is "--value" or "--no-pager" or "-l" or "--full") continue;
+            else if (x.StartsWith('-')) return false;
+            else if (!UnitNameOk(x)) return false;
+        }
+        if (props.Count == 0) return false;
+        foreach (var p in props.SelectMany(p => p.Split(',')))
+        {
+            if (!Regex.IsMatch(p, @"^[A-Za-z][A-Za-z0-9]*\z")) return false;
+            if (p.Equals("ExecMainPID", StringComparison.OrdinalIgnoreCase) || p.Equals("ExecMainStatus", StringComparison.OrdinalIgnoreCase) ||
+                p.Equals("ExecMainCode", StringComparison.OrdinalIgnoreCase) || p.Equals("ExecMainStartTimestamp", StringComparison.OrdinalIgnoreCase) ||
+                p.Equals("ExecMainExitTimestamp", StringComparison.OrdinalIgnoreCase)) continue;
+            if (p.Contains("environment", StringComparison.OrdinalIgnoreCase) || p.Contains("exec", StringComparison.OrdinalIgnoreCase) ||
+                p.Contains("credential", StringComparison.OrdinalIgnoreCase)) return false;
+        }
+        return NoMutating(a, from);
+    }
+
+    /// <summary>kubectl 의 -o/--output 값 목록 (짧은 옵션 묶음 · -o=값 · --output=값 · 값 분리 포함). 값이 없으면 null</summary>
+    private static List<string>? KubectlOutputValues(List<string> a, int from)
+    {
+        var outs = new List<string>();
+        for (var k = from; k < a.Count; k++)
+        {
+            var x = a[k];
+            if (x.StartsWith("--", StringComparison.Ordinal))
+            {
+                if (!LongPrefix(KubectlArgs.LongName(x), "output")) continue;
+                var eq = x.IndexOf('=');
+                if (eq >= 0) outs.Add(x[(eq + 1)..]);
+                else if (k + 1 < a.Count) outs.Add(a[++k]);
+                else return null;
+            }
+            else if (IsShortOpt(x))
+            {
+                var o = x.IndexOf('o', 1);
+                if (o < 0) continue;
+                var rest = x[(o + 1)..];
+                if (rest.StartsWith('=')) rest = rest[1..];
+                if (rest.Length > 0) outs.Add(rest);
+                else if (k + 1 < a.Count) outs.Add(a[++k]);
+                else return null;
+            }
+        }
+        return outs;
+    }
+
+    private static readonly HashSet<string> KubectlRestrictedKinds = new(StringComparer.Ordinal)
+    {
+        "pod", "pods", "po", "deploy", "deployment", "deployments", "statefulset", "statefulsets", "sts", "daemonset", "daemonsets", "ds",
+        "replicaset", "replicasets", "rs", "job", "jobs", "cronjob", "cronjobs", "cj", "configmap", "configmaps", "cm",
+        "replicationcontroller", "replicationcontrollers", "rc", "all",
+    };
+
+    /// <summary>인자 중 리소스 종류(pods,cm / pod/이름 / deployments.apps 형태 포함)가 목록에 든 것이 있다</summary>
+    private static bool KubectlKindIn(IEnumerable<string> args, Func<string, bool> pick) =>
+        args.Where(x => !x.StartsWith('-')).Any(x => x.ToLowerInvariant().Split(',').Any(p => pick(p.Split('/', 2)[0].Split('.', 2)[0])));
 
     private static bool ShArgsOk(string cmd, List<string> a)
     {
@@ -149,29 +249,15 @@ public static partial class ReadOnlyCommands
                 if (!SubStart(a, out var i, SystemctlFlags)) return false;
                 // cat 은 유닛 파일 전체(Environment= 줄 — 비밀번호·토큰이 흔하다)를, 속성 지정 없는 show 는 Environment 속성을 보여 준다
                 // → cat 은 승인, show 는 -p/--property 로 Environment 계열이 아닌 속성만 고른 경우만 자동 승인
-                if (At(a, i) == "show")
-                {
-                    var props = new List<string>();
-                    for (int k = i + 1; k < a.Count; k++)
-                    {
-                        var x = a[k];
-                        if (x is "-p" or "--property") { if (k + 1 >= a.Count) return false; props.Add(a[++k]); }
-                        else if (x.StartsWith("--property=", StringComparison.Ordinal)) props.Add(x["--property=".Length..]);
-                        else if (x.StartsWith("-p", StringComparison.Ordinal) && x.Length > 2) props.Add(x[2..]);
-                    }
-                    if (props.Count == 0) return false;
-                    if (props.SelectMany(p => p.Split(',')).Any(p => p.Length == 0 || p.Contains("environment", StringComparison.OrdinalIgnoreCase)
-                                                                     || p.Contains("exec", StringComparison.OrdinalIgnoreCase)
-                                                                     || p.Contains("credential", StringComparison.OrdinalIgnoreCase)))
-                        return false;
-                    return NoMutating(a, i + 1);
-                }
+                if (At(a, i) == "show") return SystemctlShowOk(a, i + 1);
+                // 유닛 이름은 경로·.. 없는 이름만 (systemctl 은 /경로/유닛 파일도 받는다 · service 는 /etc/init.d/<이름> 을 실행한다)
                 return At(a, i) is "" or "status" or "is-active" or "is-enabled" or "is-failed" or "list-units" or "list-unit-files"
                     or "list-timers" or "list-sockets" or "list-jobs" or "list-dependencies" or "get-default"
-                    && NoMutating(a, i + 1);
+                    && NoMutating(a, i + 1) && a.Skip(i + 1).Where(x => !x.StartsWith('-')).All(UnitNameOk);
             }
             case "service":
-                return (a.Count == 1 && a[0] == "--status-all") || (a.Count == 2 && !a[0].StartsWith('-') && a[1] == "status");
+                // 서비스 이름은 /etc/init.d/<이름> 으로 실행된다 → ../../usr/sbin/useradd · nginx/../../../bin/sh 같은 경로 이름은 거부
+                return (a.Count == 1 && a[0] == "--status-all") || (a.Count == 2 && UnitNameOk(a[0]) && a[1] == "status");
             case "docker":
             case "podman":
             {
@@ -192,7 +278,18 @@ public static partial class ReadOnlyCommands
                 var ok = sub is "" or "ps" or "images" or "logs" or "stats" or "version" or "info" or "top" or "port" or "diff"
                          || (sub is "container" or "image" or "network" or "volume" or "system" or "compose"
                              && At(a, i + 1) is "ls" or "ps" or "inspect" or "logs" or "top" or "port" or "df" or "info" or "images");
-                return ok && NoMutating(a, i + 1);
+                if (!ok || !NoMutating(a, i + 1)) return false;
+                // 끝나지 않는 형태 거부: logs -f/--follow, stats 는 --no-stream 필수, top 은 컨테이너 이름 하나만 (뒤에 ps 옵션을 붙일 수 없다 — top 은 ps 를 실행하고 e 옵션은 환경 변수를 보여 준다)
+                var ei = sub is "container" or "image" or "network" or "volume" or "system" or "compose" ? i + 1 : i;
+                var es = At(a, ei);
+                if (es == "logs" && a.Skip(ei + 1).Any(x => ShortHas(x, "f") || LongPrefix(x, "follow"))) return false;
+                if (es == "stats" && !a.Skip(ei + 1).Any(x => x is "--no-stream" or "--no-stream=true")) return false;
+                if (es == "top")
+                {
+                    var rest = a.Skip(ei + 1).ToList();
+                    if (rest.Count != 1 || rest[0].StartsWith('-')) return false;
+                }
+                return true;
             }
             case "kubectl":
             {
@@ -226,6 +323,21 @@ public static partial class ReadOnlyCommands
                 if (sub == "auth") return At(a, i + 1) == "can-i";   // can-i 는 권한 확인만 (뒤에 delete 등이 와도 실행 아님)
                 // --cache-dir 는 그 경로에 discovery 캐시 파일을 쓴다 (sudo 면 아무 폴더에나)
                 if (a.Any(x => x.StartsWith("--cache-dir", StringComparison.Ordinal))) return false;
+                // 끝나지 않는 형태: -w/--watch/--watch-only (get · events), logs -f/--follow
+                if (a.Any(x => KubectlArgs.ShortHas(x, "w") || LongPrefix(KubectlArgs.LongName(x), "watch", "watch-only"))) return false;
+                if (sub == "logs" && a.Any(x => KubectlArgs.ShortHas(x, "f") || LongPrefix(KubectlArgs.LongName(x), "follow"))) return false;
+                var rest = a.Skip(i + 1).ToList();
+                if (sub is "get" or "events")
+                {
+                    // -o 는 표 출력(wide · name)만: yaml · json · jsonpath · go-template · custom-columns · template 은 리소스 전체(환경 변수·ConfigMap 값)를 그대로 낸다
+                    var outs = KubectlOutputValues(a, i + 1);
+                    if (outs == null || outs.Any(o => o is not ("wide" or "name"))) return false;
+                    if (rest.Any(x => LongPrefix(KubectlArgs.LongName(x), "template"))) return false;
+                    // ConfigMap 은 기본 표 출력(이름 · 항목 수)만 — -o 가 있으면 값이 나온다
+                    if (outs.Count > 0 && KubectlKindIn(rest, k => k is "configmap" or "configmaps" or "cm")) return false;
+                }
+                // describe 는 Pod 계열의 환경 변수(Environment: 값)·ConfigMap 데이터를 그대로 보여 준다 (Secret 만 가려진다)
+                if (sub == "describe" && KubectlKindIn(rest, KubectlRestrictedKinds.Contains)) return false;
                 return sub is "get" or "describe" or "logs" or "top" or "version" or "explain" or "api-resources" or "api-versions" or "cluster-info" or "events"
                        && NoMutating(a, i + 1);
             }
@@ -240,16 +352,19 @@ public static partial class ReadOnlyCommands
                     i++;
                 }
                 if (At(a, i) == "") return true;
+                // ip monitor 는 끝나지 않는다 (mo · mon … 약어 포함: 'm' 은 maddress)
+                if (At(a, i).Length >= 2 && "monitor".StartsWith(At(a, i), StringComparison.Ordinal)) return false;
                 return At(a, i + 1) is "" or "show" or "sh" or "sho" or "list" or "lst" or "ls" or "get"
                        && !a.Skip(i + 1).Any(IpMutating.Contains);
             }
             case "rpm":
             {
-                if (a.Any(x => x.Contains("%(") || x.Contains("lua:"))) return false;
-                bool IsQueryOpt(string x) => (IsShortOpt(x) && x[1] == 'q' && x.Skip(2).All(c => "ailcdfpRsv".IndexOf(c) >= 0))
+                // %(…) 셸 실행 · lua: · %{expand:…} 등 매크로 내장 함수 · URL 인자 거부. -p 는 패키지 파일·URL 을 읽는다(-qp http://…)
+                if (a.Any(x => x.Contains("%(") || x.Contains("lua:") || x.Contains("://") || RpmMacroRx.IsMatch(x))) return false;
+                bool IsQueryOpt(string x) => (IsShortOpt(x) && x[1] == 'q' && x.Skip(2).All(c => "ailcdfRsv".IndexOf(c) >= 0))
                                              || x.StartsWith("--query", StringComparison.Ordinal);
                 if (!a.Any(IsQueryOpt)) return false;   // -q 없이 -i 는 설치
-                return a.All(x => !x.StartsWith('-') || IsQueryOpt(x) || x is "-a" or "-i" or "-l" or "-c" or "-d" or "-f" or "-p" or "-R"
+                return a.All(x => !x.StartsWith('-') || IsQueryOpt(x) || x is "-a" or "-i" or "-l" or "-c" or "-d" or "-f" or "-R"
                     or "--qf" or "--last" or "--changelog" or "--provides" or "--requires" or "--scripts" or "--whatprovides" or "--whatrequires"
                     or "--info" or "--list" or "--all");
             }
@@ -276,7 +391,8 @@ public static partial class ReadOnlyCommands
             case "dnf":
             {
                 // 긴 옵션은 접두어 약어(--seto=)도, 짧은 옵션은 묶음(-qc)도 막는다 (-c 설정 파일, --setopt=pluginpath=… 로 플러그인 경로)
-                if (a.Any(x => LongPrefix(x, "setopt", "config", "installroot", "downloaddir", "destdir", "debugsolver") || ShortHas(x, "c"))) return false;
+                // --repofrompath 는 임의 저장소 주소를 붙이고, --setopt 은 repo 설정(baseurl · 플러그인 경로)을 바꾼다
+                if (a.Any(x => LongPrefix(x, "setopt", "config", "installroot", "downloaddir", "destdir", "debugsolver", "repofrompath") || ShortHas(x, "c"))) return false;
                 if (!SubStart(a, out var i, new[] { "-q", "--quiet", "-C", "--cacheonly", "-v", "--verbose" })) return false;
                 var sub = At(a, i);
                 if (sub == "history") return At(a, i + 1) is "" or "list" or "info" or "summary" && NoMutating(a, i + 1);
@@ -286,15 +402,18 @@ public static partial class ReadOnlyCommands
             case "pip3":
             {
                 if (a.Any(x => LongPrefix(x, "log", "log-file"))) return false;   // --log 파일 쓰기
+                // 저장소 주소·프록시·인증서 지정은 임의 서버로 접속한다 (list -o · --outdated 가 색인을 조회한다)
+                if (a.Any(x => LongPrefix(x, "index-url", "extra-index-url", "find-links", "proxy", "trusted-host", "cert", "client-cert") || ShortHas(x, "if"))) return false;
                 if (!SubStart(a, out var i, Array.Empty<string>())) return false;
                 return At(a, i) is "list" or "show" or "freeze" && NoMutating(a, i + 1);
             }
             case "crontab":
-                return a.Count == 1 && a[0] == "-l" || (a.Count == 3 && a[0] == "-u" && a[2] == "-l") || (a.Count == 3 && a[0] == "-l" && a[1] == "-u");
+                return false;   // 예약 작업 내용은 명령줄에 쓴 비밀번호·토큰이 남는 곳이다 (crontab -l 도 승인 창으로)
             case "journalctl":
                 return JournalArgsOk(a);
             case "dmesg":
-                return !a.Any(x => ShortHas(x, "cCDEn") || LongPrefix(x, "clear", "read-clear", "console-off", "console-on", "console-level"));
+                // -w/--follow · -W/--follow-new 는 끝나지 않는다
+                return !a.Any(x => ShortHas(x, "cCDEnwW") || LongPrefix(x, "clear", "read-clear", "console-off", "console-on", "console-level", "follow", "follow-new"));
             case "date":
                 foreach (var x in a)
                 {
@@ -338,7 +457,25 @@ public static partial class ReadOnlyCommands
                         sub.StartsWith("show-", StringComparison.Ordinal)) && NoMutating(a, i + 1);
             }
             case "top":
-                return a.Any(x => x == "-b" || x.StartsWith("-b", StringComparison.Ordinal));
+                return ShTopOk(a);
+            case "vmstat":
+            case "iostat":
+            case "mpstat":
+            case "sar":
+            case "pidstat":
+                return ShStatOk(cmd, a);
+            case "tail":
+                return !a.Any(x => ShortHas(x, "fF") || LongPrefix(x, "follow", "retry"));   // -f · -F 는 끝나지 않는다
+            case "sleep":
+                return ShSleepOk(a);
+            case "free":
+                return ShFreeOk(a);
+            case "netstat":
+                return !a.Any(x => ShortHas(x, "c") || LongPrefix(x, "continuous"));   // -c 는 1초마다 계속 출력
+            case "lsof":
+                return !a.Any(x => ShortHas(x, "r") || (x.Length > 1 && x[0] == '+' && x[1] != '+' && x.Contains('r')) || LongPrefix(x, "repeat"));   // -r · +r 은 반복 (끝나지 않음)
+            case "jq":
+                return ShJqOk(a);
             case "ping":
                 return ShPingOk(a);
             case "traceroute":
@@ -357,8 +494,7 @@ public static partial class ReadOnlyCommands
             case "getent":
                 return !a.Any(x => x.Equals("shadow", StringComparison.OrdinalIgnoreCase) || x.Equals("gshadow", StringComparison.OrdinalIgnoreCase));
             case "ps":
-                // BSD 형식 e (ps e · ps auxe · ps eww)는 각 프로세스의 환경 변수를 명령 뒤에 덧붙인다
-                return !(a.Count > 0 && Regex.IsMatch(a[0], @"^[A-Za-z]*e[A-Za-z]*$")) && !a.Any(x => Regex.IsMatch(x, @"^e+w*\z"));
+                return ShPsOk(a);
             case "arp":
                 return !a.Any(x => ShortHas(x, "dsf") || LongPrefix(x, "delete", "set", "file"));
             case "route":
@@ -385,8 +521,9 @@ public static partial class ReadOnlyCommands
                 }
                 if (i >= a.Count) return false;
                 // 프로그램 안의 system(…)(공백 허용), 파이프(| "cmd", "cmd" | getline), 리디렉션(print > "f"), getline, @load 등 거부
+                // ENVIRON(환경 변수 — 비밀값) · ARGV · ARGC 도 거부
                 return !a.Any(x => Regex.IsMatch(x, @"\bsystem\b") || x.Contains("getline") || x.IndexOfAny(new[] { '|', '>', '@' }) >= 0 ||
-                                   x.StartsWith("/inet", StringComparison.Ordinal));
+                                   x.StartsWith("/inet", StringComparison.Ordinal) || AwkEnvRx.IsMatch(x));
             }
             case "uniq":
                 // 두 번째 피연산자는 출력 파일. '-' 단독은 표준 입력이라는 피연산자다 (uniq - /etc/cron.d/x → 출력 파일 /etc/cron.d/x).
@@ -416,8 +553,6 @@ public static partial class ReadOnlyCommands
                 return !a.Any(x => ShortHas(x, "KD") || LongPrefix(x, "kill", "diag"));   // -K 소켓 종료, -D 파일로 덤프
             case "history":
                 return false;   // 이 계정이 친 명령 기록 — 명령줄에 쓴 비밀번호·토큰이 남는다 (-c -d -w -a -r -n -s -p 는 기록 변경·파일 쓰기이기도 하다)
-            case "sar":
-                return !a.Any(x => ShortHas(x, "o"));   // -o 파일 쓰기
             case "file":
                 return !a.Any(x => ShortHas(x, "C") || LongPrefix(x, "compile"));
             case "printf":
@@ -434,11 +569,76 @@ public static partial class ReadOnlyCommands
         }
     }
 
+    /// <summary>awk 프로그램 안의 ENVIRON · ARGV · ARGC (환경 변수·명령줄을 읽는다)</summary>
+    private static readonly Regex AwkEnvRx = new(@"\b(?:ENVIRON|ARGV|ARGC)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
+    /// <summary>
+    /// rpm 질의 형식(--qf)·인자 안의 매크로 내장 함수: %{expand:…} · %{getenv:…} · %{uncompress:…} · %{load:…} · %{echo:…} 등은 셸 없이도
+    /// 환경 변수를 읽거나 파일을 읽는다. 헤더 태그(%{NAME} · %{INSTALLTIME:date} · %{DIRNAMES})는 이름 뒤가 공백·:·} 인 내장 함수 이름과 정확히 같을 때만 걸린다
+    /// </summary>
+    private static readonly Regex RpmMacroRx = new(
+        @"%[{(]?[?!~]*(?:expand|getenv|lua|load|uncompress|shrink|echo|exists|url2path|u2p|suffix|basename|dirname|dnl|define|global|undefine|trace|verbose|warn|error|sub|len|upper|lower|rep|reverse|gsub|rpmversion|patch|source|S|P|F)(?=[\s:}])",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
+    /// <summary>jq 프로그램 안의 env · $ENV (환경 변수) · input_filename · $__loc__ · $__prog_args · import/include/modulemeta (모듈 파일 읽기)</summary>
+    private static readonly Regex JqUnsafeRx = new(
+        @"(?<![\w.])env(?!\w)|\$ENV|input_filename|__loc__|__prog|(?<![\w.])(?:import|include|modulemeta)(?!\w)",
+        RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
+    /// <summary>jq: --rawfile · --slurpfile · -f/--from-file · -L/--library-path 는 임의 파일을 읽는다. 프로그램에 환경 변수·모듈 접근이 없어야 한다</summary>
+    private static bool ShJqOk(List<string> a) =>
+        !a.Any(x => LongPrefix(x, "rawfile", "slurpfile", "from-file", "library-path") || ShortHas(x, "fL") || JqUnsafeRx.IsMatch(x));
+
+    private static readonly HashSet<string> PsLongValue = new(StringComparer.Ordinal)
+    {
+        "user", "User", "group", "Group", "pid", "ppid", "tty", "sid", "format", "sort", "cols", "columns", "lines", "rows", "width",
+    };
+
+    /// <summary>ps 출력 형식 지정(-o · -O · --format · BSD o)에 환경 변수 항목(environ · env)이 있다</summary>
+    private static bool PsFormatHasEnv(string val) =>
+        val.Contains("environ", StringComparison.OrdinalIgnoreCase) ||
+        val.Split(',', ' ').Any(p => p.Split('=', 2)[0].Trim().Equals("env", StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>
+    /// ps: 환경 변수는 BSD 형식 e (ps e · auxe · ps a ue · ps ax we · ps -A ue · ps x wwe — 값을 받는 옵션의 값이 아닌 '-' 없는 글자 묶음 어디에든)와
+    /// -o/-O/--format 의 environ · env 로 나온다. 값을 받는 옵션(-C -u -p …)의 값은 건너뛴다
+    /// </summary>
+    private static bool ShPsOk(List<string> a)
+    {
+        if (a.Count > 0 && Regex.IsMatch(a[0], @"^[A-Za-z]*e[A-Za-z]*$")) return false;
+        for (var i = 0; i < a.Count; i++)
+        {
+            var x = a[i];
+            if (x.StartsWith("--", StringComparison.Ordinal))
+            {
+                var eq = x.IndexOf('=');
+                var name = eq < 0 ? x[2..] : x[2..eq];
+                if (LongPrefix(x, "format") && PsFormatHasEnv(eq >= 0 ? x[(eq + 1)..] : At(a, i + 1))) return false;
+                if (eq < 0 && PsLongValue.Contains(name)) i++;   // --user root (값은 BSD 글자 묶음이 아니다)
+                continue;
+            }
+            if (IsShortOpt(x))
+            {
+                for (var k = 1; k < x.Length; k++)
+                {
+                    if ("CgGpqstuUoO".IndexOf(x[k]) < 0) continue;
+                    var val = k + 1 < x.Length ? x[(k + 1)..] : (i + 1 < a.Count ? a[++i] : "");
+                    if (x[k] is 'o' or 'O' && PsFormatHasEnv(val)) return false;
+                    break;
+                }
+                continue;
+            }
+            // '-' 없는 인자: BSD 글자 묶음(e 포함 거부) · BSD o 형식 · 번호 목록
+            if (Regex.IsMatch(x, @"^[A-Za-z]*e[A-Za-z]*$") || PsFormatHasEnv(x)) return false;
+        }
+        return true;
+    }
+
     // journalctl 은 조회 옵션 허용 목록 방식 (--cursor-file=경로 는 커서를 파일로 쓰고, --flush·--rotate·--vacuum-*·--sync·
     // --relinquish-var·--setup-keys·--update-catalog 등도 쓰기). 긴 옵션은 정확한 이름만 — 접두어 약어(--cursor-f 등)는 거부
     private static readonly HashSet<string> JournalLongFlags = new(StringComparer.Ordinal)
     {
-        "no-pager", "follow", "reverse", "catalog", "pager-end", "list-boots", "disk-usage", "utc", "quiet", "dmesg", "all", "full",
+        "no-pager", "reverse", "catalog", "pager-end", "list-boots", "disk-usage", "utc", "quiet", "dmesg", "all", "full",
         "no-full", "no-hostname", "merge", "system", "user", "fields",
     };
 
@@ -450,8 +650,23 @@ public static partial class ReadOnlyCommands
     /// <summary>선택 인자 (--lines[=N], --boot[=ID]). 값은 '=' 로만 붙는다고 보고 다음 토큰은 소비하지 않는다</summary>
     private static readonly HashSet<string> JournalLongOptional = new(StringComparer.Ordinal) { "lines", "boot" };
 
-    private const string JournalShortFlags = "xefrqkalmN";
+    // -f/--follow 는 끝나지 않는다 → 짧은 옵션 글자·긴 옵션 이름에서 뺀다 (모르는 옵션은 거부)
+    private const string JournalShortFlags = "xerqkalmN";
     private const string JournalShortValue = "upogtSUF";
+
+    /// <summary>-o/--output 값: 한 줄 형식과 cat 만 (verbose · export · json 계열은 _CMDLINE · _EXE · 모든 필드를 그대로 낸다)</summary>
+    private static readonly HashSet<string> JournalOutputOk = new(StringComparer.Ordinal)
+    {
+        "short", "short-full", "short-iso", "short-iso-precise", "short-precise", "short-monotonic", "short-unix", "with-unit", "cat",
+    };
+
+    /// <summary>옵션 값 검사: 출력 형식은 허용 목록, 필드 이름(-F · --field · --output-fields)에 environ 이 있으면 거부</summary>
+    private static bool JournalValueOk(string option, string val) => option switch
+    {
+        "output" => JournalOutputOk.Contains(val),
+        "field" or "output-fields" => !val.Contains("environ", StringComparison.OrdinalIgnoreCase),
+        _ => true,
+    };
 
     private static bool JournalArgsOk(List<string> a)
     {
@@ -471,12 +686,15 @@ public static partial class ReadOnlyCommands
                 if (JournalLongOptional.Contains(name)) continue;
                 if (JournalLongValue.Contains(name))
                 {
-                    if (!hasValue) { if (i + 1 >= a.Count) return false; i++; }   // --since today
+                    string val;
+                    if (hasValue) val = x[(2 + eq + 1)..];
+                    else { if (i + 1 >= a.Count) return false; val = a[++i]; }   // --since today
+                    if (!JournalValueOk(name, val)) return false;
                     continue;
                 }
                 return false;
             }
-            // 짧은 옵션 묶음 (-xeu nginx, -n50, -fu nginx)
+            // 짧은 옵션 묶음 (-xeu nginx, -n50, -u nginx)
             for (var k = 1; k < x.Length; k++)
             {
                 var c = x[k];
@@ -484,7 +702,10 @@ public static partial class ReadOnlyCommands
                 if (c is 'n' or 'b') break;   // 선택 인자: 묶음의 나머지가 값 (-n50, -b-1)
                 if (JournalShortValue.IndexOf(c) >= 0)
                 {
-                    if (k == x.Length - 1) { if (i + 1 >= a.Count) return false; i++; }   // -u nginx (나머지가 있으면 그게 값: -unginx)
+                    string val;
+                    if (k == x.Length - 1) { if (i + 1 >= a.Count) return false; val = a[++i]; }   // -u nginx (나머지가 있으면 그게 값: -unginx)
+                    else val = x[(k + 1)..];
+                    if (!JournalValueOk(c == 'o' ? "output" : c == 'F' ? "field" : "", val)) return false;
                     break;
                 }
                 return false;

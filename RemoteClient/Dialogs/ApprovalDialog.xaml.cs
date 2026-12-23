@@ -14,12 +14,20 @@ public partial class ApprovalDialog : Window
     // 실수로 승인하기 쉬운 위험 명령은 경고 표시
     private static readonly Regex Dangerous = new(
         @"(?<![\w-])(rm\s+(-\w+\s+)*-\w*[rRf]|rm\s+.*--(recursive|force)|rd\s+/s|rmdir\s+/s|find\s.*-delete|shred|wipefs|format\s+[a-z]:|Clear-Content|Clear-Disk|Remove-Partition|mkfs|dd\s+if=|shutdown|reboot|halt|poweroff|init\s+[06]|systemctl\s+(stop|restart|disable|kill)|" +
-        @"kill(all)?\s|pkill|userdel|passwd|chmod\s+-R|chown\s+-R|iptables|firewall-cmd|truncate|>\s*/dev/sd|Remove-Item|rmdir|del\s+/[sq]|" +
+        @"kill(all)?\s|pkill|userdel|chmod\s+-R|chown\s+-R|iptables|firewall-cmd|truncate|>\s*/dev/sd|Remove-Item|rmdir|del\s+/[sq]|" +
         @"Stop-Computer|Restart-Computer|Format-Volume|Stop-Service|Restart-Service|Stop-Process|DROP\s+(TABLE|DATABASE)|DELETE\s+FROM|TRUNCATE\s+TABLE)",
         RegexOptions.IgnoreCase);
 
+    /// <summary>
+    /// 명령어로서의 passwd · chpasswd (비밀번호 변경). /etc/passwd 같은 경로(앞이 /)·getent passwd(조회 대상 이름)·passwd.txt 는 제외하고,
+    /// /usr/bin/passwd 처럼 시스템 실행 파일 폴더의 경로로 부른 것은 포함한다
+    /// </summary>
+    private static readonly Regex DangerousPasswd = new(
+        @"(?<!\bgetent\s+(?:-\S+\s+)*)(?<![\w/.\-])(?:/(?:usr/)?(?:local/)?s?bin/)?(?:ch)?passwd(?![\w/.\-])",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
     /// <summary>서비스 중단·데이터 삭제 가능성이 있는 명령인지 (경고 표시용)</summary>
-    internal static bool IsDangerous(string command) => Dangerous.IsMatch(command);
+    internal static bool IsDangerous(string command) => Dangerous.IsMatch(command) || DangerousPasswd.IsMatch(command);
 
     private ApprovalDialog()
     {

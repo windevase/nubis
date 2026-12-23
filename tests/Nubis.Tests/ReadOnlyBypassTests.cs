@@ -384,7 +384,6 @@ public class ReadOnlyBypassTests
 
     [Theory]
     [InlineData("journalctl -xeu nginx")]
-    [InlineData("journalctl -fu nginx")]
     [InlineData("journalctl -n50 --no-pager")]
     [InlineData("journalctl -b -1 -p err --no-pager")]
     [InlineData("journalctl --since \"1 hour ago\" -o short-iso")]
