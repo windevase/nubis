@@ -375,22 +375,37 @@ public partial class MainWindow
             Dialog.Show(this, L.F("'{0}' 에 연결하지 못했습니다.", c.Name), "Kubernetes", MessageBoxButton.OK, MessageBoxImage.Error, r.Error);
             return;
         }
-        FlashHostStatus(L.F("'{0}' 연결됨 · 쿠버네티스 {1}", c.Name, r.Version ?? "") + (r.PodsOk ? "" : " · " + L.T("파드 목록 권한 없음")),
+        FlashHostStatus(L.F("'{0}' 연결됨 · 쿠버네티스 {1}", c.Name, r.Version ?? "") + (r.PodsOk ? "" : " · " + (r.PodsUnknown ? L.T("파드 목록 권한을 확인하지 못함") : L.T("파드 목록 권한 없음"))),
             r.PodsOk ? ToastKind.Success : ToastKind.Info);
     }
 
     /// <summary>연결 테스트 결과. Error 는 화면에 보일 오류 (kubectl 출력 최대 2000자), Threw 는 kubectl 실행 자체가 실패한 경우</summary>
-    internal sealed record K8sTestResult(bool Ok, string? Version, bool PodsOk, string Error, bool TimedOut, bool Threw);
+    internal sealed record K8sTestResult(bool Ok, string? Version, bool PodsOk, string Error, bool TimedOut, bool Threw)
+    {
+        /// <summary>auth can-i 가 시간 초과·오류로 yes/no 를 내지 못했다 — "권한 없음"이 아니라 "확인 못 함"</summary>
+        public bool PodsUnknown { get; init; }
+    }
+
+    /// <summary>auth can-i list pods 결과 해석: (권한 있음, 확인 못 함). 시간 초과이거나 출력이 yes/no 가 아니면(오류 메시지 등) 확인 못 함</summary>
+    internal static (bool Allowed, bool Unknown) ParseCanI(Kubectl.Result r)
+    {
+        var text = r.Output.Trim();
+        if (r.TimedOut) return (false, true);
+        if (text.Equals("yes", StringComparison.OrdinalIgnoreCase)) return (true, false);
+        if (text.Equals("no", StringComparison.OrdinalIgnoreCase)) return (false, false);
+        return (false, true);
+    }
 
     /// <summary>
     /// 연결 테스트 핵심 (UI 연결 테스트 · MCP test_k8s_cluster 공용, UI 스레드에서): kubectl version + auth can-i list pods.
-    /// 상태 점(_k8sHealth)과 저장된 Version 을 반영하고 페이지가 보이면 다시 그린다. 40초 제한.
-    /// ct 로 취소하면 OperationCanceledException (상태 점은 바꾸지 않는다). 40초 제한에 걸리면 TimedOut 결과
+    /// 상태 점(_k8sHealth)과 저장된 Version 을 반영하고 페이지가 보이면 다시 그린다. 전체 70초 제한
+    /// (호출별 30초 제한 두 번 + 여유 — 앞 호출이 느려도 뒤 호출이 40초 제한에 잘리지 않게).
+    /// ct 로 취소하면 OperationCanceledException (상태 점은 바꾸지 않는다). 전체 제한에 걸리면 TimedOut 결과
     /// </summary>
     private async Task<K8sTestResult> RunK8sTestAsync(K8sCluster c, CancellationToken ct)
     {
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        cts.CancelAfter(TimeSpan.FromSeconds(40));
+        cts.CancelAfter(TimeSpan.FromSeconds(70));
         try
         {
             var v = await Kubectl.RunAsync(c, new[] { "version", "-o", "json", "--request-timeout=20s" }, TimeSpan.FromSeconds(30), cts.Token);
@@ -411,12 +426,13 @@ public partial class MainWindow
                 try { K8sStore.Upsert(copy); } catch { }
             }
             RefreshK8sIfVisible();
-            return new(true, server, can.Output.Trim().Equals("yes", StringComparison.OrdinalIgnoreCase), "", false, false);
+            var (allowed, unknown) = ParseCanI(can);
+            return new(true, server, allowed, "", false, false) { PodsUnknown = unknown };
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
         catch (OperationCanceledException) when (cts.IsCancellationRequested)
         {
-            // 호출자가 아니라 40초 제한이 취소한 경우 — kubectl 이 그 사이 끝나지 않았다 (예외 원문 "A task was canceled." 대신 시간 초과로)
+            // 호출자가 아니라 전체 제한이 취소한 경우 — kubectl 이 그 사이 끝나지 않았다 (예외 원문 "A task was canceled." 대신 시간 초과로)
             _k8sHealth[c.Id] = false;
             RefreshK8sIfVisible();
             return new(false, null, false, L.T("응답이 없습니다 (시간 초과)."), true, false);
@@ -465,16 +481,19 @@ public partial class MainWindow
     internal SessionTab? OpenK8sPodTab(K8sCluster c, K8sItem pod, string? container, bool logs, bool previous)
     {
         if (!EnsureK8sReady(c)) return null;
+        LocalTerminalView? view = null;
         try
         {
             var args = logs ? K8sTerminal.LogsArgs(c, pod, container, previous) : K8sTerminal.ShellArgs(c, pod, container);
             var hint = logs ? L.T("로그 보기가 끝났습니다.") : L.T("파드 셸이 종료되었습니다.");
-            var view = K8sTerminal.PodView(c, args, hint);
+            view = K8sTerminal.PodView(c, args, hint);
             var title = logs ? L.F("{0} 로그", pod.Name) : pod.Name;
             return AddTab(new SessionTab { Id = _nextSessionId++, Title = title, Protocol = Protocol.Local, View = view, K8sClusterId = c.Id, K8sPod = true });
         }
         catch (Exception ex)
         {
+            // 뷰는 만들었는데 탭 추가가 실패하면 닫을 기회가 없다 — 임시 kubeconfig·터미널을 여기서 정리
+            try { view?.CloseSession(); } catch { }
             Dialog.Show(this, ex.Message, "Kubernetes", MessageBoxButton.OK, MessageBoxImage.Error);
             return null;
         }

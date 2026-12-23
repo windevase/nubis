@@ -338,25 +338,25 @@ public sealed class SshPortForwardSet
     }
 
     /// <summary>
-    /// 리스너 소켓은 바로 닫고(곧바로 다시 연결해 같은 포트를 열어도 겹치지 않게, 새 연결도 받지 않게),
-    /// 열린 채널까지 정리하는 Stop 은 기다릴 수 있어 백그라운드에서
+    /// Stop 은 열린 채널을 기다릴 수 있어 포트마다 바로 병렬로 백그라운드에서 시작하고, 리스너 소켓은 Stop 이 포트 상태를
+    /// Stopping 으로 바꾼 것을 확인하는 즉시 닫는다 (곧바로 다시 연결해 같은 포트를 열어도 겹치지 않게, 새 연결도 받지 않게).
+    /// 상태가 Started 인 채로 리스너만 먼저 Dispose 하면 진행 중이던 Accept 완료가 ObjectDisposedException 을 던져 프로세스가 종료될 수 있다.
     /// </summary>
     private void StopInBackground(List<ForwardedPortLocal> ports, SshClient? client)
     {
         if (ports.Count == 0) return;
-        foreach (var p in ports) JumpTunnel.CloseListener(p);
-        var task = Task.Run(() =>
+        var tasks = ports.Select(p => Task.Run(() =>
         {
-            foreach (var p in ports)
-            {
-                // Stop 은 열린 채널을 기다릴 수 있어 잠금 밖에서. 목록에서 빼는 것(이미 멈춰 바로 끝남)은 잠금 안에서 —
-                // OpenLocked 의 AddForwardedPort 와 같은 List 를 동시에 고치지 않게
-                try { p.Stop(); } catch { }
-                if (client != null)
-                    lock (_lock) { try { client.RemoveForwardedPort(p); } catch { } }
-                try { p.Dispose(); } catch { }
-            }
-        });
+            // Stop 은 열린 채널을 기다릴 수 있어 잠금 밖에서. 목록에서 빼는 것(이미 멈춰 바로 끝남)은 잠금 안에서 —
+            // OpenLocked 의 AddForwardedPort 와 같은 List 를 동시에 고치지 않게
+            try { p.Stop(); } catch { }
+            if (client != null)
+                lock (_lock) { try { client.RemoveForwardedPort(p); } catch { } }
+            try { p.Dispose(); } catch { }
+        })).ToArray();
+        // 포트마다 기다리면 호출 스레드가 최대 포트 수 × 200ms 막힌다 — 전체에 하나의 기한으로
+        JumpTunnel.CloseListenersAfterStopStarted(ports);
+        var task = Task.WhenAll(tasks);
         lock (_lock) _stopping = _stopping.IsCompleted ? task : Task.WhenAll(_stopping, task);
     }
 

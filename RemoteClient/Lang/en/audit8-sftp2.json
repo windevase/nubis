@@ -1,0 +1,7 @@
+{
+  "원격 대상이 링크로 바뀌어 덮어쓰지 않았습니다.": "The remote target became a link, so it was not overwritten.",
+  "지우는 도중 폴더가 바뀌어(없어짐 · 링크로 바뀜) 중단했습니다: {0}": "Stopped because a folder changed while deleting (removed or turned into a link): {0}",
+  "폴더 목록이 요청한 폴더가 아닌 곳의 것이라 중단했습니다: {0}": "Stopped because the folder listing came from somewhere other than the requested folder: {0}",
+  "(읽을 수 없는 폴더·파일·링크 {0}개는 건너뜀)": "({0} unreadable folder(s)/file(s)/link(s) skipped)",
+  "\n정션·심볼릭 링크 폴더·파일이나 열 수 없는 항목 {0}개는 건너뜁니다 (링크는 따라가지 않음).": "\n{0} junction/symbolic-link folder(s)/file(s) or unreadable item(s) will be skipped (links are not followed)."
+}

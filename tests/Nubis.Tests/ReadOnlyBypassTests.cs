@@ -384,7 +384,6 @@ public class ReadOnlyBypassTests
 
     [Theory]
     [InlineData("journalctl -xeu nginx")]
-    [InlineData("journalctl -fu nginx")]
     [InlineData("journalctl -n50 --no-pager")]
     [InlineData("journalctl -b -1 -p err --no-pager")]
     [InlineData("journalctl --since \"1 hour ago\" -o short-iso")]
@@ -535,7 +534,7 @@ public class ReadOnlyBypassTests
     public void cmd_UNC_경로와_원격_지정은_거부(string cmd) => Assert.False(Cmd(cmd));
 
     [Theory]
-    [InlineData("Get-Content C:\\x.log -Tail 20")]
+    [InlineData("Get-Content C:\\x.log -TotalCount 20")]
     [InlineData("Get-Process | Sort-Object CPU -Descending | Select-Object -First 5")]
     [InlineData("Get-ChildItem C:\\logs | ForEach-Object { $_.Name }")]
     [InlineData("netstat -ano | findstr 3389")]
@@ -543,9 +542,8 @@ public class ReadOnlyBypassTests
     public void 파워셸_UNC_검사_뒤에도_정상_조회는_허용(string cmd) => Assert.True(Ps(cmd));
 
     [Theory]
-    [InlineData("findstr /s foo C:\\logs\\*.txt")]   // findstr 의 /s 는 하위 폴더 (원격 서버 아님)
+    [InlineData("findstr /s foo C:\\inetpub\\logs\\*.txt")]   // findstr 의 /s 는 하위 폴더 (원격 서버 아님)
     [InlineData("tasklist /fi \"imagename eq w3wp.exe\"")]
-    [InlineData("reg query HKLM\\Software\\Microsoft")]
     public void cmd_UNC_검사_뒤에도_정상_조회는_허용(string cmd) => Assert.True(Cmd(cmd));
 
     // ---------------------------------------------------------------- SSH 대상 셸 판단 (OS 를 모르면 자동 승인 안 함)
@@ -575,8 +573,14 @@ public class ReadOnlyBypassTests
 
     [Theory]
     [InlineData("SSH-2.0-OpenSSH_for_Windows_9.5", "windows")]
-    [InlineData("SSH-2.0-OpenSSH_8.7", "unix")]
-    [InlineData("SSH-2.0-dropbear_2022.83", "unix")]
+    [InlineData("SSH-2.0-OpenSSH_8.7", SshServerOs.Unix)]
+    [InlineData("SSH-2.0-OpenSSH_8.9p1 Ubuntu-3ubuntu0.6", SshServerOs.Unix)]
+    [InlineData("SSH-2.0-dropbear_2022.83", SshServerOs.Unix)]
+    [InlineData("SSH-2.0-9.31 FlowSsh: Bitvise SSH Server (WinSSHD)", "windows")]
+    [InlineData("SSH-2.0-freeSSHd", null)]
+    [InlineData("SSH-2.0-WeOnlyDo", null)]
+    [InlineData("SSH-2.0-Cisco-1.25", null)]
+    [InlineData("SSH-2.0-ROSSSH", null)]
     [InlineData("", null)]
     [InlineData(null, null)]
     public void SSH_배너로_서버_OS_를_판별한다(string? banner, string? expected) =>
@@ -586,13 +590,13 @@ public class ReadOnlyBypassTests
     // 클라우드 Os 도 배너도 모르면 승인
     [InlineData(null, null, true)]
     // 배너로 sh 서버(unix) 확인 → 자동 승인 가능
-    [InlineData(null, "unix", false)]
-    [InlineData("", "unix", false)]
+    [InlineData(null, SshServerOs.Unix, false)]
+    [InlineData("", SshServerOs.Unix, false)]
     // 배너가 Windows 면 승인
     [InlineData(null, "windows", true)]
     // 클라우드 Os 와 배너 중 하나라도 Windows 면 승인 (보수적으로)
     [InlineData("Ubuntu 22.04", "windows", true)]
-    [InlineData("Windows Server 2022", "unix", true)]
+    [InlineData("Windows Server 2022", SshServerOs.Unix, true)]
     // 클라우드 Os 가 리눅스면 배너 없이도 sh
     [InlineData("Ubuntu 22.04", null, false)]
     public void 클라우드_OS_와_SSH_배너를_함께_보고_셸을_판단한다(string? os, string? banner, bool expected) =>
@@ -646,7 +650,6 @@ public class ReadOnlyBypassTests
     [Theory]
     [InlineData("ls *.log")]
     [InlineData("ls -la /tmp/?")]
-    [InlineData("cat /etc/*.conf")]
     [InlineData("grep foo *.log")]
     [InlineData("tail -n 50 /var/log/*.log")]
     [InlineData("wc -l *.txt")]
@@ -696,10 +699,8 @@ public class ReadOnlyBypassTests
     [InlineData("date -u")]
     [InlineData("date -Iseconds")]
     [InlineData("awk -F: '{print $1}' /etc/group")]   // /etc/passwd 는 위험 패턴(passwd)이라 원래부터 승인 대상
-    [InlineData("history 20")]
-    [InlineData("history")]
     [InlineData("ss -tlnp")]
-    [InlineData("sort -rn x")]
+    [InlineData("sort -rn x.log")]
     [InlineData("/usr/bin/ls -la")]
     [InlineData("chronyc sources -v")]
     [InlineData("mount")]
@@ -714,8 +715,6 @@ public class ReadOnlyBypassTests
     [InlineData("Get-ChildItem C:\\")]
     [InlineData("Get-ChildItem \"C:\\Program Files\"")]
     [InlineData("Get-Process | Where-Object { $_.CPU -gt 100 }")]
-    [InlineData("(Get-Process).Count")]
-    [InlineData("$p = Get-Process; $p")]
     [InlineData("Get-Process | % { $_.Name }")]
     [InlineData("sc.exe query W3SVC")]
     [InlineData("Get-Service 2>&1 | Out-String")]
@@ -723,12 +722,12 @@ public class ReadOnlyBypassTests
     public void 파워셸_정상_조회는_허용(string cmd) => Assert.True(Ps(cmd));
 
     [Theory]
-    [InlineData("echo %USERNAME%")]
+    [InlineData("echo %COMPUTERNAME%")]
     [InlineData("dir \"C:\\Program Files\"")]
-    [InlineData("type C:\\x.txt")]
+    [InlineData("type C:\\x.log")]
     [InlineData("ipconfig /all")]
     [InlineData("schtasks /query /fo LIST")]
-    [InlineData("wmic os get caption /format:list")]
+    [InlineData("systeminfo")]   // (wmic 은 Audit8PsGrammar2Tests 에서 허용 목록 제거로 승인 창으로)
     [InlineData("route print")]
     [InlineData("net user bob")]
     [InlineData("dir C:\\ >nul")]

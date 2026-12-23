@@ -50,8 +50,8 @@ public partial class MainWindow
         if (unknown.Count > 0)
             throw new McpToolException($"이 kubeconfig 에 없는 context: {string.Join(", ", unknown.Select(McpHelpers.VisibleControlChars))}\n" +
                                        $"있는 context: {string.Join(", ", infos.Select(i => McpHelpers.VisibleControlChars(i.Context.Name)))}");
-        var files = infos.ToDictionary(i => i.Context.Name, i => Kubeconfig.ReferencedFiles(doc, i.Context.Name, src.BaseDir), StringComparer.Ordinal);
-        var counts = files.ToDictionary(kv => kv.Key, kv => kv.Value.Count, StringComparer.Ordinal);
+        var fileRefs = infos.ToDictionary(i => i.Context.Name, i => Kubeconfig.FileReferences(doc, i.Context.Name, src.BaseDir), StringComparer.Ordinal);
+        var counts = fileRefs.ToDictionary(kv => kv.Key, kv => kv.Value.Count, StringComparer.Ordinal);
         var preview = McpK8sRules.FormatPreview(label, infos, selected, counts);
         var importable = selected.Where(i => !i.AlreadyImported).ToList();
         var auditTargets = importable.Select(i => $"{McpHelpers.VisibleControlChars(i.Context.Name)} ({McpHelpers.VisibleControlChars(i.Context.Server ?? "-")})").ToList();
@@ -68,37 +68,43 @@ public partial class MainWindow
         string? CheckFiles()
         {
             foreach (var i in importable)
-                foreach (var f in files[i.Context.Name])
-                    if (McpK8sRules.BlockedReferencedFile(f, AppPaths.DataDir, AppPaths.RootDir, sshDir) is { } why)
-                        return $"context '{McpHelpers.VisibleControlChars(i.Context.Name)}' 의 인증 파일 {McpHelpers.VisibleControlChars(f)}: {why}";
+                foreach (var r in fileRefs[i.Context.Name])
+                    if (KubeFileGuard.Blocked(r.RawPath, r.Path, AppPaths.DataDir, AppPaths.RootDir, r.Field, src.BaseDir) is { } why)
+                        return $"context '{McpHelpers.VisibleControlChars(i.Context.Name)}' 의 인증 파일 {McpHelpers.VisibleControlChars(r.Path)}: {why}";
+            // exec 환경 변수 값의 UNC·장치 경로·file:// · 확인 창에서 잘리는 긴 인자 (UI 가져오기와 같은 검사)
+            foreach (var i in importable)
+                if (McpK8sRules.ExecBlocked(doc, i.Context.Name) is { } execWhy)
+                    return $"context '{McpHelpers.VisibleControlChars(i.Context.Name)}' 의 exec 인증: {execWhy}";
+            // 확인 창에 다 보일 수 없을 만큼 많으면 일부를 숨기지 않고 거부한다
+            if (KubeFileGuard.TooManyReason(importable.SelectMany(i => fileRefs[i.Context.Name])) is { } tooMany) return tooMany;
+            if (McpK8sRules.TooManyAuthConfirm(importable.Count(i => i.NeedsAuthConfirm)) is { } tooManyAuth) return tooManyAuth;
             return null;
         }
         if (await Task.Run(CheckFiles) is { } blocked) throw new McpToolException(blocked);
 
-        var execs = importable.Where(i => i.ExecCommand != null).ToList();
+        var execs = importable.Where(i => i.NeedsAuthConfirm).ToList();
         var lines = new List<string> { $"import_k8s_clusters source={label}" + (group.Length > 0 ? $" group=\"{group}\"" : "") };
         foreach (var i in importable)
         {
             lines.Add($"{McpHelpers.VisibleControlChars(i.Context.Name)} → {McpHelpers.VisibleControlChars(i.Context.Server ?? "-")} · {new K8sCluster { AuthKind = i.Auth }.AuthBadge}" +
-                      (i.ExecCommand is { } cmd ? $" · exec 명령: {McpHelpers.VisibleControlChars(cmd)}" : ""));
-            foreach (var f in files[i.Context.Name]) lines.Add($"    인증 파일: {McpHelpers.VisibleControlChars(f)}");
+                      (i.ExecCommand is { } cmd ? $" · exec 명령: {McpHelpers.VisibleControlChars(cmd)}" : "") +
+                      (i.AuthProvider is { } ap ? $" · auth-provider: {McpHelpers.VisibleControlChars(ap)}" : ""));
+            foreach (var (r, _) in KubeFileGuard.Distinct(fileRefs[i.Context.Name]))
+                lines.Add($"    인증 파일: {McpHelpers.VisibleControlChars(r.Field)}: {McpHelpers.VisibleControlChars(r.Path)} → {McpHelpers.VisibleControlChars(r.Server ?? "?")}");
         }
         var command = string.Join("\n", lines);
         var description = L.T("kubeconfig 의 context 를 Nubis 쿠버네티스 클러스터로 등록합니다. 인증(토큰·인증서·키)은 이 PC 에 암호화해 저장하고 Claude 에게 보내지 않습니다.") +
                           "\n" + L.F("출처: {0}", McpHelpers.VisibleControlChars(label)) +
-                          (execs.Count > 0 ? "\n" + L.T("⚠ exec 인증 명령이 있습니다. 이 클러스터에 kubectl 을 실행할 때마다 이 PC 에서 그 명령이 실행되니 아는 명령인지 확인하세요.") +
-                                             "\n" + ExecDetailText(execs) : "");
+                          (execs.Count > 0 ? "\n" + McpK8sRules.AuthConfirmHeader(execs.Any(i => i.ExecCommand != null), execs.Any(i => i.AuthProvider != null)) +
+                                             "\n" + ExecDetailText(execs) : "") +
+                          // 파일 참조: 어느 파일을 어느 서버로 보내는지 (UI 가져오기 확인과 같은 문구)
+                          (importable.SelectMany(i => fileRefs[i.Context.Name]).ToList() is { Count: > 0 } allRefs ? "\n\n" + KubeFileGuard.ConfirmText(allRefs) : "");
         // exec 인자 · 환경 변수 이름은 사용자가 실행될 내용을 판단하도록 승인 창 설명에만 넣는다 — 인자에 값(토큰 등)이 있을 수 있어
         // 명령 칸(요청 취소 때 감사 로그에 기록됨)·감사 로그·Claude 에게 돌려주는 결과에는 넣지 않는다. 길면 줄·개수를 자른다
         string ExecDetailText(List<KubeconfigImport.ContextInfo> list)
         {
-            const int maxContexts = 10;
-            var detail = list.Take(maxContexts).Select(i =>
-            {
-                var (args, env) = McpK8sRules.ExecDetail(doc, i.Context.Name);
-                return McpK8sRules.ExecApprovalText(i.Context.Name, i.ExecCommand!, args, env);
-            }).ToList();
-            if (list.Count > maxContexts) detail.Add(L.F("… 외 {0}개", list.Count - maxContexts));
+            // 자르지 않는다 — 너무 많으면 승인 전에 CheckFiles 가 거부한다 (숨겨진 context 의 exec 명령이 확인 없이 저장되지 않게)
+            var detail = list.Select(i => McpK8sRules.AuthConfirmText(doc, i.Context.Name, i.ExecCommand, i.AuthProvider)).ToList();
             return L.T("실행될 exec 명령 (환경 변수는 이름만):") + "\n" + string.Join("\n", detail);
         }
         var approvalTargets = auditTargets.Take(20).Concat(auditTargets.Count > 20 ? new[] { L.F("… 외 {0}개", auditTargets.Count - 20) } : Array.Empty<string>()).ToList();

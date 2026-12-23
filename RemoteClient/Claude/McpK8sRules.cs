@@ -156,6 +156,8 @@ internal static class McpK8sRules
         var t = path.Trim();
         if (McpImport.IsUncLike(t)) return "네트워크 경로(UNC)·장치 경로의 인증 파일은 읽지 않습니다.";
         if (!Path.IsPathRooted(t)) return "상대 경로 인증 파일은 kubeconfig 파일 위치를 알 때만 읽습니다.";
+        // 해석한 뒤에도 전체 경로가 아니면(드라이브 상대 C:x · 루트 상대 \Users\x) 읽는 순간의 현재 드라이브·폴더에 따라 가리키는 곳이 달라진다
+        if (!Path.IsPathFullyQualified(t)) return "드라이브·루트 기준 상대 경로(C:x · \\x)는 읽지 않습니다. 전체 경로로 적어 주세요.";
         if (t.Length > 2 && t.IndexOf(':', 2) >= 0) return "잘못된 경로입니다.";
         string full;
         try { full = Path.GetFullPath(t); }
@@ -203,46 +205,156 @@ internal static class McpK8sRules
 
     /// <summary>인증 방식 표시 (exec 명령은 파일 이름만 — 인자에는 값이 들어 있을 수 있어 넣지 않는다)</summary>
     public static string AuthText(KubeconfigImport.ContextInfo i) =>
-        new K8sCluster { AuthKind = i.Auth }.AuthBadge + (i.ExecCommand is { } cmd ? $" (exec: {McpHelpers.VisibleControlChars(Path.GetFileName(cmd))})" : "");
+        new K8sCluster { AuthKind = i.Auth }.AuthBadge + (i.ExecCommand is { } cmd ? $" (exec: {McpHelpers.VisibleControlChars(Path.GetFileName(cmd))})" : "") +
+        (i.AuthProvider is { } ap ? $" (auth-provider: {McpHelpers.VisibleControlChars(ap)})" : "");
+
+    /// <summary>context 의 exec 설정 (명령 · 인자 · 환경 변수 이름과 값)</summary>
+    public sealed record ExecInfo(string? Command, List<string> Args, List<(string Name, string Value)> Env);
 
     /// <summary>
-    /// context 의 exec 인증 인자와 환경 변수 이름 (Kubeconfig.ContextAuth 와 같은 조회: contexts → user → users[].user.exec).
-    /// 환경 변수는 이름만 — 값은 비밀일 수 있다. 승인 창에만 쓰고 결과·감사 로그에는 넣지 않는다 (인자에도 값이 들어 있을 수 있음)
+    /// context 의 exec 설정 (Kubeconfig.ContextAuth 와 같은 조회: contexts → user → users[].user.exec). exec 가 없으면 Command 가 null
     /// </summary>
-    public static (List<string> Args, List<string> EnvNames) ExecDetail(KubeconfigDoc doc, string context)
+    public static ExecInfo ExecFull(KubeconfigDoc doc, string context)
     {
-        static YamlNode? Get(YamlMappingNode m, string key) => m.Children.TryGetValue(new YamlScalarNode(key), out var n) ? n : null;
+        static YamlNode? Get(YamlMappingNode m, string key) => Kubeconfig.Get(m, key);   // 검사·읽기와 같은 키 조회
         static string? Str(YamlMappingNode m, string key) => Get(m, key) is YamlScalarNode s ? s.Value : null;
         static YamlMappingNode? Named(YamlMappingNode root, string key, string name) =>
             Get(root, key) is YamlSequenceNode seq ? seq.Children.OfType<YamlMappingNode>().FirstOrDefault(i => Str(i, "name") == name) : null;
 
         var args = new List<string>();
-        var env = new List<string>();
+        var env = new List<(string, string)>();
         var root = doc.Root;
         var userName = Named(root, "contexts", context) is { } ci && Get(ci, "context") is YamlMappingNode ctx ? Str(ctx, "user") ?? "" : "";
         if (Named(root, "users", userName) is not { } ui || Get(ui, "user") is not YamlMappingNode user || Get(user, "exec") is not YamlMappingNode exec)
-            return (args, env);
+            return new ExecInfo(null, args, env);
         if (Get(exec, "args") is YamlSequenceNode a)
             foreach (var n in a.Children) args.Add(n is YamlScalarNode s ? s.Value ?? "" : "(?)");
         if (Get(exec, "env") is YamlSequenceNode e)
             foreach (var m in e.Children.OfType<YamlMappingNode>())
-                if (Str(m, "name") is { Length: > 0 } name) env.Add(name);
-        return (args, env);
+                if (Str(m, "name") is { Length: > 0 } name) env.Add((name, Str(m, "value") ?? ""));
+        return new ExecInfo(Str(exec, "command") ?? "", args, env);
+    }
+
+    /// <summary>
+    /// context 의 exec 인증 인자와 환경 변수 이름. 환경 변수는 이름만 — 값은 비밀일 수 있다 (경로·URL 모양 값만 ExecApprovalText 가 보인다).
+    /// 승인 창에만 쓰고 결과·감사 로그에는 넣지 않는다 (인자에도 값이 들어 있을 수 있음)
+    /// </summary>
+    public static (List<string> Args, List<string> EnvNames) ExecDetail(KubeconfigDoc doc, string context)
+    {
+        var i = ExecFull(doc, context);
+        return (i.Args, i.Env.Select(e => e.Name).ToList());
+    }
+
+    /// <summary>환경 변수 값이 경로·URL 모양인가 (드라이브 문자 X:\ · X:/ · 구분자로 시작 · ~ 로 시작 · "://" 포함) — 이런 값만 승인 창에 값까지 보인다. 비밀일 수 있는 다른 값은 숨긴다</summary>
+    internal static bool LooksLikePathOrUrl(string v)
+    {
+        var t = v.Trim();
+        if (t.Length == 0) return false;
+        if (t.Contains("://", StringComparison.Ordinal)) return true;
+        if (t[0] is '/' or '\\' or '~') return true;
+        return t.Length >= 3 && char.IsAsciiLetter(t[0]) && t[1] == ':' && t[2] is '\\' or '/';
+    }
+
+    /// <summary>UNC(\\ · //) · 장치 경로(\\?\ · \\.\ · \??\) · file:// 모양인가 — exec 환경 변수 값으로는 거부한다 (NTLM 자격 증명 유출 · 장치 접근)</summary>
+    internal static bool IsUncDeviceOrFileUrl(string v)
+    {
+        var t = v.Trim();
+        return McpImport.IsUncLike(t) || t.StartsWith(@"\??\", StringComparison.Ordinal) || t.StartsWith("file:", StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>
     /// 승인 창 설명에 붙일 exec 한 줄: "context: 명령 인자…" + 환경 변수 이름. 보이지 않는 문자는 드러내고, 공백이 든 인자는 따옴표로,
-    /// 줄마다 max 자에서 자른다
+    /// 줄마다 max 자에서 자른다 (자르지 않고 보여야 하는 경우는 ExecBlocked 가 미리 거부한다).
+    /// envValues(envNames 와 같은 순서)가 있으면 경로·URL 모양 값만 NAME=값 으로 보인다
     /// </summary>
-    public static string ExecApprovalText(string context, string command, IReadOnlyList<string> args, IReadOnlyList<string> envNames, int max = 300)
+    public static string ExecApprovalText(string context, string command, IReadOnlyList<string> args, IReadOnlyList<string> envNames, int max = 300,
+        IReadOnlyList<string>? envValues = null)
     {
-        // 줄바꿈·탭은 글자로 드러낸다 (값 안 줄바꿈으로 승인 창에 다른 줄처럼 보이게 하지 못하게). 그 밖의 제어·양방향 문자는 VisibleControlChars
-        static string OneLine(string v) => McpHelpers.VisibleControlChars(v).Replace("\n", "\\n").Replace("\t", "\\t");
-        static string Quote(string v) => v.Length == 0 || v.Any(char.IsWhiteSpace) || v.Contains('"') ? "\"" + v.Replace("\"", "\\\"") + "\"" : v;
         static string Clip(string v, int max) => v.Length > max ? v[..max] + " …" : v;
-        var line = OneLine(context) + ": " + Clip(OneLine(string.Join(" ", new[] { command }.Concat(args).Select(Quote))), max);
-        if (envNames.Count > 0) line += "\n    env: " + Clip(OneLine(string.Join(", ", envNames)), max);
+        var (cmd, env) = ExecLines(command, args, envNames, envValues);
+        var line = OneLine(context) + ": " + Clip(cmd, max);
+        if (env != null) line += "\n    env: " + Clip(env, max);
         return line;
+    }
+
+    // 줄바꿈·탭은 글자로 드러낸다 (값 안 줄바꿈으로 승인 창에 다른 줄처럼 보이게 하지 못하게). 그 밖의 제어·양방향 문자는 VisibleControlChars
+    private static string OneLine(string v) => McpHelpers.VisibleControlChars(v).Replace("\n", "\\n").Replace("\t", "\\t");
+
+    /// <summary>승인 창에 보일 (명령 줄, env 줄) 전체 — 자르기 전. env 줄은 환경 변수가 없으면 null</summary>
+    private static (string Command, string? Env) ExecLines(string command, IReadOnlyList<string> args, IReadOnlyList<string> envNames, IReadOnlyList<string>? envValues)
+    {
+        static string Quote(string v) => v.Length == 0 || v.Any(char.IsWhiteSpace) || v.Contains('"') ? "\"" + v.Replace("\"", "\\\"") + "\"" : v;
+        var cmd = OneLine(string.Join(" ", new[] { command }.Concat(args).Select(Quote)));
+        if (envNames.Count == 0) return (cmd, null);
+        var items = envNames.Select((n, i) => envValues != null && i < envValues.Count && LooksLikePathOrUrl(envValues[i]) ? n + "=" + Quote(envValues[i]) : n);
+        return (cmd, OneLine(string.Join(", ", items)));
+    }
+
+    /// <summary>
+    /// exec 확인에서 거부해야 하는 경우의 이유 (없으면 null — 화면 문구):
+    /// 환경 변수 값이 UNC · 장치 경로 · file:// 이면(가져오는 순간이 아니라 kubectl 이 실행될 때마다 외부 호스트로 접속·장치 접근),
+    /// 명령·인자 줄이나 환경 변수 줄이 승인 창 표시 한도(max 자)를 넘어 잘리면(뒤쪽 인자가 확인되지 않은 채 실행되지 않게)
+    /// </summary>
+    public static string? ExecBlocked(KubeconfigDoc doc, string context, int max = 300)
+    {
+        var e = ExecFull(doc, context);
+        if (e.Command == null) return null;
+        foreach (var (name, value) in e.Env)
+            if (IsUncDeviceOrFileUrl(value))
+                return L.F("exec 환경 변수 {0} 의 값이 네트워크 경로(UNC)·장치 경로·file:// 입니다. 읽지 않습니다.", OneLine(name));
+        var (cmd, env) = ExecLines(e.Command, e.Args, e.Env.Select(x => x.Name).ToList(), e.Env.Select(x => x.Value).ToList());
+        if (cmd.Length > max || (env != null && env.Length > max))
+            return L.F("exec 명령·인자·환경 변수가 너무 길어 확인 창에 다 보일 수 없습니다 ({0}자 초과). 읽지 않습니다.", max);
+        return null;
+    }
+
+    /// <summary>
+    /// exec · auth-provider 확인 창은 context 를 최대 이만큼만 보인다 — 넘으면 일부를 숨기지 않고 가져오기를 거부한다 (TooManyAuthConfirm)
+    /// </summary>
+    public const int MaxAuthConfirmContexts = 10;
+
+    /// <summary>exec · auth-provider 가 있는 context 가 확인 창에 다 보일 수 없을 만큼 많으면 거부 이유 (null 이면 괜찮음)</summary>
+    public static string? TooManyAuthConfirm(int count) => count > MaxAuthConfirmContexts
+        ? L.F("exec·auth-provider 인증이 있는 context 가 너무 많습니다 ({0}개 — 한 번에 {1}개까지 확인할 수 있습니다). 나눠서 가져오세요.", count, MaxAuthConfirmContexts)
+        : null;
+
+    /// <summary>
+    /// 승인·확인 창에 붙일 auth-provider 한 줄: "context: auth-provider 이름 · 키=값 · 키 (값 숨김)". 토큰류 값은 숨긴다 (Kubeconfig.AuthProviderOf).
+    /// 보이지 않는 문자는 드러내고 max 자에서 자른다
+    /// </summary>
+    public static string AuthProviderApprovalText(string context, Kubeconfig.AuthProviderInfo info, int max = 300)
+    {
+        static string OneLine(string v) => McpHelpers.VisibleControlChars(v).Replace("\n", "\\n").Replace("\t", "\\t");
+        static string Clip(string v, int max) => v.Length > max ? v[..max] + " …" : v;
+        var items = info.Config.Select(c => c.Value != null ? $"{c.Key}={c.Value}" : $"{c.Key} ({L.T("값 숨김")})");
+        var line = OneLine(context) + ": auth-provider " + OneLine(info.Name);
+        if (info.Config.Count > 0) line += "\n    config: " + Clip(OneLine(string.Join(", ", items)), max);
+        return line;
+    }
+
+    /// <summary>
+    /// 가져오기 확인 문구의 context 한 항목 — exec 명령(인자 · 환경 변수 이름)과 auth-provider 설정을 같은 형식으로 (UI 확인 창 · MCP 승인 창 공용).
+    /// 둘 다 없으면 빈 문자열
+    /// </summary>
+    public static string AuthConfirmText(KubeconfigDoc doc, string context, string? execCommand, string? authProvider)
+    {
+        var parts = new List<string>();
+        if (execCommand != null)
+        {
+            var e = ExecFull(doc, context);
+            parts.Add(ExecApprovalText(context, execCommand, e.Args, e.Env.Select(x => x.Name).ToList(), envValues: e.Env.Select(x => x.Value).ToList()));
+        }
+        if (authProvider != null && Kubeconfig.AuthProviderOf(doc, context) is { } info) parts.Add(AuthProviderApprovalText(context, info));
+        return string.Join("\n", parts);
+    }
+
+    /// <summary>확인 문구 머리글: exec 가 있으면 exec 경고, auth-provider 가 있으면 그 경고 (둘 다면 두 줄). 없으면 빈 문자열</summary>
+    public static string AuthConfirmHeader(bool anyExec, bool anyAuthProvider)
+    {
+        var lines = new List<string>();
+        if (anyExec) lines.Add(L.T("⚠ exec 인증 명령이 있습니다. 이 클러스터에 kubectl 을 실행할 때마다 이 PC 에서 그 명령이 실행되니 아는 명령인지 확인하세요."));
+        if (anyAuthProvider) lines.Add(L.T("⚠ auth-provider 인증 설정이 있습니다. 이 클러스터에 kubectl 을 실행할 때 그 설정의 명령(cmd-path 등)이 이 PC 에서 실행될 수 있으니 아는 설정인지 확인하세요."));
+        return string.Join("\n", lines);
     }
 
     /// <summary>

@@ -1,0 +1,7 @@
+{
+  "YAML 의 복합 키·별칭 키 또는 과도한 별칭은 지원하지 않습니다": "YAML complex keys, alias keys and excessive aliases are not supported",
+  "{0}: VM ID(vmId)가 비어 있어 동기화에서 제외했습니다 (삭제 판단 안 함)": "{0}: skipped by sync because the VM ID (vmId) is empty (no deletions this run)",
+  "{0}: 인스턴스 ID 가 비어 있어 동기화에서 제외했습니다 (삭제 판단 안 함)": "{0}: skipped by sync because the instance ID is empty (no deletions this run)",
+  "인스턴스 ID 가 비어 있는 항목이 있어 이 리전 조회를 실패로 처리했습니다": "An item with an empty instance ID was returned, so this region's query was treated as failed",
+  "인스턴스 ID 가 비어 있는 항목이 있어 이 범위 조회를 실패로 처리했습니다": "An item with an empty instance ID was returned, so this scope's query was treated as failed"
+}

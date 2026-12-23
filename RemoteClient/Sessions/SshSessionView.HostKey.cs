@@ -14,7 +14,8 @@ public sealed partial class SshSessionView
 
     private void OnHostKey(object? sender, HostKeyEventArgs e)
     {
-        var d = CheckHostKey(_host, e);
+        // _host.Address 는 공인 IP 재시도 때 바뀌므로, 원래 주소(사설 등)에 저장된 키와도 비교하도록 원래 주소 목록을 넘긴다
+        var d = CheckHostKey(_host, e, HostAddresses());
         if (d == HostKeyDecision.AcceptedAfterPrompt) _hostKeyAccepted = true;
         if (d == HostKeyDecision.Rejected) _hostKeyRejected = true;
         e.CanTrust = d != HostKeyDecision.Rejected;
@@ -28,7 +29,8 @@ public sealed partial class SshSessionView
         CheckHostKey(jump, e) == HostKeyDecision.Rejected ? L.T("호스트키를 신뢰하지 않았습니다.") : null;
 
     /// <summary>대화형 호스트키 확인 (h = 대상 서버 또는 점프 서버). SSH.NET 의 백그라운드 스레드에서 호출되므로 창은 Dispatcher 로</summary>
-    private HostKeyDecision CheckHostKey(HostEntry h, HostKeyEventArgs e)
+    /// <param name="originalAddresses">같은 서버의 원래 주소들 (대상 서버만 — 접속용 사본의 Address 를 바꿔 쓰는 경우). 점프 서버는 null</param>
+    private HostKeyDecision CheckHostKey(HostEntry h, HostKeyEventArgs e, System.Collections.Generic.IEnumerable<string?>? originalAddresses = null)
     {
         var key = SshAuth.HostKeyId(h);
         var fp = SshAuth.Fingerprint(e);
@@ -56,7 +58,7 @@ public sealed partial class SshSessionView
         // 이 주소로는 처음이지만 같은 서버의 다른 주소(사설·공인 IP)에 저장된 키가 있으면 그 값과 비교한다
         // (사설 IP 로 신뢰한 서버에 공인 IP 로 재시도할 때 다른 키를 처음 보는 서버처럼 자동 신뢰하지 않게)
         var sibling = known == null && openSsh == OpenSshKnownHosts.Verdict.Unknown
-            ? SshAuth.CheckSiblingKeys(h, fp) : (SshAuth.SiblingVerdict.Unknown, null, null);
+            ? SshAuth.CheckSiblingKeys(h, fp, originalAddresses) : (SshAuth.SiblingVerdict.Unknown, null, null);
         if (sibling.Verdict == SshAuth.SiblingVerdict.Match)
         {
             KnownHostStore.Set(key, fp);
@@ -72,9 +74,12 @@ public sealed partial class SshSessionView
         }
         if (sibling.Verdict == SshAuth.SiblingVerdict.Rejected) known = KnownHostStore.RejectedMark(fp);   // 전에 거부한 키 — 다시 묻는다
 
+        // 다른 주소에 신뢰한 키가 있는데 형식만 다름 — 같은 서버인지 확인할 수 없으므로 설정(SshHostKeyPrompt)과 무관하게 항상 묻는다
+        var otherType = sibling.Verdict == SshAuth.SiblingVerdict.OtherType;
+
         // 처음 보는 서버: 설정이 꺼져 있으면(기본) 확인 없이 저장하고 접속 (ssh 의 StrictHostKeyChecking=accept-new)
-        // 저장된 키와 다른 경우(중간자 공격 가능)와 사용자가 전에 거부한 키는 아래에서 항상 묻는다
-        if (known == null && openSsh == OpenSshKnownHosts.Verdict.Unknown && !SettingsStore.Current.SshHostKeyPrompt)
+        // 저장된 키와 다른 경우(중간자 공격 가능)·다른 주소의 키와 형식이 다른 경우와 사용자가 전에 거부한 키는 아래에서 항상 묻는다
+        if (known == null && openSsh == OpenSshKnownHosts.Verdict.Unknown && !otherType && !SettingsStore.Current.SshHostKeyPrompt)
         {
             KnownHostStore.Set(key, fp);
             _term.Info(L.F("새 호스트키 저장: {0} {1}", key, fp));
@@ -87,6 +92,10 @@ public sealed partial class SshSessionView
             ? (L.T("호스트키가 바뀌었습니다"),
                L.T("OpenSSH(known_hosts)에 저장된 이 서버의 키와 다릅니다. 서버를 다시 설치했거나 IP 가 다른 서버로 바뀐 경우가 아니라면 중간자 공격일 수 있습니다.\n그래도 이 키를 신뢰하고 접속할까요?"),
                $"{key}\n{fp}", MessageBoxImage.Warning)
+            : otherType
+            ? (L.T("호스트키 형식이 다릅니다"),
+               L.F("같은 서버의 다른 주소({0})에는 다른 형식의 호스트키가 신뢰돼 있어 같은 서버인지 확인할 수 없습니다. 서버의 키 종류가 바뀌었거나 다른 서버(중간자 공격)일 수 있습니다.\n그래도 이 키를 신뢰하고 접속할까요?", sibling.Id),
+               L.F("{0}\n다른 주소의 저장값: {1}\n현재 값:   {2}", key, sibling.Known, fp), MessageBoxImage.Warning)
             : known == null
             ? (L.T("처음 접속하는 서버입니다"),
                L.F("{0} 서버의 호스트키를 신뢰하고 저장할까요?\n다음 접속부터는 묻지 않습니다.", h.DisplayName),

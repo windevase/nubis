@@ -10,6 +10,7 @@ using Xunit;
 namespace Nubis.Tests;
 
 /// <summary>저장(.bak 복구 · 디스크 반영) · known_hosts 읽기 실패 · 비밀번호 비교 · 그룹/선택 대상 계산 · 이전 평문 정리</summary>
+[Collection("settings")]
 public class HostFix2Tests
 {
     private static string TempFile(string name) =>

@@ -122,6 +122,11 @@ public sealed class HostEntry : INotifyPropertyChanged
     public string? PublicIp { get; set; }
     /// <summary>접속할 때 공인 IP 사용 (공인 IP 가 있을 때만)</summary>
     public bool UsePublicIp { get; set; }
+    /// <summary>
+    /// 접속용 사본(<see cref="ForConnection"/>)이 Address 를 공인 IP 등으로 바꾸기 전의 원래 Address (저장하지 않음).
+    /// 직접 등록한 호스트는 PrivateIp 가 비어 있어 Address 를 바꾸면 원래 주소가 사본에서 사라지므로, 형제 주소 호스트키 비교가 이 값도 후보로 쓴다
+    /// </summary>
+    [JsonIgnore] public string? OriginalAddress { get; set; }
 
     [JsonIgnore] public bool HasPublicIp => !string.IsNullOrWhiteSpace(PublicIp);
     /// <summary>사설(기본) 주소</summary>
@@ -207,6 +212,7 @@ public sealed class HostEntry : INotifyPropertyChanged
         var addr = (usePublic ?? UsePublicIp) && HasPublicIp ? PublicIp! : PrimaryAddress;
         if (addr == c.Address) return c;
         if (ReferenceEquals(c, this)) c = Clone();
+        c.OriginalAddress = c.Address;   // 형제 주소 호스트키 비교(SshAuth.CheckSiblingKeys)가 바뀌기 전 주소도 후보로 쓴다
         c.Address = addr;
         return c;
     }
@@ -237,11 +243,38 @@ public sealed class HostEntry : INotifyPropertyChanged
     }
 
     /// <summary>
+    /// ResolveVault 와 같은 순서로 보다가, vault.json 이 온전하지 않을 수 있는 동안(읽지 못함 · .bak 복구) 프로필·설정의 기본 Vault 계정이
+    /// 지정돼 있는데 목록에 없으면 던진다 — 정말 지워진 것인지 알 수 없어 다음 순위(다른 기본 계정)로 넘어가 다른 계정으로 로그인하지 않게.
+    /// 기본 계정이 아예 지정되지 않은 경우(null)는 그대로 다음 순위로 넘어간다.
+    /// </summary>
+    private void ThrowIfDefaultVaultUnavailable(CloudProfile? p)
+    {
+        if (Protocol == Protocol.Local) return;
+        if (VaultId != null && VaultStore.Get(VaultId) != null) return;
+        if (!string.IsNullOrEmpty(ProtectedPassword) || !string.IsNullOrWhiteSpace(KeyPath)) return;
+        var fromProfile = Protocol == Protocol.Rdp ? p?.RdpVaultId : p?.SshVaultId;
+        if (fromProfile != null)
+        {
+            if (VaultStore.Get(fromProfile) != null) return;
+            if (VaultStore.MayBeIncomplete) throw new VaultUnavailableException(this);
+        }
+        if (p != null && (!string.IsNullOrEmpty(p.DefaultUsername) || !string.IsNullOrEmpty(p.ProtectedDefaultPassword))) return;
+        var s = SettingsStore.Current;
+        var global = Protocol == Protocol.Rdp ? s.DefaultRdpVaultId : s.DefaultSshVaultId;
+        if (global != null && VaultStore.Get(global) == null && VaultStore.MayBeIncomplete) throw new VaultUnavailableException(this);
+    }
+
+    /// <summary>
     /// 접속용 계정을 채운 사본. 호스트에 직접 고른 Vault 계정이면 그 계정이 우선(호스트에 따로 적힌 값은 숨겨진 채 쓰지 않음),
     /// 기본 계정(프로필·설정)이면 호스트에 비어 있는 값만 채운다. 클라우드 호스트는 그래도 비어 있는 계정을 프로필 기본 계정으로 채운다.
     /// </summary>
     public HostEntry WithDefaults(CloudProfile? p)
     {
+        // vault.json 을 읽지 못했거나 .bak 으로 복구해 읽어서 이 호스트가 고른 Vault 계정을 찾을 수 없으면, 다른 계정(프로필·설정 기본)으로 조용히 바꿔 로그인하지 않는다
+        // (Get 을 먼저 불러야 한다 — 아직 적재 전이면 이 호출이 vault.json 을 읽으면서 상태 값이 정해진다)
+        if (VaultId != null && VaultStore.Get(VaultId) == null && VaultStore.MayBeIncomplete)
+            throw new VaultUnavailableException(this);
+        ThrowIfDefaultVaultUnavailable(p);
         var (vid, source) = ResolveVault(p);
         var preferVault = vid != null && source == "host";
         var c = vid != null ? VaultStore.Apply(Clone(), vid, preferVault) : this;

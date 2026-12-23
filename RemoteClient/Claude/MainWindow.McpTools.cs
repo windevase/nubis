@@ -166,7 +166,7 @@ public partial class MainWindow
                 {
                     if (!_hosts.Contains(found[0])) throw new McpToolException($"'{found[0].DisplayName}' 이 기다리는 사이 목록에서 지워졌습니다.");
                     if (mode == "public" && !found[0].HasPublicIp) throw new McpToolException($"'{found[0].DisplayName}' 의 공인 IP 가 기다리는 사이 없어졌습니다.");
-                    try { return Connect(found[0], mode switch { "public" => true, "private" => false, _ => null }); }
+                    try { return ConnectCore(found[0], mode switch { "public" => true, "private" => false, _ => null }); }
                     catch (Exception ex) when (ex is not McpToolException)
                     {
                         AuditLog.Write("open_session", new[] { $"{McpHelpers.VisibleControlChars(found[0].DisplayName)}  ({found[0].ProtocolText} {found[0].Address}:{found[0].Port})" },
@@ -287,7 +287,7 @@ public partial class MainWindow
 
         yield return new McpTool("run_command",
             "여러 서버에 같은 명령을 병렬 실행하고 서버별 출력·종료 코드를 반환한다. " +
-            "리눅스(SSH 호스트)는 SSH 로 셸 명령을, Windows(RDP 호스트)는 WinRM(5986 HTTPS 우선, 실패 시 5985)으로 PowerShell(기본) 또는 cmd 명령을 실행한다. " +
+            "리눅스(SSH 호스트)는 SSH 로 셸 명령을, Windows(RDP 호스트)는 WinRM(5986 HTTPS 우선, 실패 시 사설 주소일 때만 5985 HTTP)으로 PowerShell(기본) 또는 cmd 명령을 실행한다. " +
             "리눅스와 Windows 는 명령 문법이 다르므로 섞지 말고 OS 별로 나눠 호출할 것 (list_hosts 의 프로토콜 ssh/rdp 로 구분). " +
             "targets 항목은 호스트 이름·IP·id 또는 'group:그룹이름'(그룹 전체). 중지된 서버는 제외된다. " +
             "실행 전에 앱이 사용자 승인 창을 띄우며, 거부되면 실행하지 않는다. " +
@@ -354,11 +354,24 @@ public partial class MainWindow
         }
 
         var others = plan.Except(ports).ToList();
-        if (others.Count > 0) SettingsStore.Update(s => { foreach (var p in others) p.Def.Set(s, p.New); });
+        if (others.Count > 0 && !ApplySettingsChanges(others))
+        {
+            // settings.json 에 쓰지 못함 — 메모리 값은 되돌렸다. 바뀐 것처럼 성공·변경으로 알리거나 기록하지 않는다
+            var reason = SettingsStore.LastWriteError ?? "알 수 없음";
+            AuditLog.Write("update_settings", new[] { "Nubis 설정" }, command, "실패: 저장하지 못함 (" + reason + ")");
+            throw new McpToolException($"settings.json 에 저장하지 못해 설정을 바꾸지 않았습니다: {reason}");
+        }
         var note = "";
         if (ports.Count > 0)
         {
-            var moved = ApplyDefaultPorts(newSsh, newRdp, moveCloudHosts);
+            if (!ApplyDefaultPorts(newSsh, newRdp, moveCloudHosts, out var moved))
+            {
+                // settings.json 에 쓰지 못함 — 기본 포트 값은 되돌렸고 클라우드 호스트 포트는 건드리지 않았다. 바꾼 것처럼 알리거나 기록하지 않는다
+                var portReason = SettingsStore.LastWriteError ?? "알 수 없음";
+                AuditLog.Write("update_settings", new[] { "Nubis 설정" }, command, "실패: 기본 포트를 저장하지 못함 (" + portReason + ")");
+                throw new McpToolException($"settings.json 에 저장하지 못해 기본 포트를 바꾸지 않았습니다 (클라우드 호스트 포트도 그대로): {portReason}"
+                    + (others.Count > 0 ? "\n포트가 아닌 다른 설정은 이미 바뀌었습니다." : ""));
+            }
             if (moved > 0) note = $"\n클라우드 호스트 {moved}개의 포트도 새 기본 포트로 바꿨습니다.";
             else if (!moveCloudHosts && affected > 0) note = $"\n클라우드 호스트 {affected}개의 포트는 그대로 두었습니다 (기본 포트만 바꿈).";
         }
@@ -368,6 +381,15 @@ public partial class MainWindow
         if (plan.Any(p => p.Def.Key == nameof(AppSettings.TerminalGpu))) note += "\nGPU 가속은 앱을 다시 시작해야 적용됩니다.";
         return "설정을 바꿨습니다:\n" + command + note;
     }
+
+    /// <summary>
+    /// 설정 변경 목록을 한 번에 저장 (UI 독립 — Audit8Fix2Tests). 저장에 실패하면 false 이고 메모리 값은 변경 전(Old)으로 되돌린다 —
+    /// 저장되지 않은 값이 이번 실행에만 적용돼 있으면 안 된다 (Claude 가 "바꿨다" 고 보고하고 재시작하면 원래대로 돌아가므로)
+    /// </summary>
+    internal static bool ApplySettingsChanges(IReadOnlyList<SettingsCatalog.Change> changes) =>
+        SettingsStore.Update(
+            s => { foreach (var c in changes) c.Def.Set(s, c.New); },
+            revertOnFailure: s => { foreach (var c in changes) c.Def.Set(s, c.Old); });
 
     /// <summary>
     /// 기본 포트를 (ssh, rdp) 로 바꾸면 ApplyDefaultPorts 가 함께 바꿀 클라우드 호스트 수 (바꾸지 않고 세기만).

@@ -87,6 +87,17 @@ public static class McpSftpRules
     }
 
     /// <summary>
+    /// 덮어쓰는 도중(승인 뒤 · 쓰기 직전 재확인) 대상이 링크로 바뀐 것을 알게 됐다 — MCP 결과 · 감사 로그용 한국어 원문 (원격 경로 기준, 번역 · 로컬 경로 없음).
+    /// SftpPanel.UploadOneAsync(rawReplace) 가 던진다
+    /// </summary>
+    public static string LinkChangedMessage(string remotePath) =>
+        $"원격 대상이 링크로 바뀌어 덮어쓰지 않았습니다 (링크가 가리키는 다른 파일이 바뀌는 것을 막기 위함): {McpHelpers.VisibleControlChars(remotePath)}";
+
+    /// <summary>링크를 그대로 다루는 SftpRaw(LSTAT · posix-rename)를 쓸 수 없어 덮어쓰지 않았다 — RenameFile 로 대신하지 않는다 (MCP 결과용 한국어 원문)</summary>
+    public static string RawReplaceUnavailableMessage(string remotePath) =>
+        $"이 SSH.NET 버전에서는 링크를 건드리지 않고 파일을 교체할 수 없어(LSTAT · posix-rename 없음) 덮어쓰지 않았습니다: {McpHelpers.VisibleControlChars(remotePath)}";
+
+    /// <summary>
     /// sftp_write 충돌 확인 (SFTP 패널 편집의 저장 충돌 확인과 같은 기준: 수정 시각 · 크기).
     /// 있는 파일을 덮어쓰려면 expected 수정 시각 · 크기를 둘 다 줘야 한다 (sftp_read 결과의 mtime_utc · size) — 읽은 뒤 바뀌었으면 거부.
     /// createOnly 면 없는 파일만 만든다. 수정 시각은 초 단위로 비교 (SFTP v3 는 초 단위).
@@ -320,4 +331,52 @@ public static class McpSftpRules
         if (items.Count > max) sb.Append('\n').Append(indent).Append($"… 외 {items.Count - max}개");
         return sb.ToString();
     }
+
+    /// <summary>sudo 탭의 승인 전 확인 실패 문구 — 어떤 이유로 실패해도 같다 (있는지·종류·수정 시각으로 root 전용 경로 정보가 새지 않게)</summary>
+    public const string ElevatedInspectFailure = "경로를 확인할 수 없습니다 (이 탭은 sudo 권한이라 승인 전에는 자세한 이유를 알려 주지 않습니다). 경로와 인자를 확인하세요.";
+
+    /// <summary>승인 전 확인 실패 사유 — sudo(elevated) 탭이면 하나의 문구로 뭉치고, 아니면 정확한 사유 그대로</summary>
+    public static string PreApprovalFailure(bool elevated, string exact) => elevated ? ElevatedInspectFailure : exact;
+
+    /// <summary>
+    /// 스트림을 limit 바이트까지만 읽는다. limit 를 넘으면(= limit + 1 바이트째가 있으면) null — 더 읽지 않는다.
+    /// 목록의 크기를 믿고 CopyTo 하면 읽는 동안 자라는 파일이나 끝없는 파일을 통째로 메모리에 올린다
+    /// </summary>
+    public static byte[]? ReadAtMost(Stream s, int limit)
+    {
+        var ms = new MemoryStream();
+        var buf = new byte[Math.Min(81920, limit + 1)];
+        while (true)
+        {
+            var room = (int)Math.Min(buf.Length, (long)limit + 1 - ms.Length);
+            if (room <= 0) return null;
+            var n = s.Read(buf, 0, room);
+            if (n <= 0) return ms.ToArray();
+            ms.Write(buf, 0, n);
+            if (ms.Length > limit) return null;
+        }
+    }
+
+    /// <summary>
+    /// sftp_read: 서버가 푼 실제 경로(realpath)가 요청 경로와 다르고 비밀 경로면, 그 실제 경로를 보여 주는 승인을 한 번 더 받아야 하는가.
+    /// 요청 경로를 이미 승인받았어도(요청 경로가 비밀이라 물음) 링크 너머의 실제 경로는 사용자가 못 본 것이다. 끝의 '/' 차이는 무시
+    /// </summary>
+    public static bool NeedsRealPathApproval(string requested, string? real)
+    {
+        if (string.IsNullOrEmpty(real)) return false;
+        var a = requested.TrimEnd('/');
+        var b = real.TrimEnd('/');
+        return a != b && McpHelpers.IsSensitiveRemotePath(real);
+    }
+
+    /// <summary>sftp_upload: 로컬 폴더를 훑으며 건너뛴 항목(정션·심볼릭 링크 폴더·열 수 없는 항목) 안내 — 없으면 빈 문자열</summary>
+    public static string LocalSkipText(int skipped) =>
+        skipped <= 0 ? "" : $"정션·심볼릭 링크 폴더·파일이나 열 수 없는 항목 {skipped}개는 건너뜀 (링크는 따라가지 않음)";
+
+    /// <summary>서버가 '/' 가 든 이름을 돌려줘 중단 — MCP 결과·감사 로그용 한국어 원문 (이름의 제어 문자는 드러낸다). SftpRaw 의 예외 문구는 패널용(번역됨)이라 쓰지 않는다</summary>
+    public static string UnsafeNameMessage(string name) => $"서버가 '/' 가 든 이름을 돌려줘 중단했습니다: {McpHelpers.VisibleControlChars(name)}";
+
+    /// <summary>폴더 삭제 도중 폴더가 바뀌어(없어짐 · 링크로 바뀜 · 목록이 다른 곳의 것) 중단 — MCP 결과·감사 로그용 한국어 원문</summary>
+    public static string TreeChangedMessage(string path) =>
+        $"지우는 도중 폴더가 바뀌어(없어짐 · 링크로 바뀜 · 목록이 다른 폴더의 것) 중단했습니다: {McpHelpers.VisibleControlChars(path)} — 이미 지운 항목은 되돌릴 수 없으니 상태를 다시 확인하세요.";
 }

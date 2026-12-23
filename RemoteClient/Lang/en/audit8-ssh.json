@@ -1,0 +1,7 @@
+{
+  "같은 서버의 다른 주소({0})에는 다른 형식의 호스트키가 신뢰돼 있어({1} → {2}) 같은 서버인지 확인할 수 없습니다. 중간자 공격일 수 있어 자동으로 신뢰하지 않았습니다. 앱에서 직접 접속해 키를 확인·신뢰한 뒤 다시 시도하세요.": "The same server's other address ({0}) has a trusted host key of a different type ({1} → {2}), so it cannot be confirmed to be the same server. It might be a man-in-the-middle attack, so it was not trusted automatically. Connect from the app, check and trust the key, then try again.",
+  "호스트키 형식이 다릅니다": "Host key type differs",
+  "같은 서버의 다른 주소({0})에는 다른 형식의 호스트키가 신뢰돼 있어 같은 서버인지 확인할 수 없습니다. 서버의 키 종류가 바뀌었거나 다른 서버(중간자 공격)일 수 있습니다.\n그래도 이 키를 신뢰하고 접속할까요?": "The same server's other address ({0}) has a trusted host key of a different type, so it cannot be confirmed to be the same server. The server's key type may have changed, or this may be a different server (man-in-the-middle attack).\nTrust this key and connect anyway?",
+  "{0}\n다른 주소의 저장값: {1}\n현재 값:   {2}": "{0}\nStored for the other address: {1}\nCurrent:   {2}",
+  "서버의 인증 시도 횟수 제한(MaxAuthTries)에 걸려 끊겼습니다. ssh-agent·~/.ssh 의 키가 많으면 비밀번호를 보내기 전에 시도 횟수를 다 씁니다 — 호스트·Vault 에 쓸 키를 지정하거나 에이전트에 올린 키를 줄이세요.": "The server disconnected because the authentication attempt limit (MaxAuthTries) was reached. With many keys in ssh-agent or ~/.ssh, the attempts run out before the password is sent. Specify the key to use in the host or Vault, or reduce the keys loaded in the agent."
+}

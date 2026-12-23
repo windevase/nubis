@@ -163,11 +163,14 @@ public partial class MainWindow
         }
     }
 
-    /// <summary>sftp_upload 에서 올릴 로컬 항목 하나 (최상위) — 폴더면 하위 파일 목록과 크기</summary>
-    private sealed record UploadTop(string Local, bool IsDir, List<(string Path, long Size)> Files);
+    /// <summary>
+    /// sftp_upload 에서 올릴 로컬 항목 하나 (최상위) — 폴더면 하위 폴더(로컬 절대 경로, 부모가 먼저)와 파일 목록·크기.
+    /// Skipped: 훑으면서 건너뛴 항목 수 (정션·심볼릭 링크 폴더 — 따라가지 않음, 열 수 없는 항목)
+    /// </summary>
+    private sealed record UploadTop(string Local, bool IsDir, List<(string Path, long Size)> Files, List<string> Dirs, int Skipped);
 
     /// <summary>sftp_upload 승인 전 로컬 검사 (백그라운드 스레드): 절대 경로 · 막힌 경로 · 있는지 · 겹침, 파일마다 막힌 경로와 크기. 5000개를 넘으면 세다가 멈춘다</summary>
-    private static List<UploadTop> ScanUploadLocals(IReadOnlyList<string> locals)
+    private static List<UploadTop> ScanUploadLocals(IReadOnlyList<string> locals, CancellationToken ct)
     {
         var tops = new List<UploadTop>();
         var counted = 0;
@@ -183,12 +186,27 @@ public partial class MainWindow
             var isDir = Directory.Exists(local);
             if (!isDir && !File.Exists(local)) throw new McpToolException($"로컬 경로가 없습니다: {local}");
             var files = new List<(string Path, long Size)>();
-            foreach (var f in isDir ? Directory.EnumerateFiles(local, "*", SearchOption.AllDirectories) : new[] { local })
+            var dirs = new List<string>();
+            var skipped = 0;
+            if (isDir)
             {
-                if (++counted > 5000) throw new McpToolException("파일이 5000개를 넘습니다.");
-                files.Add((f, 0L));
+                // 패널과 같은 훑기 — 정션·심볼릭 링크 폴더는 따라가지 않는다 (Directory.Enumerate*(AllDirectories) 는 따라가 순환·밖으로 나감)
+                try
+                {
+                    var scan = SftpPanel.ScanLocalFolder(local, ct, 5000 - counted);
+                    foreach (var f in scan.Files) files.Add((f.Local, f.Size));
+                    dirs.AddRange(scan.Dirs.Select(d => Path.Combine(local, d.Replace('/', '\\'))));
+                    skipped = scan.Skipped;
+                    counted += scan.Files.Count + scan.Dirs.Count;   // 폴더도 한도에 포함 (빈 폴더 수만 개로 원격 폴더 만들기·승인 창이 부풀지 않게)
+                }
+                catch (SftpPanel.LocalScanLimitException) { throw new McpToolException("파일·폴더가 5000개를 넘습니다."); }
             }
-            tops.Add(new UploadTop(local, isDir, files));
+            else
+            {
+                if (++counted > 5000) throw new McpToolException("파일·폴더가 5000개를 넘습니다.");
+                files.Add((local, 0L));
+            }
+            tops.Add(new UploadTop(local, isDir, files, dirs, skipped));
         }
         if (McpSftpRules.LocalPathListProblem(tops.Select(t => Path.GetFullPath(t.Local)).ToList()) is { } overlap) throw new McpToolException(overlap);
         foreach (var t in tops)
@@ -212,15 +230,20 @@ public partial class MainWindow
         if (McpSftpRules.ResolveConflictMode(Arg(a, "on_conflict"), BoolArg(a, "overwrite"), out var mode) is { } badMode) throw new McpToolException(badMode);
         // 링크(끊긴 링크 포함)를 알아볼 수 없으면 승인 창을 띄우기 전에 거부한다 (UploadDecision 이 링크를 구분해야 함)
         if (!SftpRaw.LStatSupported) throw new McpToolException("이 SSH.NET 버전에서는 심볼릭 링크를 확인할 수 없어 sftp_upload 를 쓸 수 없습니다.");
+        // 있는 파일을 덮어쓰는 교체는 링크를 건드리지 않는 posix-rename 이 있어야 한다 (없으면 RenameFile 로 대신하지 않고 거부)
+        if (mode == "overwrite" && !SftpRaw.PosixRenameSupported)
+            throw new McpToolException("이 SSH.NET 버전에서는 링크를 건드리지 않고 파일을 교체할 수 없어(posix-rename 없음) on_conflict=overwrite 를 쓸 수 없습니다.");
 
         // 로컬 폴더 훑기·파일마다 검사는 디스크를 오래 읽을 수 있어 UI 스레드에서 돌지 않게 (앞의 await 가 UI 스레드에서 이어질 수 있음)
-        var tops = await Task.Run(() => ScanUploadLocals(locals), McpRequest.Token);
+        var tops = await Task.Run(() => ScanUploadLocals(locals, McpRequest.Token), McpRequest.Token);
         var fileCount = tops.Sum(t => t.Files.Count);
         var total = tops.Sum(t => t.Files.Sum(f => f.Size));
 
         var target = conn.Label;
         var multi = tops.Count > 1;
         string TopText(UploadTop t) => $"{t.Local}{(t.IsDir ? $" (폴더, 파일 {t.Files.Count}개)" : "")}";
+        var localSkipped = tops.Sum(t => t.Skipped);
+        var skipLine = localSkipped > 0 ? "\n" + McpSftpRules.LocalSkipText(localSkipped) : "";
         var modeText = mode switch
         {
             "overwrite" => "\n같은 이름이 있으면 덮어씀 (심볼릭 링크는 덮어쓰지 않음, 폴더는 병합)",
@@ -229,16 +252,18 @@ public partial class MainWindow
         };
         var what = (multi
             ? $"올리기 ({tops.Count}개, 파일 {fileCount}개) — {SftpPanel.HumanSize(total)}:{McpSftpRules.ListText(tops.Select(TopText).ToList(), McpSftpRules.MaxMultiPaths)}"
-            : $"올리기: {TopText(tops[0])} — {SftpPanel.HumanSize(total)}") + $"\n원격 폴더: {remoteDir}" + modeText;
+            : $"올리기: {TopText(tops[0])} — {SftpPanel.HumanSize(total)}") + $"\n원격 폴더: {remoteDir}" + modeText + skipLine;
         var auditLocal = multi ? $"{tops.Count}개: {string.Join(", ", locals)}" : locals[0];
         var modeNote = mode switch
         {
-            "overwrite" => L.T("\n원격에 같은 이름 파일이 있으면 덮어씁니다."),
+            "overwrite" => L.T("\n원격에 같은 이름 파일이 있으면 덮어씁니다.") +
+                           L.T("\n덮어쓸 파일에 setuid/setgid 권한이 있으면 덮어써도 그 권한이 유지됩니다."),
             "skip" => L.T("\n원격에 같은 이름이 있으면 건너뜁니다."),
             _ => L.T("\n원격에 같은 이름 파일이 하나라도 있으면 아무것도 올리지 않습니다."),
         };
         var ok = await OnUiAsync(() => AskApprovalAsync("sftp_upload", L.T("Claude 가 파일 업로드를 요청합니다"),
-            L.T("이 PC 의 파일을 서버로 보냅니다. 보내도 되는 파일인지 확인하세요.") + modeNote + conn.Note, new[] { target }, what));
+            L.T("이 PC 의 파일을 서버로 보냅니다. 보내도 되는 파일인지 확인하세요.") + modeNote +
+            (localSkipped > 0 ? L.F("\n정션·심볼릭 링크 폴더·파일이나 열 수 없는 항목 {0}개는 건너뜁니다 (링크는 따라가지 않음).", localSkipped) : "") + conn.Note, new[] { target }, what));
         AuditLog.Write("sftp_upload", new[] { target }, what, ok ? "승인" : "거부");
         if (!ok) throw new McpToolException("사용자가 거부했습니다.");
 
@@ -306,8 +331,8 @@ public partial class MainWindow
                 string RemoteOf(string f) => SftpPanel.Combine(root, Path.GetRelativePath(t.Local, f).Replace('\\', '/'));
                 var skipDirs = new List<string>();
                 var newDirs = new List<string>();
-                // 상위 폴더부터 (EnumerateDirectories 는 폴더를 그 하위보다 먼저 돌려준다)
-                foreach (var d in new[] { t.Local }.Concat(Directory.EnumerateDirectories(t.Local, "*", SearchOption.AllDirectories)))
+                // 상위 폴더부터 (ScanLocalFolder 의 Dirs 는 부모가 먼저)
+                foreach (var d in new[] { t.Local }.Concat(t.Dirs))
                 {
                     ct.ThrowIfCancellationRequested();
                     var rd = d == t.Local ? root : RemoteOf(d);
@@ -350,6 +375,7 @@ public partial class MainWindow
                 madeDirs++;
             }
             long sent = 0;
+            var lostSpecial = new List<string>();   // 원본의 특수 권한(setuid·setgid·sticky)을 새 파일에 못 건 파일
             foreach (var (localFile, remote, size, overwrite) in jobs)
             {
                 ct.ThrowIfCancellationRequested();
@@ -358,24 +384,50 @@ public partial class MainWindow
                 // skip: 확인 뒤 생긴 같은 이름도 건너뛴다 (fail · overwrite 의 새 파일은 아래 CREAT|EXCL 이 실패로 막음)
                 if (!overwrite && mode == "skip" && TryLStat(c, remote) != null) { skipped.Add($"{remote} (승인 뒤 생김)"); continue; }
                 // 승인 뒤 읽기 직전에 다시 검사한다: 파일을 열고 그 핸들의 실제 경로·하드 링크 수로 판단한 뒤 같은 핸들로 읽는다
-                // (승인 대기 중 링크로 바꿔치기·id_rsa 하드 링크 차단)
-                FileStream fs;
-                try { fs = McpHelpers.OpenUploadFile(localFile, AppPaths.DataDir, AppPaths.RootDir); }
+                // (승인 대기 중 링크로 바꿔치기·id_rsa 하드 링크 차단). 열기는 읽기 시작 직전에 한 번, 교체 업로드가 다시 올릴 때는 다시 연다
+                FileStream? first;
+                try { first = McpHelpers.OpenUploadFile(localFile, AppPaths.DataDir, AppPaths.RootDir); }
                 catch (InvalidOperationException ex) { throw new McpToolException($"{ex.Message} — {localFile}"); }
-                // 새로 만드는 대상은 "없을 때만" 만든다 (CREAT|EXCL) — 확인 뒤 그 이름에 링크가 생겨도 따라가지 않음
-                using (fs) c.UploadFile(new CancellableStream(fs, ct), remote, overwrite);
+                Stream OpenLocal()
+                {
+                    if (first != null) { var s0 = first; first = null; return new CancellableStream(s0, ct); }
+                    return new CancellableStream(McpHelpers.OpenUploadFile(localFile, AppPaths.DataDir, AppPaths.RootDir), ct);
+                }
+                try
+                {
+                    if (overwrite)
+                        // 있는 파일은 임시 이름에 올린 뒤 바꿔치기 (끊겨도 원래 파일은 그대로, 권한 유지) — 패널 업로드 · sftp_write 와 같은 경로.
+                        // c.UploadFile(.., canOverride: true) 는 원본을 바로 잘라 쓰고 끊기면 반쪽 파일이 남는다.
+                        // rawReplace: 마지막 교체는 REALPATH 없이 — 위 링크 확인 뒤 그 이름이 링크로 바뀌어도 링크가 가리키는 파일이 아니라 링크 자체만 바뀐다
+                        SftpPanel.UploadOneAsync(c, OpenLocal, remote, NoProgress<Renci.SshNet.UploadFileProgressReport>.Instance, ct, rawReplace: true,
+                            onSpecialBitsLost: bits => lostSpecial.Add($"{remote} ({SftpPanel.SpecialBitsText(bits)})")).GetAwaiter().GetResult();
+                    else
+                    {
+                        // 새로 만드는 대상은 "없을 때만" 만든다 (CREAT|EXCL) — 확인 뒤 그 이름에 링크가 생겨도 따라가지 않음.
+                        // UploadFile 은 REALPATH 를 거쳐 링크를 따라가므로 쓰지 않는다
+                        using var src = OpenLocal();
+                        CreateNewRemoteFile(c, remote, src, ct);
+                    }
+                }
+                catch (InvalidOperationException ex) { throw new McpToolException($"{ex.Message} — {localFile}"); }   // 교체 업로드가 다시 열 때의 로컬 검사 거부
+                finally { first?.Dispose(); }
                 done++;
                 sent += size;
                 if (overwrite) overwritten++;
             }
             var skipCount = skipped.Count + skippedInside;
             AuditLog.Write("sftp_upload", new[] { target }, auditLocal,
-                $"완료 {done}개 {SftpPanel.HumanSize(sent)} (on_conflict={mode}{(overwritten > 0 ? $", 덮어씀 {overwritten}개" : "")}{(skipCount > 0 ? $", 건너뜀 {skipCount}개" : "")})");
+                $"완료 {done}개 {SftpPanel.HumanSize(sent)} (on_conflict={mode}{(overwritten > 0 ? $", 덮어씀 {overwritten}개" : "")}{(skipCount > 0 ? $", 건너뜀 {skipCount}개" : "")}{(localSkipped > 0 ? $", 로컬 링크·열 수 없는 항목 {localSkipped}개 건너뜀" : "")})");
             return $"올렸습니다: {done}개 ({SftpPanel.HumanSize(sent)})" +
                    (multi ? ":" + McpSftpRules.ListText(roots, McpSftpRules.MaxMultiPaths) : $" → {roots[0][(tops[0].Local.Length + 3)..]}") +
                    (overwritten > 0 ? $"\n덮어쓴 파일 {overwritten}개" : "") +
                    (skipped.Count > 0 ? $"\n건너뛴 항목 {skipped.Count}개:" + McpSftpRules.ListText(skipped, 50) : "") +
-                   (skippedInside > 0 ? $"\n건너뛴 폴더 안의 파일 {skippedInside}개" : "");
+                   (skippedInside > 0 ? $"\n건너뛴 폴더 안의 파일 {skippedInside}개" : "") +
+                   (localSkipped > 0 ? "\n" + McpSftpRules.LocalSkipText(localSkipped) : "") +
+                   (lostSpecial.Count > 0
+                       ? $"\nWARNING: the original file's special permission bit(s) could not be set on the new file for {lostSpecial.Count} file(s) (the server refused); rwx permissions, owner and group are unchanged. Restore them manually if needed (chmod):" +
+                         McpSftpRules.ListText(lostSpecial, McpSftpRules.MaxMultiPaths)
+                       : "");
         }
     }
 

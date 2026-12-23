@@ -25,8 +25,9 @@ public partial class MainWindow : Window
     private readonly HashSet<string> _expandedCloud = new();
     private HostEntry? _editing;
 
-    private static readonly Regex QuickRegex = new(
-        @"^(?:(?<proto>ssh|rdp)\s+)?(?:(?<user>[^@\s]+)@)?(?<host>[A-Za-z0-9._\-]+)(?::(?<port>\d{1,5}))?$",
+    // 포트는 [0-9] — \d 는 전각 숫자(２２)도 받아 int.Parse 가 예외를 낸다
+    internal static readonly Regex QuickRegex = new(
+        @"^(?:(?<proto>ssh|rdp)\s+)?(?:(?<user>[^@\s]+)@)?(?<host>[A-Za-z0-9._\-]+)(?::(?<port>[0-9]{1,5}))?$",
         RegexOptions.IgnoreCase);
 
     public MainWindow()
@@ -38,8 +39,8 @@ public partial class MainWindow : Window
         {
             var h = _hosts.FirstOrDefault(x => x.Id == id);
             if (h == null || h.SshBannerOs == kind) return;
-            h.SshBannerOs = kind;   // Windows 로고는 HostEntry 가 화면에 알린다
-            SaveHosts();
+            h.SshBannerOs = kind;   // Windows 로고는 HostEntry 가 화면에 알린다. 알 수 없는 배너(null)면 예전 판정을 지운다 — 자동 승인은 알려진 sh 일 때만
+            SaveHostsSoon();   // 접속할 때마다 오는 자동 판별 — 디바운스 (종료 때는 FlushPendingHostSave 가 씀)
         });
         // 접속해 알아낸 Linux 배포판 (OS 로고). 판별하는 사이에 주소를 바꿨거나 저장된 배포판을 지웠으면(OS 재설치) 버린다 — 다른 서버 · 옛 OS 의 값일 수 있음
         SshServerOs.DistroDetected += (id, address, port, distro, fromOsRelease, generation) => Dispatcher.BeginInvoke(() =>
@@ -47,7 +48,7 @@ public partial class MainWindow : Window
             var h = _hosts.FirstOrDefault(x => x.Id == id);
             if (!SshServerOs.ShouldApplyDistro(h, address, port, distro, fromOsRelease, generation)) return;
             h!.OsDistro = distro;
-            SaveHosts();
+            SaveHostsSoon();
         });
         _profiles = CloudStore.Load();
         HostEntry.ProfileResolver = id => id == null ? null : _profiles.FirstOrDefault(p => p.Id == id);
@@ -80,7 +81,7 @@ public partial class MainWindow : Window
         // Closing 에서 이미 썼으므로 보통은 할 일이 없다 — Closing 중 예외 등으로 건너뛴 경우의 안전망
         Closed += (_, _) => { try { FlushPendingHostSave(); } catch { } };
         // Windows 로그오프 · 종료: 창 Closing 이 실행된다는 보장이 없어 여기서도 쓴다
-        if (Application.Current != null) Application.Current.SessionEnding += (_, _) => { try { FlushPendingHostSave(); } catch { } };
+        if (Application.Current != null) Application.Current.SessionEnding += (_, _) => { _sessionEnding = true; try { FlushPendingHostSave(); } catch { } };
         PreviewKeyDown += OnWindowKeyDown;
 
         RefreshHosts();
@@ -97,7 +98,10 @@ public partial class MainWindow : Window
                 Dialog.Show(this, string.Join("\n\n", warnings), L.T("데이터 파일을 읽지 못했습니다"),
                     MessageBoxButton.OK, MessageBoxImage.Warning);
             }
-            ConnectFromArgs(Environment.GetCommandLineArgs());
+            // --connect 연결이 예상 밖 예외로 실패해도 아래 시작 작업(온보딩·자동 동기화·업데이트 확인)은 건너뛰지 않는다
+            // (Vault 를 읽지 못한 경우는 Connect 가 알리고 null 로 돌아오므로 여기까지 오지 않는다)
+            try { ConnectFromArgs(Environment.GetCommandLineArgs()); }
+            catch (Exception ex) { Toast.Show(L.F("시작 때 연결하지 못했습니다: {0}", ex.Message), ToastKind.Error, 8000); }
             ShowOnboardingIfFirstRun();
             StartCloudAutoSync(startup: true);
             StartUpdateCheck();
@@ -131,7 +135,8 @@ public partial class MainWindow : Window
         // 다른 창 뒤에 있으면 앞으로 (Activate 만으로는 작업 표시줄만 깜빡일 수 있다)
         Topmost = true;
         Topmost = false;
-        if (args.Length > 1) ConnectFromArgs(args);
+        // 종료 중(편집 업로드 대기)에는 새 탭을 열지 않는다 — 곧 정리 없이 프로세스와 함께 끊긴다
+        if (args.Length > 1 && !_appCloseWaiting) ConnectFromArgs(args);
     }
 
     // =================== 사이드바 ===================
@@ -207,8 +212,14 @@ public partial class MainWindow : Window
 
     private void OnCloseWindow(object sender, RoutedEventArgs e) => Close();
 
+    /// <summary>앱을 닫을 때 SFTP 편집 마지막 업로드를 기다리는 최대 시간</summary>
+    internal static readonly TimeSpan AppCloseFlushWait = TimeSpan.FromSeconds(10);
+    private bool _appCloseWaiting, _appCloseDone, _sessionEnding;
+
     private void OnWindowClosing(object? sender, CancelEventArgs e)
     {
+        if (_appCloseDone) return;   // 업로드 대기를 마치고 다시 닫는 중 — 확인 · 정리는 이미 했다
+        if (_appCloseWaiting) { e.Cancel = true; return; }   // 대기 중에 닫기를 또 누름
         // 디바운스로 미뤄 둔 호스트 · 프로필 저장을 확인 창보다 먼저 쓴다 — Windows 종료 · 로그오프 때 확인 창에서 멈춘 채 강제 종료돼도 남게
         FlushPendingHostSave();
         // SFTP 로 편집 중인 파일이 있으면 설정과 상관없이 묻는다 (닫은 뒤 저장분은 올라가지 않음) — 이 확인이 세션 확인을 대신한다
@@ -228,11 +239,61 @@ public partial class MainWindow : Window
         SaveWindowState();
         FlushPendingHostSave();   // 디바운스로 미뤄 둔 호스트 · 프로필 저장을 닫기 전에 즉시 쓴다
         ShutdownSplitView();   // 나란히 보기 포커스 훅 해제 (MainWindow.SplitView.cs)
+        // 편집 중이던 SFTP 가 있는 탭만 정리 Task 를 모은다 (편집 목록은 닫으면 비워지므로 닫기 전에 센다)
+        var flushing = new List<Task>();
         foreach (var t in _tabs.ToList())
         {
-            try { t.Session.CloseSession(); } catch { }
+            try
+            {
+                var editing = SftpEditingCount(t) > 0;
+                var closed = t.Session.CloseSessionAsync();
+                if (editing) flushing.Add(closed);
+            }
+            catch { }
         }
         ShutdownClaude();
+        // Windows 로그오프 · 종료 중에는 기다릴 수 없다 (닫기를 막으면 강제 종료됨)
+        if (flushing.Count == 0 || _sessionEnding) return;
+        // 정리 Task 는 백그라운드에서 돌고 UI 스레드를 막지 않는다 — 닫기를 잠시 미루고 끝나면(최대 10초) 다시 닫는다
+        e.Cancel = true;
+        _ = WaitFlushThenCloseAsync(flushing);
+    }
+
+    private async Task WaitFlushThenCloseAsync(List<Task> flushing)
+    {
+        _appCloseWaiting = true;
+        try
+        {
+            IsEnabled = false;   // 기다리는 동안 새 작업을 시작하지 못하게
+            Toast.Show(L.T("SFTP 로 편집한 파일을 서버에 올리는 중입니다…"), ToastKind.Info, (int)AppCloseFlushWait.TotalMilliseconds + 2000);
+            var done = false;
+            try { done = await WaitForFlushAsync(flushing, AppCloseFlushWait); }
+            catch { }
+            // 업로드 실패는 SFTP 패널이 알림 창으로 알린다 — 그 창을 사용자가 닫기 전에 주 창을 닫으면 알림이 함께 사라진다
+            await Task.Delay(150);
+            while (OwnedWindows.OfType<MessageDialog>().Any()) await Task.Delay(200);
+            // 실패 창을 읽는 동안 10초가 지났어도 그 사이 나머지가 끝났으면 시간 초과로 알리지 않는다
+            done = done || flushing.All(t => t.IsCompleted);
+            if (!done)
+                Dialog.Show(this, L.T("SFTP 로 편집한 파일을 시간 안에 서버에 올리지 못했습니다. 편집한 파일은 이 PC 의 임시 폴더에 7일 동안 남아 있습니다."),
+                    L.T("편집 업로드"), MessageBoxButton.OK, MessageBoxImage.Warning,
+                    SftpPanel.EditTempRoot);
+        }
+        catch { }
+        finally
+        {
+            // 무엇이 실패해도 닫기는 끝낸다 — 창이 비활성인 채 닫기만 막히는 상태로 남지 않게
+            _appCloseDone = true;
+            Close();
+        }
+    }
+
+    /// <summary>tasks 가 모두 끝나길 최대 max 기다린다. 다 끝났으면 true (실패한 Task 도 끝난 것으로 본다), 시간이 지났으면 false</summary>
+    internal static async Task<bool> WaitForFlushAsync(IEnumerable<Task> tasks, TimeSpan max)
+    {
+        var all = Task.WhenAll(tasks);
+        var winner = await Task.WhenAny(all, Task.Delay(max));
+        return ReferenceEquals(winner, all);
     }
 
     /// <summary>저장된 창 위치가 지금 화면 안에 있으면 그대로 연다 (모니터를 뺐으면 기본 위치)</summary>

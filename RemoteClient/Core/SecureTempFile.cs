@@ -14,7 +14,9 @@ namespace Nubis;
 public sealed class SecureTempFile : IDisposable
 {
     /// <summary>쿠버네티스 임시 kubeconfig 폴더 (데이터 폴더 아래 — ClaudeGuard 가 이 폴더 읽기를 막는다)</summary>
-    public static string K8sDir => System.IO.Path.Combine(AppPaths.DataDir, "k8s-run");
+    public static string K8sDir => System.IO.Path.Combine(AppPaths.DataDir, K8sDirName);
+
+    public const string K8sDirName = "k8s-run";
 
     public string Path { get; }
     private FileStream? _hold;
@@ -80,6 +82,24 @@ public sealed class SecureTempFile : IDisposable
         var n = 0;
         foreach (var f in Directory.EnumerateFiles(dir))
             if (TryDelete(f)) n++;
+        return n;
+    }
+
+    /// <summary>
+    /// 모든 프로필의 남은 임시 파일을 지운다 (앱 시작 때). 지난 실행이 다른 계정 프로필로 비정상 종료했거나 로그인 설정이 바뀌어
+    /// 이번에 쓰는 프로필이 달라도, 공통 폴더(rootDir)와 users\* 프로필 폴더의 k8s-run 을 모두 정리한다.
+    /// </summary>
+    public static int CleanupAllStale(string rootDir, string usersDir)
+    {
+        var n = 0;
+        try { n += CleanupStale(System.IO.Path.Combine(rootDir, K8sDirName)); } catch { }
+        try
+        {
+            if (Directory.Exists(usersDir))
+                foreach (var profile in Directory.EnumerateDirectories(usersDir))
+                    try { n += CleanupStale(System.IO.Path.Combine(profile, K8sDirName)); } catch { }
+        }
+        catch { }
         return n;
     }
 

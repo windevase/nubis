@@ -85,4 +85,26 @@ public partial class ImportHostsDialog
         e.Handled = true;
         StartWithRdp(files);
     }
+
+    private const int MaxRiskLines = 10;
+
+    /// <summary>
+    /// 등록할 새 RDP 호스트 중 RD 게이트웨이를 거치거나 NLA 를 끈 것의 안내 줄 (호스트 이름 + 게이트웨이 · NLA 끔).
+    /// 파일에 적힌 값이 그대로 들어가므로 믿을 수 없는 .rdp 파일이면 자격이 다른 서버로 갈 수 있다 — 등록 전에 한 번 확인한다
+    /// </summary>
+    internal static List<string> RdpRiskLines(IEnumerable<ImportRow> selected) =>
+        selected.Where(r => r.Status == ImportStatus.New && r.Host is { Protocol: Protocol.Rdp } h && (h.RdpGateway is { Length: > 0 } || h.RdpDisableNla))
+                .Select(r => McpHelpers.VisibleControlChars(r.NameText) + McpImport.RdpExtras(r, translate: true))
+                .ToList();
+
+    /// <summary>게이트웨이 · NLA 끔 항목이 있으면 등록 전에 확인 (아니오면 false)</summary>
+    private bool ConfirmRdpRisks(IReadOnlyList<ImportRow> selected)
+    {
+        var lines = RdpRiskLines(selected);
+        if (lines.Count == 0) return true;
+        var shown = string.Join("\n", lines.Take(MaxRiskLines)) + (lines.Count > MaxRiskLines ? "\n" + L.F("… 외 {0}개", lines.Count - MaxRiskLines) : "");
+        var text = L.T("가져올 RDP 호스트 중에 RD 게이트웨이를 거치거나 NLA 를 끈 항목이 있습니다.") + "\n\n" + shown + "\n\n" +
+                   L.T("RD 게이트웨이에는 접속할 때 입력한 계정이 함께 전달됩니다. 믿을 수 있는 파일인지 확인하세요. 계속 등록할까요?");
+        return Dialog.Show(this, text, L.T("호스트 가져오기"), MessageBoxButton.YesNo, MessageBoxImage.Warning) == MessageBoxResult.Yes;
+    }
 }

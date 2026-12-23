@@ -52,6 +52,7 @@ public partial class App : Application
         // 화면 언어: 처음 실행이면 고르게 하고(한국어 기본), 앱 전체 문구에 적용 (바꾸면 다시 시작해야 적용)
         LanguageWindow.EnsureChosen();
         L.Init(SettingsStore.Global.Language);
+        AppPaths.ReportLegacyLeftovers();   // 예전 폴더에 지우지 못하고 남은 평문 서버·계정 파일 (시작 경고로)
 
         // 시작 화면 로그인 (설정한 경우). 로그인에 실패·취소하면 메인 창을 열지 않고 종료
         if (!LoginWindow.EnsureAtStartup(out var signedIn))
@@ -79,19 +80,44 @@ public partial class App : Application
                 dir = Profiles.DirForRun(cfg, dir, AppPaths.UsersDir, claimed: false);
             AppPaths.UseDataDir(dir);
             SettingsStore.UseProfile(inheritGlobal: owner);
+            // 클라우드 인증 경로는 계정별 설정(CloudPaths)이다 — 위 처음 적용은 공통 설정 기준이라 프로필 설정으로 다시 적용
+            // (AWS 자격 체인 · OCI_CLI_CONFIG_FILE 등 환경변수가 다른 프로필 값으로 남지 않게)
+            CloudPaths.Apply();
         }
 
         // vault.json 을 미리 읽는다 — 처음 쓸 때 읽으면 읽기 실패 경고가 시작 경고 창(메인 창 Loaded)에 실리지 않는다
         try { VaultStore.Preload(); } catch { }
         try { K8sStore.Preload(); } catch { }
-        // 지난 실행이 비정상 종료해 남은 복호화 kubeconfig (다른 Nubis 가 쓰는 중인 파일은 열려 있어 남는다)
+        // 지난 실행이 비정상 종료해 남은 복호화 kubeconfig (다른 Nubis 가 쓰는 중인 파일은 열려 있어 남는다).
+        // 이번에 쓰는 프로필뿐 아니라 공통 폴더와 모든 계정 프로필 (지난 실행이 다른 계정이었을 수 있다)
         try { SecureTempFile.CleanupStale(SecureTempFile.K8sDir); } catch { }
+        try { SecureTempFile.CleanupAllStale(AppPaths.RootDir, AppPaths.UsersDir); } catch { }
+        // 지난 실행이 남긴 SFTP 편집 임시 폴더 (하루 넘게 손대지 않은 것만) — 백그라운드에서, 시작을 늦추지 않게
+        _ = SftpPanel.CleanupTempOnStartup();
 
         var main = new MainWindow();
         MainWindow = main;
         ShutdownMode = ShutdownMode.OnMainWindowClose;
+        SettingsStore.SaveBlocked += OnSettingsSaveBlocked;
+        main.Loaded += (_, _) => Dispatcher.BeginInvoke(ShowSettingsSaveBlockedToast, DispatcherPriority.ApplicationIdle);
         main.Show();
         _startupDone = true;
+    }
+
+    private bool _settingsBlockedToastShown;
+
+    /// <summary>settings.json 이 잠겨 저장이 막혔을 때 (어느 스레드든) — UI 스레드에서 한 번 알린다</summary>
+    private void OnSettingsSaveBlocked() => Dispatcher.BeginInvoke(ShowSettingsSaveBlockedToast, DispatcherPriority.ApplicationIdle);
+
+    /// <summary>
+    /// 시작 때 settings.json 을 읽지 못해(다른 프로그램이 잠금) 이번 실행 내내 저장이 막혔는데 저장을 시도했으면, 실행당 한 번 알린다.
+    /// 보안 설정·언어·로그인은 저장 실패를 따로 알리지만 창 크기·테마 같은 나머지 설정은 조용히 사라진다.
+    /// </summary>
+    private void ShowSettingsSaveBlockedToast()
+    {
+        if (_settingsBlockedToastShown || !SettingsStore.SaveBlockedSeen || MainWindow is not { IsLoaded: true }) return;
+        _settingsBlockedToastShown = true;
+        Toast.Show(L.T("이번 실행에서는 설정이 저장되지 않습니다 (settings.json 을 읽지 못함)"), ToastKind.Warning, 8000);
     }
 
     /// <summary>재시작한 새 프로세스가 이전 프로세스가 끝나기를 기다리는 최대 시간</summary>
@@ -143,8 +169,10 @@ public partial class App : Application
     }
 
     /// <summary>앱을 다시 시작 (언어·로그인 설정을 바꾼 뒤). 같은 환경변수(NUBIS_DATA_DIR 등)로 새로 띄우고 지금 것은 끈다</summary>
-    public static void Restart()
+    /// <returns>false = 다시 시작하지 않았다 (SFTP 로 편집 중인 탭이 있어 알렸다)</returns>
+    public static bool Restart()
     {
+        if (Current.MainWindow is Nubis.MainWindow main && main.RestartBlockedBySftpEdits()) return false;
         try
         {
             var exe = Environment.ProcessPath;
@@ -153,6 +181,7 @@ public partial class App : Application
         }
         catch { }
         Current.Shutdown();
+        return true;
     }
 
     private static void OnUnhandled(object sender, DispatcherUnhandledExceptionEventArgs e)

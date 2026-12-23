@@ -123,6 +123,7 @@ public partial class MainWindow
     {
         var v = Arg(a, name).Trim();
         if (McpHelpers.HasInvisibleChars(v)) throw new McpToolException($"{name} 에 보이지 않는 제어 문자·양방향 문자가 있습니다: {McpHelpers.VisibleControlChars(v)}");
+        if (McpHostRules.LengthError(name, v) is { } lenErr) throw new McpToolException(lenErr);
         return v;
     }
 
@@ -303,6 +304,9 @@ public partial class MainWindow
         // update_host 와 같은 항목을 복사본에 적용 (같은 ApplyHostArgs — 검사·프로토콜 전용 값 정리·지우기 규칙이 같다).
         // 원본 지정(host)과 이름·그룹(label·group, 위 MakeDuplicate 에서 처리)은 뺀다
         var changes = ApplyHostArgs(copy, McpHostParity.Without(a, "host", "label", "group"), isNew: false);
+        // 승인 창에 보이는 최종 Vault 지정 (vault 인자 반영 뒤 — "none" 이면 null, 새로 지정했으면 그 계정).
+        // 요청 때 이미 없던 Vault 지정(원본의 끊긴 지정)은 예전처럼 복제
+        var vaultShown = copy.VaultId != null && VaultStore.Get(copy.VaultId) != null;
         // 주소를 바꾼 복사본은 다른 서버 — update_host·편집 창과 같게 사설 IP 를 새 주소로 맞추고(접속은 PrimaryAddress = 사설 IP 우선),
         // 원본 서버의 SSH 배너·OS 판별은 지운다 (새 서버를 sh 로 잘못 보고 읽기 전용 자동 승인하지 않게)
         if (!string.Equals(copy.Address, src.Address, StringComparison.OrdinalIgnoreCase))
@@ -347,6 +351,12 @@ public partial class MainWindow
             AuditLog.Write("duplicate_host", new[] { srcLabel }, summary, "승인 후 취소 (점프 서버 변경)");
             throw new McpToolException(jumpErr);
         }
+        // 승인 창에 보인 Vault 계정이 그사이 지워졌으면 저장하지 않는다
+        if (vaultShown && copy.VaultId != null && VaultStore.Get(copy.VaultId) == null)
+        {
+            AuditLog.Write("duplicate_host", new[] { srcLabel }, summary, "승인 후 취소 (대기 중 Vault 계정이 지워짐)");
+            throw new McpToolException("승인을 기다리는 동안 Vault 계정이 지워져 복제하지 않았습니다.");
+        }
         _hosts.Add(copy);
         SaveHosts();
         RefreshHosts();
@@ -368,6 +378,8 @@ public partial class MainWindow
                       (noPublic.Count > 0 ? $"\n공인 IP 가 없는 {noPublic.Count}개는 건너뜀: {string.Join(", ", noPublic.Take(20).Select(h => h.DisplayName))}" : "");
         if (targets.Count == 0) return "접속할 호스트가 없습니다." + skipped;
 
+        if (targets.Count > McpHostRules.MaxConnectPerCall)
+            throw new McpToolException($"한 번에 {McpHostRules.MaxConnectPerCall}개까지만 접속할 수 있습니다 (요청 {targets.Count}개). 나눠서 요청하세요.");
         var labels = targets.Select(HostTarget).ToList();
         var cmd = "(탭 열기" + (usePublic != null ? $", {mode} 주소" : "") + ")";
         var approved = targets.Count > ConnectApprovalThreshold;
@@ -394,7 +406,7 @@ public partial class MainWindow
                     if (usePublic == true && !h.HasPublicIp) return $"{h.DisplayName}: 대기 중 공인 IP 가 없어져 건너뜀";
                     try
                     {
-                        var tab = Connect(h, usePublic);
+                        var tab = ConnectCore(h, usePublic);
                         AuditLog.Write("connect_hosts", new[] { label }, $"(탭 열기: session {tab.Id}{(usePublic != null ? $", {mode} 주소" : "")})", approved ? "승인·실행" : "실행");
                         return $"session_id={tab.Id} | {h.DisplayName} ({h.ProtocolText} {tab.Host?.Address ?? h.Address}:{tab.Host?.Port ?? h.Port})";
                     }

@@ -1,20 +1,23 @@
 name: build
 
+# actions/* 공식 액션은 태그(@v7 등)로 두고 Dependabot 이 올린다. 서드파티 액션(softprops)만 커밋 SHA 로 고정한다
+
 on:
   push:
     branches: [main]
     tags: ['v*']
   pull_request:
 
+# 기본은 읽기 전용. 쓰기 권한(릴리스 · 증명)은 태그 빌드에서만 도는 release 잡에만 준다
 permissions:
-  contents: write   # 태그 빌드에서 릴리스 생성
+  contents: read
 
 jobs:
   build:
     runs-on: windows-latest
-    env:
-      # VirusTotal API 키 (저장소 Settings → Secrets → Actions 의 VT_API_KEY). 없으면 검사 단계를 건너뛴다
-      VT_API_KEY: ${{ secrets.VT_API_KEY }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v7
 
@@ -42,26 +45,90 @@ jobs:
           # 빌드 확인용 — 배포 파일은 릴리스에 있으므로 짧게 보관 (73MB × 빌드 수가 GitHub 저장 공간 무료 500MB 를 차지)
           retention-days: 3
 
-      - name: 릴리스 (v* 태그)
+      # 릴리스 잡에 넘길 파일 (태그 빌드만) — publish/Nubis.exe 는 VirusTotal 검사 · 증명용
+      - uses: actions/upload-artifact@v7
         if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v3
+        with:
+          name: release-files
+          path: |
+            dist/*.zip
+            dist/SHA256SUMS.txt
+            publish/Nubis.exe
+          # 릴리스 잡만 실패했을 때 "Re-run failed jobs" 로 다시 받을 수 있게 며칠 둔다
+          retention-days: 3
+
+  release:
+    # 태그(v*) 푸시에서만 — pull_request 에서는 이 잡이 아예 돌지 않아 쓰기 권한을 쓰지 않는다
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 60
+    # 같은 태그를 동시에 두 번 릴리스하거나 이전 릴리스 정리가 겹치지 않게 한다
+    concurrency:
+      group: release
+      cancel-in-progress: false
+    permissions:
+      contents: write        # 릴리스 생성 · 설명 · 이전 첨부 삭제
+      id-token: write        # SLSA 증명 서명
+      attestations: write    # SLSA 증명 저장
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0     # 태그 커밋이 main 에 포함되는지 확인
+
+      - name: 태그 검증 (v1.2.3 형식 · main 에 포함된 커밋)
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_REF_NAME -notmatch '^v\d+\.\d+\.\d+$') { throw "태그 이름이 v1.2.3 형식이 아닙니다: $env:GITHUB_REF_NAME" }
+          git fetch --no-tags origin main:refs/remotes/origin/main
+          git merge-base --is-ancestor $env:GITHUB_SHA origin/main
+          if ($LASTEXITCODE) { throw "태그 커밋($env:GITHUB_SHA)이 origin/main 에 포함돼 있지 않습니다. main 에 합친 커밋에만 릴리스 태그를 붙이세요." }
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-files
+
+      # SLSA 빌드 출처 증명 — 받은 파일이 이 저장소의 이 워크플로에서 빌드됐는지 `gh attestation verify` 로 확인할 수 있다
+      # 증명 서비스 장애가 릴리스 자체를 막지 않게 — 실패하면 이 스텝만 경고로 남는다
+      - uses: actions/attest-build-provenance@v4
+        continue-on-error: true
+        with:
+          subject-path: |
+            dist/*.zip
+            publish/Nubis.exe
+
+      - name: 릴리스 (v* 태그)
+        # 서드파티 액션이라 태그가 아닌 커밋 SHA 로 고정 (v3.1.0). 올릴 때는 SHA 와 주석을 함께 바꾼다
+        uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3.1.0
         with:
           files: |
             dist/*.zip
             dist/SHA256SUMS.txt
           generate_release_notes: true
 
+      # 키 값은 출력하지 않고 존재 여부만 outputs 로 넘긴다 (키는 이 스텝과 검사 스텝에만 주입 — 잡 전체 env 에 두지 않는다)
+      - name: VirusTotal 키 확인
+        id: vt
+        shell: pwsh
+        env:
+          VT_API_KEY: ${{ secrets.VT_API_KEY }}
+        run: |
+          # 저장소 Settings → Secrets → Actions 의 VT_API_KEY. 없으면 검사 단계를 건너뛴다
+          $has = if ($env:VT_API_KEY) { 'true' } else { 'false' }
+          "has_vt=$has" >> $env:GITHUB_OUTPUT
+
       - name: VirusTotal 검사 (v* 태그)
-        if: startsWith(github.ref, 'refs/tags/v') && env.VT_API_KEY != ''
+        if: steps.vt.outputs.has_vt == 'true'
         # 검사 결과(탐지 엔진·진단명)는 실행 요약에 표로 남는다. 검사가 실패해도 릴리스 설명 갱신은 계속한다
         continue-on-error: true
         shell: pwsh
+        env:
+          VT_API_KEY: ${{ secrets.VT_API_KEY }}
         # Nubis.dll 은 따로 올리지 않는다 — 샌드박스가 DLL 을 단독 exe 로 실행하다 죽어 의심 행동으로 표시한다.
         # 앱 코드(Nubis.dll)는 zip 검사에 포함된다
         run: ./tools/vt-scan.ps1 -Path publish/Nubis.exe, (Get-Item dist/*.zip).FullName
 
       - name: 릴리스 설명에 SHA256 · VirusTotal 링크
-        if: startsWith(github.ref, 'refs/tags/v')
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -79,7 +146,6 @@ jobs:
           gh release edit $env:GITHUB_REF_NAME --notes-file notes.md
 
       - name: 이전 릴리스 정리 (v* 태그 — 설명은 남기고 다운로드 파일만 최신 릴리스에)
-        if: startsWith(github.ref, 'refs/tags/v')
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -87,7 +153,7 @@ jobs:
           # 이전 릴리스는 지우지 않는다 — 릴리스 설명이 이 저장소의 변경 기록이다. 첨부 파일(zip · SHA256SUMS)만 지워
           # 예전 버전을 받아 쓰지 않게 하고, 설명 맨 위에 최신 릴리스 안내를 한 번 넣는다 (체크섬 · VirusTotal 링크는 해시 주소라 그대로 열린다)
           $note = '> ⬇️ Downloads are on the [latest release](https://github.com/${{ github.repository }}/releases/latest). · 다운로드 파일은 [최신 릴리스](https://github.com/${{ github.repository }}/releases/latest)에 있습니다.'
-          $tags = gh release list --limit 100 --json tagName --jq '.[].tagName' | Where-Object { $_ -and $_ -ne $env:GITHUB_REF_NAME }
+          $tags = gh release list --limit 1000 --json tagName --jq '.[].tagName' | Where-Object { $_ -and $_ -ne $env:GITHUB_REF_NAME }
           foreach ($t in $tags) {
             foreach ($a in (gh release view $t --json assets --jq '.assets[].name')) {
               if ($a) { gh release delete-asset $t $a --yes; "첨부 삭제: $t / $a" }

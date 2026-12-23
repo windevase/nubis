@@ -81,7 +81,7 @@ public partial class SftpPanel
 
             // 전송 계획: (로컬 파일, 원격 경로, 크기) + 만들 폴더
             var (files, dirs, unreadable) = await Task.Run(() => PlanUpload(localPaths, target, ct), ct);
-            var skipNote = unreadable > 0 ? L.F("(읽을 수 없는 폴더·파일·링크 폴더 {0}개는 건너뜀)", unreadable) : null;
+            var skipNote = unreadable > 0 ? L.F("(읽을 수 없는 폴더·파일·링크 {0}개는 건너뜀)", unreadable) : null;
 
             // 이미 있는 파일 (폴더 안의 파일까지): 덮어쓰기 / 건너뛰기 / 취소.
             // 파일이 많으면 파일마다 묻지 않고 대상 폴더 목록을 한 번씩 읽어 판단한다 (수천 개면 왕복만 수 분 걸렸다)
@@ -122,6 +122,7 @@ public partial class SftpPanel
                 }
             }, ct);
             var meter = new TransferMeter(total);
+            var modeNotes = new List<string>();   // 원래 파일의 특수 권한(setuid·setgid·sticky)을 새 파일에 못 건 경우
             for (var n = 0; n < files.Count; n++)
             {
                 var (local, remote, size) = files[n];
@@ -137,11 +138,15 @@ public partial class SftpPanel
                     TransferText.Text = $"{label}  ({meter.Detail(now)})";
                 });
                 // 목록으로 없다고 확인한 파일은 업로드 전에 다시 묻지 않는다 (새 폴더에 올리는 수천 개 파일)
-                await UploadOneAsync(c, () => File.OpenRead(local), remote, progress, ct, knownMissing: names?.Exists(remote) == false);
+                await UploadOneAsync(c, () => File.OpenRead(local), remote, progress, ct, knownMissing: names?.Exists(remote) == false,
+                    onSpecialBitsLost: bits => { lock (modeNotes) modeNotes.Add(L.F("{0}: 원래 파일의 특수 권한({1})을 새 파일에 걸지 못했습니다. 필요하면 서버에서 chmod 로 다시 설정하세요.", Path.GetFileName(remote), SpecialBitsText(bits))); });
                 done += size;
                 SetProgress(done, total);
             }
-            EndTransfer(L.F("업로드 완료: {0}개 ({1}) → {2}", files.Count, HumanSize(total), target) + (skipNote != null ? " " + skipNote : ""), ToastKind.Success);
+            string? modeNote;
+            lock (modeNotes) modeNote = modeNotes.Count == 0 ? null : string.Join(" ", modeNotes.Take(3)) + (modeNotes.Count > 3 ? " ..." : "");
+            EndTransfer(L.F("업로드 완료: {0}개 ({1}) → {2}", files.Count, HumanSize(total), target) + (skipNote != null ? " " + skipNote : "") + (modeNote != null ? " " + modeNote : ""),
+                modeNote != null ? ToastKind.Warning : ToastKind.Success);
         }
         catch (OperationCanceledException) { EndTransfer(L.T("업로드를 취소했습니다.")); }
         catch (Exception ex) { EndTransfer(L.F("업로드 실패: {0}", ex.Message), ToastKind.Error); }
@@ -178,12 +183,23 @@ public partial class SftpPanel
         return (files, dirs, skipped);
     }
 
+    /// <summary>정션·심볼릭 링크(파일·폴더)인가 — OneDrive 클라우드 파일 같은 다른 재분석 지점은 LinkTarget 이 null 이라 링크가 아니다</summary>
+    internal static bool IsLocalLink(FileSystemInfo e) => (e.Attributes & FileAttributes.ReparsePoint) != 0 && e.LinkTarget != null;
+
+    /// <summary>훑기 한도에 이르렀는가 — 파일과 폴더를 합쳐 센다 (이미 모은 개수가 한도 이상이면 하나 더 담을 수 없다)</summary>
+    internal static bool LocalScanLimitHit(int files, int dirs, int max) => (long)files + dirs >= max;
+
+    /// <summary>ScanLocalFolder 가 파일·폴더 수 한도(maxFiles)를 넘어 멈췄다</summary>
+    public sealed class LocalScanLimitException : Exception;
+
     /// <summary>
     /// 로컬 폴더를 하위까지 훑는다. Dirs·Files 의 Rel 은 root 기준 "/" 구분 상대 경로 (폴더는 부모가 먼저).
-    /// 숨김·시스템 파일도 포함한다. 열 수 없는 하위 폴더(권한 없음)·크기를 못 읽는 파일·링크 폴더(정션·심볼릭 링크 — 순환·밖으로 나감)는
-    /// 건너뛰고 Skipped 로 센다. root 자체를 못 열면 예외 (사용자가 고른 폴더라 조용히 비우지 않는다)
+    /// 숨김·시스템 파일도 포함한다. 열 수 없는 하위 폴더(권한 없음)·크기를 못 읽는 파일·링크(정션·심볼릭 링크 폴더·파일 — 순환·밖으로 나감)는
+    /// 건너뛰고 Skipped 로 센다. root 자체를 못 열면 예외 (사용자가 고른 폴더라 조용히 비우지 않는다).
+    /// maxFiles 를 넘는 파일·폴더(합계)를 찾으면 더 훑지 않고 <see cref="LocalScanLimitException"/> (MCP 업로드가 수십만 개를 끝까지 세지 않게)
     /// </summary>
-    public static (List<string> Dirs, List<(string Local, string Rel, long Size)> Files, int Skipped) ScanLocalFolder(string root, CancellationToken ct = default)
+    public static (List<string> Dirs, List<(string Local, string Rel, long Size)> Files, int Skipped) ScanLocalFolder(string root, CancellationToken ct = default,
+        int maxFiles = int.MaxValue)
     {
         var dirs = new List<string>();
         var files = new List<(string Local, string Rel, long Size)>();
@@ -204,7 +220,11 @@ public partial class SftpPanel
                 skipped++;   // 열 수 없는 하위 폴더 — 원격에 빈 폴더도 만들지 않는다
                 continue;
             }
-            if (dir != root) dirs.Add(Rel(dir));
+            if (dir != root)
+            {
+                if (LocalScanLimitHit(files.Count, dirs.Count, maxFiles)) throw new LocalScanLimitException();   // 폴더도 한도에 포함
+                dirs.Add(Rel(dir));
+            }
             var subdirs = new List<string>();
             foreach (var e in entries)
             {
@@ -214,10 +234,16 @@ public partial class SftpPanel
                     if (e is DirectoryInfo d)
                     {
                         // 정션·심볼릭 링크 폴더는 따라가지 않는다 (OneDrive 클라우드 파일 같은 다른 재분석 지점은 LinkTarget 이 null 이라 그대로 훑는다)
-                        if ((d.Attributes & FileAttributes.ReparsePoint) != 0 && d.LinkTarget != null) { skipped++; continue; }
+                        if (IsLocalLink(d)) { skipped++; continue; }
                         subdirs.Add(d.FullName);
                     }
-                    else if (e is FileInfo f) files.Add((f.FullName, Rel(f.FullName), f.Length));
+                    else if (e is FileInfo f)
+                    {
+                        // 파일 심볼릭 링크는 따라가지 않는다 (폴더 링크와 같은 이유 — 링크가 가리키는 밖의 파일(비밀 키 등)이 원격에 올라가지 않게). 건너뛴 수에 포함
+                        if (IsLocalLink(f)) { skipped++; continue; }
+                        if (LocalScanLimitHit(files.Count, dirs.Count, maxFiles)) throw new LocalScanLimitException();
+                        files.Add((f.FullName, Rel(f.FullName), f.Length));
+                    }
                 }
                 catch (Exception ex) when (ex is UnauthorizedAccessException or IOException or System.Security.SecurityException) { skipped++; }
             }

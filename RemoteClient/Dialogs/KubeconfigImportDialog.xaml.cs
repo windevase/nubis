@@ -22,6 +22,13 @@ public partial class KubeconfigImportDialog : Window
         public required string Badge { get; init; }
         public required string Detail { get; init; }
         public string Note { get; init; } = "";
+        /// <summary>가져올 수 없는 이유 (인증 파일 검사에 걸렸을 때 — 목록에 줄바꿈해서 보인다)</summary>
+        public string Reason { get; init; } = "";
+        /// <summary>exec 인증 명령 (있으면 가져오기 전에 명령·인자를 보여 주고 확인받는다)</summary>
+        public string? ExecCommand { get; init; }
+        /// <summary>auth-provider 이름 (있으면 exec 처럼 설정을 보여 주고 확인받는다)</summary>
+        public string? AuthProvider { get; init; }
+        public bool NeedsAuthConfirm => ExecCommand != null || AuthProvider != null;
         public bool CanImport { get; init; } = true;
         private bool _selected;
         public bool Selected { get => _selected; set { _selected = value; PropertyChanged?.Invoke(this, new(nameof(Selected))); } }
@@ -29,7 +36,7 @@ public partial class KubeconfigImportDialog : Window
     }
 
     /// <summary>한 번 읽은 결과 (목록과 가져오기가 같은 내용을 쓰게 함께 둔다). Doc 이 null 이면 읽지 못한 것</summary>
-    private sealed record LoadResult(string Yaml, string? BaseDir, KubeconfigDoc? Doc, List<Row> Rows, string? Message);
+    private sealed record LoadResult(string Yaml, string? BaseDir, KubeconfigDoc? Doc, List<Row> Rows, string? Message, bool Pasted = false);
 
     private LoadResult _loaded = new("", null, null, new(), null);
     private List<Row> _rows = new();
@@ -135,7 +142,7 @@ public partial class KubeconfigImportDialog : Window
     private Func<LoadResult> PasteWork()
     {
         var text = PasteBox.Text;
-        return () => Build(text, null);
+        return () => Build(text, null, pasted: true);
     }
 
     private void LoadDefault()
@@ -158,7 +165,7 @@ public partial class KubeconfigImportDialog : Window
     private static LoadResult Empty(string message) => new("", null, null, new(), message);
 
     /// <summary>읽어서 목록 줄을 만든다 (백그라운드 — 화면 개체는 건드리지 않는다)</summary>
-    private static LoadResult Build(string yaml, string? baseDir)
+    private static LoadResult Build(string yaml, string? baseDir, bool pasted = false)
     {
         if (string.IsNullOrWhiteSpace(yaml)) return new(yaml, baseDir, null, new(), L.T("가져올 context 가 없습니다."));
         try
@@ -168,17 +175,23 @@ public partial class KubeconfigImportDialog : Window
             var rows = KubeconfigImport.Describe(doc, baseDir, K8sStore.All()).Select(i =>
             {
                 var c = i.Context;
+                // 인증 파일 참조 검사 (MCP 가져오기와 같은 규칙) — 걸리면 그 클러스터는 가져오지 않고 이유를 보인다.
+                // 이미 있는 것은 가져오지 않으니 검사할 필요 없다
+                var blocked = i.AlreadyImported ? null : KubeconfigImport.BlockedFile(doc, c.Name, baseDir, pasted);
                 return new Row
                 {
                     Context = c,
                     Badge = AuthBadge(i),
                     Detail = string.Join("  ·  ", new[] { c.Server, c.Namespace is { Length: > 0 } ns ? "ns " + ns : null, c.User }.Where(s => !string.IsNullOrEmpty(s))),
-                    Note = i.AlreadyImported ? L.T("이미 있음") : "",
-                    CanImport = !i.AlreadyImported,
-                    Selected = i.DefaultSelected,
+                    Note = i.AlreadyImported ? L.T("이미 있음") : blocked != null ? L.T("가져올 수 없음") : "",
+                    Reason = blocked ?? "",
+                    ExecCommand = i.ExecCommand,
+                    AuthProvider = i.AuthProvider,
+                    CanImport = !i.AlreadyImported && blocked == null,
+                    Selected = i.DefaultSelected && blocked == null,
                 };
             }).ToList();
-            return new(yaml, baseDir, doc, rows, rows.Count == 0 ? L.T("가져올 context 가 없습니다.") : null);
+            return new(yaml, baseDir, doc, rows, rows.Count == 0 ? L.T("가져올 context 가 없습니다.") : null, pasted);
         }
         catch (FormatException ex) { return new(yaml, baseDir, null, new(), ex.Message); }
     }
@@ -249,6 +262,20 @@ public partial class KubeconfigImportDialog : Window
         var picked = _rows.Where(r => r.Selected && r.CanImport).ToList();
         if (picked.Count == 0) { ShowError(L.T("가져올 context 를 하나 이상 고르세요.")); return; }
         if (_loaded.Doc is not { } doc) return;
+        // 읽기 직전에 인증 파일 참조를 다시 검사한다 (목록을 만든 뒤 달라졌거나 목록 검사를 건너뛴 경로가 없게)
+        foreach (var r in picked)
+            if (KubeconfigImport.BlockedFile(doc, r.Context.Name, _loaded.BaseDir, _loaded.Pasted) is { } why) { ShowError($"{r.Context.Name}: {why}"); return; }
+        // exec 인증 명령 · auth-provider: 이 클러스터에 kubectl 을 실행할 때 이 PC 에서 그 명령이 실행된다 — 명령·인자·환경 변수 이름(설정 키)을 보이고 확인받는다
+        if (picked.Where(r => r.NeedsAuthConfirm).ToList() is { Count: > 0 } execs)
+        {
+            // 확인 창에 다 보일 수 없을 만큼 많으면 일부를 숨기지 않고 거부한다
+            if (McpK8sRules.TooManyAuthConfirm(execs.Count) is { } tooManyAuth) { ShowError(tooManyAuth); return; }
+            if (!ConfirmExec(doc, execs)) return;
+        }
+        // 로컬 파일 참조(tokenFile · client-key · certificate-authority 등): kubectl 이 그 파일을 읽어 서버로 보낸다 — 필드 · 경로 · 대상 서버를 보이고 확인받는다
+        var fileRefs = picked.SelectMany(r => Kubeconfig.FileReferences(doc, r.Context.Name, _loaded.BaseDir)).ToList();
+        if (KubeFileGuard.TooManyReason(fileRefs) is { } tooManyRefs) { ShowError(tooManyRefs); return; }
+        if (fileRefs.Count > 0 && !ConfirmFileRefs(fileRefs)) return;
         var group = GroupBox.Text.Trim();
         var list = new List<K8sCluster>();
         foreach (var r in picked)
@@ -260,6 +287,21 @@ public partial class KubeconfigImportDialog : Window
         _result = list;
         DialogResult = true;
     }
+
+    /// <summary>exec 인증 명령 확인 (MCP import_k8s_clusters 승인 창과 같은 내용). 계속하면 true</summary>
+    private bool ConfirmExec(KubeconfigDoc doc, List<Row> execs)
+    {
+        var detail = execs.Select(r => McpK8sRules.AuthConfirmText(doc, r.Context.Name, r.ExecCommand, r.AuthProvider)).ToList();
+        return Dialog.Show(this,
+            McpK8sRules.AuthConfirmHeader(execs.Any(r => r.ExecCommand != null), execs.Any(r => r.AuthProvider != null)) +
+            "\n\n" + L.T("실행될 exec 명령 (환경 변수는 이름만):") + "\n" + string.Join("\n", detail) + "\n\n" + L.T("이대로 가져올까요?"),
+            "Kubernetes", MessageBoxButton.YesNo, MessageBoxImage.Warning) == MessageBoxResult.Yes;
+    }
+
+    /// <summary>로컬 파일 참조 확인 (MCP import_k8s_clusters 승인 창과 같은 문구, KubeFileGuard). 계속하면 true</summary>
+    private bool ConfirmFileRefs(List<KubeFileRef> refs) =>
+        Dialog.Show(this, KubeFileGuard.ConfirmText(refs) + "\n\n" + L.T("이대로 가져올까요?"),
+            "Kubernetes", MessageBoxButton.YesNo, MessageBoxImage.Warning) == MessageBoxResult.Yes;
 
     private void ShowError(string msg)
     {

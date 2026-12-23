@@ -17,6 +17,8 @@ public sealed class ServerMonitorBar : Border
     private const double SparkWidth = 56, SparkHeight = 14;
 
     private readonly TextBlock _cpu, _mem, _rx, _tx, _status, _error;
+    private readonly DockPanel _errorPanel;
+    private readonly Button _retry;
     private readonly WrapPanel _items;
     private readonly Polyline _cpuLine, _memLine, _rxLine, _txLine;
     private readonly RecentValues _cpuHist = new(HistoryLength), _memHist = new(HistoryLength),
@@ -24,6 +26,9 @@ public sealed class ServerMonitorBar : Border
 
     /// <summary>띠의 닫기 버튼 (도구 막대의 모니터 버튼과 같은 동작)</summary>
     public event Action? CloseRequested;
+
+    /// <summary>오류 옆 "다시 시도" 버튼 (연속 실패로 읽기를 멈춘 경우에만 보인다)</summary>
+    public event Action? RetryRequested;
 
     public ServerMonitorBar()
     {
@@ -64,8 +69,22 @@ public sealed class ServerMonitorBar : Border
             FontSize = 11.5,
             VerticalAlignment = VerticalAlignment.Center,
             TextTrimming = TextTrimming.CharacterEllipsis,
-            Visibility = Visibility.Collapsed,
         };
+        _retry = new Button
+        {
+            Style = (Style)res["LinkButton"],
+            Content = L.T("다시 시도"),
+            FontSize = 11.5,
+            Margin = new Thickness(10, 0, 8, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+            Visibility = Visibility.Collapsed,
+            ToolTip = L.T("연속으로 읽지 못해 멈췄습니다. 눌러서 다시 읽습니다"),
+        };
+        _retry.Click += (_, _) => RetryRequested?.Invoke();
+        DockPanel.SetDock(_retry, Dock.Right);
+        _errorPanel = new DockPanel { LastChildFill = true, VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed };
+        _errorPanel.Children.Add(_retry);
+        _errorPanel.Children.Add(_error);
         var close = new Button
         {
             Style = (Style)res["IconButton"],
@@ -84,7 +103,7 @@ public sealed class ServerMonitorBar : Border
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         Grid.SetColumn(close, 1);
         grid.Children.Add(items);
-        grid.Children.Add(_error);
+        grid.Children.Add(_errorPanel);
         grid.Children.Add(close);
         Child = grid;
         ShowStatus(L.T("읽는 중…"));
@@ -147,11 +166,12 @@ public sealed class ServerMonitorBar : Border
         return panel;
     }
 
-    /// <summary>상태 글 (읽는 중 · 일시 정지 · 오류). null/빈 글이면 숨김. 오류면 값 자리를 접고 사유만 보인다</summary>
-    public void ShowStatus(string? text, bool error = false)
+    /// <summary>상태 글 (읽는 중 · 일시 정지 · 오류). null/빈 글이면 숨김. 오류면 값 자리를 접고 사유만 보인다 (<paramref name="retry"/> 면 "다시 시도" 도)</summary>
+    public void ShowStatus(string? text, bool error = false, bool retry = false)
     {
         _items.Visibility = error ? Visibility.Collapsed : Visibility.Visible;
-        _error.Visibility = error ? Visibility.Visible : Visibility.Collapsed;
+        _errorPanel.Visibility = error ? Visibility.Visible : Visibility.Collapsed;
+        _retry.Visibility = error && retry ? Visibility.Visible : Visibility.Collapsed;
         _error.Text = error ? text ?? "" : "";
         _error.ToolTip = error && !string.IsNullOrEmpty(text) ? text : null;
         _status.Text = error ? "" : text ?? "";

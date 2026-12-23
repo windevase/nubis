@@ -11,7 +11,17 @@ namespace Nubis;
 /// <summary>add_host / update_host 의 UI 와 무관한 판정 (테스트 대상)</summary>
 internal static class McpHostRules
 {
-    // 변경 목록 줄의 머리말 (ApplyHostArgs 의 Note 라벨) — 위험 판정·즐겨찾기만 판정이 이 문자열에 기댄다
+    // 변경 목록 줄의 머리말 (ApplyHostArgs 의 Note 라벨) — 위험 판정·즐겨찾기만 판정·원본 반영·대기 중 변경 감지가 이 문자열에 기댄다.
+    // 라벨은 여기 한곳에만 쓰고 ApplyHostArgs · ApplyChanges · StaleFields · 테스트가 같은 상수·목록(ScalarLabels · AllLabels)을 쓴다
+    public const string ProtocolLabel = "프로토콜";
+    public const string AddressLabel = "주소";
+    public const string PortLabel = "포트";
+    public const string NameLabel = "이름";
+    public const string GroupLabel = "그룹";
+    public const string UsernameLabel = "사용자명";
+    public const string PublicIpLabel = "공인 IP";
+    public const string UsePublicIpLabel = "공인 IP 로 접속";
+    public const string VaultLabel = "Vault 계정";
     public const string FavoriteLabel = "즐겨찾기";
     public const string JumpLabel = "점프 서버";
     public const string GatewayLabel = "RD 게이트웨이";
@@ -21,6 +31,31 @@ internal static class McpHostRules
     public const string TagLabel = "태그";
     /// <summary>저장된 SSH 포트 포워딩 규칙 (SSH 가 아닌 프로토콜로 바꾸면 지운다 — 편집 창과 같음)</summary>
     public const string ForwardsLabel = "포트 포워딩";
+
+    /// <summary>이름·그룹·사용자명 등 문자열 인자의 길이 상한</summary>
+    public const int MaxTextLength = 200;
+    /// <summary>주소(address · public_ip) 길이 상한 (DNS 이름 최대 길이)</summary>
+    public const int MaxAddressLength = 255;
+    /// <summary>connect_hosts 한 번에 열 수 있는 탭 수 상한</summary>
+    public const int MaxConnectPerCall = 30;
+
+    /// <summary>
+    /// 주소 인자 검사: ASCII 영숫자 · . _ : - 만 (MainWindow QuickRegex 와 같은 규칙, IPv6 는 콜론으로 허용), '@'·공백·비ASCII 동형 문자 거부,
+    /// 길이 255 상한. 올바르면 null, 아니면 오류 문구. allowEmpty 는 public_ip 지우기용
+    /// </summary>
+    public static string? AddressError(string field, string value, bool allowEmpty = false)
+    {
+        if (value.Length == 0) return allowEmpty ? null : $"{field} 가 올바르지 않습니다.";
+        if (value.Length > MaxAddressLength) return $"{field} 가 너무 깁니다 (최대 {MaxAddressLength}자).";
+        foreach (var ch in value)
+            if (!(ch is >= 'a' and <= 'z' or >= 'A' and <= 'Z' or >= '0' and <= '9' or '.' or '_' or ':' or '-'))
+                return $"{field} 는 영문·숫자와 . _ : - 만 쓸 수 있습니다 (비ASCII 문자·@·공백 불가).";
+        return null;
+    }
+
+    /// <summary>문자열 인자 길이 검사 (기본 200자). 올바르면 null</summary>
+    public static string? LengthError(string field, string value, int max = MaxTextLength) =>
+        value.Length > max ? $"{field} 가 너무 깁니다 (최대 {max}자)." : null;
 
     /// <summary>
     /// 편집 창(SaveEditor)과 같게: SSH 가 아닌 호스트면 저장된 포트 포워딩 규칙을 지운다. 지운 규칙 수 (지운 것이 없으면 0)
@@ -58,6 +93,129 @@ internal static class McpHostRules
         var a = after == null ? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) : new Dictionary<string, string>(after, StringComparer.OrdinalIgnoreCase);
         return b.Keys.Union(a.Keys, StringComparer.OrdinalIgnoreCase)
             .Where(k => b.GetValueOrDefault(k) != a.GetValueOrDefault(k)).ToList();
+    }
+
+    /// <summary>changes(ApplyHostArgs 의 변경 목록)에 label 항목이 있는가 ("라벨: 이전 → 이후" 형식의 머리말 비교)</summary>
+    public static bool HasChange(IEnumerable<string> changes, string label) =>
+        changes.Any(c => c.StartsWith(label + ":", StringComparison.Ordinal));
+
+    /// <summary>접속 대상(프로토콜·주소·포트) 한 묶음의 라벨</summary>
+    private static readonly string[] TargetLabels = { ProtocolLabel, AddressLabel, PortLabel };
+
+    /// <summary>한 필드씩 독립적으로 비교(StaleFields)·반영(ApplyChanges)하는 라벨과 그 필드 접근 — 비교와 반영이 같은 표를 쓴다</summary>
+    private sealed record FieldRule(string Label, Func<HostEntry, HostEntry, bool> Differs, Action<HostEntry, HostEntry> CopyTo);
+
+    private static readonly FieldRule[] FieldRules =
+    {
+        new(NameLabel, (a, b) => a.Label != b.Label, (o, c) => o.Label = c.Label),
+        new(GroupLabel, (a, b) => a.Group != b.Group, (o, c) => o.Group = c.Group),
+        new(UsernameLabel, (a, b) => a.Username != b.Username, (o, c) => o.Username = c.Username),
+        new(PublicIpLabel, (a, b) => a.PublicIp != b.PublicIp, (o, c) => o.PublicIp = c.PublicIp),
+        new(UsePublicIpLabel, (a, b) => a.UsePublicIp != b.UsePublicIp, (o, c) => o.UsePublicIp = c.UsePublicIp),
+        new(VaultLabel, (a, b) => a.VaultId != b.VaultId, (o, c) => o.VaultId = c.VaultId),
+        new(FavoriteLabel, (a, b) => a.Favorite != b.Favorite, (o, c) => o.Favorite = c.Favorite),
+        new(JumpLabel, (a, b) => a.JumpHostId != b.JumpHostId, (o, c) => o.JumpHostId = c.JumpHostId),
+        new(GatewayLabel, (a, b) => a.RdpGateway != b.RdpGateway, (o, c) => o.RdpGateway = c.RdpGateway),
+        new(NlaLabel, (a, b) => a.RdpDisableNla != b.RdpDisableNla, (o, c) => o.RdpDisableNla = c.RdpDisableNla),
+    };
+
+    /// <summary>호스트 필드 값을 비교·반영하는 라벨 전부 (접속 대상 3개 + 독립 필드). StaleFields 가 대기 중 변경을 감지하고 ApplyChanges 가 반영하는 대상</summary>
+    public static IReadOnlyList<string> ScalarLabels { get; } = TargetLabels.Concat(FieldRules.Select(r => r.Label)).ToArray();
+
+    /// <summary>ScalarLabels 가 아닌 라벨 (규칙·비밀번호·키 경로·기억한 답 지우기). 태그는 "태그 키" 형태라 따로 본다</summary>
+    public static IReadOnlyList<string> OtherLabels { get; } = new[] { ForwardsLabel, McpHostParity.PasswordLabel, McpHostParity.KeyPathLabel, AnswersLabel };
+
+    /// <summary>ApplyHostArgs 가 Note 하는 고정 라벨 전부 (태그 제외)</summary>
+    public static IReadOnlyList<string> AllLabels { get; } = ScalarLabels.Concat(OtherLabels).ToArray();
+
+    /// <summary>
+    /// 이 요청이 바꾸는 값이 접속 대상(어느 서버로 접속하는가)에 기대는 라벨 — 사용자명 · Vault 계정 · 비밀번호 · 키 파일 · 점프 서버 · RD 게이트웨이 · NLA.
+    /// 승인 창에서 사용자가 본 것은 옛 접속 대상 기준이라, 대기 중 접속 대상이 바뀌었으면 이 값들만 바꾸는 요청도 다른 서버에 계정·경로를 붙이게 된다
+    /// </summary>
+    private static readonly string[] TargetDependentLabels =
+    {
+        UsernameLabel, VaultLabel, McpHostParity.PasswordLabel, McpHostParity.KeyPathLabel, JumpLabel, GatewayLabel, NlaLabel,
+    };
+
+    /// <summary>
+    /// 승인을 기다리는 동안 원본(current)의 접속 대상·필드가 요청 시점(snapshot)과 달라졌는데 이 요청이 그 필드를 덮어쓰려 하면, 그 필드 이름들.
+    /// 비어 있으면 안전하게 반영 가능. 요청이 건드리지 않는 필드의 변경(대기 중 다른 경로가 바꾼 값)은 무시한다.
+    /// 프로토콜·주소·포트는 접속 대상 한 묶음 — 하나라도 요청에 있으면 셋 모두 비교한다.
+    /// 접속 대상이 바뀌었으면 접속 대상을 건드리지 않는 요청이라도 사용자명·Vault·비밀번호·키·점프·게이트웨이·NLA 를 바꾸면 취소한다
+    /// (다른 서버에 승인받지 않은 계정·경로가 붙는 것을 막는다). 태그는 요청이 바꾼 키마다 값을 비교한다
+    /// </summary>
+    public static List<string> StaleFields(HostEntry snapshot, HostEntry current, IReadOnlyCollection<string> changes)
+    {
+        var stale = new List<string>();
+        var targetMoved = snapshot.Protocol != current.Protocol || snapshot.Address != current.Address || snapshot.Port != current.Port;
+        if (targetMoved && (TargetLabels.Any(l => HasChange(changes, l)) || TargetDependentLabels.Any(l => HasChange(changes, l))))
+            stale.Add("접속 대상(프로토콜·주소·포트)");
+        foreach (var rule in FieldRules)
+            if (rule.Differs(snapshot, current) && HasChange(changes, rule.Label)) stale.Add(rule.Label);
+        foreach (var key in ChangedTagKeys(snapshot.Tags, current.Tags))
+            if (HasChange(changes, $"{TagLabel} {key}")) stale.Add($"{TagLabel} {key}");
+        return stale;
+    }
+
+    /// <summary>
+    /// update_host 승인 뒤: 요청에서 실제로 바뀐 항목(changes)만 사본(copy)에서 원본(original)으로 반영한다 — 승인을 기다리는 동안
+    /// 다른 경로가 바꾼 다른 필드는 되돌리지 않게. changes 에 있는 모든 라벨은 반드시 반영된다 (ApplyHostArgs 의 Note 라벨과 1:1).
+    /// 프로토콜을 바꿔 ApplyHostArgs 가 정리한 프로토콜 전용 값(점프 서버·RD 게이트웨이·NLA·포트 포워딩·키 파일 경로)도 같이 반영되고,
+    /// 반영한 뒤 원본의 최종 프로토콜 기준으로 한 번 더 정리한다 (SSH 가 아니면 점프 서버·포트 포워딩, RDP 가 아니면 RD 게이트웨이·NLA).
+    /// tagsBefore · pwBefore · keyBefore 는 요청 시점의 원본 값 (태그는 바뀐 키만, 비밀번호·키 경로는 그사이 새로 저장된 값을 지우지 않기 위해).
+    /// 반환: 사용자에게 알릴 "지우지 않았음"·"정리했음" 안내 (없으면 빈 목록)
+    /// </summary>
+    public static List<string> ApplyChanges(HostEntry original, HostEntry copy, IReadOnlyCollection<string> changes,
+        IReadOnlyDictionary<string, string>? tagsBefore, string? pwBefore, string? keyBefore)
+    {
+        var kept = new List<string>();
+        bool Changed(string label) => HasChange(changes, label);
+        // 주소·포트·프로토콜은 접속 대상을 정하는 한 묶음 — 하나라도 바뀌었으면 셋을 함께 (한쪽만 옛 값이면 엉뚱한 서버·포트로 이어질 수 있음)
+        if (TargetLabels.Any(Changed))
+        {
+            if (original.Address != copy.Address) { original.SshBannerOs = null; original.OsDistro = null; SshServerOs.ForgetProbes(original.Id); }   // 다른 서버일 수 있어 다음 접속 때 다시 판별
+            else if (original.Port != copy.Port) { original.OsDistro = null; SshServerOs.ForgetProbes(original.Id); }   // 같은 주소의 다른 포트 (NAT 뒤 다른 서버일 수 있음)
+            original.Protocol = copy.Protocol; original.Address = copy.Address; original.Port = copy.Port;
+        }
+        foreach (var rule in FieldRules)
+            if (Changed(rule.Label)) rule.CopyTo(original, copy);
+        // 위에서 반영한 프로토콜이 SSH 가 아니면 포트 포워딩 규칙도 지운다 (편집 창과 같음). 승인 창에 보인 개수와 달라도
+        // (대기 중 편집 창에서 규칙을 바꿈) SSH 가 아닌 호스트의 규칙은 쓰이지 않으므로 같이 지운다
+        ClearForwardsIfNotSsh(original);
+        // 태그는 요청에서 바뀐 키만 원본에 반영 (대기 중 다른 경로로 바뀐 다른 키는 유지)
+        var tagKeys = ChangedTagKeys(tagsBefore, copy.Tags);
+        if (tagKeys.Count > 0)
+        {
+            var merged = original.Tags == null ? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) : new Dictionary<string, string>(original.Tags, StringComparer.OrdinalIgnoreCase);
+            foreach (var key in tagKeys)
+            {
+                if (copy.Tags != null && copy.Tags.TryGetValue(key, out var v)) merged[key] = v;
+                else merged.Remove(key);
+            }
+            original.Tags = merged.Count > 0 ? merged : null;
+        }
+        // 기억한 답 지우기는 승인 시점의 답 전체를 지운다 (대기 중 새로 기억한 답 포함 — 사용자가 지우기를 승인했으므로)
+        if (copy.PromptAnswers == null && Changed(AnswersLabel)) original.PromptAnswers = null;
+        // 비밀번호 · 키 파일 경로는 승인한 지우기만. 승인을 기다리는 동안 사용자가 새로 저장한 값(접속 때 입력·편집 창)은
+        // 승인 창에 보인 값이 아니므로 지우지 않는다
+        if (Changed(McpHostParity.PasswordLabel))
+        {
+            if (original.ProtectedPassword == pwBefore) original.ProtectedPassword = null;
+            else kept.Add("대기 중 새로 저장된 비밀번호는 지우지 않았습니다.");
+        }
+        if (Changed(McpHostParity.KeyPathLabel))
+        {
+            if (original.KeyPath == keyBefore) original.KeyPath = null;
+            else kept.Add("대기 중 새로 저장된 키 파일 경로는 지우지 않았습니다.");
+        }
+        // 원본의 최종 프로토콜 기준 정리: 사본은 요청 시점의 프로토콜로 정리됐지만, 대기 중 원본의 프로토콜이 바뀌었을 수 있다
+        // (요청이 접속 대상을 건드리지 않은 경우). 프로토콜에 맞지 않는 값이 남지 않게 한다 (편집 창과 같은 규칙)
+        if (original.Protocol != Protocol.Ssh && original.JumpHostId != null)
+        { original.JumpHostId = null; kept.Add("이 호스트는 SSH 가 아니라 점프 서버 설정을 지웠습니다."); }
+        if (original.Protocol != Protocol.Rdp && (original.RdpGateway != null || original.RdpDisableNla))
+        { original.RdpGateway = null; original.RdpDisableNla = false; kept.Add("이 호스트는 RDP 가 아니라 RD 게이트웨이·NLA 설정을 지웠습니다."); }
+        if (original.PrivateIp != null && !original.IsCloud) original.PrivateIp = original.Address;
+        return kept;
     }
 
     private static readonly string[] RiskyLabels = { "주소", "공인", "Vault", "포트", JumpLabel, GatewayLabel, NlaLabel };

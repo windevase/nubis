@@ -57,6 +57,53 @@ public static class MRemoteNgImport
         IgnoreProcessingInstructions = true,
     };
 
+    /// <summary>XML 요소 중첩 한도 — 폴더(Container)를 이보다 깊게 겹친 파일은 읽지 않는다 (실제 mRemoteNG 폴더는 몇 단계)</summary>
+    public const int MaxXmlDepth = 64;
+
+    /// <summary>
+    /// XmlReader 로 트리를 만든다 (XDocument.Load 와 같은 결과). 요소 중첩이 MaxXmlDepth 를 넘으면 XmlException —
+    /// 수천 단으로 겹친 파일이 재귀를 타고 들어가 프로세스가 죽는 것을 막는다
+    /// </summary>
+    private static XDocument LoadLimited(XmlReader xr)
+    {
+        var doc = new XDocument();
+        XContainer cur = doc;
+        var stack = new Stack<XContainer>();
+        while (xr.Read())
+        {
+            switch (xr.NodeType)
+            {
+                case XmlNodeType.Element:
+                    if (xr.Depth >= MaxXmlDepth)
+                        throw new XmlException(L.F("XML 요소 중첩이 {0}단계를 넘습니다.", MaxXmlDepth));
+                    var el = new XElement(XName.Get(xr.LocalName, xr.NamespaceURI));
+                    var empty = xr.IsEmptyElement;
+                    if (xr.HasAttributes)
+                    {
+                        while (xr.MoveToNextAttribute())
+                        {
+                            // xmlns 선언은 읽지 않는다 (Walk 는 이름의 LocalName 만 본다)
+                            if (xr.Prefix == "xmlns" || (xr.Prefix.Length == 0 && xr.LocalName == "xmlns")) continue;
+                            el.Add(new XAttribute(XName.Get(xr.LocalName, xr.NamespaceURI), xr.Value));
+                        }
+                        xr.MoveToElement();
+                    }
+                    cur.Add(el);
+                    if (!empty) { stack.Push(cur); cur = el; }
+                    break;
+                case XmlNodeType.EndElement:
+                    if (stack.Count > 0) cur = stack.Pop();
+                    break;
+                case XmlNodeType.Text:
+                case XmlNodeType.CDATA:
+                case XmlNodeType.SignificantWhitespace:
+                    if (cur is XElement) cur.Add(new XText(xr.Value));
+                    break;
+            }
+        }
+        return doc;
+    }
+
     private static ImportResult Load(Func<XmlReader> open)
     {
         var result = ImportResult.Empty();
@@ -64,7 +111,7 @@ public static class MRemoteNgImport
         try
         {
             using var xr = open();
-            doc = XDocument.Load(xr, LoadOptions.None);
+            doc = LoadLimited(xr);
         }
         catch (Exception ex) when (ex is XmlException or InvalidOperationException)
         {
@@ -118,10 +165,19 @@ public static class MRemoteNgImport
         public bool PasswordSeen;
     }
 
-    private static void Walk(XElement parent, Context ctx, WalkState state, List<ImportedHost> hosts)
+    /// <summary>
+    /// 폴더 트리를 깊이 우선(앞에서부터)으로 걷는다. 재귀 대신 명시적 스택 —
+    /// 폴더를 수천 단 겹친 파일이 호출 스택을 다 써 프로세스가 죽지 않게
+    /// </summary>
+    private static void Walk(XElement parent, Context rootCtx, WalkState state, List<ImportedHost> hosts)
     {
-        foreach (var node in parent.Elements().Where(IsNode))
+        var stack = new Stack<(IEnumerator<XElement> Nodes, Context Ctx)>();
+        stack.Push((parent.Elements().Where(IsNode).GetEnumerator(), rootCtx));
+        while (stack.Count > 0)
         {
+            var (nodes, ctx) = stack.Peek();
+            if (!nodes.MoveNext()) { nodes.Dispose(); stack.Pop(); continue; }
+            var node = nodes.Current;
             if (!string.IsNullOrEmpty(Attr(node, "Password"))) state.PasswordSeen = true;
 
             var username = Resolve(node, "Username", ctx.Username, ctx.IsRoot);
@@ -135,7 +191,7 @@ public static class MRemoteNgImport
             {
                 var group = string.IsNullOrEmpty(name) ? ctx.Group
                     : string.IsNullOrEmpty(ctx.Group) ? name : ctx.Group + " / " + name;
-                Walk(node, new Context(group, username, port, protocol, domain, false), state, hosts);
+                stack.Push((node.Elements().Where(IsNode).GetEnumerator(), new Context(group, username, port, protocol, domain, false)));
                 continue;
             }
 
@@ -165,7 +221,7 @@ public static class MRemoteNgImport
                 Note = string.IsNullOrWhiteSpace(Attr(node, "Descr")) ? null : Attr(node, "Descr")!.Trim(),
             });
             // 연결 아래에 Node 가 더 있는 이상한 파일도 놓치지 않는다 (그룹은 그대로)
-            if (node.Elements().Any(IsNode)) Walk(node, ctx, state, hosts);
+            if (node.Elements().Any(IsNode)) stack.Push((node.Elements().Where(IsNode).GetEnumerator(), ctx));
         }
     }
 

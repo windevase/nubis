@@ -14,7 +14,7 @@ namespace Nubis;
 public static class Profiles
 {
     /// <summary>프로필로 옮기는 데이터 (로그인을 켜기 전 공통 폴더에 있던 것)</summary>
-    public static readonly string[] DataFiles = { "hosts.json", "cloud_profiles.json", "known_hosts.json", "vault.json", "claude_audit.log" };
+    public static readonly string[] DataFiles = { "hosts.json", "cloud_profiles.json", "known_hosts.json", "vault.json", "k8s_clusters.json", "claude_audit.log" };
     public static readonly string[] DataDirs = { "claude" };
 
     /// <summary>
@@ -64,9 +64,13 @@ public static class Profiles
         {
             var src = Path.Combine(rootDir, f);
             var dst = Path.Combine(profileDir, f);
-            if (!File.Exists(src) || File.Exists(dst)) continue;
-            try { File.Move(src, dst); moved++; }
-            catch (Exception ex) { failed.Add($"{f} ({ex.Message.Split('\n')[0]})"); }
+            var movedThis = false;
+            if (File.Exists(src) && !File.Exists(dst))
+            {
+                try { File.Move(src, dst); moved++; movedThis = true; }
+                catch (Exception ex) { failed.Add($"{f} ({ex.Message.Split('\n')[0]})"); }
+            }
+            ClaimBackup(src, dst, movedThis, failed);
         }
         foreach (var d in DataDirs)
         {
@@ -83,17 +87,49 @@ public static class Profiles
     }
 
     /// <summary>
+    /// 공통 폴더에 남은 직전 저장본(.bak)을 정리한다. 원본이 공통 폴더에 그대로 있으면(못 옮겼거나 프로필에 이미 있음) 짝이 맞으니 건드리지 않는다.
+    /// 원본이 공통 폴더에서 없어졌는데 .bak 만 남으면, 나중에 공통 폴더로 시작할 때 오래된 .bak 이 "복구" 로 되살아난다 —
+    /// 방금 원본을 옮겼거나 프로필에 같은 파일이 아직 없으면 .bak 도 프로필로 옮기고, 프로필에 이미 자기 데이터가 있으면 지운다.
+    /// </summary>
+    private static void ClaimBackup(string src, string dst, bool movedThis, System.Collections.Generic.List<string> failed)
+    {
+        var srcBak = SafeFile.BackupPath(src);
+        var dstBak = SafeFile.BackupPath(dst);
+        if (!File.Exists(srcBak) || File.Exists(src)) return;
+        try
+        {
+            if (!File.Exists(dstBak) && (movedThis || !File.Exists(dst))) File.Move(srcBak, dstBak);
+            else File.Delete(srcBak);
+        }
+        catch (Exception ex) { failed.Add($"{Path.GetFileName(srcBak)} ({ex.Message.Split('\n')[0]})"); }
+    }
+
+    /// <summary>
     /// 소유자가 처음 로그인했을 때: 로그인 방식을 바꾼 경우 예전 프로필을 새 이름으로 옮기고,
     /// 로그인을 켜기 전 공통 폴더의 데이터를 넘겨받는다.
     /// </summary>
-    public static bool ClaimOwner(LoginConfig cfg, string dir, string rootDir, string usersDir) =>
-        ClaimOwner(cfg, dir, rootDir, usersDir, ShowWarning);
+    public static bool ClaimOwner(LoginConfig cfg, string dir, string rootDir, string usersDir)
+    {
+        var hadPrevious = cfg.PreviousOwnerKey.Length > 0;
+        var ok = ClaimOwner(cfg, dir, rootDir, usersDir, ShowWarning);
+        // 끝났으면 예전 소유자 이름을 settings.json 에서도 지운다 — 남아 있으면 나중에 그 이름의 (별개) 프로필이 새 소유자 프로필로 옮겨질 수 있다
+        if (ok && hadPrevious) SettingsStore.UpdateGlobal(s => s.Login.PreviousOwnerKey = "");
+        return ok;
+    }
 
     /// <summary>
     /// ClaimOwner 본체. 예전 프로필을 옮기지 못하면 warn 으로 알리고, 새 폴더를 만들지 않는다 (PreviousOwnerKey 가 남아 다음 실행 때 다시 시도).
     /// 새 프로필에 이미 데이터가 있으면 합치지 않고 알린다. 옮겼으면 true, 옮길 것이 없었어도 true, 실패·충돌이면 false.
+    /// true 로 끝나면 cfg.PreviousOwnerKey 를 비운다 (메모리 값만 — 4개 인자 오버로드가 settings.json 에도 저장).
     /// </summary>
     public static bool ClaimOwner(LoginConfig cfg, string dir, string rootDir, string usersDir, Action<string>? warn)
+    {
+        var done = ClaimOwnerCore(cfg, dir, rootDir, usersDir, warn);
+        if (done) cfg.PreviousOwnerKey = "";
+        return done;
+    }
+
+    private static bool ClaimOwnerCore(LoginConfig cfg, string dir, string rootDir, string usersDir, Action<string>? warn)
     {
         var prev = cfg.PreviousOwnerKey.Length > 0 ? Path.Combine(usersDir, cfg.PreviousOwnerKey) : null;
         if (prev != null && Directory.Exists(prev) && !SamePath(prev, dir) && !(HasUserData(dir) && !HasUserData(prev)))

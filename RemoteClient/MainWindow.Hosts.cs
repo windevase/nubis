@@ -260,7 +260,10 @@ public partial class MainWindow
         // 대기 중인 디바운스 저장은 이 저장이 대신한다 (같은 _hosts 전체를 쓴다). 실패하면 대기 표시를 남겨 다음 저장·종료 때 다시 쓴다
         // (동기화 결과는 메모리 비교로 '변경 없음'이 되면 다시 저장을 요청하지 않는다)
         try { HostStore.Save(_hosts); _hostSavePending = false; }
-        catch (Exception ex) { Dialog.Show(this, L.F("호스트 목록 저장 실패: {0}", ex.Message), "Nubis"); }
+        catch (Exception ex)
+        {
+            if (SafeFile.ShouldNotifySaveFailure(AppPaths.HostsFile)) Dialog.Show(this, L.F("호스트 목록 저장 실패: {0}", ex.Message), "Nubis");
+        }
     }
 
     // ----- 디바운스 저장 -----

@@ -99,6 +99,15 @@ public sealed class AzureProvider : ICloudProvider
     /// <summary>az login 후 다른 계정으로 바뀌었을 수 있으므로 캐시 비우기</summary>
     public static void ClearTokenCache() => TokenCache.Clear();
 
+    /// <summary>
+    /// 목록 응답의 value 배열. 200 인데 value 가 없거나 배열이 아니면 0개 성공으로 오인하지 않게 예외 (빈 목록 [] 은 정상).
+    /// 구독 · VM · NIC 가 0개로 보여 호스트가 지워지는 것을 막는다
+    /// </summary>
+    internal static IEnumerable<JsonElement> RequireValue(JsonElement r) =>
+        r.ValueKind == JsonValueKind.Object && r.TryGetProperty("value", out var v) && v.ValueKind == JsonValueKind.Array
+            ? v.EnumerateArray()
+            : throw new InvalidOperationException("Azure list: unexpected response (no value array)");
+
     private static async Task<List<JsonElement>> ListAsync(string url, string token, CancellationToken ct)
     {
         var all = new List<JsonElement>();
@@ -106,7 +115,7 @@ public sealed class AzureProvider : ICloudProvider
         while (!string.IsNullOrEmpty(next))
         {
             var r = await CloudProviders.GetJsonAsync(next, token, ct);
-            all.AddRange(r.Arr("value"));
+            all.AddRange(RequireValue(r));
             next = r.Str("nextLink");
         }
         return all;
@@ -192,23 +201,41 @@ public sealed class AzureProvider : ICloudProvider
             throw;
         }
 
+        var errors = new List<string>();
+        var list = BuildInstances(vmsTask.Result, statusTask.Result, nicsTask.Result, pipsTask.Result, errors);
+        return new CloudFetchResult(list, errors);
+    }
+
+    /// <summary>객체에 불리언 속성이 true 로 있는지 (객체가 아니거나 속성이 없으면 false — default(JsonElement) 에 TryGetProperty 하면 예외라 먼저 막는다)</summary>
+    private static bool IsTrue(JsonElement e, string name) =>
+        e.ValueKind == JsonValueKind.Object && e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.True;
+
+    /// <summary>
+    /// VM · 전원 상태 · NIC · 공용 IP 목록 → 인스턴스 (화면·네트워크 무관, 테스트 대상).
+    /// properties 가 없는 항목(NIC 참조의 properties 생략 등)이 있어도 그 항목만 비워 두고 구독 전체를 실패시키지 않는다.
+    /// vmId 가 빈 VM 은 CloudSync 가 조용히 건너뛰어 그 호스트를 지울 수 있으므로 errors 에 남겨 부분 실패(IsPartial)로 만든다 (항목 자체는 그대로 둔다 — CloudSync 는 빈 ID 를 무시)
+    /// </summary>
+    internal static List<CloudInstance> BuildInstances(IEnumerable<JsonElement> vms, IEnumerable<JsonElement> statuses,
+        IEnumerable<JsonElement> nicList, IEnumerable<JsonElement> pipList, List<string>? errors = null)
+    {
         var power = new Dictionary<string, string>();
-        foreach (var s in statusTask.Result)
+        foreach (var s in statuses)
         {
             var code = s.Obj("properties").Obj("instanceView").Arr("statuses")
                 .Select(x => x.Str("code")).FirstOrDefault(c => c.StartsWith("PowerState/"));
             if (code != null) power[s.Str("id").ToLowerInvariant()] = code["PowerState/".Length..];
         }
 
-        var pips = pipsTask.Result.ToDictionary(x => x.Str("id").ToLowerInvariant(), x => x.Obj("properties").Str("ipAddress"));
+        var pips = new Dictionary<string, string>();
+        foreach (var x in pipList) pips[x.Str("id").ToLowerInvariant()] = x.Obj("properties").Str("ipAddress");
         var nics = new Dictionary<string, (string priv, string pub)>();
-        foreach (var n in nicsTask.Result)
+        foreach (var n in nicList)
         {
             string priv = "", pub = "";
             foreach (var cfg in n.Obj("properties").Arr("ipConfigurations"))
             {
                 var props = cfg.Obj("properties");
-                var primary = props.TryGetProperty("primary", out var pr) && pr.ValueKind == JsonValueKind.True;
+                var primary = IsTrue(props, "primary");
                 if (!primary && priv.Length > 0) continue;
                 priv = props.Str("privateIPAddress");
                 var pipId = props.Obj("publicIPAddress").Str("id").ToLowerInvariant();
@@ -218,9 +245,13 @@ public sealed class AzureProvider : ICloudProvider
         }
 
         var result = new List<CloudInstance>();
-        foreach (var vm in vmsTask.Result)
+        foreach (var vm in vms)
         {
             var props = vm.Obj("properties");
+            if (props.Str("vmId").Length == 0)
+            {
+                errors?.Add(L.F("{0}: VM ID(vmId)가 비어 있어 동기화에서 제외했습니다 (삭제 판단 안 함)", vm.Str("name")));
+            }
             var state = power.GetValueOrDefault(vm.Str("id").ToLowerInvariant()) ?? "unknown";
             var osType = props.Obj("storageProfile").Obj("osDisk").Str("osType");
             var img = props.Obj("storageProfile").Obj("imageReference");
@@ -229,7 +260,7 @@ public sealed class AzureProvider : ICloudProvider
             string priv = "", pub = "";
             foreach (var r in props.Obj("networkProfile").Arr("networkInterfaces"))
             {
-                var primary = r.Obj("properties").TryGetProperty("primary", out var pr) && pr.ValueKind == JsonValueKind.True;
+                var primary = IsTrue(r.Obj("properties"), "primary");
                 if (!primary && priv.Length > 0) continue;
                 if (nics.TryGetValue(r.Str("id").ToLowerInvariant(), out var ip)) (priv, pub) = ip;
             }
@@ -244,7 +275,7 @@ public sealed class AzureProvider : ICloudProvider
             result.Add(new CloudInstance(props.Str("vmId"), name, purpose, state, vm.Str("location"),
                 priv, pub, (osType + os).Contains("windows", StringComparison.OrdinalIgnoreCase), os));
         }
-        return new CloudFetchResult(result, new List<string>());
+        return result;
     }
 
     // ----- 쿠버네티스 (AKS) -----
@@ -361,7 +392,8 @@ public sealed class AzureProvider : ICloudProvider
             var contexts = Kubeconfig.ReadContexts(kubeconfig);
             if (contexts.Count == 0) throw new InvalidOperationException("kubeconfig has no context");
             context = contexts[0].Name;
-            yaml = contexts.Count == 1 ? kubeconfig : Kubeconfig.Extract(kubeconfig, context, null);
+            // context 수와 관계없이 Extract 를 거친다 (파일 참조 · 경로 검사가 같은 규칙으로 — 하나뿐이라고 원문을 그대로 저장하지 않는다)
+            yaml = Kubeconfig.Extract(kubeconfig, context, null);
             auth = Kubeconfig.DetectAuth(yaml);
         }
         return new CloudCluster(AksClusterId(a.Id), a.Name, a.Location, endpoint, a.Version, a.State,
@@ -389,9 +421,10 @@ public sealed class AzureProvider : ICloudProvider
     /// <summary>kubeconfig 의 첫 context(없으면 첫 cluster)가 가리키는 cluster 의 server · certificate-authority-data</summary>
     internal static (string? Server, string? CaData) ClusterOfKubeconfig(string yaml)
     {
+        YamlGuard.Check(yaml);
         var stream = new YamlStream();
         try { stream.Load(new StringReader(yaml)); }
-        catch (YamlException ex) { throw new InvalidOperationException("invalid kubeconfig: " + ex.Message); }
+        catch (Exception ex) when (ex is YamlException or InvalidOperationException or ArgumentException) { throw new InvalidOperationException("invalid kubeconfig: " + ex.Message); }
         if (stream.Documents.Count == 0 || stream.Documents[0].RootNode is not YamlMappingNode root) return (null, null);
 
         static YamlNode? Get(YamlMappingNode m, string key) => m.Children.TryGetValue(new YamlScalarNode(key), out var n) ? n : null;

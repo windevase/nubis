@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using Renci.SshNet;
 using Renci.SshNet.Common;
 
@@ -31,21 +32,23 @@ public sealed class JumpTunnel : IDisposable
     /// <param name="verifyHostKey">점프 서버 호스트키 확인 — 거부 사유, 신뢰하면 null</param>
     /// <exception cref="JumpTunnelException">점프 서버 계정 없음·호스트키 거부·인증 실패·연결 실패 (대상 서버의 실패와 구분)</exception>
     /// <exception cref="AuthPromptCancelledException">점프 서버의 인증 질문(OTP 등) 입력을 사용자가 취소함</exception>
-    public static JumpTunnel Open(HostEntry jump, string targetHost, int targetPort, AuthPrompter? prompter, Func<HostEntry, HostKeyEventArgs, string?> verifyHostKey)
+    /// <param name="info">점프 서버 인증 구성 정보를 돌려받을 상자 (저장된 비밀번호를 키 암호로 썼는지 등). null 이면 받지 않음</param>
+    public static JumpTunnel Open(HostEntry jump, string targetHost, int targetPort, AuthPrompter? prompter, Func<HostEntry, HostKeyEventArgs, string?> verifyHostKey,
+        AuthBuildInfo? info = null)
     {
         // 점프 서버로 지정한 호스트가 지워졌다 — 점프 없이 직접 연결하지 않는다
         if (jump.IsMissingJump)
             throw new JumpTunnelException(L.T("점프 서버로 지정한 호스트가 목록에 없습니다 (삭제됨). 호스트 편집에서 점프 서버를 다시 고르세요."), JumpFailure.Config);
         if (string.IsNullOrWhiteSpace(jump.Username))
             throw new JumpTunnelException(L.F("점프 서버 '{0}' 에 저장된 사용자명이 없습니다 (호스트·Vault 에 계정을 저장하세요).", jump.DisplayName), JumpFailure.Config);
-        ConnectionInfo info;
-        try { info = SshAuth.Build(jump, jump.Username, jump.Password, prompter: prompter); }
+        ConnectionInfo connInfo;
+        try { connInfo = SshAuth.Build(jump, jump.Username, jump.Password, prompter: prompter, info: info); }
         catch (SshKeyLoadException ex)
         {
             // 점프 서버의 키를 읽지 못함 (키 암호 틀림 등) — 설정 문제라 다시 시도하지 않는다
             throw new JumpTunnelException(L.F("점프 서버 '{0}' — {1}", jump.DisplayName, ex.Message), JumpFailure.Config, ex);
         }
-        var client = new SshClient(info) { KeepAliveInterval = TimeSpan.FromSeconds(30) };
+        var client = new SshClient(connInfo) { KeepAliveInterval = TimeSpan.FromSeconds(30) };
         string? keyError = null;
         var keyReceived = false;
         client.HostKeyReceived += (_, e) =>
@@ -101,17 +104,87 @@ public sealed class JumpTunnel : IDisposable
     internal static readonly System.Reflection.FieldInfo? ListenerField =
         typeof(ForwardedPortLocal).GetField("_listener", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
 
+    /// <summary>ForwardedPortLocal 의 상태 필드 (SSH.NET 내부 ForwardedPortStatus, 업그레이드 시 Review2SshAuthTests 가 확인)</summary>
+    internal static readonly System.Reflection.FieldInfo? StatusField =
+        typeof(ForwardedPortLocal).GetField("_status", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+
+    private static object? StatusValue(string name) =>
+        StatusField?.FieldType.GetField(name, System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic)?.GetValue(null);
+
+    private static readonly object? StatusStarted = StatusValue("Started");
+    private static readonly object? StatusStopping = StatusValue("Stopping");
+    private static readonly object? StatusStopped = StatusValue("Stopped");
+
+    /// <summary>상태 필드를 쓸 수 있다 (SSH.NET 내부가 예상과 같음)</summary>
+    internal static bool CanReadStatus => StatusField != null && StatusStarted != null && StatusStopping != null && StatusStopped != null;
+
+    /// <summary>포트가 멈추는 중이거나 멈췄다 (Stopping·Stopped) — 못 읽으면 false</summary>
+    internal static bool IsStoppingOrStopped(ForwardedPortLocal forward)
+    {
+        if (!CanReadStatus) return false;
+        var cur = StatusField!.GetValue(forward);
+        return ReferenceEquals(cur, StatusStopping) || ReferenceEquals(cur, StatusStopped);
+    }
+
     /// <summary>
     /// 리스너만 닫는다 — 이미 받은 연결(채널)은 그대로 둔다. Stop() 은 열린 채널까지 닫으므로 쓰지 않는다.
-    /// 대기 중인 Accept 는 OperationAborted 로 끝나고 SSH.NET 이 조용히 멈춘다. 필드를 못 찾으면 예전처럼 열어 둔다
+    /// 포트 상태가 Started 인 채로 리스너 소켓만 Dispose 하면, 이미 완료돼 큐에 있던 Accept 의 다음 StartAccept 가
+    /// ObjectDisposedException 을 (상태가 Started 라 무시되지 않고) 스레드 풀에서 던져 프로세스가 종료될 수 있다 (업스트림 StartAccept).
+    /// 그래서 먼저 상태를 Stopping 으로 바꾼다 — StartAccept 는 IsStarted 가 아니면 아무것도 하지 않고, 이미 받은 연결의 ProcessAccept 는
+    /// 닫는다. 대기 중인 Accept 는 OperationAborted 로 끝나 조용히 멈춘다. 이 포트의 Stop() 은 더는 하지 않는다(이미 Stopping 이라
+    /// 아무 일도 하지 않음) — 터널은 SshClient 를 닫을 때 정리된다. 필드를 못 찾으면 예전처럼 열어 둔다 (크래시 위험을 만들지 않음)
     /// </summary>
     internal static void CloseListener(ForwardedPortLocal forward)
     {
-        try { (ListenerField?.GetValue(forward) as System.Net.Sockets.Socket)?.Dispose(); }
+        if (!CanReadStatus || ListenerField == null) return;
+        try
+        {
+            // Started 일 때만 바꾼다 (다른 스레드의 Stop 이 이미 Stopping·Stopped 로 보낸 상태를 되돌리지 않게)
+            if (ReferenceEquals(StatusField!.GetValue(forward), StatusStarted)) StatusField.SetValue(forward, StatusStopping);
+            if (!IsStoppingOrStopped(forward)) return;
+            (ListenerField.GetValue(forward) as System.Net.Sockets.Socket)?.Dispose();
+        }
         catch { }
     }
 
-    public bool IsAlive => _client.IsConnected && _forward.IsStarted;
+    /// <summary>
+    /// 곧 Stop() 이 (다른 스레드에서) 상태를 Stopping 으로 바꿀 포트의 리스너를 Stop 이 끝나기 전에 미리 닫는다 —
+    /// 곧바로 같은 로컬 포트를 다시 열어도 겹치지 않게. 상태가 Stopping 이 된 것을 확인한 뒤에만 닫는다(그 전에 닫으면 CloseListener 의 크래시 경합).
+    /// Stop 이 아직 시작하지 못했으면 waitMs 까지만 기다리고 포기한다 (Stop 이 리스너를 닫는다)
+    /// </summary>
+    internal static void CloseListenerAfterStopStarted(ForwardedPortLocal forward, int waitMs = 200) =>
+        CloseListenersAfterStopStarted([forward], waitMs);
+
+    /// <summary>
+    /// 여러 포트의 리스너를 같은 방식으로 닫는다 — 기다림은 포트마다가 아니라 전체에 하나의 기한(waitMs)만 둔다
+    /// (포트가 많을 때 호출 스레드가 포트 수 × 200ms 를 막지 않게). 기한까지 Stop 이 시작하지 못한 포트는 포기한다 (Stop 이 리스너를 닫는다)
+    /// </summary>
+    internal static void CloseListenersAfterStopStarted(IReadOnlyCollection<ForwardedPortLocal> forwards, int waitMs = 200)
+    {
+        if (forwards.Count == 0 || !CanReadStatus || ListenerField == null) return;
+        try
+        {
+            var pending = new List<ForwardedPortLocal>(forwards);
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            var spin = new System.Threading.SpinWait();
+            while (true)
+            {
+                // Stopping 이 된 포트부터 닫는다 (그 전에 닫으면 CloseListener 의 크래시 경합)
+                for (var i = pending.Count - 1; i >= 0; i--)
+                {
+                    if (!IsStoppingOrStopped(pending[i])) continue;
+                    try { (ListenerField.GetValue(pending[i]) as System.Net.Sockets.Socket)?.Dispose(); } catch { }
+                    pending.RemoveAt(i);
+                }
+                if (pending.Count == 0 || sw.ElapsedMilliseconds >= waitMs) return;
+                if (spin.NextSpinWillYield) System.Threading.Thread.Sleep(1); else spin.SpinOnce();
+            }
+        }
+        catch { }
+    }
+
+    /// <summary>터널이 살아 있는가 — 리스너를 닫은 뒤에도(첫 연결을 받은 뒤) 연결이 이어지는 동안은 살아 있다</summary>
+    public bool IsAlive => _client.IsConnected;
 
     public void Dispose()
     {
@@ -143,6 +216,11 @@ public sealed class JumpTunnelException(string message, JumpFailure kind, Except
 {
     public JumpFailure Kind { get; } = kind;
     public bool IsAuth => Kind == JumpFailure.Auth;
+    /// <summary>
+    /// 같은 점프 계정으로 더 보내면 안 되는 실패 — 인증 거부, 또는 인증을 시작한 뒤의 끊김·시간 초과(비밀번호·OTP 답을 이미 보냈을 수 있음).
+    /// 일괄 실행에서 같은 점프 서버·계정으로 묶인 나머지 서버를 건너뛰는 근거
+    /// </summary>
+    public bool RejectsAccount => Kind is JumpFailure.Auth or JumpFailure.AuthPhase;
     /// <summary>다시 시도해도 같은 결과이거나 다시 시도하면 위험한 실패 (자동 재연결하지 않음): 계정 없음·호스트키·인증·인증 단계 끊김</summary>
     public bool IsPermanent => Kind != JumpFailure.Network;
 }

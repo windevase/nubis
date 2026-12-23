@@ -100,6 +100,15 @@ public partial class SftpPanel : UserControl
     /// </summary>
     public Func<IEnumerable<Task?>>? TransientChannels { get; set; }
 
+    /// <summary>
+    /// 사용자 전환(sudo)에서 먼저 시도할 "로그인 비밀번호". 터미널이 저장된 비밀번호를 SSH 키의 암호로 썼다면 그 값은 서버(sudo) 비밀번호가 아니므로
+    /// 빈 문자열을 돌려준다 (비밀번호 입력 창으로 묻는다). 지정하지 않으면(null) getAuth 의 비밀번호
+    /// </summary>
+    public Func<string>? SudoLoginPassword { get; set; }
+
+    /// <summary>같은 서버의 원래 주소들 (원래 Address · PrivateIp · PublicIp) — 탭이 접속 주소를 바꿨어도 별도 연결의 호스트키를 다른 주소에 저장된 값과 비교한다</summary>
+    public Func<IEnumerable<string?>>? SiblingAddresses { get; set; }
+
     /// <summary>원격 홈 폴더 (연결 전이면 "/")</summary>
     public string Home => _home;
     /// <summary>연결해서 목록을 한 번 이상 열었음 (Home 이 실제 값)</summary>
@@ -243,14 +252,16 @@ public partial class SftpPanel : UserControl
             throw new InvalidOperationException(L.F("별도 SFTP 연결의 인증에 실패했습니다: {0}\n터미널이 다시 연결될 때까지 다시 시도하지 않습니다.", _separateAuthFailed));
         var target = $"SFTP · {auth.User}@{auth.Host.DisplayName} ({auth.Host.Address})";
         var prompter = new AuthPrompter(req => Dispatcher.Invoke(() => AuthPromptDialog.Ask(Window.GetWindow(this), target, req)));
-        var client = new SftpClient(SshAuth.Build(auth.Host, auth.User, auth.Password, prompter: prompter))
+        var buildInfo = new AuthBuildInfo();
+        var client = new SftpClient(SshAuth.Build(auth.Host, auth.User, auth.Password, prompter: prompter, info: buildInfo))
         {
             // 끊긴 연결을 알아채고, 응답 없는 서버에서 무한정 멈추지 않게
             KeepAliveInterval = TimeSpan.FromSeconds(30),
             OperationTimeout = SftpOperationTimeout,
         };
         string? keyError = null;
-        client.HostKeyReceived += (_, e) => e.CanTrust = (keyError = SshAuth.VerifyAcceptNew(auth.Host, e)) == null;
+        // 탭이 접속 주소를 공인 IP 로 바꿨을 수 있어, 원래 주소(사설 등)에 저장된 호스트키도 같은 서버의 다른 주소로 비교한다
+        client.HostKeyReceived += (_, e) => e.CanTrust = (keyError = SshAuth.VerifyAcceptNew(auth.Host, e, SiblingAddresses?.Invoke())) == null;
         prompter.Attach(client);
         try
         {
@@ -259,11 +270,13 @@ public partial class SftpPanel : UserControl
             finally { try { prompter.Detach(client); } catch { } }
         }
         catch when (keyError != null) { client.Dispose(); throw new InvalidOperationException(keyError); }
-        catch (Exception ex) when (ex is Renci.SshNet.Common.SshAuthenticationException || prompter.Cancelled)
+        // 인증 실패·취소, 그리고 비밀번호·OTP 답을 보낸 뒤의 끊김·시간 초과·시도 횟수 초과 — 다시 시도하면 비밀번호와 새 Push·OTP 가 또 나간다
+        catch (Exception ex) when (ex is Renci.SshNet.Common.SshAuthenticationException || prompter.Cancelled || SshFailure.IsPermanent(ex, prompter.AuthStarted))
         {
             client.Dispose();
             _separateAuthFailed = ex.Message;
-            throw new InvalidOperationException(L.F("별도 SFTP 연결의 인증에 실패했습니다: {0}\n터미널이 다시 연결될 때까지 다시 시도하지 않습니다.", ex.Message), ex);
+            var notice = buildInfo.PasswordUsedAsKeyPassphrase ? "\n" + SshAuth.PasswordUsedAsKeyPassphraseNotice() : "";
+            throw new InvalidOperationException(L.F("별도 SFTP 연결의 인증에 실패했습니다: {0}\n터미널이 다시 연결될 때까지 다시 시도하지 않습니다.", ex.Message) + notice, ex);
         }
         catch { client.Dispose(); throw; }
         _home = client.WorkingDirectory;

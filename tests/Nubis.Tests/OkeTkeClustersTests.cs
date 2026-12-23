@@ -230,7 +230,12 @@ public class OkeTkeClustersTests
         Assert.Equal("running", c.State);
         Assert.Equal(K8sAuthKind.Kubeconfig, c.AuthKind);
         Assert.Equal("cls-fake01-100000000001-context-default", c.ContextName);
-        Assert.Equal(TkeKubeconfig, c.Kubeconfig);   // context 하나면 받은 그대로
+        // context 하나여도 Extract 를 거친다 (파일 참조 검사) — 원문 그대로가 아니라 같은 내용의 독립 kubeconfig
+        var ctx = Assert.Single(Kubeconfig.ReadContexts(c.Kubeconfig));
+        Assert.Equal("cls-fake01-100000000001-context-default", ctx.Name);
+        Assert.Equal("https://cls-fake01.ccs.tencent-cloud.invalid", ctx.Server);
+        Assert.Contains("certificate-authority-data: RkFLRS1DQQ==", c.Kubeconfig);
+        Assert.Contains("fake-token-not-real", c.Kubeconfig);
     }
 
     [Fact]

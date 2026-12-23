@@ -25,12 +25,10 @@ public class Review8ClaudeTests
     [InlineData("Get-Service -ServiceName sshd")]
     [InlineData("Get-Process | Format-Table -AutoSize")]
     [InlineData("Get-ChildItem -Hidden")]
-    [InlineData("Get-Content C:\\logs\\app.log -Tail 50")]
+    [InlineData("Get-Content C:\\logs\\app.log -TotalCount 50")]
     [InlineData("Get-Item C:\\Windows")]
     [InlineData("Get-Acl C:\\Windows -Audit")]
-    // DNS 서버 지정은 인증을 보내지 않는다 — 7차에서 -Server 를 막으면서 같이 막혔던 것
-    [InlineData("Resolve-DnsName example.com -Server 8.8.8.8")]
-    [InlineData("Resolve-DnsName -Name example.com -Type A -Server 1.1.1.1 | Select-Object -First 1")]
+    // (Resolve-DnsName -Server 는 제한 문법 개정으로 승인 대상 — Audit8PsGrammarTests)
     public void PowerShell_흔한_조회는_여전히_자동_승인(string cmd) =>
         Assert.True(ReadOnlyCommands.IsReadOnly(cmd, CommandShell.PowerShell), cmd);
 

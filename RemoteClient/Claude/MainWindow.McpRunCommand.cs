@@ -73,7 +73,7 @@ public partial class MainWindow
         // 승인 창에 보여 준 것과 같은 연결을 쓰도록 승인 전에 정한다 — 승인을 기다리는 동안 새로 연 탭은 쓰지 않고, 그사이 끊긴 탭은 새 접속(아래 계정)으로
         var shared = await OnUi(() => OpenSshConnections(linux));
         // 시도할 주소 순서(사설 → 공인)와 계정을 승인 창에 그대로 보여준다. 이름의 보이지 않는 제어·양방향 문자는 드러낸다
-        string Addrs(HostEntry h, string ports) => string.Join(" → ", h.AddressCandidates().Select(a => $"{a}:{ports}"));
+        string Addrs(HostEntry h, string ports) => string.Join(" → ", SshExec.AddressOrder(h).Select(a => $"{a}:{ports}"));
         string Name(HostEntry h) => McpHelpers.VisibleControlChars(h.DisplayName);
         // ui=true: 승인 창용(번역), ui=false: 감사 로그용(번역하지 않은 한국어). 사용자명은 보이지 않는 문자를 드러낸다
         string Account(HostEntry h, bool ui) => (ui ? accounts : auditAccounts).TryGetValue(h.Id, out var t) ? t : "";

@@ -51,20 +51,68 @@ public partial class SftpPanel
     private static readonly TimeSpan EditSlowRetry = TimeSpan.FromSeconds(30);
 
     private readonly Dictionary<string, EditSession> _edits = new(StringComparer.Ordinal);
-    private static string EditTempRoot => Path.Combine(Path.GetTempPath(), "Nubis", "sftp-edit");
+    internal static string EditTempRoot => Path.Combine(Path.GetTempPath(), "Nubis", "sftp-edit");
 
     /// <summary>
     /// 이 프로세스의 모든 패널(탭)이 지금 편집 중인 임시 폴더 — CleanupEditTemp 가 다른 탭의 편집 폴더를 지우지 않게.
     /// (패널마다 자기 _edits 만 보면 하루 넘게 열어 둔 다른 탭의 편집 파일이 지워졌다)
     /// </summary>
-    private static readonly HashSet<string> ActiveEditDirs = new(StringComparer.OrdinalIgnoreCase);
-    private static void HoldEditDir(string dir) { lock (ActiveEditDirs) ActiveEditDirs.Add(Path.GetFullPath(dir)); }
-    private static void ReleaseEditDir(string? dir)
+    /// <remarks>
+    /// 값은 폴더 안 잠금 파일(<see cref="EditLockName"/>)의 열린 핸들 — 편집 임시 폴더(%TEMP%\Nubis\sftp-edit)는 모든 Nubis 인스턴스
+    /// (NUBIS_DATA_DIR 로 따로 띄운 것 포함)가 공유하므로, 프로세스 안의 이 집합만으로는 다른 인스턴스의 정리가 이쪽 편집 폴더를 지운다.
+    /// 핸들을 FileShare.None 으로 편집이 끝날 때까지 열어 두면 다른 인스턴스는 열 수 없어(<see cref="IsEditDirLocked"/>) 건너뛴다.
+    /// 프로세스가 죽으면 OS 가 핸들을 닫으므로 잠금이 남지 않는다
+    /// </remarks>
+    private static readonly Dictionary<string, FileStream?> ActiveEditDirs = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>편집 폴더마다 편집하는 동안 열어 두는 잠금 파일 이름</summary>
+    internal const string EditLockName = ".nubis-lock";
+
+    internal static void HoldEditDir(string dir)
+    {
+        var full = Path.GetFullPath(dir);
+        lock (ActiveEditDirs)
+        {
+            if (ActiveEditDirs.ContainsKey(full)) return;
+            FileStream? handle = null;
+            // 잠금 파일을 못 만들어도(권한 등) 이 프로세스 안의 보호(ActiveEditDirs)는 유지한다 — 편집 자체는 막지 않는다
+            try { handle = new FileStream(Path.Combine(full, EditLockName), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None, 1); }
+            catch { }
+            ActiveEditDirs[full] = handle;
+        }
+    }
+
+    internal static void ReleaseEditDir(string? dir)
     {
         if (string.IsNullOrEmpty(dir)) return;
-        lock (ActiveEditDirs) ActiveEditDirs.Remove(Path.GetFullPath(dir));
+        FileStream? handle;
+        lock (ActiveEditDirs)
+        {
+            var full = Path.GetFullPath(dir);
+            if (!ActiveEditDirs.Remove(full, out handle)) return;
+        }
+        try { handle?.Dispose(); } catch { }   // 핸들을 놓는다 (누수 방지) — 잠금 파일은 폴더와 함께 정리될 때 지워진다
     }
-    private static bool IsEditDirHeld(string dir) { lock (ActiveEditDirs) return ActiveEditDirs.Contains(Path.GetFullPath(dir)); }
+
+    internal static bool IsEditDirHeld(string dir) { lock (ActiveEditDirs) return ActiveEditDirs.ContainsKey(Path.GetFullPath(dir)); }
+
+    /// <summary>
+    /// 다른 Nubis 인스턴스가 이 편집 폴더를 쓰는 중인가 — 잠금 파일이 있는데 독점으로 열 수 없으면 true.
+    /// 잠금 파일이 없으면(이전 버전이 만든 폴더·편집이 끝난 폴더) false. 열 수 없는 이유가 공유 위반이 아니어도(권한 등) 안전하게 true
+    /// </summary>
+    internal static bool IsEditDirLocked(string dir)
+    {
+        var path = Path.Combine(dir, EditLockName);
+        try
+        {
+            if (!File.Exists(path)) return false;
+            using var probe = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None, 1);
+            return false;
+        }
+        catch (FileNotFoundException) { return false; }
+        catch (DirectoryNotFoundException) { return false; }
+        catch { return true; }
+    }
 
     /// <summary>편집 중인 파일 수</summary>
     public int EditingCount => _edits.Count;
@@ -97,7 +145,7 @@ public partial class SftpPanel
             // 목록을 읽은 뒤 바뀌었거나 링크 대상이 장치 파일인 경우 — /dev/zero 등은 끝없이 받게 된다
             if (attr.IsDirectory || IsSpecialFile(attr.IsSocket, attr.IsNamedPipe, attr.IsCharacterDevice, attr.IsBlockDevice))
                 throw new InvalidOperationException(L.F("장치·FIFO·소켓 같은 특수 파일은 열 수 없습니다: {0}", item.Name));
-            CleanupEditTemp();
+            await Task.Run(CleanupEditTemp);   // 임시 폴더가 많으면 디스크를 오래 훑는다 — UI 스레드에서 돌리지 않는다
             var host = SafeLocalName(_getAuth()?.Host.DisplayName ?? "sftp");
             dir = Path.Combine(EditTempRoot, host, Guid.NewGuid().ToString("N")[..8]);
             Directory.CreateDirectory(dir);
@@ -165,6 +213,19 @@ public partial class SftpPanel
         w.Changed += (_, e) => Poke(e.Name);
         w.Created += (_, e) => Poke(e.Name);
         w.Renamed += (_, e) => Poke(e.Name);
+        // 감시가 깨지면(폴더가 지워짐·감시 버퍼 넘침 등) 이후 저장은 서버에 올라가지 않는다 — 조용히 넘기지 않고 알린다
+        var errorShown = 0;
+        w.Error += (_, e) =>
+        {
+            if (s.Disposed || Interlocked.Exchange(ref errorShown, 1) == 1) return;
+            var reason = e.GetException().Message;
+            Dispatcher.BeginInvoke(() =>
+            {
+                if (s.Disposed || _closed) return;
+                ShowStatus(L.F("편집 중인 파일 감시가 중단되어 저장해도 서버에 올라가지 않을 수 있습니다 ({0}): {1}\n파일을 다시 열어 편집하세요.", reason, RemoteName(s.Remote)),
+                    keepIfBusy: true, kind: ToastKind.Error);
+            });
+        };
         w.EnableRaisingEvents = true;
     }
 
@@ -215,10 +276,12 @@ public partial class SftpPanel
             //    올리는 동안 연결 잠금을 잡아, 사용자 전환(RunAsAsync)·재연결·패널 닫기가 쓰는 중인 연결을 닫지 않게 한다
             //    채널이 멈추면 잠금을 영원히 잡고 있지 않게 시간 제한 (2분 + 크기 비례) — 목록·사용자 전환·연결 열기가 막히지 않게
             using var timeout = new CancellationTokenSource(EditUploadTimeout(data.Length));
+            uint lostSpecial = 0;   // 원래 파일의 특수 권한(setuid·setgid·sticky)을 새 파일에 못 건 경우
             await WithClientLockAsync(async c =>
             {
                 await UploadOneAsync(c, () => new MemoryStream(data, writable: false), s.Remote,
-                    NoProgress<Renci.SshNet.UploadFileProgressReport>.Instance, timeout.Token);
+                    NoProgress<Renci.SshNet.UploadFileProgressReport>.Instance, timeout.Token,
+                    onSpecialBitsLost: bits => lostSpecial = bits);
                 var a = await Task.Run(() => c.GetAttributes(s.Remote));
                 // 기준값은 잠금을 놓기 전에 바꾼다 — 그 사이 탭을 닫으면 Close 가 옛 기준으로 "서버 파일이 바뀜"이라 잘못 판단하지 않게
                 s.RemoteMtime = a.LastWriteTimeUtc;
@@ -227,6 +290,8 @@ public partial class SftpPanel
                 return a;
             });
             ShowStatus(L.F("저장됨 → 서버에 올림: {0}  ({1:HH:mm:ss}, {2})", name, DateTime.Now, HumanSize(data.Length)), kind: ToastKind.Success);
+            if (lostSpecial != 0)
+                ShowStatus(L.F("{0}: 원래 파일의 특수 권한({1})을 새 파일에 걸지 못했습니다. 필요하면 서버에서 chmod 로 다시 설정하세요.", name, SpecialBitsText(lostSpecial)), keepIfBusy: true, kind: ToastKind.Warning);
             if (ParentPath(s.Remote) == _cwd && !_busy) await NavigateAsync(_cwd);   // 목록의 크기·시각 갱신
         }
         // 실패는 전송 중이어도 버리지 않는다 — 전송이 끝날 때 결과 문구에 붙여 보인다 (저장이 서버에 안 갔는데 모르는 일이 없게)
@@ -435,7 +500,7 @@ public partial class SftpPanel
             if (!string.IsNullOrEmpty(d)) ForceDeleteDir(d);
     }
 
-    /// <summary>폴더 삭제 — 읽기 전용 사본(읽기 전용 속성)이 있으면 속성을 풀고 다시. 다른 프로그램이 열고 있으면 하루 뒤 정리</summary>
+    /// <summary>폴더 삭제 — 읽기 전용 사본(읽기 전용 속성)이 있으면 속성을 풀고 다시. 다른 프로그램이 열고 있으면 다음 정리 때</summary>
     private static void ForceDeleteDir(string d)
     {
         try { if (Directory.Exists(d)) Directory.Delete(d, true); }
@@ -504,18 +569,32 @@ public partial class SftpPanel
     }
 
     /// <summary>
-    /// 하루 지난 편집 임시 폴더 정리. 이 프로세스의 어느 탭이든 편집 중인 폴더(ActiveEditDirs)와
-    /// 하루 안에 저장된 파일이 있는 폴더(다른 Nubis 창·편집기에 열린 채 저장한 것 — 파일을 직접 쓰면 폴더 시각은 안 바뀐다)는 남긴다
+    /// 7일 지난 편집 임시 폴더 정리. 이 프로세스의 어느 탭이든 편집 중인 폴더(ActiveEditDirs)와
+    /// 7일 안에 저장된 파일이 있는 폴더(다른 Nubis 창·편집기에 열린 채 저장한 것 — 파일을 직접 쓰면 폴더 시각은 안 바뀐다)는 남긴다
     /// </summary>
-    private static void CleanupEditTemp()
+    /// <summary>
+    /// 앱 시작 때 한 번 백그라운드로 편집 임시 폴더를 정리한다 (편집을 안 하고 오래 두면 다음 편집까지 7일 지난 폴더가 쌓여 있음).
+    /// 시작을 막지 않게 바로 돌아오고, 끝나는 Task 를 돌려준다 (실패는 삼킴). App 시작 코드에서 부른다
+    /// </summary>
+    public static Task CleanupTempOnStartup() => Task.Run(CleanupEditTemp);
+
+    /// <summary>편집 임시 폴더를 남기는 기간 — 탭을 닫을 때 서버에 올리지 못한 편집본이 유일한 사본일 수 있어 넉넉히 둔다</summary>
+    internal static readonly TimeSpan EditTempMaxAge = TimeSpan.FromDays(7);
+
+    private static void CleanupEditTemp() => CleanupEditTemp(EditTempRoot, DateTime.UtcNow - EditTempMaxAge);
+
+    /// <summary>
+    /// root\&lt;호스트&gt;\&lt;임의 이름&gt; 중 cutoff 보다 오래된 편집 폴더를 지운다. 이 프로세스가 편집 중이거나(ActiveEditDirs)
+    /// 다른 인스턴스가 잠금 파일을 열어 둔 폴더는 오래돼 보여도 건너뛴다
+    /// </summary>
+    internal static void CleanupEditTemp(string root, DateTime cutoff)
     {
         try
         {
-            if (!Directory.Exists(EditTempRoot)) return;
-            var cutoff = DateTime.UtcNow.AddDays(-1);
-            foreach (var hostDir in Directory.GetDirectories(EditTempRoot))
+            if (!Directory.Exists(root)) return;
+            foreach (var hostDir in Directory.GetDirectories(root))
             foreach (var d in Directory.GetDirectories(hostDir))
-                if (!IsEditDirHeld(d) && Directory.GetLastWriteTimeUtc(d) < cutoff && LatestFileWriteUtc(d) < cutoff)
+                if (!IsEditDirHeld(d) && Directory.GetLastWriteTimeUtc(d) < cutoff && LatestFileWriteUtc(d) < cutoff && !IsEditDirLocked(d))
                     ForceDeleteDir(d);
         }
         catch { }

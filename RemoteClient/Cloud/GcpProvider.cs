@@ -48,6 +48,43 @@ public sealed class GcpProvider : ICloudProvider
         return $"{path}|{stamp}";
     }
 
+    /// <summary>
+    /// ADC 파일을 직접 읽어 자격 증명을 만든다. GoogleCredential.GetApplicationDefaultAsync 는 Google.Apis.Auth 안의 정적 캐시에
+    /// 실패까지 포함해 프로세스 수명 동안 결과를 붙잡아 두므로, 로그인 · 재로그인 · 경로 변경이 재시작 전까지 반영되지 않는다.
+    /// 파일이 없거나 읽을 수 없으면 InvalidOperationException (호출부가 "GCP 로그인이 필요합니다" 안내로 바꾼다)
+    /// </summary>
+    internal static async Task<GoogleCredential> LoadCredentialAsync(string path, CancellationToken ct)
+    {
+        if (!File.Exists(path))
+            throw new InvalidOperationException($"ADC file not found: {path}");
+        try
+        {
+            // GoogleCredential.FromFile 은 파일의 type 을 검증하지 않아 보안상 폐기 예정 — 지원하는 종류를 type 으로 고르고 CredentialFactory 로 만든다
+            string type;
+            using (var doc = JsonDocument.Parse(await File.ReadAllTextAsync(path, ct))) type = doc.RootElement.Str("type");
+            GoogleCredential cred = type switch
+            {
+                "authorized_user" => (await CredentialFactory.FromFileAsync<UserCredential>(path, ct)).ToGoogleCredential(),
+                "service_account" => (await CredentialFactory.FromFileAsync<ServiceAccountCredential>(path, ct)).ToGoogleCredential(),
+                "external_account" => await LoadExternalAccountAsync(path, ct),
+                "impersonated_service_account" => (await CredentialFactory.FromFileAsync<ImpersonatedCredential>(path, ct)).ToGoogleCredential(),
+                _ => throw new InvalidOperationException($"ADC file has unsupported credential type '{type}': {path}"),
+            };
+            return cred.CreateScoped("https://www.googleapis.com/auth/cloud-platform");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            throw new InvalidOperationException($"ADC file unreadable: {path} ({ex.Message})", ex);
+        }
+    }
+
+    // 워크로드·워크포스 연동(external_account)은 ExternalAccountCredential 이 추상형이라 CredentialFactory 경로에 GoogleCredential 변환이 없다.
+    // 이 종류는 사용자가 gcloud 로 직접 만든 자기 ADC 파일만 오므로(위에서 type 을 직접 확인) 폐기 예정 경고만 이 한 곳에서 끈다
+#pragma warning disable CS0618
+    private static Task<GoogleCredential> LoadExternalAccountAsync(string path, CancellationToken ct) =>
+        GoogleCredential.FromFileAsync(path, ct);
+#pragma warning restore CS0618
+
     private static async Task<(string token, string? quota)> TokenAsync(CancellationToken ct)
     {
         var key = CredKey();
@@ -55,8 +92,7 @@ public sealed class GcpProvider : ICloudProvider
         lock (CredLock) cred = _cred is { } c && c.key == key ? c.cred : null;
         if (cred == null)
         {
-            cred = (await GoogleCredential.GetApplicationDefaultAsync(ct))
-                .CreateScoped("https://www.googleapis.com/auth/cloud-platform");
+            cred = await LoadCredentialAsync(CloudPaths.Effective(CloudProvider.Gcp), ct);
             lock (CredLock) _cred = (key, cred);
         }
         try
@@ -130,38 +166,55 @@ public sealed class GcpProvider : ICloudProvider
                 throw new InvalidOperationException(L.T("이 프로젝트는 Compute Engine API 를 사용하지 않습니다."));
             }
 
-            if (r.TryGetProperty("items", out var items) && items.ValueKind == JsonValueKind.Object)
+            // 200 인데 items 가 없으면 0대 성공으로 오인하지 않게 실패로 (빈 프로젝트도 items 는 영역별 빈 객체로 온다)
+            var items = RequireItems(r);
+            foreach (var scope in items.EnumerateObject())
             {
-                foreach (var scope in items.EnumerateObject())
-                {
-                    // returnPartialSuccess: 응답하지 못한 영역(zone)은 warning.code = UNREACHABLE 로 온다
-                    var warn = scope.Value.Obj("warning");
-                    if (warn.Str("code") == "UNREACHABLE") errors.Add($"{scope.Name}: {warn.Str("message")}");
-                }
-                foreach (var scope in items.EnumerateObject())
-                foreach (var inst in scope.Value.Arr("instances"))
-                {
-                    var nic = inst.Arr("networkInterfaces").FirstOrDefault();
-                    var pub = nic.Arr("accessConfigs").Select(a => a.Str("natIP")).FirstOrDefault(x => x.Length > 0) ?? "";
-                    var boot = inst.Arr("disks").FirstOrDefault(d => d.TryGetProperty("boot", out var b) && b.GetBoolean());
-                    var licenses = boot.Arr("licenses").Select(l => Last(l.GetString())).ToList();
-                    var os = licenses.FirstOrDefault(l => l.Contains("windows")) ?? licenses.FirstOrDefault() ?? "";
-                    var win = os.Contains("windows") ||
-                              boot.Arr("guestOsFeatures").Any(g => g.Str("type") == "WINDOWS");
-                    var labels = inst.Obj("labels");
-                    var purpose = labels.Str("purpose");
-                    if (purpose.Length == 0) purpose = labels.Str("servertype");
-                    result.Add(new CloudInstance(
-                        inst.Str("id"), inst.Str("name"), purpose, inst.Str("status"), Last(inst.Str("zone")),
-                        nic.Str("networkIP"), pub, win, os));
-                }
+                // returnPartialSuccess: 응답하지 못한 영역(zone)은 warning.code = UNREACHABLE 로 온다
+                var warn = scope.Value.Obj("warning");
+                if (warn.Str("code") == "UNREACHABLE") errors.Add($"{scope.Name}: {warn.Str("message")}");
             }
+            foreach (var scope in items.EnumerateObject()) AddInstances(scope.Value, result, errors);
             foreach (var u in r.Arr("unreachables")) errors.Add($"{u.GetString()}: unreachable");
             page = r.Str("nextPageToken");
             if (page.Length == 0) page = null;
         } while (page != null);
         return new CloudFetchResult(result, errors);
     }
+
+    /// <summary>
+    /// 영역 하나의 instances → 공통 형식. id 가 빈 항목은 CloudSync 가 조용히 건너뛰어 그 호스트를 지울 수 있으므로
+    /// errors 에 남겨 부분 실패(IsPartial)로 만든다 (항목 자체는 그대로 둔다 — CloudSync 는 빈 ID 를 무시)
+    /// </summary>
+    internal static void AddInstances(JsonElement scope, List<CloudInstance> result, List<string> errors)
+    {
+        foreach (var inst in scope.Arr("instances"))
+        {
+            if (inst.Str("id").Length == 0)
+            {
+                errors.Add(L.F("{0}: 인스턴스 ID 가 비어 있어 동기화에서 제외했습니다 (삭제 판단 안 함)", inst.Str("name")));
+            }
+            var nic = inst.Arr("networkInterfaces").FirstOrDefault();
+            var pub = nic.Arr("accessConfigs").Select(a => a.Str("natIP")).FirstOrDefault(x => x.Length > 0) ?? "";
+            var boot = inst.Arr("disks").FirstOrDefault(d => d.TryGetProperty("boot", out var b) && b.GetBoolean());
+            var licenses = boot.Arr("licenses").Select(l => Last(l.GetString())).ToList();
+            var os = licenses.FirstOrDefault(l => l.Contains("windows")) ?? licenses.FirstOrDefault() ?? "";
+            var win = os.Contains("windows") ||
+                      boot.Arr("guestOsFeatures").Any(g => g.Str("type") == "WINDOWS");
+            var labels = inst.Obj("labels");
+            var purpose = labels.Str("purpose");
+            if (purpose.Length == 0) purpose = labels.Str("servertype");
+            result.Add(new CloudInstance(
+                inst.Str("id"), inst.Str("name"), purpose, inst.Str("status"), Last(inst.Str("zone")),
+                nic.Str("networkIP"), pub, win, os));
+        }
+    }
+
+    /// <summary>aggregated 목록 응답의 최상위 items(영역별 객체). 없거나 객체가 아니면 0대 성공으로 오인하지 않게 예외</summary>
+    internal static JsonElement RequireItems(JsonElement r) =>
+        r.ValueKind == JsonValueKind.Object && r.TryGetProperty("items", out var items) && items.ValueKind == JsonValueKind.Object
+            ? items
+            : throw new InvalidOperationException("GCP instances list: unexpected response (no items)");
 
     private static string Last(string? url) => (url ?? "").TrimEnd('/').Split('/').Last();
 

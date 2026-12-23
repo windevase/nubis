@@ -123,6 +123,18 @@ public sealed class VaultEntry : System.ComponentModel.INotifyPropertyChanged
     public VaultEntry Clone() => (VaultEntry)MemberwiseClone();
 }
 
+/// <summary>
+/// vault.json 을 읽지 못해 호스트가 고른 Vault 계정을 확인할 수 없다 (접속하지 않는다).
+/// 다른 계정(프로필·설정 기본)으로 대체하면 엉뚱한 계정으로 로그인을 시도해 계정이 잠기거나 비밀번호가 새어 나갈 수 있다.
+/// </summary>
+public sealed class VaultUnavailableException : InvalidOperationException
+{
+    /// <summary>계정을 확인하지 못한 호스트의 표시 이름 (토스트 등이 대상 호스트가 아닌 이 호스트를 가리키게)</summary>
+    public string HostName { get; }
+
+    public VaultUnavailableException(HostEntry host) : base(L.F("vault.json 을 읽지 못해 '{0}' 호스트에 지정한 Vault 계정을 확인할 수 없습니다. 다른 계정으로 대신 접속하지 않습니다.\n시작 때 나온 경고를 참고해 vault.json 을 복구한 뒤 Nubis 를 다시 시작하세요.", host.DisplayName)) { HostName = host.DisplayName; }
+}
+
 /// <summary>vault.json 저장소. 앱 전체에서 하나의 목록을 공유한다 (비대화형 실행 스레드에서도 읽으므로 잠금)</summary>
 public static class VaultStore
 {
@@ -139,7 +151,26 @@ public static class VaultStore
     };
 
     /// <summary>vault.json 을 읽지 못해(.bak 복구도 실패) 빈 목록으로 시작했는지</summary>
-    public static bool LoadFailed { get; private set; }
+    public static bool LoadFailed { get; internal set; }
+
+    /// <summary>
+    /// vault.json 이 없거나 읽지 못해 직전 저장본(.bak)으로 복구해 읽었는지. .bak 은 최근 추가한 계정이 없을 수 있는 예전 목록이라
+    /// 호스트가 고른 계정을 못 찾아도 정말 지워진 것인지 알 수 없다 — LoadFailed 와 같게 다른 계정으로 대체하지 않는다
+    /// </summary>
+    public static bool LoadRecovered { get; internal set; }
+
+    /// <summary>
+    /// 목록이 온전하지 않을 수 있는 상태 (읽지 못함 · .bak 으로 복구). 읽지 못한 경우(LoadFailed)는 저장에 성공하면 풀리지만,
+    /// .bak 복구(LoadRecovered)는 이번 실행 동안 유지한다 — 다른 계정 수정·접속 비밀번호 저장 같은 저장 한 번으로, 복구된 오래된 목록에서
+    /// 빠진 계정이 "정말 지워진 것" 으로 바뀌지 않는다 (다시 시작하면 정상 원본을 읽는다)
+    /// </summary>
+    public static bool MayBeIncomplete => LoadFailed || LoadRecovered;
+
+    /// <summary>테스트용: 적재한 목록을 버려 다음 접근 때 vault.json 을 다시 읽게 한다</summary>
+    internal static void ResetForTests()
+    {
+        lock (Gate) { _entries = null; LoadFailed = false; LoadRecovered = false; }
+    }
 
     private static List<VaultEntry> Entries
     {
@@ -148,8 +179,9 @@ public static class VaultStore
             lock (Gate)
             {
                 if (_entries != null) return _entries;
-                _entries = SafeFile.LoadProtected(FilePath, s => JsonSerializer.Deserialize<List<VaultEntry>>(s, Options), () => new List<VaultEntry>(), out var failed);
+                _entries = SafeFile.LoadProtected(FilePath, s => JsonSerializer.Deserialize<List<VaultEntry>>(s, Options), () => new List<VaultEntry>(), out var failed, out var recovered);
                 LoadFailed = failed;
+                LoadRecovered = recovered;
                 var migrated = false;
                 foreach (var e in _entries) migrated |= e.MigrateLegacy();
                 if (migrated) { try { Save(); } catch { } }
@@ -234,9 +266,10 @@ public static class VaultStore
         // 읽지 못한 vault.json 의 원본 사본도 만들지 못했으면 덮어쓰지 않는다 (새 계정 하나짜리 목록으로 계정들이 사라지지 않게)
         // (사본을 다시 만들어 보고, 파일이 없어졌으면 저장한다 — 잠깐의 잠금으로 이번 실행 내내 저장이 막히지 않게)
         if (!SafeFile.EnsureOriginalPreserved(FilePath))
-            throw new IOException(L.T("vault.json 을 읽지 못했고 원본 사본도 만들지 못해, 덮어쓰지 않도록 저장하지 않았습니다. 파일을 복구하거나 다른 곳으로 옮긴 뒤 Nubis 를 다시 시작하세요."));
+            throw new IOException(SafeFile.BlockedSaveMessage(FilePath, L.T("vault.json 을 읽지 못했고 원본 사본도 만들지 못해, 덮어쓰지 않도록 저장하지 않았습니다. 파일을 복구하거나 다른 곳으로 옮긴 뒤 Nubis 를 다시 시작하세요.")));
         SafeFile.WriteProtected(FilePath, JsonSerializer.Serialize(Entries, Options));
         LoadFailed = false;   // 저장했으면 지금 목록이 원본이다 (읽지 못한 원본은 .corrupt 사본에 있다)
+        // LoadRecovered 는 풀지 않는다: 복구된 .bak 에서 빠진 최근 계정을 호스트가 계속 가리킬 수 있다
     }
 
     /// <summary>

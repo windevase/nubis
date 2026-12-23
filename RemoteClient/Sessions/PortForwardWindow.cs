@@ -27,9 +27,25 @@ internal sealed class PortForwardWindow : Window
     private readonly PortForwardForm _form;
     private bool _closing, _closed;
 
+    // 버튼을 눌러 닫을 때: 마우스를 누르는 순간 창이 비활성화돼 먼저 닫히고, 이어지는 버튼 클릭(Toggle)이 다시 열어 버린다 —
+    // 방금 비활성화로 닫힌 같은 탭의 Toggle 은 다시 열지 않는다 (탭을 붙잡지 않게 약한 참조)
+    private static readonly TimeSpan ReopenGuard = TimeSpan.FromMilliseconds(600);
+    private static WeakReference<SshSessionView>? _lastDeactivatedView;
+    private static long _lastDeactivatedTick;
+
+    /// <summary>방금(<see cref="ReopenGuard"/> 안에) 비활성화로 닫힌 창이 같은 탭의 것이었는가 — Toggle 이 다시 열지 않을 때</summary>
+    internal static bool IsReopenClick(bool sameView, long lastDeactivatedTick, long nowTick) =>
+        sameView && nowTick - lastDeactivatedTick >= 0 && nowTick - lastDeactivatedTick < (long)ReopenGuard.TotalMilliseconds;
+
     /// <summary>열려 있으면 닫고, 아니면 이 탭의 창을 연다</summary>
     public static void Toggle(Window owner, FrameworkElement anchor, SshSessionView view)
     {
+        if (_current == null && _lastDeactivatedView is { } last &&
+            IsReopenClick(last.TryGetTarget(out var lv) && ReferenceEquals(lv, view), _lastDeactivatedTick, Environment.TickCount64))
+        {
+            _lastDeactivatedView = null;
+            return;
+        }
         if (_current is { } open)
         {
             var same = ReferenceEquals(open._view, view);
@@ -132,18 +148,45 @@ internal sealed class PortForwardWindow : Window
     {
         try
         {
-            var p = anchor.PointToScreen(new Point(anchor.ActualWidth + 6, 0));
-            if (PresentationSource.FromVisual(anchor) is { CompositionTarget: { } ct }) p = ct.TransformFromDevice.Transform(p);
+            var device = anchor.PointToScreen(new Point(anchor.ActualWidth + 6, 0));
+            var p = device;
+            // 앵커(버튼)가 있는 모니터의 작업 영역 안으로 — 주 모니터(SystemParameters.WorkArea)가 아니라
+            var area = SystemParameters.WorkArea;
+            if (PresentationSource.FromVisual(anchor) is { CompositionTarget: { } ct })
+            {
+                p = ct.TransformFromDevice.Transform(device);
+                area = MonitorWorkAreaDip(device, ct.TransformFromDevice) ?? area;
+            }
             Left = p.X;
             Top = p.Y;
-            var area = SystemParameters.WorkArea;
             Loaded += (_, _) =>
             {
-                if (Top + ActualHeight > area.Bottom) Top = Math.Max(area.Top, area.Bottom - ActualHeight - 8);
-                if (Left + ActualWidth > area.Right) Left = Math.Max(area.Left, area.Right - ActualWidth - 8);
+                var (l, t) = ClampToArea(Left, Top, ActualWidth, ActualHeight, area);
+                Left = l;
+                Top = t;
             };
         }
         catch (InvalidOperationException) { WindowStartupLocation = WindowStartupLocation.CenterOwner; }
+    }
+
+    /// <summary>화면(물리 픽셀) 좌표가 속한 모니터의 작업 영역을 DIP 로. 모니터 정보를 못 읽으면 null</summary>
+    private static Rect? MonitorWorkAreaDip(Point devicePoint, Matrix fromDevice)
+    {
+        try
+        {
+            var wa = System.Windows.Forms.Screen.FromPoint(
+                new System.Drawing.Point((int)Math.Round(devicePoint.X), (int)Math.Round(devicePoint.Y))).WorkingArea;
+            return new Rect(fromDevice.Transform(new Point(wa.Left, wa.Top)), fromDevice.Transform(new Point(wa.Right, wa.Bottom)));
+        }
+        catch { return null; }
+    }
+
+    /// <summary>창(폭 · 높이)이 area 를 벗어나면 안쪽으로 (아래 · 오른쪽 여백 8). 위 · 왼쪽 가장자리는 area 안으로</summary>
+    internal static (double Left, double Top) ClampToArea(double left, double top, double width, double height, Rect area)
+    {
+        if (top + height > area.Bottom) top = Math.Max(area.Top, area.Bottom - height - 8);
+        if (left + width > area.Right) left = Math.Max(area.Left, area.Right - width - 8);
+        return (left, top);
     }
 
     private void Refresh()
@@ -212,6 +255,12 @@ internal sealed class PortForwardWindow : Window
     protected override void OnDeactivated(EventArgs e)
     {
         base.OnDeactivated(e);
+        // 직접 닫는 중(Esc · 같은 버튼 Toggle)이 아닐 때만 — 바깥을 눌러 닫힌 것이라면 이어지는 버튼 클릭이 다시 열지 않게 기록
+        if (!_closing && _view != null)
+        {
+            _lastDeactivatedView = new WeakReference<SshSessionView>(_view);
+            _lastDeactivatedTick = Environment.TickCount64;
+        }
         CloseOnce();
     }
 

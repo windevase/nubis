@@ -9,8 +9,11 @@
 #   · --output 은 절대 경로로 — git -C 아래에선 상대 경로가 작업 폴더 기준이 된다. PowerShell 의 > 는 UTF-16 으로 써서 안 된다
 #   · version.json 은 빼야 한다 — 아래에서 스크립트가 버전을 써 넣어 diff 에 섞이고, 태그마다 원래 값이 달라 패치가 안 맞게 된다
 #   → Nubis.csproj 의 버전 변경.
+# -ExpectedSha: 업스트림 태그가 가리키는 커밋 — 태그가 재푸시됐으면 중단한다. -Tag 를 올릴 때 함께 바꾼다
+#   (git ls-remote https://github.com/sshnet/SSH.NET "refs/tags/<태그>*" — 주석 태그면 ^{} 줄의 값)
 param(
     [string]$Tag = '2026.0.1',
+    [string]$ExpectedSha = 'eaa52dba9555ca1ce57972557277c46733987dc5',   # 2026.0.1 태그의 커밋
     # 업스트림 태그보다 높아야 한다 — '2026.0.1-nubis' 처럼 쓰면 NuGet 이 2026.0.1 보다 낮은 버전으로 보고
     # 그 버전에서 고친 취약점(GHSA-fpgr-j7rx-jw2p · GHSA-h4g8-5qcx-7ccw, < 2026.0.1) 경고를 낸다
     [string]$Version = '2026.0.1.1-nubis'
@@ -28,6 +31,8 @@ if (Test-Path $work) { Remove-Item $work -Recurse -Force }
 # 테스트 폴더에 긴 경로가 있어 core.longpaths 없이는 체크아웃이 실패한다
 git -c core.longpaths=true clone --quiet --depth 1 --branch $Tag https://github.com/sshnet/SSH.NET.git $work
 if ($LASTEXITCODE) { throw "SSH.NET $Tag 를 받지 못했습니다." }
+$actual = (git -C $work rev-parse 'HEAD^{commit}').Trim()
+if ($actual -ne $ExpectedSha) { throw "SSH.NET $Tag 커밋이 기대와 다릅니다. 기대 $ExpectedSha · 실제 $actual" }
 git -C $work apply --whitespace=nowarn $patch
 if ($LASTEXITCODE) { throw '패치가 맞지 않습니다. 작업 폴더에서 직접 고친 뒤 패치 파일을 다시 뽑으세요.' }
 

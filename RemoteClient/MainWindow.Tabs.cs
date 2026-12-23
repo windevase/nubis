@@ -26,8 +26,38 @@ public partial class MainWindow
 
     private bool? TabUsePublic(SessionTab tab) => _tabUsePublic.TryGetValue(tab, out var v) ? (bool)v : null;
 
+    /// <summary>
+    /// 호스트에 연결(탭 열기). vault.json 을 읽지 못해 호스트에 지정한 Vault 계정을 확인할 수 없으면 사용자에게 알리고 null —
+    /// 시작 때 <c>--connect</c> 나 여러 호스트 연결 루프가 첫 실패에서 끊기지 않게 한다. 그 밖의 예외는 그대로 던진다.
+    /// MCP 도구처럼 실패 사유를 직접 받아야 하는 곳은 <see cref="ConnectCore"/> 를 쓴다.
+    /// </summary>
     /// <param name="usePublic">null = 호스트 설정대로, true/false = 이번만 공인/사설 IP 로</param>
-    private SessionTab Connect(HostEntry saved, bool? usePublic = null)
+    private SessionTab? Connect(HostEntry saved, bool? usePublic = null) =>
+        GuardVaultUnavailable(() => ConnectCore(saved, usePublic), ex =>
+            // 계정을 확인하지 못한 호스트는 점프 서버일 수도 있다 — 예외가 가진 호스트 이름으로 알린다 (없으면 대상 호스트)
+            Toast.Show(L.F("'{0}' 호스트에 지정한 Vault 계정을 확인할 수 없어 연결하지 않았습니다. vault.json 을 복구한 뒤 Nubis 를 다시 시작하세요.", VaultUnavailableHostName(ex, saved)),
+                ToastKind.Error, 8000));
+
+    /// <summary>Vault 확인 실패 알림에 쓸 호스트 이름: 예외가 가진 이름(점프 서버 등), 없으면 연결하려던 호스트</summary>
+    internal static string VaultUnavailableHostName(VaultUnavailableException ex, HostEntry target) =>
+        string.IsNullOrEmpty(ex.HostName) ? target.DisplayName : ex.HostName;
+
+    /// <summary>
+    /// connect 를 실행하되 <see cref="VaultUnavailableException"/> 만 잡아 onUnavailable 로 알리고 null (UI 독립 — Audit8Fix2Tests).
+    /// 다른 예외는 그대로 전파한다
+    /// </summary>
+    internal static T? GuardVaultUnavailable<T>(Func<T> connect, Action<VaultUnavailableException> onUnavailable) where T : class
+    {
+        try { return connect(); }
+        catch (VaultUnavailableException ex)
+        {
+            try { onUnavailable(ex); } catch { }
+            return null;
+        }
+    }
+
+    /// <summary>탭 열기 본체 — 실패하면 예외를 던진다 (<see cref="Connect"/> 가 Vault 실패를 알리고 삼킨다)</summary>
+    private SessionTab ConnectCore(HostEntry saved, bool? usePublic = null)
     {
         // 클라우드 호스트는 비어 있는 계정을 프로필 기본 계정으로 채우고, 사설/공인 중 실제 접속 주소로
         var host = saved.ForConnection(_profiles.FirstOrDefault(p => p.Id == saved.CloudProfileId), usePublic);
@@ -302,11 +332,29 @@ public partial class MainWindow
         // SFTP 편집 중인 파일이 있으면 그 확인 하나로 대신한다 (설정으로 끌 수 없음)
         if (ConfirmCloseWithSftpEdits(tabs, closingApp: false) is { } ok) return ok;
         var live = tabs.Count(t => t.Status == SessionStatus.Connected && t.Protocol != Protocol.Local);
-        if (live == 0 || !SettingsStore.Current.ConfirmCloseTab) return true;
-        var msg = tabs.Count == 1
-            ? L.F("'{0}' 연결을 끊고 탭을 닫을까요?", tabs.First().Title)
-            : L.F("연결 중인 세션 {0}개를 끊고 탭 {1}개를 닫을까요?", live, tabs.Count);
+        // 클러스터 탭은 로컬 터미널이라 세션 수에 들지 않는다 — 닫으면 같이 멈추는 실행 중 포트 포워딩을 따로 센다 (앱 종료 확인과 같은 방식)
+        var forwards = tabs.Select(t => t.View).OfType<K8sSessionView>().Sum(v => v.Forwards.Count(f => f.IsRunning));
+        if (!SettingsStore.Current.ConfirmCloseTab) return true;
+        var msg = CloseTabsPrompt(tabs.Count, tabs.FirstOrDefault()?.Title ?? "", live, forwards);
+        if (msg == null) return true;
         return Dialog.Show(this, msg, L.T("탭 닫기"), MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes;
+    }
+
+    /// <summary>
+    /// 탭 닫기 확인 문구: 연결된 원격 세션 수 + 실행 중인 쿠버네티스 포트 포워딩 수. 둘 다 0 이면 null (묻지 않음)
+    /// </summary>
+    internal static string? CloseTabsPrompt(int tabCount, string firstTitle, int liveSessions, int k8sForwards)
+    {
+        if (k8sForwards <= 0)
+        {
+            if (liveSessions <= 0) return null;
+            return tabCount == 1
+                ? L.F("'{0}' 연결을 끊고 탭을 닫을까요?", firstTitle)
+                : L.F("연결 중인 세션 {0}개를 끊고 탭 {1}개를 닫을까요?", liveSessions, tabCount);
+        }
+        return liveSessions <= 0
+            ? L.F("실행 중인 쿠버네티스 포트 포워딩 {0}개가 멈춥니다. 탭 {1}개를 닫을까요?", k8sForwards, tabCount)
+            : L.F("연결 중인 세션 {0}개가 끊기고 쿠버네티스 포트 포워딩 {1}개가 멈춥니다. 탭 {2}개를 닫을까요?", liveSessions, k8sForwards, tabCount);
     }
 
     private void CloseTabs(IReadOnlyCollection<SessionTab> tabs)

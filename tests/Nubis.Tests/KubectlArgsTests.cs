@@ -38,7 +38,7 @@ public class KubectlArgsTests
     [Theory]
     [InlineData("get pods -lapp=s", true)]
     [InlineData("get pods -nkube-system", true)]
-    [InlineData("get pods -n kube-system -ojsonpath={.items[*].status}", true)]
+    [InlineData("get pods -n kube-system -lstatus=up", true)]
     [InlineData("logs web -csidecar --tail=10", true)]
     [InlineData("get pods -Aowide", true)]
     [InlineData("exec web -it -- sh -s", false)]
@@ -189,15 +189,11 @@ public class KubectlArgsTests
     [InlineData("kubectl --context prod get pods")]
     [InlineData("kubectl get pods --context=prod -n x")]
     [InlineData("kubectl get pods -A -o wide")]
-    [InlineData("kubectl get pods -lapp=web -o 'jsonpath={.items[*].metadata.name}'")]
-    [InlineData("kubectl logs -f web --tail=10")]
-    [InlineData("kubectl get pods -o go-template '--template={{.kind}}'")]
-    [InlineData("kubectl get pods -o custom-columns=NAME:.metadata.name")]
     public void 원격_셸의_평범한_조회는_계속_자동_승인(string c) => Assert.True(Sh(c));
 
     [Theory]
-    [InlineData("get pods -o go-template --template={{.kind}}", true)]
-    [InlineData("get pods -o custom-columns=NAME:.metadata.name", true)]
+    [InlineData("get pods -o go-template --template={{.kind}}", false)]
+    [InlineData("get pods -o custom-columns=NAME:.metadata.name", false)]
     [InlineData("get pods --sort-by=.metadata.name", true)]
     [InlineData("apply --server-side -f x.yaml", false)]
     [InlineData("create deployment web --image=nginx", false)]
@@ -614,10 +610,9 @@ public class KubectlArgsTests
 
     [Theory]
     [InlineData("net localgroup \"Remote Desktop Users\"", CommandShell.Cmd)]
-    [InlineData("net group \"Domain Admins\"", CommandShell.Cmd)]
     [InlineData("net user 'John Smith'", CommandShell.PowerShell)]
-    [InlineData("sort in.txt", CommandShell.Cmd)]
-    [InlineData("sort /r in.txt", CommandShell.Cmd)]
+    [InlineData("sort in.log", CommandShell.Cmd)]
+    [InlineData("sort /r in.log", CommandShell.Cmd)]
     public void 공백_든_이름_조회와_일반_sort_는_그대로(string line, CommandShell shell) =>
         Assert.True(ReadOnlyCommands.IsReadOnly(line, shell));
 

@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.IO;
+using System.Threading;
 
 namespace Nubis;
 
@@ -26,6 +28,17 @@ public sealed record ServerStats(double? CpuPercent, long? MemTotal, long? MemUs
 
     /// <summary>받은 출력이 이보다 크면 버린다 (명령이 이미 잘라 보내므로 정상이면 넘지 않음)</summary>
     public const int MaxOutputChars = 1024 * 1024;
+
+    /// <summary>연속 이만큼 읽지 못하면 모니터가 읽기를 멈추고 "다시 시도" 를 보인다 (10초마다 무한 재시도하지 않게)</summary>
+    public const int MaxConsecutiveFailures = 3;
+
+    /// <summary>모니터를 켤 수 있는 서버인가 — 배너가 OpenSSH · Dropbear 인 Unix 서버만 (<see cref="SshServerOs.ShouldProbe"/> 와 같은 기준)</summary>
+    public enum MonitorSupportKind { Supported, Windows, Unsupported }
+
+    public static MonitorSupportKind MonitorSupport(string? serverVersion) =>
+        SshServerOs.Classify(serverVersion) == SshServerOs.Windows ? MonitorSupportKind.Windows
+        : SshServerOs.ShouldProbe(serverVersion) ? MonitorSupportKind.Supported
+        : MonitorSupportKind.Unsupported;
 
     /// <summary>
     /// 명령 출력 → 샘플. CPU·메모리·네트워크 중 하나도 알아보지 못하면 null (제한 셸 · /proc 없는 OS 등).
@@ -132,6 +145,8 @@ public sealed record ServerStats(double? CpuPercent, long? MemTotal, long? MemUs
         "veth", "docker", "br", "vmbr", "virbr", "fwbr", "fwpr", "fwln", "cni", "cali", "flannel", "cilium", "lxc", "kube-", "vxlan", "geneve",
         "bond", "team", "vlan", "ovs-", "tun", "tap", "vnet", "wg", "tailscale", "zt", "ppp", "ipsec", "vti", "ip_vti", "ip6", "sit", "gre",
         "erspan", "tunl", "ipip", "dummy", "ifb", "nlmon",
+        // 쿠버네티스 노드: eni(EKS VPC CNI 의 파드 인터페이스) · azv(AKS) · gke(GKE) · podman · nodelocaldns — 모두 노드 NIC 와 이중 계산
+        "eni", "azv", "gke", "podman", "nodelocaldns",
     ];
 
     /// <summary>
@@ -251,5 +266,45 @@ public sealed class RecentValues(int capacity)
         var m = 0.0;
         for (var i = 0; i < _count; i++) m = Math.Max(m, this[i]);
         return m;
+    }
+}
+
+/// <summary>
+/// 상태 명령의 출력(stdout + stderr)을 읽으면서 합계 크기를 센다. 한도를 넘으면 명령을 취소하게 알리고 읽기를 멈춘다 —
+/// 명령이 끝난 뒤에 크기를 검사하면 잘못된 서버가 끝없이 보내는 출력을 다 받아 메모리를 채운다 (<c>SshExec.HardCapBytes</c> 와 같은 방식)
+/// </summary>
+internal sealed class CappedProbeOutput(long maxTotalBytes)
+{
+    private long _total;
+    private int _exceeded;
+
+    public bool Exceeded => Volatile.Read(ref _exceeded) == 1;
+    public long Total => Interlocked.Read(ref _total);
+
+    /// <summary>
+    /// 스트림이 끝날 때까지 읽는다 (스트림마다 따로 불러도 합계는 함께 센다). 앞 <paramref name="retainBytes"/> 만 돌려주고 나머지는 버린다.
+    /// 합계가 한도를 넘으면 <paramref name="onExceeded"/> 를 한 번만 부르고 읽기를 멈춘다
+    /// </summary>
+    public byte[] Drain(Stream stream, int retainBytes, Action onExceeded)
+    {
+        var kept = new MemoryStream();
+        var buf = new byte[16384];
+        try
+        {
+            int n;
+            while ((n = stream.Read(buf, 0, buf.Length)) > 0)
+            {
+                var room = retainBytes - (int)kept.Length;
+                if (room > 0) kept.Write(buf, 0, Math.Min(n, room));
+                if (Interlocked.Add(ref _total, n) > maxTotalBytes)
+                {
+                    if (Interlocked.Exchange(ref _exceeded, 1) == 0) onExceeded();
+                    break;
+                }
+                if (Exceeded) break;   // 다른 스트림이 한도를 넘겼다
+            }
+        }
+        catch (ObjectDisposedException) { }
+        return kept.ToArray();
     }
 }

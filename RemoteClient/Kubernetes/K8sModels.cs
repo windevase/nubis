@@ -69,7 +69,7 @@ public sealed class K8sCluster
 
     /// <summary>네임스페이스 이름 규칙 (RFC 1123 label) — kubeconfig 에 그대로 들어가므로 다른 값은 받지 않는다</summary>
     public static bool IsValidNamespace(string? ns) =>
-        !string.IsNullOrEmpty(ns) && System.Text.RegularExpressions.Regex.IsMatch(ns, "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$");
+        !string.IsNullOrEmpty(ns) && System.Text.RegularExpressions.Regex.IsMatch(ns, @"^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?\z");
 
     /// <summary>kubeconfig context 의 namespace 를 가져올 때 쓸 기본 네임스페이스 (규칙에 맞지 않거나 없으면 "")</summary>
     public static string ImportedNamespace(string? contextNamespace) =>
@@ -218,7 +218,7 @@ public static class K8sStore
     {
         // 읽지 못한 원본의 사본도 만들지 못했으면 덮어쓰지 않는다 (VaultStore 와 같은 이유)
         if (!SafeFile.EnsureOriginalPreserved(FilePath))
-            throw new IOException(L.T("k8s_clusters.json 을 읽지 못했고 원본 사본도 만들지 못해, 덮어쓰지 않도록 저장하지 않았습니다. 파일을 복구하거나 다른 곳으로 옮긴 뒤 Nubis 를 다시 시작하세요."));
+            throw new IOException(SafeFile.BlockedSaveMessage(FilePath, L.T("k8s_clusters.json 을 읽지 못했고 원본 사본도 만들지 못해, 덮어쓰지 않도록 저장하지 않았습니다. 파일을 복구하거나 다른 곳으로 옮긴 뒤 Nubis 를 다시 시작하세요.")));
         SafeFile.WriteProtected(FilePath, JsonSerializer.Serialize(Clusters, Options));
         LoadFailed = false;
     }

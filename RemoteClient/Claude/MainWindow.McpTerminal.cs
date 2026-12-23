@@ -132,7 +132,8 @@ public partial class MainWindow
                 var target = McpHelpers.VisibleControlChars($"session {tab.Id}: {tab.Title}" + (tab.Host != null ? $" ({tab.Host.Address})" : ""));
                 var shell = tab.Protocol == Protocol.Local ? CommandShell.PowerShell : CommandShell.Sh;
                 // 감사 로그에는 제어 문자를 \xNN 으로 드러낸 형태로 남긴다 (승인 창 표시와 같은 형태)
-                var logged = McpHelpers.VisibleControlChars(text);
+                // 탭도 \t 로 드러낸다 — 대화형 셸에서 탭은 자동 완성이라 보이는 글자와 실제 실행이 달라질 수 있다
+                var logged = McpHelpers.VisibleControlChars(text, showTabs: true);
                 var atPromptBefore = await tab.Session.IsAtPromptAsync();
                 // 읽기 전용 자동 승인: 설정을 켰고 + 원격(SSH) 탭이고 + 셸 프롬프트가 보이고(비밀번호 질문·vim 등에 들어가지 않게) + 한 줄 읽기 전용 명령 + Enter
                 // + 제어 문자 없음(Ctrl-U 등으로 줄을 지우고 바꾸지 못하게).
@@ -142,18 +143,23 @@ public partial class MainWindow
                 var auto = McpHelpers.CanAutoApproveTerminalInput(SettingsStore.Current.AutoApproveReadOnly, text, enter,
                     atPromptBefore, t => ReadOnlyCommands.IsReadOnly(t, shell), localTerminal: tab.Protocol == Protocol.Local,
                     windowsHost: McpHelpers.ShellNotKnownSh(tab.Host?.Os,
-                        // 탭의 호스트는 연결 전에 만든 사본이라, 접속 뒤 배너 판별은 저장된 호스트에서 읽는다
-                        _hosts.FirstOrDefault(x => x.Id == tab.Host?.Id)?.SshBannerOs ?? tab.Host?.SshBannerOs));
-                // 승인 창은 제어 문자를 \xNN 으로 보여 준다 (ApprovalDialog)
+                        // 탭의 호스트는 연결 전에 만든 사본이라, 접속 뒤 배너 판별은 저장된 호스트에서 읽는다.
+                        // 목록에 있는 호스트면 저장값만 — 저장값이 지워졌는데(null) 탭 사본의 옛 값으로 되돌아가면 안 된다. 목록에 없을 때만 사본
+                        _hosts.FirstOrDefault(x => x.Id == tab.Host?.Id) is { } stored ? stored.SshBannerOs : tab.Host?.SshBannerOs));
+                // 승인 창은 제어 문자를 \xNN 으로 보여 준다 (ApprovalDialog). 탭은 창에서 공백처럼 보이므로 설명에 따로 알린다
+                var description = L.T("아래 세션의 터미널에 텍스트를 입력합니다.");
+                if (text.Contains('\t'))
+                    description += "\n" + L.T("⚠ 입력에 탭 문자가 있습니다 — 대화형 셸에서는 자동 완성이 되어 보이는 것과 다른 명령이 실행될 수 있습니다.");
                 if (!auto && !await AskApprovalAsync("send_to_terminal", L.T("Claude 가 터미널 입력을 요청합니다"),
-                        L.T("아래 세션의 터미널에 텍스트를 입력합니다."), new[] { target }, text))
+                        description, new[] { target }, text))
                 {
                     AuditLog.Write("send_to_terminal", new[] { target }, logged, "거부");
                     throw new McpToolException("사용자가 입력을 거부했습니다.");
                 }
                 if (!_tabs.Contains(tab)) throw new McpToolException("승인을 기다리는 동안 탭이 닫혀 입력하지 않았습니다.");
                 var before = await tab.Session.ReadTerminalAsync(200) ?? "";
-                var ok = tab.Session.SendText(text + (enter ? "\r" : ""));
+                // 자동 승인은 끝 줄바꿈을 뗀 줄만 판정했다 → 그 줄만 보내고 Enter 는 한 번 (원문 + \r 이면 Enter 두 번)
+                var ok = tab.Session.SendText((auto ? McpHelpers.StripOneTrailingNewline(text) : text) + (enter ? "\r" : ""));
                 AuditLog.Write("send_to_terminal", new[] { target }, logged,
                     ok ? (auto ? "자동 승인(읽기 전용)·입력" : "승인·입력") : "실패(세션 끊김)");
                 if (!ok) throw new McpToolException("세션이 연결되어 있지 않아 입력하지 못했습니다.");

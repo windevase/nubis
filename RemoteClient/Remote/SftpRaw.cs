@@ -1,4 +1,6 @@
 using System;
+using System.IO;
+using System.Linq;
 using System.Reflection;
 using System.Runtime.ExceptionServices;
 using Renci.SshNet;
@@ -28,6 +30,7 @@ public static class SftpRaw
     private static readonly MethodInfo? RemoveMethod = SessionType?.GetMethod("RequestRemove", new[] { typeof(string) });
     private static readonly MethodInfo? RenameMethod = SessionType?.GetMethod("RequestRename", new[] { typeof(string), typeof(string) });
 
+    private static readonly MethodInfo? PosixRenameMethod = SessionType?.GetMethod("RequestPosixRename", new[] { typeof(string), typeof(string) });
     private static readonly MethodInfo? LStatMethod = SessionType?.GetMethod("RequestLStat", new[] { typeof(string) });
     private static readonly MethodInfo? RmDirMethod = SessionType?.GetMethod("RequestRmDir", new[] { typeof(string) });
 
@@ -72,6 +75,52 @@ public static class SftpRaw
         }
     }
 
+    private static readonly PropertyInfo? PermissionsProperty = typeof(Renci.SshNet.Sftp.SftpFileAttributes).GetProperty("Permissions", Any);
+
+    /// <summary>SftpFileAttributes.Permissions(파일 종류 + setuid/setgid/sticky + rwx 비트 전체)를 읽고 쓸 수 있는가 (없으면 rwx 9비트만 다룬다)</summary>
+    public static bool PermissionsSupported => PermissionsProperty is { CanRead: true, CanWrite: true } p && p.PropertyType == typeof(uint);
+
+    /// <summary>
+    /// 속성의 권한 값 — <see cref="PermissionsSupported"/> 면 전체(07777 + 종류 비트), 아니면 rwx 9비트 (0777).
+    /// SSH.NET 의 공개 속성(OwnerCanRead 등)은 rwx 9비트만 다뤄 setuid/setgid/sticky 를 볼 수 없다
+    /// </summary>
+    public static uint ModeOf(Renci.SshNet.Sftp.SftpFileAttributes a)
+    {
+        ArgumentNullException.ThrowIfNull(a);
+        if (PermissionsSupported) return (uint)PermissionsProperty!.GetValue(a)!;
+        uint m = 0;
+        if (a.OwnerCanRead) m |= 0x100; if (a.OwnerCanWrite) m |= 0x80; if (a.OwnerCanExecute) m |= 0x40;
+        if (a.GroupCanRead) m |= 0x20; if (a.GroupCanWrite) m |= 0x10; if (a.GroupCanExecute) m |= 0x8;
+        if (a.OthersCanRead) m |= 0x4; if (a.OthersCanWrite) m |= 0x2; if (a.OthersCanExecute) m |= 0x1;
+        return m;
+    }
+
+    /// <summary>속성의 권한 값을 바꾼다 (<see cref="ModeOf"/> 의 반대). SETSTAT 으로 보내려면 이어서 SftpClient.SetAttributes 를 부른다</summary>
+    public static void SetModeOf(Renci.SshNet.Sftp.SftpFileAttributes a, uint mode)
+    {
+        ArgumentNullException.ThrowIfNull(a);
+        if (PermissionsSupported) { PermissionsProperty!.SetValue(a, mode); return; }
+        a.OwnerCanRead = (mode & 0x100) != 0; a.OwnerCanWrite = (mode & 0x80) != 0; a.OwnerCanExecute = (mode & 0x40) != 0;
+        a.GroupCanRead = (mode & 0x20) != 0; a.GroupCanWrite = (mode & 0x10) != 0; a.GroupCanExecute = (mode & 0x8) != 0;
+        a.OthersCanRead = (mode & 0x4) != 0; a.OthersCanWrite = (mode & 0x2) != 0; a.OthersCanExecute = (mode & 0x1) != 0;
+    }
+
+    /// <summary>PosixRename 을 쓸 수 있는가 (없으면 호출하는 쪽이 RenameFile 로 대신한다)</summary>
+    public static bool PosixRenameSupported => (SessionProperty?.GetMethod != null || SessionField != null) && PosixRenameMethod != null;
+
+    /// <summary>
+    /// 경로를 그대로 posix-rename@openssh.com (원자적 교체) — SftpClient.RenameFile(..., true) 는 먼저 두 경로를 REALPATH 로 풀어
+    /// 그사이 대상 이름이 링크로 바뀌면 링크가 가리키는 파일을 교체한다. 이쪽은 마지막 요소가 링크면 링크 자체가 바뀐다.
+    /// 서버가 확장을 지원하지 않으면 NotSupportedException
+    /// </summary>
+    public static void PosixRename(SftpClient client, string oldPath, string newPath)
+    {
+        RequireAbsolute(oldPath);
+        RequireAbsolute(newPath);
+        if (!PosixRenameSupported) throw new NotSupportedException("RequestPosixRename is not available in this SSH.NET version.");
+        Invoke(PosixRenameMethod, Session(client), oldPath, newPath);
+    }
+
     /// <summary>경로를 그대로 SSH_FXP_REMOVE — 링크면 링크 자체만 지운다 (원본은 그대로)</summary>
     public static void Remove(SftpClient client, string path)
     {
@@ -85,6 +134,145 @@ public static class SftpRaw
         RequireAbsolute(oldPath);
         RequireAbsolute(newPath);
         Invoke(RenameMethod, Session(client), oldPath, newPath);
+    }
+
+    /// <summary>
+    /// 이름 바꾸기를 SftpRaw 로 해야 하는가 — 링크는 언제나(못 쓰면 거부), 링크가 아닌 항목도 쓸 수 있으면 항상.
+    /// RenameFile 은 REALPATH 로 경로를 풀어, 목록을 읽은 뒤 그 이름이 링크로 바뀌었으면 링크가 가리키는 원본을 옮긴다
+    /// </summary>
+    public static bool UseRawRename(bool isLink, bool supported) => isLink || supported;
+
+    /// <summary>폴더 트리 삭제(<see cref="DeleteTree"/>)에 필요한 SftpRaw 기능을 모두 쓸 수 있는가</summary>
+    public static bool TreeDeleteSupported => Supported && LStatSupported && RmDirSupported;
+
+    /// <summary>트리 삭제에서 항목 하나를 어떻게 지울지</summary>
+    public enum TreeStep
+    {
+        /// <summary>안으로 들어가 내용을 지운 뒤 폴더를 지운다</summary>
+        Recurse,
+        /// <summary>REMOVE 로 그 이름만 지운다 (일반 파일 · 링크)</summary>
+        Remove,
+        /// <summary>그사이 없어졌다 — 할 일 없음</summary>
+        Gone,
+    }
+
+    /// <summary>
+    /// 항목 하나를 지우는 방법. 목록에서 본 종류(listedDir · listedLink)가 아니라 지우기 직전 LSTAT 결과(nowExists · nowIsLink · nowIsDir)로 정한다 —
+    /// 목록을 읽은 뒤 폴더가 링크로 바뀌었으면 링크만 지우고 안으로 들어가지 않는다 (링크가 가리키는 폴더의 내용이 지워지지 않게).
+    /// 목록에서 링크·파일로 본 항목은 LSTAT 없이 바로 REMOVE (nowExists 는 폴더일 때만 본다)
+    /// </summary>
+    public static TreeStep DecideTreeStep(bool listedDir, bool listedLink, bool nowExists, bool nowIsLink, bool nowIsDir)
+    {
+        if (listedLink || !listedDir) return TreeStep.Remove;
+        if (!nowExists) return TreeStep.Gone;
+        return !nowIsLink && nowIsDir ? TreeStep.Recurse : TreeStep.Remove;
+    }
+
+    /// <summary>서버가 돌려준 이름이 하위 경로로 쓸 수 없을 때 (비정상 서버 — '/' 가 든 이름)</summary>
+    public sealed class UnsafeNameException(string message, string name) : IOException(message)
+    {
+        /// <summary>서버가 돌려준 원래 이름 (MCP 쪽이 보이지 않는 문자를 드러내 자기 문구로 쓴다)</summary>
+        public string Name { get; } = name;
+    }
+
+    /// <summary>트리 삭제 도중 폴더가 폴더가 아니게(링크 등) 바뀌었거나 목록이 다른 곳을 열어 중단했다</summary>
+    public sealed class TreeChangedException(string message, string path) : IOException(message)
+    {
+        /// <summary>중단한 폴더의 요청 경로</summary>
+        public string Path { get; } = path;
+    }
+
+    /// <summary>
+    /// 목록 항목의 경로 — 요청 경로 아래로 직접 만든다. SftpFile.FullName 은 서버가 REALPATH 로 푼 폴더 기준이라
+    /// 목록을 읽는 사이 폴더가 링크로 바뀌면 링크 너머(/etc 등)의 경로가 된다. '/' 가 든 이름은 거부
+    /// </summary>
+    public static string ChildPath(string dir, string name)
+    {
+        if (name.Contains('/')) throw new UnsafeNameException(L.F("서버가 '/' 가 든 이름을 돌려줘 중단했습니다: {0}", name.Replace('\n', ' ').Replace('\r', ' ')), name);
+        return SftpPanel.Combine(dir, name);
+    }
+
+    /// <summary>트리 삭제 중 폴더를 몇 개 지울 때마다 다시 LSTAT 으로 확인하는가 (항목 수 기준)</summary>
+    public const int RecheckEvery = 50;
+
+    /// <summary>이번 항목(processed 번째, 1부터)을 처리한 뒤 폴더를 다시 확인할 때인가</summary>
+    public static bool RecheckDue(int processed) => processed > 0 && processed % RecheckEvery == 0;
+
+    /// <summary>LSTAT 결과가 "링크가 아닌 폴더"인가 — 아니면(없어짐 · 링크 · 파일) 트리 삭제는 더 지우지 않고 멈춘다</summary>
+    public static bool IsPlainDirectory(bool exists, bool isLink, bool isDir) => exists && !isLink && isDir;
+
+    /// <summary>
+    /// 폴더 목록의 항목이 기대한 폴더에서 나온 것인가. ListDirectory 는 경로를 REALPATH 로 풀어 열므로, 목록을 읽는 사이 폴더가 링크로 바뀌면
+    /// 항목의 FullName 이 링크 너머의 폴더 기준이 된다. expectedParent 는 이 폴더의 서버 쪽 실제 경로(첫 목록에서 정한 값 + 지나온 이름들)
+    /// </summary>
+    public static bool ListingEntryMatches(string expectedParent, string fullName, string name) =>
+        string.Equals(fullName, SftpPanel.Combine(expectedParent, name), StringComparison.Ordinal);
+
+    private static void RequirePlainDirectory(SftpClient c, string path)
+    {
+        Renci.SshNet.Sftp.SftpFileAttributes? now = null;
+        try { now = LStat(c, path); }
+        catch (Renci.SshNet.Common.SftpPathNotFoundException) { }
+        if (!IsPlainDirectory(now != null, now?.IsSymbolicLink == true, now?.IsDirectory == true))
+            throw new TreeChangedException(L.F("지우는 도중 폴더가 바뀌어(없어짐 · 링크로 바뀜) 중단했습니다: {0}", path.Replace('\n', ' ').Replace('\r', ' ')), path);
+    }
+
+    /// <summary>
+    /// 패널 삭제와 MCP sftp_delete 가 같이 쓰는 안전한 재귀 삭제: 링크는(폴더를 가리키는 링크 포함) 안으로 들어가지 않고 링크 자체만 지운다.
+    /// 일반 파일도 REMOVE 로 경로를 그대로 지운다. 폴더는 들어가기 직전에 LSTAT 으로 다시 보고(<see cref="DecideTreeStep"/>),
+    /// 하위 경로는 요청 경로 아래로 만들며(<see cref="ChildPath"/>), 빈 폴더도 RMDIR 로 지운다 (DeleteDirectory 는 REALPATH 로 링크를 따라감).
+    /// SFTP 로는 완전히 막을 수 없는 "목록 읽은 뒤 폴더가 링크로 바뀌는" 경쟁은 좁힌다 — 목록 직후 · <see cref="RecheckEvery"/>개마다 · RMDIR 직전에 폴더를
+    /// 다시 LSTAT 해 링크 아닌 폴더인지 보고, 목록 항목의 FullName 이 기대한 폴더에서 나왔는지 본다. 어긋나면 <see cref="TreeChangedException"/> 으로 멈춘다.
+    /// 항목마다 취소를 보고, beforeDelete(한도 검사) → 지움 → deleted(개수) 순으로 부른다. <see cref="TreeDeleteSupported"/> 가 아니면 호출하지 않는다
+    /// </summary>
+    public static void DeleteTree(SftpClient c, string path, bool isDir, bool isLink, System.Threading.CancellationToken ct,
+        Action? beforeDelete = null, Action? deleted = null) =>
+        DeleteTreeCore(c, path, null, isDir, isLink, ct, beforeDelete, deleted);
+
+    // canon: 이 폴더의 서버 쪽 실제 경로. 맨 위 폴더는 첫 항목의 FullName 에서 알아낸다 (요청 경로의 앞쪽에 링크가 있어도 정상이므로 요청 경로와 직접 비교하지 않는다)
+    private static void DeleteTreeCore(SftpClient c, string path, string? canon, bool isDir, bool isLink, System.Threading.CancellationToken ct,
+        Action? beforeDelete, Action? deleted)
+    {
+        ct.ThrowIfCancellationRequested();
+        var step = TreeStep.Remove;
+        if (isDir && !isLink)
+        {
+            Renci.SshNet.Sftp.SftpFileAttributes? now = null;
+            try { now = LStat(c, path); }
+            catch (Renci.SshNet.Common.SftpPathNotFoundException) { }
+            step = DecideTreeStep(true, false, now != null, now?.IsSymbolicLink == true, now?.IsDirectory == true);
+        }
+        switch (step)
+        {
+            case TreeStep.Gone: return;
+            case TreeStep.Remove:
+                beforeDelete?.Invoke();
+                Remove(c, path);
+                deleted?.Invoke();
+                return;
+        }
+        var entries = c.ListDirectory(path).Where(f => f.Name is not "." and not "..").ToList();
+        RequirePlainDirectory(c, path);   // 목록을 읽는 사이 링크로 바뀌었으면 그 목록은 링크 너머의 것
+        if (canon == null && entries.Count > 0)
+        {
+            var fn = entries[0].FullName;
+            var cut = fn.LastIndexOf('/');
+            canon = cut <= 0 ? "/" : fn[..cut];
+        }
+        var processed = 0;
+        foreach (var f in entries)
+        {
+            if (canon != null && !ListingEntryMatches(canon, f.FullName, f.Name))
+                throw new TreeChangedException(L.F("폴더 목록이 요청한 폴더가 아닌 곳의 것이라 중단했습니다: {0}", path.Replace('\n', ' ').Replace('\r', ' ')), path);
+            DeleteTreeCore(c, ChildPath(path, f.Name), canon == null ? null : SftpPanel.Combine(canon, f.Name),
+                f.IsDirectory && !f.IsSymbolicLink, f.IsSymbolicLink, ct, beforeDelete, deleted);
+            if (RecheckDue(++processed)) RequirePlainDirectory(c, path);
+        }
+        ct.ThrowIfCancellationRequested();
+        RequirePlainDirectory(c, path);   // RMDIR 직전 — 그사이 링크로 바뀌었어도 RMDIR 은 링크를 거부하지만 위 항목들은 이미 지운 뒤라 여기서도 알린다
+        beforeDelete?.Invoke();
+        RemoveDirectory(c, path);
+        deleted?.Invoke();
     }
 
     private static object Session(SftpClient client)

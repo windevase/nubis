@@ -126,6 +126,9 @@ public static class ClaudeGuard
             rules.Add($"Read({b}/k8s-run/**)");
             rules.Add($"Edit({b}/k8s-run/**)");
         }
+        // 감사 로그(claude_audit.log · 회전 파일 .1)를 셸로 지우거나 덮어쓰는 것도 막는다 — 파일 이름이 그대로 들어간 명령만 (2차 안전장치, 읽기는 Read 도구로 가능)
+        rules.Add("Bash(*claude_audit*)");
+        rules.Add("PowerShell(*claude_audit*)");
         rules.Add("Bash(*k8s-run*)");
         rules.Add("PowerShell(*k8s-run*)");
         // 사용자 전역 Claude Code 설정도 고치지 못하게 한다 — 작업 폴더의 .claude\ 를 막아도 ~/.claude/settings*.json 에 hook·allow 규칙을,
@@ -172,11 +175,13 @@ public static class ClaudeGuard
     /// </summary>
     public static string ContextHookCommand(string contextFile)
     {
-        var p = Path.GetFullPath(contextFile).Replace('\\', '/').Replace("'", "''");
-        var script = $"[Console]::OutputEncoding=[Text.Encoding]::UTF8; if (Test-Path -LiteralPath '{p}') {{ Get-Content -Raw -Encoding UTF8 -LiteralPath '{p}' }}";
+        var p = Path.GetFullPath(contextFile).Replace('\\', '/');
+        // PowerShell 은 U+2018 · U+2019 · U+201A · U+201B 도 작은따옴표로 취급한다 — 공용 인용으로 모두 두 번 (경로가 인용을 벗어나 명령이 되지 않게)
+        var q = PowerShellQuote.Single(p);
+        var script = $"[Console]::OutputEncoding=[Text.Encoding]::UTF8; if (Test-Path -LiteralPath {q}) {{ Get-Content -Raw -Encoding UTF8 -LiteralPath {q} }}";
         // 경로에 셸이 해석하는 문자($ ` " % ! — bash 큰따옴표 안의 변수·명령 치환, cmd 의 %변수%·!변수!)가 있으면
         // 이스케이프 대신 -EncodedCommand(UTF-16LE base64: 영숫자와 + / = 만)로 넘겨 어느 셸이 실행해도 그대로 전달되게 한다
-        if (p.Any(ch => ch is '$' or '`' or '"' or '%' or '!' || char.IsControl(ch)))
+        if (p.Any(ch => ch is '$' or '`' or '"' or '%' or '!' || char.IsControl(ch) || (ch != '\'' && PowerShellQuote.IsSingleQuote(ch))))
             return "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand " +
                    Convert.ToBase64String(Encoding.Unicode.GetBytes(script));
         return $"powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command \"{script}\"";

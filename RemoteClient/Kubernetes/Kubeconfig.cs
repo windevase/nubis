@@ -24,7 +24,7 @@ public sealed class KubeconfigDoc
 /// 독립 kubeconfig 를 만든다. 파일 경로로 가리킨 인증서·토큰은 내용으로 넣어(인라인) 원본 파일이 없어도 쓰이게 한다.
 /// 새로 만드는 문자열 값은 큰따옴표로 쓴다 — plain 으로 쓰면 "123"·"true"·"1.29" 같은 이름이 숫자·bool 로 읽혀 kubectl 이 거부한다.
 /// </summary>
-public static class Kubeconfig
+public static partial class Kubeconfig
 {
     /// <summary>받아들이는 최대 크기 (붙여넣기·파일). kubeconfig 는 보통 수십 KB</summary>
     public const int MaxChars = 1 << 20;
@@ -37,13 +37,71 @@ public static class Kubeconfig
     {
         if (string.IsNullOrWhiteSpace(yaml)) throw new FormatException(L.T("kubeconfig 내용이 비어 있습니다."));
         if (yaml.Length > MaxChars) throw new FormatException(L.T("kubeconfig 가 너무 큽니다 (1MB 이하)."));
+        YamlGuard.Check(yaml);
         var stream = new YamlStream();
         try { stream.Load(new StringReader(yaml)); }
-        catch (YamlException ex) { throw new FormatException(L.F("kubeconfig 를 읽지 못했습니다: {0}", ex.Message)); }
+        catch (Exception ex) when (ex is YamlException or InvalidOperationException or ArgumentException)   // InvalidOperationException: YamlDotNet 자체 깊이 한도 · ArgumentException: `!![` 같은 잘못된 전역 태그
+        { throw new FormatException(L.F("kubeconfig 를 읽지 못했습니다: {0}", ex.Message)); }
         if (stream.Documents.Count == 0 || stream.Documents[0].RootNode is not YamlMappingNode root)
             throw new FormatException(L.T("kubeconfig 형식이 아닙니다."));
+        ValidateKeys(root);
         return root;
     }
+
+    /// <summary>
+    /// 키 조회·검사·읽기가 같은 키를 보게 하려고 검사한다 — kubectl(Go YAML)은 태그가 붙은 키(!!str tokenFile) · 병합 키(&lt;&lt;) ·
+    /// 스칼라가 아닌 키를 풀어 읽는데 우리 조회는 스칼라 값만 보면 서로 다른 키를 보게 되어 검사를 비껴갈 수 있다.
+    /// 최상위와 clusters/users/contexts 항목 맵은 키만, 복사·사용되는 cluster/user/context 본문은 그 안(exec · exec.env 각 항목 ·
+    /// exec.args · auth-provider · auth-provider.config 포함)을 재귀로 훑어 키와 값 모두 거부한다 (명시 태그 !!binary · !!str 등은 값에도 거부 —
+    /// 우리가 본 값과 kubectl 이 푼 값이 달라진다). 따옴표 스칼라(태그 없음)는 허용 (JSON kubeconfig).
+    /// 별칭으로 공유된 노드는 한 번만 본다 (별칭 겹침으로 훑는 시간이 폭증하지 않게)
+    /// </summary>
+    private static void ValidateKeys(YamlMappingNode root)
+    {
+        CheckMap(root, "kubeconfig");
+        var seen = new HashSet<YamlNode>(ReferenceEqualityComparer.Instance);   // YamlNode 의 Equals 는 값 비교(재귀 해시)라 쓰지 않는다
+        foreach (var (listKey, bodyKey) in new[] { ("clusters", "cluster"), ("users", "user"), ("contexts", "context") })
+        {
+            if (Get(root, listKey) is not YamlSequenceNode seq) continue;
+            for (var i = 0; i < seq.Children.Count; i++)
+            {
+                if (seq.Children[i] is not YamlMappingNode item) continue;
+                var at = $"{listKey}[{i}]";
+                CheckMap(item, at);
+                if (Get(item, bodyKey) is { } body) CheckBody(body, $"{at}.{bodyKey}", seen);
+            }
+        }
+    }
+
+    private static void CheckMap(YamlMappingNode m, string where)
+    {
+        foreach (var k in m.Children.Keys)
+            if (k is not YamlScalarNode { Tag.IsEmpty: true } s || s.Value == "<<")
+                throw new FormatException(L.F("kubeconfig 의 {0} 에 태그가 붙은 키 · 병합 키(<<) · 스칼라가 아닌 키가 있어 읽지 않습니다.", where));
+    }
+
+    /// <summary>본문 노드 전체 검사: 명시 태그가 붙은 노드(키·값·컬렉션) · 병합 키 · 스칼라가 아닌 키가 있으면 FormatException</summary>
+    private static void CheckBody(YamlNode node, string where, HashSet<YamlNode> seen)
+    {
+        if (!seen.Add(node)) return;
+        if (!node.Tag.IsEmpty) throw BodyRejected(where);
+        switch (node)
+        {
+            case YamlMappingNode m:
+                foreach (var (k, v) in m.Children)
+                {
+                    if (k is not YamlScalarNode { Tag.IsEmpty: true } ks || ks.Value == "<<") throw BodyRejected(where);
+                    CheckBody(v, where, seen);
+                }
+                break;
+            case YamlSequenceNode s:
+                foreach (var c in s.Children) CheckBody(c, where, seen);
+                break;
+        }
+    }
+
+    private static FormatException BodyRejected(string where) =>
+        new(L.F("kubeconfig 의 {0} 에 명시 태그(!!binary · !!str 등)가 붙은 키·값, 병합 키(<<), 스칼라가 아닌 키가 있어 읽지 않습니다.", where));
 
     /// <summary>한 번 읽어 두고 여러 번 쓴다 (가져오기 대화상자). 읽지 못하면 FormatException</summary>
     public static KubeconfigDoc Load(string yaml) => new(LoadRoot(yaml));
@@ -51,8 +109,18 @@ public static class Kubeconfig
     /// <summary>큰따옴표 문자열 스칼라 (값이 숫자·bool 처럼 보여도 문자열로 읽히게)</summary>
     private static YamlScalarNode Q(string value) => new(value) { Style = ScalarStyle.DoubleQuoted };
 
-    private static YamlNode? Get(YamlMappingNode m, string key) =>
-        m.Children.TryGetValue(new YamlScalarNode(key), out var n) ? n : null;
+    /// <summary>
+    /// 키 조회 — 스칼라 키의 값(Value)으로만 비교한다 (태그는 비교하지 않음: LoadRoot 가 태그·병합·비스칼라 키를 거부하므로 같은 키를 본다).
+    /// 검사(ReferencedFiles · ContextAuth)와 읽기(CopyInlined · Extract)가 모두 이 함수로 같은 키를 보게 한다
+    /// </summary>
+    internal static YamlNode? Get(YamlMappingNode m, string key)
+    {
+        foreach (var (k, v) in m.Children)
+            if (k is YamlScalarNode s && s.Value == key) return v;
+        return null;
+    }
+
+    private static bool Has(YamlMappingNode m, string key) => Get(m, key) != null;
 
     private static string? Str(YamlMappingNode m, string key) => Get(m, key) is YamlScalarNode s ? s.Value : null;
 
@@ -121,11 +189,29 @@ public static class Kubeconfig
                 ("client-key", "client-key-data", true),
                 ("tokenFile", "token", false));
             ResolveExecCommand(user, baseDir, required: true);
+            InlineAuthProviderCa(user, baseDir);
             doc.Add("users", new YamlSequenceNode(new YamlMappingNode { { "name", Q(userName) }, { "user", user } }));
         }
         doc.Add("contexts", new YamlSequenceNode(new YamlMappingNode { { "name", Q(context) }, { "context", CopyContext(ctx) } }));
         doc.Add("current-context", Q(context));
-        return Save(doc);
+        var text = Save(doc);
+        VerifyExtracted(d, text, context, baseDir);
+        return text;
+    }
+
+    /// <summary>
+    /// 추출본을 다시 읽어 화면에 보인 값(인증 방식 · exec 명령 · server)이 원본과 같은지 확인한다 — 저장 과정(앵커 · 별칭 등)에서
+    /// 의미가 바뀌어 사용자가 확인한 것과 다른 명령이 저장되는 일을 막는 마지막 방어선. 다르면 FormatException
+    /// </summary>
+    private static void VerifyExtracted(KubeconfigDoc original, string extracted, string context, string? baseDir)
+    {
+        var copy = Load(extracted);
+        var before = ContextAuth(original, context, baseDir);
+        var after = ContextAuth(copy, context, null);
+        var serverBefore = ReadContexts(original).FirstOrDefault(c => c.Name == context)?.Server;
+        var serverAfter = ReadContexts(copy).FirstOrDefault(c => c.Name == context)?.Server;
+        if (before != after || serverBefore != serverAfter)
+            throw new FormatException(L.F("context '{0}' 을(를) 가져오는 중 내용이 달라져 중단했습니다 (같은 앵커 이름 등 YAML 구조 문제).", context));
     }
 
     /// <summary>
@@ -195,32 +281,33 @@ public static class Kubeconfig
         return (kind, cmd);
     }
 
+    /// <summary>auth-provider 설정 한 줄 (Value 가 null 이면 값 숨김)</summary>
+    public sealed record AuthProviderInfo(string Name, IReadOnlyList<(string Key, string? Value)> Config);
+
+    /// <summary>값을 보여 줘도 되는 auth-provider 설정 키 — 실행할 명령·서버·식별 정보뿐. 그 밖의 키(토큰·시크릿·refresh-token 등)는 값을 숨긴다</summary>
+    private static readonly HashSet<string> AuthProviderVisibleKeys = new(StringComparer.Ordinal)
+    {
+        "cmd-path", "cmd-args", "token-key", "expiry-key", "idp-issuer-url", "client-id", "idp-certificate-authority",
+        "scopes", "tenant-id", "apiserver-id", "environment", "config-mode",
+    };
+
     /// <summary>
-    /// context 를 가져올 때(Extract) 읽게 될 인증 파일 경로 — certificate-authority · client-certificate · client-key · tokenFile 중
-    /// 같은 맵에 *-data / token 값이 없는 것 (Extract 와 같은 규칙). 환경 변수·~·상대 경로(baseDir 기준)를 푼 경로,
-    /// 풀 수 없으면(붙여넣기의 상대 경로) 원문. 파일은 읽지 않는다 — MCP 가져오기가 읽기 전에 경로를 검사할 때 쓴다
+    /// context 의 사용자에 auth-provider 가 있으면 그 이름·설정 키 (없으면 null). 이 설정(예: gcp 의 cmd-path)은 kubectl 이 실행할 수 있으므로
+    /// exec 와 같이 가져오기 전에 확인받는다. 토큰류 값은 AuthProviderVisibleKeys 밖이면 숨긴다
     /// </summary>
-    public static List<string> ReferencedFiles(KubeconfigDoc doc, string context, string? baseDir)
+    public static AuthProviderInfo? AuthProviderOf(KubeconfigDoc doc, string context)
     {
         var root = doc.Root;
-        var list = new List<string>();
-        if (Named(root, "contexts", context) is not { } ci || Map(ci, "context") is not { } ctx) return list;
-        void Collect(YamlMappingNode? m, params (string FileKey, string DataKey)[] rules)
-        {
-            if (m == null) return;
-            foreach (var (fileKey, dataKey) in rules)
+        var userName = Named(root, "contexts", context) is { } ci && Map(ci, "context") is { } ctx ? Str(ctx, "user") ?? "" : "";
+        if (Named(root, "users", userName) is not { } ui || Map(ui, "user") is not { } user || Map(user, "auth-provider") is not { } ap) return null;
+        var config = new List<(string, string?)>();
+        if (Map(ap, "config") is { } cfg)
+            foreach (var (k, v) in cfg.Children)
             {
-                if (m.Children.ContainsKey(new YamlScalarNode(dataKey))) continue;
-                if (Get(m, fileKey) is not YamlScalarNode { Value: { Length: > 0 } p }) continue;
-                list.Add(ResolvePath(p, baseDir) ?? p);
+                if (k is not YamlScalarNode { Value: { } key }) continue;
+                config.Add((key, AuthProviderVisibleKeys.Contains(key) && v is YamlScalarNode { Value: { } val } ? val : null));
             }
-        }
-        var clusterName = Str(ctx, "cluster") ?? "";
-        var userName = Str(ctx, "user") ?? "";
-        Collect(Named(root, "clusters", clusterName) is { } c ? Map(c, "cluster") : null, ("certificate-authority", "certificate-authority-data"));
-        Collect(Named(root, "users", userName) is { } u ? Map(u, "user") : null,
-            ("client-certificate", "client-certificate-data"), ("client-key", "client-key-data"), ("tokenFile", "token"));
-        return list;
+        return new AuthProviderInfo(Str(ap, "name") is { Length: > 0 } n ? n : "?", config);
     }
 
     // ----- KUBECONFIG 여러 파일 -----
@@ -290,7 +377,20 @@ public static class Kubeconfig
         foreach (var k in pathKeys)
             if (Str(body, k) is { Length: > 0 } p && ResolvePath(p, baseDir) is { } abs)
                 newBody.Children[new YamlScalarNode(k)] = Q(abs);
-        if (exec) ResolveExecCommand(newBody, baseDir, required: false);
+        if (exec)
+        {
+            ResolveExecCommand(newBody, baseDir, required: false);
+            // auth-provider(oidc)의 CA 파일 경로도 이 파일 폴더 기준으로 (합친 뒤에는 기준 폴더가 없다)
+            if (Map(newBody, "auth-provider") is { } ap && Map(ap, "config") is { } cfg &&
+                Str(cfg, "idp-certificate-authority") is { Length: > 0 } idp && ResolvePath(idp, baseDir) is { } idpAbs)
+            {
+                var newCfg = CopyMap(cfg);
+                newCfg.Children[new YamlScalarNode("idp-certificate-authority")] = Q(idpAbs);
+                var newAp = CopyMap(ap);
+                newAp.Children[new YamlScalarNode("config")] = newCfg;
+                newBody.Children[new YamlScalarNode("auth-provider")] = newAp;
+            }
+        }
         var copy = CopyMap(item);
         copy.Children[new YamlScalarNode(bodyKey)] = newBody;
         return copy;
@@ -349,11 +449,11 @@ public static class Kubeconfig
             var rule = rules.FirstOrDefault(r => r.FileKey == key);
             if (rule.FileKey == null) { copy.Add(k, v); continue; }
             // 같은 맵에 내용 키가 이미 있으면 그것이 우선 (kubectl 과 같음) — 파일 키는 버린다
-            if (m.Children.ContainsKey(new YamlScalarNode(rule.DataKey))) continue;
+            if (Has(m, rule.DataKey)) continue;
             // 빈 값(certificate-authority: "")·스칼라가 아닌 값은 kubectl 처럼 없는 것으로 본다 (ReferencedFiles 와 같은 규칙) —
             // 그대로 읽으면 기준 폴더 자체를 파일로 읽으려다 가져오기가 실패한다
             if (v is not YamlScalarNode { Value: { Length: > 0 } path }) continue;
-            var bytes = ReadReferenced(path, baseDir);
+            var bytes = ReadReferenced(path, baseDir, rule.FileKey);
             copy.Add(rule.DataKey, Q(rule.Base64 ? Convert.ToBase64String(bytes) : System.Text.Encoding.UTF8.GetString(bytes).Trim()));
         }
         return copy;
@@ -381,35 +481,118 @@ public static class Kubeconfig
     internal static bool IsRelativeWithSeparator(string cmd) =>
         (cmd.Contains('/') || cmd.Contains('\\')) && !Path.IsPathRooted(cmd) && !cmd.StartsWith('~');
 
-    /// <summary>환경 변수·~ 를 풀고 상대 경로면 baseDir 기준으로. 상대 경로인데 baseDir 이 없으면 null</summary>
-    private static string? ResolvePath(string path, string? baseDir)
+    /// <summary>
+    /// ~ 를 홈 폴더로 풀고 상대 경로면 baseDir 기준으로. 상대 경로인데 baseDir 이 없으면 null.
+    /// 환경 변수(%X% · $X)는 풀지 않는다 — kubectl 도 풀지 않고, 풀면 검사하는 경로와 실제 읽는 경로가 어긋날 수 있다 (표기가 있으면 KubeFileGuard 가 거부)
+    /// </summary>
+    internal static string? ResolvePath(string path, string? baseDir)
     {
-        var expanded = Environment.ExpandEnvironmentVariables(path);
-        if (expanded.StartsWith("~/") || expanded.StartsWith("~\\"))
-            expanded = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), expanded[2..]);
+        var expanded = path;
+        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        if (expanded == "~") expanded = home;
+        else if (expanded.StartsWith("~/") || expanded.StartsWith("~\\")) expanded = Path.Combine(home, expanded[2..]);
         if (Path.IsPathRooted(expanded)) return expanded;
         return baseDir == null ? null : Path.Combine(baseDir, expanded);
     }
 
-    private static byte[] ReadReferenced(string path, string? baseDir)
+    private static byte[] ReadReferenced(string path, string? baseDir, string field)
     {
         var expanded = ResolvePath(path, baseDir)
                        ?? throw new FormatException(L.F("붙여 넣은 kubeconfig 가 파일 '{0}' 을(를) 가리킵니다. 파일로 가져오거나 *-data 값으로 바꿔 주세요.", path));
+        // 읽기 직전 마지막 방어선 — 가져오기 창·MCP 의 사전 검사와 같은 규칙 (민감 파일을 읽어 클러스터 인증으로 저장하지 않는다)
+        if (KubeFileGuard.Blocked(path, expanded, AppPaths.DataDir, AppPaths.RootDir, field, baseDir) is { } why)
+            throw new FormatException(L.F("인증 파일 '{0}' 을(를) 읽지 않습니다: {1}", path, why));
         try
         {
-            var info = new FileInfo(expanded);
-            if (info.Length > MaxChars) throw new FormatException(L.F("인증 파일이 너무 큽니다: {0}", path));
-            return File.ReadAllBytes(expanded);
+            // 열린 핸들로 하드 링크 수를 확인한다 (하드 링크는 최종 경로로는 원본을 알아볼 수 없다) — 읽는 것도 같은 핸들
+            using var fs = McpHelpers.OpenReadNoHardLinks(expanded);
+            if (fs.Length > MaxChars) throw new FormatException(L.F("인증 파일이 너무 큽니다: {0}", path));
+            var buf = new byte[(int)fs.Length];
+            var read = 0;
+            while (read < buf.Length)
+            {
+                var n = fs.Read(buf, read, buf.Length - read);
+                if (n <= 0) break;
+                read += n;
+            }
+            return read == buf.Length ? buf : buf[..read];
+        }
+        catch (McpHelpers.HardLinkedFileException)
+        {
+            throw new FormatException(L.F("인증 파일 '{0}' 은(는) 하드 링크가 여러 개라 읽지 않습니다 (개인키 등 다른 파일과 같은 내용일 수 있음). 파일을 복사한 사본을 쓰세요.", path));
         }
         // ArgumentException·NotSupportedException: 경로에 쓸 수 없는 문자 등 — 호출하는 쪽(가져오기 창·MCP)이 FormatException 만 받아도 되게 바꾼다
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException or InvalidOperationException)
         {
             throw new FormatException(L.F("kubeconfig 가 가리키는 파일을 읽지 못했습니다: {0} ({1})", path, ex.Message));
         }
     }
 
+    /// <summary>
+    /// auth-provider(oidc) 설정의 idp-certificate-authority 파일을 idp-certificate-authority-data(base64, kubectl oidc 가 지원)로 넣는다 —
+    /// 독립 kubeconfig 는 임시 파일로 쓰여 상대 경로가 어긋나고, 가져오기 때 확인한 파일과 나중에 읽는 파일이 달라질 수 있어서다.
+    /// 같은 맵에 -data 가 이미 있으면 그것이 우선이고 파일 키는 버린다 (CopyInlined 와 같은 규칙). user 맵을 직접 바꾼다
+    /// </summary>
+    private static void InlineAuthProviderCa(YamlMappingNode user, string? baseDir)
+    {
+        if (Map(user, "auth-provider") is not { } ap || Map(ap, "config") is not { } cfg) return;
+        if (Get(cfg, "idp-certificate-authority") is not { } fileNode) return;
+        var newCfg = new YamlMappingNode();
+        foreach (var (k, v) in cfg.Children)
+        {
+            if (k is YamlScalarNode { Value: "idp-certificate-authority" })
+            {
+                if (Has(cfg, "idp-certificate-authority-data") || fileNode is not YamlScalarNode { Value: { Length: > 0 } path }) continue;
+                newCfg.Add("idp-certificate-authority-data", Q(Convert.ToBase64String(ReadReferenced(path, baseDir, "idp-certificate-authority"))));
+            }
+            else newCfg.Add(k, v);
+        }
+        var newAp = CopyMap(ap);
+        newAp.Children[new YamlScalarNode("config")] = newCfg;
+        user.Children[new YamlScalarNode("auth-provider")] = newAp;
+    }
+
+    /// <summary>
+    /// 출력 문서의 앵커 이름을 유일하게 만든다. 저장(Emitter)은 앵커 이름만 보고 "이미 쓴 이름이면 별칭(*이름)" 으로 쓰므로, 서로 다른 노드가
+    /// 같은 이름을 가지면(여러 파일을 합칠 때 파일마다 `&amp;a` 를 쓴 경우) 두 번째 노드가 첫 번째 노드의 별칭이 되어 내용이 바뀐다.
+    /// 노드마다 한 번씩만(참조 기준) 보고, 이미 쓰인 이름과 겹치면 다른 이름으로 바꾼다 — 앵커를 지워 펼치지 않는다 (별칭을 겹쳐 쓴 입력이 지수로 커진다)
+    /// </summary>
+    private static void EnsureUniqueAnchors(YamlNode root)
+    {
+        var seen = new HashSet<YamlNode>(ReferenceEqualityComparer.Instance);
+        var used = new HashSet<string>(StringComparer.Ordinal);
+        var renames = new List<YamlNode>();
+        var stack = new Stack<YamlNode>();
+        stack.Push(root);
+        while (stack.Count > 0)
+        {
+            var node = stack.Pop();
+            if (!seen.Add(node)) continue;
+            if (!node.Anchor.IsEmpty && !used.Add(node.Anchor.Value)) renames.Add(node);
+            switch (node)
+            {
+                case YamlMappingNode m:
+                    foreach (var (k, v) in m.Children) { stack.Push(v); stack.Push(k); }
+                    break;
+                case YamlSequenceNode sq:
+                    foreach (var c in sq.Children) stack.Push(c);
+                    break;
+            }
+        }
+        // 이미 있는 이름(used)과 새로 지은 이름이 모두 겹치지 않게
+        foreach (var node in renames)
+        {
+            var baseName = node.Anchor.Value;
+            string name;
+            var n = 2;
+            do name = baseName + "_" + n++; while (!used.Add(name));
+            node.Anchor = new AnchorName(name);
+        }
+    }
+
     private static string Save(YamlMappingNode doc)
     {
+        EnsureUniqueAnchors(doc);
         var sw = new StringWriter { NewLine = "\n" };
         new YamlStream(new YamlDocument(doc)).Save(sw, assignAnchors: false);
         var text = sw.ToString().TrimEnd();
@@ -428,7 +611,12 @@ public static class KubeconfigImport
     public sealed record Source(string Yaml, string? BaseDir, string? Error);
 
     /// <summary>context 한 줄의 정보 (토큰·인증서 값 없음)</summary>
-    public sealed record ContextInfo(KubeContext Context, K8sAuthKind Auth, string? ExecCommand, bool AlreadyImported, bool DefaultSelected);
+    public sealed record ContextInfo(KubeContext Context, K8sAuthKind Auth, string? ExecCommand, bool AlreadyImported, bool DefaultSelected,
+        string? AuthProvider = null)
+    {
+        /// <summary>가져오기 전에 사용자 확인이 필요한 인증인가 — exec 명령 또는 auth-provider (kubectl 을 실행할 때 이 PC 에서 명령이 돌 수 있다)</summary>
+        public bool NeedsAuthConfirm => ExecCommand != null || AuthProvider != null;
+    }
 
     public static string HomeConfig => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".kube", "config");
 
@@ -493,8 +681,29 @@ public static class KubeconfigImport
         {
             var dup = K8sSync.AlreadyImported(existing, c);
             var (kind, cmd) = Kubeconfig.ContextAuth(doc, c.Name, baseDir);
-            return new ContextInfo(c, kind, cmd, dup, !dup && (c.Name == current || existing.Count == 0));
+            return new ContextInfo(c, kind, cmd, dup, !dup && (c.Name == current || existing.Count == 0),
+                Kubeconfig.AuthProviderOf(doc, c.Name)?.Name);
         }).ToList();
+    }
+
+    /// <summary>
+    /// context 를 가져올 때 읽을 인증 파일(certificate-authority · client-certificate · client-key · tokenFile · idp-certificate-authority) 검사 —
+    /// MCP import_k8s_clusters 와 같은 규칙 (KubeFileGuard: UNC·장치 경로 · 환경 변수 표기 · Nubis 데이터 폴더 · 개인키·클라우드 자격 파일 등).
+    /// 악성 kubeconfig 가 tokenFile 로 개인키·자격 파일을 토큰으로 서버에 보내거나 UNC 로 자격 증명을 흘리지 못하게 한다.
+    /// 붙여넣기(pasted)는 기준 폴더가 없고 눈으로 확인하기 어려우므로 파일 참조 자체를 거부한다. 문제 없으면 null, 있으면 화면에 보일 이유
+    /// </summary>
+    public static string? BlockedFile(KubeconfigDoc doc, string context, string? baseDir, bool pasted)
+    {
+        var refs = Kubeconfig.FileReferences(doc, context, baseDir);
+        if (refs.Count > 0)
+        {
+            if (pasted) return L.F("붙여 넣은 kubeconfig 가 파일 '{0}' 을(를) 가리킵니다. 파일로 가져오거나 *-data 값으로 바꿔 주세요.", refs[0].Path);
+            foreach (var r in refs)
+                if (KubeFileGuard.Blocked(r.RawPath, r.Path, AppPaths.DataDir, AppPaths.RootDir, r.Field, baseDir) is { } why)
+                    return L.F("인증 파일 '{0}' 을(를) 읽지 않습니다: {1}", r.Path, why);
+        }
+        // exec 환경 변수의 UNC·장치 경로·file:// · 확인 창에서 잘리는 긴 인자 — 가져오는 순간 보이지 않는 곳으로 접속하거나 확인 창이 일부만 보이게 하지 않는다
+        return McpK8sRules.ExecBlocked(doc, context);
     }
 
     /// <summary>context 하나를 독립 kubeconfig 를 가진 클러스터로 (인증 파일을 읽어 넣는다). 읽지 못하면 FormatException</summary>

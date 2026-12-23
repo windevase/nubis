@@ -16,7 +16,10 @@ public partial class MainWindow
     private void SaveProfiles()
     {
         try { CloudStore.Save(_profiles); }
-        catch (Exception ex) { Dialog.Show(this, L.F("클라우드 프로필 저장 실패: {0}", ex.Message), "Nubis"); }
+        catch (Exception ex)
+        {
+            if (SafeFile.ShouldNotifySaveFailure(CloudStore.FilePath)) Dialog.Show(this, L.F("클라우드 프로필 저장 실패: {0}", ex.Message), "Nubis");
+        }
     }
 
     private void UpdateProfileCounts()
@@ -44,9 +47,12 @@ public partial class MainWindow
     {
         if ((sender as FrameworkElement)?.DataContext is not HostGroup g) return;
         if (e.ChangedButton != MouseButton.Left) return;
-        SetGroupCollapsed(g, !g.IsCollapsed);
+        var searching = SearchBox.Text.Trim().Length > 0;
+        // 검색 중에는 그룹이 전부 펼쳐 보이므로, 접기는 이 화면에서만 반영하고 저장된 접힘 상태는 건드리지 않는다
+        if (searching) g.IsCollapsed = !g.IsCollapsed;
+        else SetGroupCollapsed(g, !g.IsCollapsed);
         RebuildRows();
-        SaveGroupState();
+        if (!searching) SaveGroupState();
     }
 
     private void SetGroupCollapsed(HostGroup g, bool collapsed)

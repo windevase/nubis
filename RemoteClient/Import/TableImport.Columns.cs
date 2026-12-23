@@ -32,16 +32,78 @@ public static partial class TableImport
             return Field.Password;
         if (HeaderNames.TryGetValue(n, out var f)) return f;
         // 흔한 변형: "서버 IP", "관리 IP", "SSH 포트", "접속 계정"
-        if (n.EndsWith("ip", StringComparison.Ordinal) || n.EndsWith("ip주소", StringComparison.Ordinal) || n.EndsWith("아이피", StringComparison.Ordinal))
+        // 접미사("ip" · "port" · "계정" 등)만 보면 Relationship · Support · Transport · Membership 같은 낱말이 걸린다 —
+        // 접미사 앞이 비었거나 허용한 수식어("서버" · "관리" · "ssh" 등)의 연속일 때만 인정한다 (단어 경계)
+        if (SuffixWithQualifiers(n, "ip", "ip주소", "아이피") || SuffixLoose(header, "ip", "ip주소", "아이피"))
             return Field.Address;
         // "IP(사설)" · "IP 공인" 처럼 IP 가 앞에 오는 형태
         if (n.StartsWith("ip", StringComparison.Ordinal) && (n.Contains("사설") || n.Contains("공인") || n.Contains("내부") || n.Contains("외부")
             || n.EndsWith("private", StringComparison.Ordinal) || n.EndsWith("public", StringComparison.Ordinal)))
             return Field.Address;
-        if (n.EndsWith("port", StringComparison.Ordinal) || n.EndsWith("포트", StringComparison.Ordinal)
-            || n.StartsWith("port", StringComparison.Ordinal) || n.StartsWith("포트", StringComparison.Ordinal)) return Field.Port;
-        if (n.EndsWith("username", StringComparison.Ordinal) || n.EndsWith("계정", StringComparison.Ordinal)) return Field.User;
+        if (SuffixWithQualifiers(n, "port", "포트") || SuffixLoose(header, "port", "포트") || PrefixWithQualifiers(n, "port", "포트")) return Field.Port;
+        if (SuffixWithQualifiers(n, "username", "계정", "계정명") || SuffixLoose(header, "username", "계정", "계정명")) return Field.User;
         return null;
+    }
+
+    /// <summary>머리글 앞뒤에 붙을 수 있는 수식어 (정규화된 형태). 이 목록에 없는 낱말이 붙으면 다른 열로 본다</summary>
+    private static readonly string[] HeaderQualifiers =
+    {
+        "서버", "server", "관리", "mgmt", "management", "admin", "관리자", "호스트", "host", "접속", "원격", "remote", "로그인", "login",
+        "ssh", "rdp", "tcp", "os", "시스템", "system", "대상", "target", "장비", "vm", "node", "노드",
+        "private", "public", "사설", "공인", "내부", "외부", "internal", "external", "primary", "main", "기본",
+        "번호", "number", "num", "no", "windows", "linux", "윈도우", "리눅스", "bastion", "점프", "jump",
+    };
+
+    /// <summary>text 가 수식어(비어도 됨) + suffixes 중 하나로 끝나는가</summary>
+    private static bool SuffixWithQualifiers(string text, params string[] suffixes)
+    {
+        foreach (var suf in suffixes)
+            if (text.EndsWith(suf, StringComparison.Ordinal) && OnlyQualifiers(text.AsSpan(0, text.Length - suf.Length)))
+                return true;
+        return false;
+    }
+
+    /// <summary>접미사 바로 앞에 영문 낱말 한 개가 붙은 경우(Relationship · Support · Transport · Passport · Membership)만 거부하고,
+    /// 공백·구분자로 떨어진 수식어("DB IP" · "WAS IP") · 한글 수식어("웹서버 IP") · 흔한 약어(EIP · VIP)는 인정한다</summary>
+    private static bool SuffixLoose(string header, params string[] suffixes)
+    {
+        var raw = header.Trim().ToLowerInvariant();
+        if (raw.Length == 0 || raw.Length > 48) return false;
+        foreach (var suf in suffixes)
+        {
+            if (!raw.EndsWith(suf, StringComparison.Ordinal)) continue;
+            var head = raw.Substring(0, raw.Length - suf.Length);
+            if (head.Length == 0) return true;
+            var last = head[head.Length - 1];
+            bool lastAsciiLetter = last is >= 'a' and <= 'z';
+            if (!lastAsciiLetter) return true;              // 공백 · 구분자 · 숫자 · 한글 등으로 떨어진 수식어
+            bool oneWord = true;
+            foreach (var ch in head) if (ch is not (>= 'a' and <= 'z')) { oneWord = false; break; }
+            if (!oneWord) return true;                       // "웹server ip" 처럼 섞인 형태
+            if (head is "e" or "v" or "nat" or "s" or "w") return true;   // EIP · VIP · NAT IP 같은 약어
+            // 영문 한 낱말 안에 접미사가 박힌 경우 (Relationship …) — 거부
+        }
+        return false;
+    }
+
+    /// <summary>text 가 prefixes 중 하나 + 수식어(비어도 됨) 로 시작하는가</summary>
+    private static bool PrefixWithQualifiers(string text, params string[] prefixes)
+    {
+        foreach (var pre in prefixes)
+            if (text.StartsWith(pre, StringComparison.Ordinal) && OnlyQualifiers(text.AsSpan(pre.Length)))
+                return true;
+        return false;
+    }
+
+    /// <summary>s 가 HeaderQualifiers 낱말만 이어 붙인 것인가 (빈 문자열 포함)</summary>
+    private static bool OnlyQualifiers(ReadOnlySpan<char> s)
+    {
+        if (s.IsEmpty) return true;
+        if (s.Length > 48) return false;   // 긴 문장형 머리글은 열 이름이 아니다
+        foreach (var q in HeaderQualifiers)
+            if (s.StartsWith(q.AsSpan(), StringComparison.Ordinal) && OnlyQualifiers(s.Slice(q.Length)))
+                return true;
+        return false;
     }
 
     /// <summary>첫 행이 머리글이면 열 매핑을 돌려준다. 알려진 열 이름이 하나 이상이고 IP · 포트 같은 값이 없어야 머리글로 본다</summary>

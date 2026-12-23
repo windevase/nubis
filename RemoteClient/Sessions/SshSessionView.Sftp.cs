@@ -212,6 +212,8 @@ public sealed partial class SshSessionView
             if (_sftp == null)
             {
                 _sftp = new SftpPanel(() => _authUser != null ? (_host, _authUser, _authPassword ?? "") : null, TerminalCwdAsync, () => _client);
+                _sftp.SudoLoginPassword = () => SudoLoginPassword;
+                _sftp.SiblingAddresses = () => HostAddresses();
                 _sftp.CloseRequested += () => ToggleSftp(false);
                 _sftp.TransientChannels = TransientChannels;
                 Grid.SetColumn(_sftp, 1);

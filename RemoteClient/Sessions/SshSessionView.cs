@@ -289,7 +289,10 @@ public sealed partial class SshSessionView : UserControl, ISessionView
         return true;
     }
 
-    public void CloseSession()
+    public void CloseSession() => _ = CloseSessionAsync();
+
+    /// <summary>세션을 닫는다. 돌려주는 Task 는 SFTP 편집 자동 업로드(마지막 저장분)가 끝나면 완료 — 앱 종료가 이것을 기다린다</summary>
+    public Task CloseSessionAsync()
     {
         _closed = true;
         CloseMonitor();
@@ -312,5 +315,6 @@ public sealed partial class SshSessionView : UserControl, ISessionView
         var sftpClosed = _sftp?.Close() ?? Task.CompletedTask;
         _term.Close();
         _ = sftpClosed.ContinueWith(_ => DisposeSsh(), TaskScheduler.Default);
+        return sftpClosed;
     }
 }

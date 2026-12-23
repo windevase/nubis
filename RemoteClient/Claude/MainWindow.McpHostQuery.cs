@@ -156,7 +156,7 @@ public partial class MainWindow
                     throw new McpToolException("승인을 기다리는 동안 접속에 쓰일 기본 계정이 바뀌어 접속하지 않았습니다. 다시 요청하세요.");
                 }
                 SessionTab tab;
-                try { tab = Connect(host); }
+                try { tab = ConnectCore(host); }
                 catch (Exception ex) when (ex is not McpToolException)
                 {
                     AuditLog.Write("open_session", new[] { target }, command, "실패: " + ex.GetType().Name);

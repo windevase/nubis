@@ -21,6 +21,8 @@ public static partial class AnsibleInventoryImport
 {
     /// <summary>가져올 최대 호스트 수 (범위 확장 폭주 방지)</summary>
     public const int MaxHosts = 5000;
+    /// <summary>범위 패턴(web[1:100])을 펼쳐 만드는 이름의 전체 한도 (패턴 수만 개 × MaxHosts 번 펼치는 폭주 방지)</summary>
+    public const int MaxExpansions = 50000;
     /// <summary>group_vars · host_vars 변수 파일 한 개 최대 크기 / 읽을 최대 파일 수</summary>
     private const long MaxVarsFileBytes = 1024 * 1024;
     private const int MaxVarsFiles = 2000;
@@ -180,8 +182,8 @@ public static partial class AnsibleInventoryImport
     private static void ParseYaml(string text, Inventory inv)
     {
         var stream = new YamlStream();
-        try { stream.Load(new StringReader(text)); }
-        catch (Exception ex) when (ex is YamlException or ArgumentException or InvalidOperationException)
+        try { YamlGuard.Check(text); stream.Load(new StringReader(text)); }
+        catch (Exception ex) when (ex is YamlException or ArgumentException or InvalidOperationException or FormatException)
         {
             inv.Warn(L.F("YAML 인벤토리를 읽지 못했습니다: {0}", ex.Message));
             return;
@@ -192,12 +194,19 @@ public static partial class AnsibleInventoryImport
             inv.Warn(L.T("YAML 인벤토리 형식이 아닙니다 (최상위가 그룹 매핑이어야 합니다)."));
             return;
         }
-        foreach (var kv in root.Children)
+        try
         {
-            if (kv.Key is not YamlScalarNode { Value: { Length: > 0 } name }) continue;
-            // 최상위 그룹은 all 의 하위 그룹 (all 자신 제외)
-            if (name != AllGroup) inv.AddChild(AllGroup, name);
-            WalkYamlGroup(inv, name, kv.Value, 0);
+            foreach (var kv in root.Children)
+            {
+                if (kv.Key is not YamlScalarNode { Value: { Length: > 0 } name }) continue;
+                // 최상위 그룹은 all 의 하위 그룹 (all 자신 제외)
+                if (name != AllGroup) inv.AddChild(AllGroup, name);
+                WalkYamlGroup(inv, name, kv.Value, 0);
+            }
+        }
+        catch (FormatException ex)   // 읽기 예산 초과 — 거기까지 읽은 것만 쓰고 경고
+        {
+            inv.Warn(L.F("YAML 인벤토리를 읽지 못했습니다: {0}", ex.Message));
         }
     }
 
@@ -238,16 +247,61 @@ public static partial class AnsibleInventoryImport
         }
     }
 
+    /// <summary>
+    /// 변수 매핑 하나를 target 에 읽어 넣는다. 병합 키(`&lt;&lt;`)까지 푼 결과는 노드(참조)마다 한 번만 만들어 inv 에 캐시한다 —
+    /// 별칭으로 공유된 같은 노드를 그룹 · 호스트마다 다시 읽으면 (그룹 × 호스트 × 병합 사슬) 비용이 곱해진다 (20KB 입력이 50초 걸린 실측).
+    /// 읽는 항목 수는 Parse 전체에 <see cref="MaxReadItems"/> 예산을 둔다 — 넘으면 FormatException
+    /// </summary>
     private static void ReadYamlVars(Inventory inv, YamlMappingNode map, Dictionary<string, VarValue> target)
     {
-        foreach (var kv in map.Children)
+        var flat = FlatVars(inv, map, new HashSet<YamlNode>(ReferenceEqualityComparer.Instance), 0);
+        inv.Charge(1 + flat.Count);
+        foreach (var kv in flat) target[kv.Key] = kv.Value;
+    }
+
+    /// <summary>병합 키 중첩 한도 (별칭 순환 · 아주 깊은 사슬 방지). 한도를 넘는 병합은 건너뛴다</summary>
+    private const int MaxMergeDepth = 64;
+    /// <summary>Parse 전체에서 읽는 매핑 항목 · 병합 · 적용 횟수 합계 상한 (별칭을 겹쳐 공유해도 전체 비용이 이 값에 묶인다)</summary>
+    internal const int MaxReadItems = 2_000_000;
+
+    private static Dictionary<string, VarValue> FlatVars(Inventory inv, YamlMappingNode map, HashSet<YamlNode> active, int depth)
+    {
+        if (inv.VarCache.TryGetValue(map, out var cached)) return cached;
+        var result = new Dictionary<string, VarValue>(StringComparer.Ordinal);
+        if (!active.Add(map)) return result;   // 자기 자신을 병합하는 순환 — 이 자리는 비운다 (캐시하지 않음)
+        try
         {
-            if (kv.Key is not YamlScalarNode { Value: { } key }) continue;
-            if (kv.Value is not YamlScalarNode scalar) continue; // 목록 · 매핑 값은 쓰지 않는다
-            // !vault 등 태그가 붙은 값(암호화 값)은 해석하지 않는다
-            bool tagged = !scalar.Tag.IsEmpty && scalar.Tag.Value is not ("!" or "?")
-                && !scalar.Tag.Value.StartsWith("tag:yaml.org,2002:", StringComparison.Ordinal);
-            inv.SetVar(target, key, scalar.Value ?? "", tagged);
+            inv.Charge(map.Children.Count + 1);
+            // YAML 병합 키 `<<: *anchor` (또는 매핑 목록) — 병합된 변수를 먼저 읽고, 같은 매핑의 명시 키가 덮어쓴다
+            if (depth < MaxMergeDepth)
+                foreach (var kv in map.Children)
+                {
+                    if (kv.Key is not YamlScalarNode { Value: "<<" }) continue;
+                    if (kv.Value is YamlMappingNode merged)
+                        Overlay(result, FlatVars(inv, merged, active, depth + 1));
+                    else if (kv.Value is YamlSequenceNode seq)
+                        // 목록은 앞의 매핑이 우선 (YAML 병합 규칙) — 뒤에서부터 읽어 앞이 덮어쓰게
+                        foreach (var m in seq.Children.Reverse().OfType<YamlMappingNode>())
+                            Overlay(result, FlatVars(inv, m, active, depth + 1));
+                }
+            foreach (var kv in map.Children)
+            {
+                if (kv.Key is not YamlScalarNode { Value: { } key }) continue;
+                if (key == "<<") continue;
+                if (kv.Value is not YamlScalarNode scalar) continue; // 목록 · 매핑 값은 쓰지 않는다
+                // !vault 등 태그가 붙은 값(암호화 값)은 해석하지 않는다
+                bool tagged = !scalar.Tag.IsEmpty && scalar.Tag.Value is not ("!" or "?")
+                    && !scalar.Tag.Value.StartsWith("tag:yaml.org,2002:", StringComparison.Ordinal);
+                inv.SetVar(result, key, scalar.Value ?? "", tagged);
+            }
         }
+        finally { active.Remove(map); }
+        inv.VarCache[map] = result;
+        return result;
+    }
+
+    private static void Overlay(Dictionary<string, VarValue> target, Dictionary<string, VarValue> source)
+    {
+        foreach (var kv in source) target[kv.Key] = kv.Value;
     }
 }

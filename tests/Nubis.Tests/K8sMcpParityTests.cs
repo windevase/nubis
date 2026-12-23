@@ -97,7 +97,7 @@ public class K8sMcpParityTests
     [InlineData("config get-contexts", true)]
     [InlineData("config current-context", true)]
     [InlineData("get --raw /api/v1/namespaces", false)]   // config 없는 --raw 는 API 경로 조회 (자동 승인은 기존대로 안 함)
-    [InlineData("get configmap view -o yaml", true)]       // configmap 은 config 가 아니다
+    [InlineData("get configmap view -o yaml", false)]       // configmap 은 config 가 아니다
     [InlineData("exec web -- kubectl config view --raw", false)]   // -- 뒤는 컨테이너 안 명령 (그 컨테이너의 kubeconfig)
     public void 비밀값이_없는_config_하위_명령과_API_raw_는_허용(string line, bool readOnly)
     {

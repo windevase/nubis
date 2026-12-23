@@ -27,7 +27,7 @@ public static class KubectlArgs
     {
         "--kubeconfig", "--context", "--cluster", "--user", "--server", "--token", "--as", "--as-group", "--as-uid",
         "--username", "--password", "--client-certificate", "--client-key", "--certificate-authority",
-        "--insecure-skip-tls-verify", "--tls-server-name",
+        "--insecure-skip-tls-verify", "--tls-server-name", "--proxy-url",
     };
 
     /// <summary>원격 서버 셸의 kubectl 에서는 허용하는 것 (그 서버 kubeconfig 안의 다른 context 고르기)</summary>
@@ -471,7 +471,7 @@ public static class KubectlArgs
         foreach (var a in args)
         {
             sb.Append(' ');
-            if (a.Length > 0 && Regex.IsMatch(a, @"^[A-Za-z0-9._/:=@,+%-]+$")) sb.Append(a);
+            if (a.Length > 0 && Regex.IsMatch(a, @"^[A-Za-z0-9._/:=@,+%-]+\z")) sb.Append(a);
             else if (a.Contains('\'')) return null;
             else sb.Append('\'').Append(a).Append('\'');
         }
@@ -570,6 +570,9 @@ public static class Kubectl
     public static bool CommandExists(string command)
     {
         if (string.IsNullOrWhiteSpace(command)) return false;
+        // UNC · 장치 경로는 확인하지 않는다 — File.Exists 만으로도 그 서버에 SMB 접속(NTLM 자격 증명 노출)이 일어난다.
+        // 가져오기 확인 창 전에 불리는 곳(배지)이라 악성 kubeconfig 가 확인 전에 유출시키지 못하게 즉시 false
+        if (McpImport.IsUncLike(command.Trim())) return false;
         var now = Environment.TickCount64;
         if (CommandCache.TryGetValue(command, out var hit) && now - hit.At < CommandCacheMs) return hit.Exists;
         var exists = CommandExistsUncached(command);
@@ -678,6 +681,7 @@ public static class Kubectl
 
         using var p = new Process { StartInfo = psi };
         p.Start();
+        ProcessJob.Add(p);   // 앱이 비정상 종료해도 kubectl 이 남지 않게 (포트 포워딩과 같음)
         p.StandardInput.Close();   // 입력을 기다리는 명령(exec -i 없이 대화형 등)이 멈추지 않게
         var outTask = ReadCappedAsync(p.StandardOutput, maxOutput);
         var errTask = ReadCappedAsync(p.StandardError, maxOutput / 4);

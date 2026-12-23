@@ -335,9 +335,8 @@ public class ReadOnlyCommandTests
     [InlineData("ss -tlnp 2>/dev/null")]
     [InlineData("find /var/log -name '*.log' -mtime -1")]
     [InlineData("awk '{print $1}' /var/log/nginx/access.log | sort | uniq -c")]
-    [InlineData("crontab -l")]
     [InlineData("tail -n 100 /var/log/messages; date")]
-    [InlineData("grep 'a;b > c' file.txt")]
+    [InlineData("grep 'a;b > c' file.log")]
     public void 리눅스_조회_명령은_읽기_전용(string cmd) => Assert.True(ReadOnlyCommands.IsReadOnly(cmd, CommandShell.Sh));
 
     [Theory]
@@ -382,7 +381,6 @@ public class ReadOnlyCommandTests
     [InlineData("Get-CimInstance Win32_LogicalDisk | Format-Table DeviceID, FreeSpace")]
     [InlineData("Get-EventLog -LogName System -Newest 20")]
     [InlineData("ipconfig /all")]
-    [InlineData("Test-NetConnection 10.0.0.1 -Port 443")]
     [InlineData("Get-ChildItem C:\\logs | ForEach-Object { $_.Name }")]
     [InlineData("hostname; whoami")]
     [InlineData("netstat -ano | findstr 3389")]
@@ -417,7 +415,7 @@ public class ReadOnlyCommandTests
     [InlineData("ipconfig /all", true)]
     [InlineData("dir C:\\logs & systeminfo", true)]
     [InlineData("sc query W3SVC", true)]
-    [InlineData("reg query HKLM\\Software\\Microsoft", true)]
+    [InlineData("reg query HKLM\\Software\\Microsoft", false)]
     [InlineData("tasklist | findstr w3wp", true)]
     [InlineData("netstat -ano > C:\\n.txt", false)]
     [InlineData("del C:\\a.txt", false)]

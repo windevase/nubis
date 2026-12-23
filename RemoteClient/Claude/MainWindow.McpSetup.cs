@@ -209,6 +209,11 @@ public partial class MainWindow
             AuditLog.Write("set_language", audit, command, "승인 (대기 중 이미 바뀜)");
             return $"화면 언어는 이미 {LanguageLabel(lang)} 로 저장되어 있습니다. Nubis 를 다시 시작해야 적용됩니다.";
         }
+        if ((SettingsStore.Global.Language ?? L.Korean) != lang)   // SaveLanguage 가 저장 실패로 되돌렸다
+        {
+            AuditLog.Write("set_language", audit, command, "실패: 저장하지 못함");
+            throw new McpToolException("화면 언어를 저장하지 못했습니다 (settings.json 쓰기 실패). " + (SettingsStore.LastWriteError ?? ""));
+        }
         AuditLog.Write("set_language", audit, command, "승인·변경");
         return $"화면 언어를 {LanguageLabel(lang)} 로 저장했습니다. Nubis 를 다시 시작해야 적용됩니다 (자동으로 다시 시작하지 않음 — 사용자에게 재시작을 안내하세요).";
     }

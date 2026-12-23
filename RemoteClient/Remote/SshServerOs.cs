@@ -16,17 +16,40 @@ namespace Nubis;
 public static class SshServerOs
 {
     public const string Windows = "windows";
-    public const string Unix = "unix";
+    /// <summary>
+    /// 배너로 sh 서버(OpenSSH · Dropbear)임을 확인했다는 표시. 값을 예전 "unix" 에서 바꿨다 — 예전 버전은 Bitvise 등 비 OpenSSH 배너까지
+    /// 넓게 "unix" 로 저장했으므로, 새 토큰만 sh 로 인정하면(McpHelpers.ShellNotKnownSh) 옛 "unix" 는 다음 접속에서 다시 판정될 때까지
+    /// 읽기 전용 자동 승인에 쓰이지 않는다 (별도 마이그레이션 없이)
+    /// </summary>
+    public const string Unix = "unix-sh";
 
-    /// <summary>배너 → "windows" / "unix". 배너가 없으면 null (판별 안 함)</summary>
+    /// <summary>예전 버전이 저장한 넓은 판정값 — 자동 승인에는 쓰지 않는다. 로고(ServerOsKind)에서는 <see cref="Unix"/> 와 같게 본다</summary>
+    public const string LegacyUnix = "unix";
+
+    /// <summary>배너 판별값이 "Unix 계열" 표시인가 (새 토큰 · 옛 "unix" 둘 다) — 로고처럼 sh 확인이 필요 없는 곳에서</summary>
+    public static bool IsUnixToken(string? bannerOs) => bannerOs is Unix or LegacyUnix;
+
+    /// <summary>
+    /// 배너 → "windows" / "unix-sh" / null(모름). Unix 는 OpenSSH · Dropbear 처럼 sh 서버로 확인된 배너만 —
+    /// Bitvise · freeSSHd · Cisco · MikroTik 등 그 밖의 배너는 Windows 서드파티 SSH 서버일 수 있어 모름(null)으로 두고(항상 승인),
+    /// "OpenSSH_for_Windows" · "windows" · WinSSHD · FlowSsh(Bitvise) 는 Windows
+    /// </summary>
     public static string? Classify(string? serverVersion)
     {
         if (string.IsNullOrWhiteSpace(serverVersion)) return null;
-        return serverVersion.Contains("windows", StringComparison.OrdinalIgnoreCase) ? Windows : Unix;
+        if (serverVersion.Contains("windows", StringComparison.OrdinalIgnoreCase) ||
+            serverVersion.Contains("WinSSHD", StringComparison.OrdinalIgnoreCase) ||
+            serverVersion.Contains("FlowSsh", StringComparison.OrdinalIgnoreCase)) return Windows;
+        if (serverVersion.Contains("OpenSSH", StringComparison.OrdinalIgnoreCase) ||
+            serverVersion.Contains("dropbear", StringComparison.OrdinalIgnoreCase)) return Unix;
+        return null;
     }
 
-    /// <summary>판별 결과 알림 (호스트 Id, "windows"/"unix") — MainWindow 가 받아 저장된 호스트에 반영한다. 아무 스레드에서나 올 수 있다</summary>
-    public static event Action<Guid, string>? Detected;
+    /// <summary>
+    /// 판별 결과 알림 (호스트 Id, "windows"/"unix-sh", 알 수 없는 배너면 null) — MainWindow 가 받아 저장된 호스트에 반영한다.
+    /// null 도 알린다: 예전 판정이 넓게 "unix" 로 저장한 값을 다음 접속 때 지우거나(알 수 없는 배너) 새 토큰으로 바꿔(OpenSSH · Dropbear) 다시 승인을 받게. 아무 스레드에서나 올 수 있다
+    /// </summary>
+    public static event Action<Guid, string?>? Detected;
 
     /// <summary>
     /// 배포판 판별 알림 (호스트 Id, 접속한 주소, 포트, 배포판 낱말, os-release 에서 읽었는가, 판별을 시작할 때의 <see cref="ProbeGeneration"/>).
@@ -71,7 +94,7 @@ public static class SshServerOs
         try
         {
             var banner = client.ConnectionInfo?.ServerVersion;
-            if (Classify(banner) is { } kind) Detected?.Invoke(host.Id, kind);
+            if (!string.IsNullOrEmpty(banner)) Detected?.Invoke(host.Id, Classify(banner));
             if (ServerOsKind.FromBanner(banner) is { } distro) DistroDetected?.Invoke(host.Id, host.Address, host.Port, distro, false, ProbeGeneration(host.Id));
         }
         catch { }
@@ -88,9 +111,7 @@ public static class SshServerOs
     /// 배포판을 읽어 볼 서버인가 — 배너가 OpenSSH · Dropbear 인 Unix 서버만. Windows 와 네트워크 장비(Cisco · HUAWEI 등,
     /// 두 번째 채널을 견디지 못하거나 SFTP 가 없는 장비)에는 채널을 열지 않는다
     /// </summary>
-    public static bool ShouldProbe(string? serverVersion) =>
-        Classify(serverVersion) == Unix &&
-        (serverVersion!.Contains("OpenSSH", StringComparison.OrdinalIgnoreCase) || serverVersion.Contains("dropbear", StringComparison.OrdinalIgnoreCase));
+    public static bool ShouldProbe(string? serverVersion) => Classify(serverVersion) == Unix;
 
     /// <summary>
     /// 터미널 탭의 SSH 연결에서 /etc/os-release 를 읽어 배포판을 알린다 (백그라운드, 실패하면 조용히 무시).
