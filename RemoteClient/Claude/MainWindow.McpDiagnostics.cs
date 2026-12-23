@@ -34,7 +34,7 @@ public partial class MainWindow
             : h.Protocol == Protocol.Ssh ? new[] { h.Port }
             : new[] { h.Port, WinRm.HttpsPort, WinRm.HttpPort }.Distinct().ToArray();
 
-        var sb = new StringBuilder($"[{h.DisplayName}] {h.ProtocolText}, 시도 순서: {string.Join(" → ", h.AddressCandidates())}" +
+        var sb = new StringBuilder($"[{h.DisplayName}] {h.ProtocolText}, 시도 순서: {string.Join(" → ", SshExec.AddressOrder(h))}" +
                                    (h.IsStopped ? $"  ⚠ 클라우드 상태: {h.CloudState}" : "") + "\n");
         if (viaNote != null)
             sb.AppendLine($"⚠ 직접 연결 경로가 아님 ({viaNote}) — 아래는 이 PC 에서 호스트 주소로 직접 TCP 를 시험한 결과이며 실제 접속은 경유 서버를 지납니다.");
@@ -43,7 +43,7 @@ public partial class MainWindow
         {
             if (ct.IsCancellationRequested) throw new McpToolException("Claude 쪽에서 요청이 취소되어 진단을 멈췄습니다.");
         }
-        foreach (var addr in h.AddressCandidates())
+        foreach (var addr in SshExec.AddressOrder(h))
         {
             StopIfCancelled();
             sb.AppendLine($"\n## {addr}");

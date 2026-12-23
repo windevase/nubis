@@ -157,7 +157,7 @@ public partial class MainWindow
         var spec = Arg(a, "host");
         return await OnUi(() =>
         {
-            string Addrs(HostEntry h) => string.Join(" → ", h.AddressCandidates());
+            string Addrs(HostEntry h) => string.Join(" → ", SshExec.AddressOrder(h));
             if (sid == null)
             {
                 if (spec.Trim().Length == 0) throw new McpToolException("host 또는 session_id 가 필요합니다.");

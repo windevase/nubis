@@ -65,8 +65,8 @@ public static class WinRm
 
         var cred = ToCredential(h.Username, h.Password);
         var errors = new List<string>();
-        // 시도 순서: 사설 IP 5986 → 사설 5985 → 공인 IP 5986 → 공인 5985
-        foreach (var addr in h.AddressCandidates())
+        // 시도 순서: 주소마다 5986 → 5985. 주소는 SshExec.AddressOrder (기본 사설 → 공인, UsePublicIp 면 공인 먼저)
+        foreach (var addr in SshExec.AddressOrder(h))
         foreach (var https in new[] { true, false })
         {
             var where = $"{addr}:{(https ? HttpsPort : HttpPort)}";
