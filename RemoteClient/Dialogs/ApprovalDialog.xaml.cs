@@ -13,9 +13,13 @@ public partial class ApprovalDialog : Window
 {
     // 실수로 승인하기 쉬운 위험 명령은 경고 표시
     private static readonly Regex Dangerous = new(
-        @"(?<![\w-])(rm\s+(-\w+\s+)*-\w*[rRf]|rm\s+.*--(recursive|force)|rd\s+/s|rmdir\s+/s|find\s.*-delete|shred|wipefs|format\s+[a-z]:|Clear-Content|Clear-Disk|Remove-Partition|mkfs|dd\s+if=|shutdown|reboot|halt|poweroff|init\s+[06]|systemctl\s+(stop|restart|disable|kill)|" +
+        @"(?<![\w-])(rm\s+(-\w+\s+)*-\w*[rRf]|rm\s+.*--(recursive|force)|rd\s+/s|rmdir\s+/s|find\s.*-delete|shred|wipefs|format\s+[a-z]:|Clear-Content|Clear-Disk|Remove-Partition|mkfs|dd\s+(?:[^\s|;&]+\s+)*?(?:if|of)=|shutdown|reboot|halt|poweroff|init\s+[06]|systemctl\s+(?:-\S+\s+)*(stop|restart|disable|mask|kill)|systemctl\s+(?:[^\s|;&]+\s+)*--now|" +
         @"kill(all)?\s|pkill|userdel|chmod\s+-R|chown\s+-R|iptables|firewall-cmd|truncate|>\s*/dev/sd|Remove-Item|rmdir|del\s+/[sq]|" +
-        @"Stop-Computer|Restart-Computer|Format-Volume|Stop-Service|Restart-Service|Stop-Process|DROP\s+(TABLE|DATABASE)|DELETE\s+FROM|TRUNCATE\s+TABLE)",
+        @"Stop-Computer|Restart-Computer|Format-Volume|Stop-Service|Restart-Service|Stop-Process|DROP\s+(TABLE|DATABASE)|DELETE\s+FROM|TRUNCATE\s+TABLE|" +
+        // 저장소·컨테이너·서비스·클러스터를 지우거나 멈추는 명령
+        @"(?:lv|vg|pv)remove|diskpart|/proc/sysrq-trigger|(?:docker|podman)\s+(?:(?:container|image|volume|network|system|builder)\s+)?(?:rm|rmi|prune)\b|" +
+        @"git\s+clean\s+(?:[^\s|;&]+\s+)*(?:-\w*f|--force)|git\s+reset\s+(?:[^\s|;&]+\s+)*--hard|reg(?:\.exe)?\s+delete|taskkill\s+(?:[^\s|;&]+\s+)*[/-]f\b|net1?\s+stop|" +
+        @"sc(?:\.exe)?\s+(?:\\\\\S+\s+)?(?:delete|stop)\b|service\s+\S+\s+(?:stop|restart)\b|kubectl\s+(?:-\S+\s+(?:[^\s|;&-]\S*\s+)?)*delete\b|helm\s+(?:-\S+\s+(?:[^\s|;&-]\S*\s+)?)*(?:uninstall|delete)\b|crontab\s+(?:[^\s|;&]+\s+)*-\w*r\b)",
         RegexOptions.IgnoreCase);
 
     /// <summary>
