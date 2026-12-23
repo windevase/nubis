@@ -33,7 +33,16 @@ public sealed partial class SshSessionView
 
         // 저장된 호스트·Vault 의 계정이 바뀌었으면(이 탭을 연 뒤 Vault 비밀번호를 고친 경우 등) 그 값으로.
         // 직전에 인증이 거부돼 계정을 물을 차례여도 바뀐 값을 먼저 시도한다
-        var fresh = _source?.Reload();
+        // Reload 는 Vault 를 읽지 못했을 때 등에 던진다 — _connecting 을 켠 뒤라 여기서 처리하지 않으면 예외가 버려진 Task 에 묻히고 탭이 "연결 중"에 멈춘다
+        HostEntry? fresh;
+        try { fresh = _source?.Reload(); }
+        catch (Exception ex)
+        {
+            _term.Info(L.F("연결 실패: {0}", ex.Message.Replace("\r\n", "\n").Replace("\n", "\r\n")), "31");
+            _connecting = false;
+            SetStatus(SessionStatus.Disconnected);
+            return;
+        }
         // 포워딩 규칙도 저장된 호스트의 최신 값으로 (이 탭에서 바꾼 켜기/끄기·임시 규칙은 유지)
         if (fresh != null) _forwards.SetSavedRules(fresh.PortForwards);
         if (fresh != null && _host.RefreshCredentialsFrom(fresh))

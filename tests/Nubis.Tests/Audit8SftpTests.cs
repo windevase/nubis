@@ -155,11 +155,30 @@ public class Audit8SftpTests
     // ---- 8: 편집 임시 폴더 정리 ----
 
     [Fact]
-    public async Task 시작_때_정리는_백그라운드로_돌고_실패해도_예외가_없다()
+    public void 정리는_주어진_루트의_오래된_편집_폴더만_지운다_실제_임시_폴더는_건드리지_않는다()
     {
-        var t = SftpPanel.CleanupTempOnStartup();
-        await t.WaitAsync(TimeSpan.FromSeconds(30));
-        Assert.True(t.IsCompletedSuccessfully);
+        // CleanupTempOnStartup 은 개발 PC 의 실제 %TEMP%\Nubis\sftp-edit 를 정리하므로 테스트에서 부르지 않는다 — 루트를 받는 내부 메서드를 임시 폴더로
+        var root = Path.Combine(Path.GetTempPath(), "nubis-audit8-clean-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var host = Path.Combine(root, "h");
+            var old = Path.Combine(host, "old");
+            var fresh = Path.Combine(host, "fresh");
+            Directory.CreateDirectory(old);
+            Directory.CreateDirectory(fresh);
+            File.WriteAllText(Path.Combine(old, "a.txt"), "x");
+            File.WriteAllText(Path.Combine(fresh, "b.txt"), "y");
+            var longAgo = DateTime.UtcNow.AddDays(-30);
+            File.SetLastWriteTimeUtc(Path.Combine(old, "a.txt"), longAgo);
+            Directory.SetLastWriteTimeUtc(old, longAgo);
+
+            SftpPanel.CleanupEditTemp(root, DateTime.UtcNow - SftpPanel.EditTempMaxAge);
+
+            Assert.False(Directory.Exists(old));    // 보존 기간을 넘긴 폴더는 지운다
+            Assert.True(Directory.Exists(fresh));   // 최근 폴더는 남긴다
+            Assert.Equal(TimeSpan.FromDays(7), SftpPanel.EditTempMaxAge);
+        }
+        finally { try { Directory.Delete(root, true); } catch { } }
     }
 
     // ---- 9: 교체 업로드 ----

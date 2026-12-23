@@ -359,8 +359,11 @@ public partial class MainWindow
     {
         if (lang is not (L.Korean or L.English)) throw new ArgumentException(nameof(lang));
         if (lang == (SettingsStore.Global.Language ?? L.Korean)) return false;
-        SettingsStore.UpdateGlobal(s => s.Language = lang);
-        (lang == L.English ? LangEnglish : LangKorean).IsChecked = true;   // MCP 로 바꿨을 때 Settings 화면 선택도 맞춘다
+        var before = SettingsStore.Global.Language;
+        // 저장에 실패하면 메모리 값을 되돌린다 — 안 그러면 Global.Language 만 새 값이라 이후 "이미 같은 값" 으로 보이고, 다시 시작하면 원래 언어로 돌아온다
+        var saved = SettingsStore.UpdateGlobal(s => s.Language = lang, revertOnFailure: s => s.Language = before);
+        var shown = saved ? lang : before ?? L.Korean;
+        (shown == L.English ? LangEnglish : LangKorean).IsChecked = true;   // MCP 로 바꿨을 때 Settings 화면 선택도 맞춘다 (저장 실패면 저장돼 있는 언어로)
         return true;
     }
 

@@ -98,7 +98,10 @@ public partial class MainWindow : Window
                 Dialog.Show(this, string.Join("\n\n", warnings), L.T("데이터 파일을 읽지 못했습니다"),
                     MessageBoxButton.OK, MessageBoxImage.Warning);
             }
-            ConnectFromArgs(Environment.GetCommandLineArgs());
+            // --connect 연결이 예상 밖 예외로 실패해도 아래 시작 작업(온보딩·자동 동기화·업데이트 확인)은 건너뛰지 않는다
+            // (Vault 를 읽지 못한 경우는 Connect 가 알리고 null 로 돌아오므로 여기까지 오지 않는다)
+            try { ConnectFromArgs(Environment.GetCommandLineArgs()); }
+            catch (Exception ex) { Toast.Show(L.F("시작 때 연결하지 못했습니다: {0}", ex.Message), ToastKind.Error, 8000); }
             ShowOnboardingIfFirstRun();
             StartCloudAutoSync(startup: true);
             StartUpdateCheck();
