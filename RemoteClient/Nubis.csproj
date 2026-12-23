@@ -46,7 +46,7 @@
     <PackageReference Include="AWSSDK.SSOOIDC" Version="4.0.100.25" />
     <PackageReference Include="Azure.Identity" Version="1.21.0" />
     <PackageReference Include="Google.Apis.Auth" Version="1.78.0" />
-    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4314.35" />
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4402.50" />
     <PackageReference Include="SSH.NET" Version="2026.0.1.1-nubis" />
     <PackageReference Include="System.DirectoryServices.Protocols" Version="10.0.0" />
     <PackageReference Include="YamlDotNet" Version="18.1.2" />
