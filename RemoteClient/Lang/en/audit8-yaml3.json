@@ -1,0 +1,4 @@
+{
+  "YAML 이 너무 큽니다": "The YAML is too large",
+  "kubeconfig 의 {0} 에 명시 태그(!!binary · !!str 등)가 붙은 키·값, 병합 키(<<), 스칼라가 아닌 키가 있어 읽지 않습니다.": "The kubeconfig is not read because {0} contains a key or value with an explicit tag (!!binary, !!str, ...), a merge key (<<), or a non-scalar key."
+}
