@@ -237,6 +237,28 @@ public sealed class HostEntry : INotifyPropertyChanged
     }
 
     /// <summary>
+    /// ResolveVault 와 같은 순서로 보다가, vault.json 이 온전하지 않을 수 있는 동안(읽지 못함 · .bak 복구) 프로필·설정의 기본 Vault 계정이
+    /// 지정돼 있는데 목록에 없으면 던진다 — 정말 지워진 것인지 알 수 없어 다음 순위(다른 기본 계정)로 넘어가 다른 계정으로 로그인하지 않게.
+    /// 기본 계정이 아예 지정되지 않은 경우(null)는 그대로 다음 순위로 넘어간다.
+    /// </summary>
+    private void ThrowIfDefaultVaultUnavailable(CloudProfile? p)
+    {
+        if (Protocol == Protocol.Local) return;
+        if (VaultId != null && VaultStore.Get(VaultId) != null) return;
+        if (!string.IsNullOrEmpty(ProtectedPassword) || !string.IsNullOrWhiteSpace(KeyPath)) return;
+        var fromProfile = Protocol == Protocol.Rdp ? p?.RdpVaultId : p?.SshVaultId;
+        if (fromProfile != null)
+        {
+            if (VaultStore.Get(fromProfile) != null) return;
+            if (VaultStore.MayBeIncomplete) throw new VaultUnavailableException(this);
+        }
+        if (p != null && (!string.IsNullOrEmpty(p.DefaultUsername) || !string.IsNullOrEmpty(p.ProtectedDefaultPassword))) return;
+        var s = SettingsStore.Current;
+        var global = Protocol == Protocol.Rdp ? s.DefaultRdpVaultId : s.DefaultSshVaultId;
+        if (global != null && VaultStore.Get(global) == null && VaultStore.MayBeIncomplete) throw new VaultUnavailableException(this);
+    }
+
+    /// <summary>
     /// 접속용 계정을 채운 사본. 호스트에 직접 고른 Vault 계정이면 그 계정이 우선(호스트에 따로 적힌 값은 숨겨진 채 쓰지 않음),
     /// 기본 계정(프로필·설정)이면 호스트에 비어 있는 값만 채운다. 클라우드 호스트는 그래도 비어 있는 계정을 프로필 기본 계정으로 채운다.
     /// </summary>
@@ -246,6 +268,7 @@ public sealed class HostEntry : INotifyPropertyChanged
         // (Get 을 먼저 불러야 한다 — 아직 적재 전이면 이 호출이 vault.json 을 읽으면서 상태 값이 정해진다)
         if (VaultId != null && VaultStore.Get(VaultId) == null && VaultStore.MayBeIncomplete)
             throw new VaultUnavailableException(this);
+        ThrowIfDefaultVaultUnavailable(p);
         var (vid, source) = ResolveVault(p);
         var preferVault = vid != null && source == "host";
         var c = vid != null ? VaultStore.Apply(Clone(), vid, preferVault) : this;

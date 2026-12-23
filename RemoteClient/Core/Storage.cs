@@ -83,12 +83,21 @@ public static class AppPaths
             var target = Path.Combine(dir, Path.GetFileName(f));
             try
             {
+                // login.json(과 .bak)은 복사·암호화하지 않고 예전 파일만 지운다 — 평문 로그인 파일을 새 폴더에서 암호화하면
+                // LoginState.Load 의 "평문은 거부" 검사를 우회해 읽히게 된다 (예전 설정으로 다시 로그인하면 된다)
+                if (IsLegacyLoginFile(f)) { File.Delete(f); continue; }
                 if (!File.Exists(target)) File.Copy(f, target);
                 RemoveMigratedPlaintext(f, target);
             }
             catch { /* 이 파일은 다음 실행에서 다시 시도 */ }
         }
         NoteLegacyLeftovers(legacy);
+    }
+
+    private static bool IsLegacyLoginFile(string path)
+    {
+        var name = Path.GetFileName(path).ToLowerInvariant();
+        return name is "login.json" or "login.json.bak";
     }
 
     // 예전 폴더에 평문으로 남은 계정·서버 목록 파일 (Migrate 가 정적 초기화 중에 채운다 — 초기값을 주지 않는다: 필드 초기화가 다시 비우지 않게)
@@ -336,9 +345,14 @@ public static class SafeFile
         }
         catch (Exception ex) when (IsTransientReadError(ex)) { return Unreadable(bak, ex, fallback, out failed, blockPath: path); }
         catch { /* .bak 이 손상됨 — 빈 값으로 */ }
+        // 다음 저장이 .bak 을 새 내용으로 바꾸므로, 읽지 못한 .bak(다른 PC 의 DPAPI 파일일 수도 있다)도 사본을 남겨 둔다
+        string? bakCopy = null;
+        try { bakCopy = KeepCorruptCopy(bak); } catch { }
         if (first)
             lock (LoadWarnings)
-                LoadWarnings.Add(L.F("{0} 이(가) 없고 직전 저장본({1})도 읽지 못해 빈 상태로 시작했습니다.", Path.GetFileName(path), bak));
+                LoadWarnings.Add(bakCopy != null
+                    ? L.F("{0} 이(가) 없고 직전 저장본({1})도 읽지 못해 빈 상태로 시작했습니다.\n직전 저장본은 {2} 에 보관했습니다.", Path.GetFileName(path), bak, bakCopy)
+                    : L.F("{0} 이(가) 없고 직전 저장본({1})도 읽지 못해 빈 상태로 시작했습니다.", Path.GetFileName(path), bak));
         failed = true;
         return fallback();
     }
@@ -428,6 +442,39 @@ public static class SafeFile
         lock (ReportedCorrupt) ReportedCorrupt.Remove(key);
         lock (ReportedMissing) ReportedMissing.Remove(key);
     }
+
+    /// <summary>이 파일이 시작할 때 잠금·접근 거부로 읽히지 않아 이번 실행 내내 저장이 막혀 있는지</summary>
+    public static bool IsLockedUnread(string path)
+    {
+        lock (LockedUnread) return LockedUnread.Contains(KeyOf(path));
+    }
+
+    private static readonly HashSet<string> BlockedNotified = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// 저장 실패를 사용자에게 알려야 하는지. 잠금으로 읽지 못해 이번 실행 내내 저장이 막힌 파일은 매번 똑같이 실패하므로
+    /// (종료 때 디바운스 저장이 여러 번 실패해 같은 알림 창이 거듭 뜨던 문제) 파일별로 한 번만 true. 그 밖의 실패는 항상 true.
+    /// </summary>
+    public static bool ShouldNotifySaveFailure(string path)
+    {
+        if (!IsLockedUnread(path)) return true;
+        lock (BlockedNotified) return BlockedNotified.Add(KeyOf(path));
+    }
+
+    /// <summary>테스트용: 이 경로의 "저장 막힘 알림을 이미 띄움" 기록을 잊는다</summary>
+    internal static void ForgetBlockedNotice(string path)
+    {
+        lock (BlockedNotified) BlockedNotified.Remove(KeyOf(path));
+    }
+
+    /// <summary>
+    /// 저장이 막혔을 때의 오류 문구. 잠금으로 읽지 못해 막힌 것이면 그 원인에 맞는 문구(원본 사본 얘기가 아니다),
+    /// 아니면 호출하는 쪽이 준 일반 문구(손상 파일의 사본을 만들지 못함).
+    /// </summary>
+    public static string BlockedSaveMessage(string path, string generic) =>
+        IsLockedUnread(path)
+            ? L.F("{0} 을(를) 시작할 때 다른 프로그램이 파일을 잠가 읽지 못해, 이번 실행에서는 저장하지 않습니다. 그 프로그램을 닫고 Nubis 를 다시 시작하세요.", Path.GetFileName(path))
+            : generic;
 
     /// <summary>
     /// 저장 직전 확인: 덮어써도 원본을 잃지 않으면 true. 사본을 만들지 못했던 파일이면
@@ -550,7 +597,7 @@ public static class SafeFile
         {
             try
             {
-                if (File.Exists(bak) && parseBytes(File.ReadAllBytes(bak)) is { } recovered)
+                if (File.Exists(bak) && parseBytes(ReadAllBytesRetry(bak)) is { } recovered)
                 {
                     // 손상된 원본의 사본을 만들지 못했으면 그 위에 .bak 을 되돌려 쓰지 않는다 (원본이 영영 사라지지 않게)
                     if (OriginalPreserved(path))
@@ -564,6 +611,9 @@ public static class SafeFile
                     return recovered;
                 }
             }
+            // .bak 이 잠겨 있어 읽지 못한 것은 손상이 아니다 — 빈 목록으로 시작해 저장을 허용하면 첫 저장의 File.Replace 가
+            // 손상된 원본을 .bak 에 덮어 유일한 정상 사본이 사라진다. LoadMissing 과 같게 이 파일의 저장을 이번 실행 동안 막는다
+            catch (Exception ex) when (IsTransientReadError(ex)) { return Unreadable(bak, ex, fallback, out failed, blockPath: path); }
             catch { /* .bak 도 읽지 못함 — 빈 값으로 */ }
         }
         if (first)
@@ -632,7 +682,7 @@ public static class HostStore
         // 읽지 못한 원본의 사본(.corrupt)도 만들지 못했으면 덮어쓰지 않는다 — 덮어쓰면 원래 호스트 목록을 되찾을 길이 없다
         // (사본을 다시 만들어 보고, 파일이 없어졌으면 저장한다 — 잠깐의 잠금으로 이번 실행 내내 저장이 막히지 않게)
         if (!SafeFile.EnsureOriginalPreserved(AppPaths.HostsFile))
-            throw new IOException(L.T("hosts.json 을 읽지 못했고 원본 사본도 만들지 못해, 덮어쓰지 않도록 저장하지 않았습니다. 파일을 복구하거나 다른 곳으로 옮긴 뒤 Nubis 를 다시 시작하세요."));
+            throw new IOException(SafeFile.BlockedSaveMessage(AppPaths.HostsFile, L.T("hosts.json 을 읽지 못했고 원본 사본도 만들지 못해, 덮어쓰지 않도록 저장하지 않았습니다. 파일을 복구하거나 다른 곳으로 옮긴 뒤 Nubis 를 다시 시작하세요.")));
         SafeFile.WriteProtected(AppPaths.HostsFile, JsonSerializer.Serialize(hosts, Options));
         // 저장했으면 지금 목록이 원본이다 (읽지 못한 원본은 .corrupt 사본에 있다) — 자동 동기화를 더 막을 이유가 없다
         LoadFailed = false;
@@ -806,6 +856,18 @@ public static class SettingsStore
     private static string? _lastLoggedError;
 
     /// <summary>
+    /// 시작할 때 settings.json 을 다른 프로그램이 잠가 읽지 못해(이번 실행 내내 저장이 막힘) 저장을 시도했으면 true.
+    /// 보안 설정·언어·로그인은 저장 실패를 따로 알리지만, 창 크기·테마 같은 나머지 설정은 조용히 사라지므로 실행당 한 번 알린다 (App 이 토스트)
+    /// </summary>
+    public static bool SaveBlockedSeen { get; private set; }
+
+    /// <summary>테스트용: "저장이 막혔음" 기록을 지운다 (실행당 한 번 알림을 다시 검사할 수 있게)</summary>
+    internal static void ResetSaveBlockedForTests() => SaveBlockedSeen = false;
+
+    /// <summary>잠금으로 막힌 settings.json 에 처음 저장을 시도했을 때 한 번 (어느 스레드에서든 불린다 — 받는 쪽이 UI 스레드로 넘긴다)</summary>
+    public static event Action? SaveBlocked;
+
+    /// <summary>
     /// settings.json 을 쓴다. 읽지 못한 원본의 사본을 만들지 못했으면 덮어쓰지 않는다. 실패하면 false (LastWriteError 에 이유, error.log 에 기록).
     /// WriteGate 안에서 부른다.
     /// </summary>
@@ -814,7 +876,7 @@ public static class SettingsStore
         try
         {
             if (!SafeFile.EnsureOriginalPreserved(path))
-                throw new IOException(L.F("{0} 을(를) 읽지 못했고 원본 사본도 만들지 못해, 덮어쓰지 않도록 저장하지 않았습니다.", Path.GetFileName(path)));
+                throw new IOException(SafeFile.BlockedSaveMessage(path, L.F("{0} 을(를) 읽지 못했고 원본 사본도 만들지 못해, 덮어쓰지 않도록 저장하지 않았습니다.", Path.GetFileName(path))));
             SafeFile.WriteAtomic(path, JsonSerializer.Serialize(settings, WriteOptions));
             LastWriteError = null;
             _lastLoggedError = null;
@@ -824,6 +886,11 @@ public static class SettingsStore
         {
             var message = ex.Message.Split('\n')[0];
             LastWriteError = message;
+            if (!SaveBlockedSeen && SafeFile.IsLockedUnread(path))
+            {
+                SaveBlockedSeen = true;
+                try { SaveBlocked?.Invoke(); } catch { }
+            }
             // 같은 오류가 반복(창 위치 저장 등)돼도 로그가 쌓이지 않게 한 번만
             if (_lastLoggedError != message)
             {

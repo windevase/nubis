@@ -14,7 +14,7 @@ namespace Nubis;
 public static class Profiles
 {
     /// <summary>프로필로 옮기는 데이터 (로그인을 켜기 전 공통 폴더에 있던 것)</summary>
-    public static readonly string[] DataFiles = { "hosts.json", "cloud_profiles.json", "known_hosts.json", "vault.json", "claude_audit.log" };
+    public static readonly string[] DataFiles = { "hosts.json", "cloud_profiles.json", "known_hosts.json", "vault.json", "k8s_clusters.json", "claude_audit.log" };
     public static readonly string[] DataDirs = { "claude" };
 
     /// <summary>

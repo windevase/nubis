@@ -1,0 +1,7 @@
+{
+  "{0} 이(가) 없고 직전 저장본({1})도 읽지 못해 빈 상태로 시작했습니다.\n직전 저장본은 {2} 에 보관했습니다.": "{0} is missing and the previous save ({1}) could not be read either, so Nubis started empty.\nThe previous save was kept as {2}.",
+  "{0} 을(를) 시작할 때 다른 프로그램이 파일을 잠가 읽지 못해, 이번 실행에서는 저장하지 않습니다. 그 프로그램을 닫고 Nubis 를 다시 시작하세요.": "Another program had {0} locked at startup so it could not be read, and nothing will be saved to it during this run. Close that program and restart Nubis.",
+  "이번 실행에서는 설정이 저장되지 않습니다 (settings.json 을 읽지 못함)": "Settings will not be saved during this run (settings.json could not be read)",
+  "SFTP 로 편집 중인 파일이 {0}개 있어 다시 시작하지 않았습니다. 편집을 마치고 탭을 닫은 뒤 다시 시작하세요.": "Nubis was not restarted because {0} file(s) are being edited over SFTP. Finish editing and close the tabs, then restart.",
+  "기본 포트를 저장하지 못해 바꾸지 않았습니다: {0}\n다른 프로그램이 settings.json 을 쓰고 있지 않은지, 폴더에 쓸 수 있는지 확인하세요.": "The default port could not be saved, so it was not changed: {0}\nCheck that no other program is using settings.json and that the folder is writable."
+}

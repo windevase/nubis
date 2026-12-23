@@ -303,7 +303,12 @@ public partial class MainWindow
             }
             moveHosts = pick == 0;
         }
-        ApplyDefaultPorts(ssh, rdp, moveHosts);
+        if (ApplyDefaultPorts(ssh, rdp, moveHosts, out _)) return;
+        // settings.json 에 쓰지 못함 — 값은 되돌렸고 클라우드 호스트 포트도 그대로다. 입력란을 저장돼 있는 값으로 되돌리고 알린다
+        DefSshPortBox.Text = oldSsh.ToString();
+        DefRdpPortBox.Text = oldRdp.ToString();
+        Dialog.Show(this, L.F("기본 포트를 저장하지 못해 바꾸지 않았습니다: {0}\n다른 프로그램이 settings.json 을 쓰고 있지 않은지, 폴더에 쓸 수 있는지 확인하세요.", SettingsStore.LastWriteError ?? ""),
+            L.T("설정 저장"), MessageBoxButton.OK, MessageBoxImage.Warning);
     }
 
     /// <summary>포트를 따로 지정하지 않은 클라우드 프로필의 호스트 중 이전 기본 포트를 쓰는 것 (바꿀 프로토콜만)</summary>
@@ -316,19 +321,33 @@ public partial class MainWindow
         select h;
 
     /// <summary>
-    /// 기본 포트 변경. moveHosts 면 포트를 따로 지정하지 않은 클라우드 프로필의 호스트 중 이전 기본 포트를 쓰던 것도 함께 바꾼다.
-    /// 바뀐 호스트 수를 돌려준다.
+    /// 기본 포트 설정값만 저장한다 (UI 독립 — Audit8Storage2Tests). 저장에 실패하면 false 이고 메모리 값은 이전 값으로 되돌린다 —
+    /// 저장되지 않은 값이 이번 실행에만 적용돼 있으면 안 된다.
     /// </summary>
-    private int ApplyDefaultPorts(int ssh, int rdp, bool moveHosts = true)
+    internal static bool SaveDefaultPortSettings(int ssh, int rdp)
     {
+        var (oldSsh, oldRdp) = (SettingsStore.Current.DefaultSshPort, SettingsStore.Current.DefaultRdpPort);
+        return SettingsStore.Update(
+            x => { x.DefaultSshPort = ssh; x.DefaultRdpPort = rdp; },
+            revertOnFailure: x => { x.DefaultSshPort = oldSsh; x.DefaultRdpPort = oldRdp; });
+    }
+
+    /// <summary>
+    /// 기본 포트 변경. moveHosts 면 포트를 따로 지정하지 않은 클라우드 프로필의 호스트 중 이전 기본 포트를 쓰던 것도 함께 바꾼다.
+    /// 설정 저장에 실패하면 false — 값은 되돌렸고 호스트 포트는 건드리지 않았다. moved 는 바뀐 호스트 수.
+    /// </summary>
+    private bool ApplyDefaultPorts(int ssh, int rdp, bool moveHosts, out int moved)
+    {
+        moved = 0;
         var (oldSsh, oldRdp) = (HostEntry.PreferredPort(Protocol.Ssh), HostEntry.PreferredPort(Protocol.Rdp));
-        if (oldSsh == ssh && oldRdp == rdp) return 0;
+        if (oldSsh == ssh && oldRdp == rdp) return true;
         // 바꿀 호스트는 기본 포트를 바꾸기 전에 고른다 (사용자가 호스트별로 바꾼 포트는 유지)
         var targets = moveHosts ? CloudHostsOnDefaultPorts(oldSsh, oldRdp, ssh != oldSsh, rdp != oldRdp).ToList() : new List<HostEntry>();
-        SettingsStore.Update(x => { x.DefaultSshPort = ssh; x.DefaultRdpPort = rdp; });
+        if (!SaveDefaultPortSettings(ssh, rdp)) return false;
         foreach (var h in targets) h.Port = h.Protocol == Protocol.Ssh ? ssh : rdp;
         if (targets.Count > 0) { SaveHosts(); RefreshHosts(); }
-        return targets.Count;
+        moved = targets.Count;
+        return true;
     }
 
     // ----- 언어 -----
@@ -419,6 +438,7 @@ public partial class MainWindow
         if (!SettingsStore.Global.Login.Enabled) { LoadLoginSettings(); return; }
         if (Dialog.Show(this, L.T("로그아웃할까요?\n다음 실행 때 다시 온라인으로 로그인해야 합니다. 로그인 기록이 지워지므로 인터넷이 없을 때의 오프라인 진입도 다시 로그인하기 전까지는 할 수 없습니다.\n\n열린 탭을 모두 닫고 Nubis 를 다시 시작합니다."),
                 L.T("로그아웃"), MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
+        if (RestartBlockedBySftpEdits()) return;   // 로그인 기록을 지우기 전에 확인 (지운 뒤 다시 시작하지 못하면 로그아웃만 된다)
         if (LoginState.SignOut()) App.Restart();
         else Dialog.Show(this, L.T("로그인 기록(login.json)을 지우지 못해 로그아웃하지 못했습니다. 다른 프로그램이 파일을 쓰고 있지 않은지 확인한 뒤 다시 시도하세요."),
                 L.T("로그아웃"), MessageBoxButton.OK, MessageBoxImage.Warning);

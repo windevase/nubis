@@ -98,8 +98,26 @@ public partial class App : Application
         var main = new MainWindow();
         MainWindow = main;
         ShutdownMode = ShutdownMode.OnMainWindowClose;
+        SettingsStore.SaveBlocked += OnSettingsSaveBlocked;
+        main.Loaded += (_, _) => Dispatcher.BeginInvoke(ShowSettingsSaveBlockedToast, DispatcherPriority.ApplicationIdle);
         main.Show();
         _startupDone = true;
+    }
+
+    private bool _settingsBlockedToastShown;
+
+    /// <summary>settings.json 이 잠겨 저장이 막혔을 때 (어느 스레드든) — UI 스레드에서 한 번 알린다</summary>
+    private void OnSettingsSaveBlocked() => Dispatcher.BeginInvoke(ShowSettingsSaveBlockedToast, DispatcherPriority.ApplicationIdle);
+
+    /// <summary>
+    /// 시작 때 settings.json 을 읽지 못해(다른 프로그램이 잠금) 이번 실행 내내 저장이 막혔는데 저장을 시도했으면, 실행당 한 번 알린다.
+    /// 보안 설정·언어·로그인은 저장 실패를 따로 알리지만 창 크기·테마 같은 나머지 설정은 조용히 사라진다.
+    /// </summary>
+    private void ShowSettingsSaveBlockedToast()
+    {
+        if (_settingsBlockedToastShown || !SettingsStore.SaveBlockedSeen || MainWindow is not { IsLoaded: true }) return;
+        _settingsBlockedToastShown = true;
+        Toast.Show(L.T("이번 실행에서는 설정이 저장되지 않습니다 (settings.json 을 읽지 못함)"), ToastKind.Warning, 8000);
     }
 
     /// <summary>재시작한 새 프로세스가 이전 프로세스가 끝나기를 기다리는 최대 시간</summary>
@@ -151,8 +169,10 @@ public partial class App : Application
     }
 
     /// <summary>앱을 다시 시작 (언어·로그인 설정을 바꾼 뒤). 같은 환경변수(NUBIS_DATA_DIR 등)로 새로 띄우고 지금 것은 끈다</summary>
-    public static void Restart()
+    /// <returns>false = 다시 시작하지 않았다 (SFTP 로 편집 중인 탭이 있어 알렸다)</returns>
+    public static bool Restart()
     {
+        if (Current.MainWindow is Nubis.MainWindow main && main.RestartBlockedBySftpEdits()) return false;
         try
         {
             var exe = Environment.ProcessPath;
@@ -161,6 +181,7 @@ public partial class App : Application
         }
         catch { }
         Current.Shutdown();
+        return true;
     }
 
     private static void OnUnhandled(object sender, DispatcherUnhandledExceptionEventArgs e)

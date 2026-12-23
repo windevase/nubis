@@ -33,9 +33,14 @@ public partial class MainWindow
     /// </summary>
     /// <param name="usePublic">null = 호스트 설정대로, true/false = 이번만 공인/사설 IP 로</param>
     private SessionTab? Connect(HostEntry saved, bool? usePublic = null) =>
-        GuardVaultUnavailable(() => ConnectCore(saved, usePublic), _ =>
-            Toast.Show(L.F("'{0}' 호스트에 지정한 Vault 계정을 확인할 수 없어 연결하지 않았습니다. vault.json 을 복구한 뒤 Nubis 를 다시 시작하세요.", saved.DisplayName),
+        GuardVaultUnavailable(() => ConnectCore(saved, usePublic), ex =>
+            // 계정을 확인하지 못한 호스트는 점프 서버일 수도 있다 — 예외가 가진 호스트 이름으로 알린다 (없으면 대상 호스트)
+            Toast.Show(L.F("'{0}' 호스트에 지정한 Vault 계정을 확인할 수 없어 연결하지 않았습니다. vault.json 을 복구한 뒤 Nubis 를 다시 시작하세요.", VaultUnavailableHostName(ex, saved)),
                 ToastKind.Error, 8000));
+
+    /// <summary>Vault 확인 실패 알림에 쓸 호스트 이름: 예외가 가진 이름(점프 서버 등), 없으면 연결하려던 호스트</summary>
+    internal static string VaultUnavailableHostName(VaultUnavailableException ex, HostEntry target) =>
+        string.IsNullOrEmpty(ex.HostName) ? target.DisplayName : ex.HostName;
 
     /// <summary>
     /// connect 를 실행하되 <see cref="VaultUnavailableException"/> 만 잡아 onUnavailable 로 알리고 null (UI 독립 — Audit8Fix2Tests).

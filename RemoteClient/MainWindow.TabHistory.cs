@@ -38,6 +38,19 @@ public partial class MainWindow
     private static int SftpEditingCount(SessionTab tab) =>
         tab.View is SshSessionView ssh ? FindSftpPanels(ssh).Sum(p => p.EditingCount) : 0;
 
+    /// <summary>
+    /// 다시 시작(App.Restart: 언어·로그인 설정 뒤)해도 되는지. 열린 탭에 SFTP 로 편집 중인 파일이 있으면 알리고 true(막음) —
+    /// 다시 시작은 창 닫기 확인·편집 업로드 대기를 거치지 않고 앱을 끄므로, 닫은 뒤 편집기에서 저장한 내용이 조용히 사라진다.
+    /// </summary>
+    internal bool RestartBlockedBySftpEdits()
+    {
+        var editing = _tabs.Sum(SftpEditingCount);
+        if (editing == 0) return false;
+        Dialog.Show(this, L.F("SFTP 로 편집 중인 파일이 {0}개 있어 다시 시작하지 않았습니다. 편집을 마치고 탭을 닫은 뒤 다시 시작하세요.", editing),
+            "Nubis", MessageBoxButton.OK, MessageBoxImage.Warning);
+        return true;
+    }
+
     private static IEnumerable<SftpPanel> FindSftpPanels(DependencyObject root)
     {
         foreach (var child in LogicalTreeHelper.GetChildren(root).OfType<DependencyObject>())

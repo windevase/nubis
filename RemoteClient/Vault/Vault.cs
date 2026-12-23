@@ -129,7 +129,10 @@ public sealed class VaultEntry : System.ComponentModel.INotifyPropertyChanged
 /// </summary>
 public sealed class VaultUnavailableException : InvalidOperationException
 {
-    public VaultUnavailableException(HostEntry host) : base(L.F("vault.json 을 읽지 못해 '{0}' 호스트에 지정한 Vault 계정을 확인할 수 없습니다. 다른 계정으로 대신 접속하지 않습니다.\n시작 때 나온 경고를 참고해 vault.json 을 복구한 뒤 Nubis 를 다시 시작하세요.", host.DisplayName)) { }
+    /// <summary>계정을 확인하지 못한 호스트의 표시 이름 (토스트 등이 대상 호스트가 아닌 이 호스트를 가리키게)</summary>
+    public string HostName { get; }
+
+    public VaultUnavailableException(HostEntry host) : base(L.F("vault.json 을 읽지 못해 '{0}' 호스트에 지정한 Vault 계정을 확인할 수 없습니다. 다른 계정으로 대신 접속하지 않습니다.\n시작 때 나온 경고를 참고해 vault.json 을 복구한 뒤 Nubis 를 다시 시작하세요.", host.DisplayName)) { HostName = host.DisplayName; }
 }
 
 /// <summary>vault.json 저장소. 앱 전체에서 하나의 목록을 공유한다 (비대화형 실행 스레드에서도 읽으므로 잠금)</summary>
@@ -156,7 +159,11 @@ public static class VaultStore
     /// </summary>
     public static bool LoadRecovered { get; internal set; }
 
-    /// <summary>목록이 온전하지 않을 수 있는 상태 (읽지 못함 · .bak 으로 복구). 저장에 성공하면 풀린다</summary>
+    /// <summary>
+    /// 목록이 온전하지 않을 수 있는 상태 (읽지 못함 · .bak 으로 복구). 읽지 못한 경우(LoadFailed)는 저장에 성공하면 풀리지만,
+    /// .bak 복구(LoadRecovered)는 이번 실행 동안 유지한다 — 다른 계정 수정·접속 비밀번호 저장 같은 저장 한 번으로, 복구된 오래된 목록에서
+    /// 빠진 계정이 "정말 지워진 것" 으로 바뀌지 않는다 (다시 시작하면 정상 원본을 읽는다)
+    /// </summary>
     public static bool MayBeIncomplete => LoadFailed || LoadRecovered;
 
     /// <summary>테스트용: 적재한 목록을 버려 다음 접근 때 vault.json 을 다시 읽게 한다</summary>
@@ -259,10 +266,10 @@ public static class VaultStore
         // 읽지 못한 vault.json 의 원본 사본도 만들지 못했으면 덮어쓰지 않는다 (새 계정 하나짜리 목록으로 계정들이 사라지지 않게)
         // (사본을 다시 만들어 보고, 파일이 없어졌으면 저장한다 — 잠깐의 잠금으로 이번 실행 내내 저장이 막히지 않게)
         if (!SafeFile.EnsureOriginalPreserved(FilePath))
-            throw new IOException(L.T("vault.json 을 읽지 못했고 원본 사본도 만들지 못해, 덮어쓰지 않도록 저장하지 않았습니다. 파일을 복구하거나 다른 곳으로 옮긴 뒤 Nubis 를 다시 시작하세요."));
+            throw new IOException(SafeFile.BlockedSaveMessage(FilePath, L.T("vault.json 을 읽지 못했고 원본 사본도 만들지 못해, 덮어쓰지 않도록 저장하지 않았습니다. 파일을 복구하거나 다른 곳으로 옮긴 뒤 Nubis 를 다시 시작하세요.")));
         SafeFile.WriteProtected(FilePath, JsonSerializer.Serialize(Entries, Options));
         LoadFailed = false;   // 저장했으면 지금 목록이 원본이다 (읽지 못한 원본은 .corrupt 사본에 있다)
-        LoadRecovered = false;
+        // LoadRecovered 는 풀지 않는다: 복구된 .bak 에서 빠진 최근 계정을 호스트가 계속 가리킬 수 있다
     }
 
     /// <summary>
