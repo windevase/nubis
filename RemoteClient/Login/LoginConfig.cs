@@ -144,12 +144,28 @@ public sealed class LoginState
     public const string FileName = "login.json";
     private static string FilePath => Path.Combine(AppPaths.RootDir, FileName);   // 공통 폴더 (로그인 전에 읽음)
 
-    public static LoginState? Load() =>
-        File.Exists(FilePath) ? SafeFile.LoadProtected<LoginState>(FilePath, s => JsonSerializer.Deserialize<LoginState>(s), () => new LoginState()) : null;
+    /// <summary>
+    /// 마지막 로그인 기록. 기록이 없으면 null. 암호화 표식이 없는 평문 login.json 은 받아들이지 않는다 (무효 → null, 다시 로그인):
+    /// 로그인 유지·오프라인 허용을 판단하는 파일이라, 같은 Windows 계정의 다른 프로그램이 평문으로 써 둔 기록으로 로그인 화면을 건너뛰게 하지 않는다.
+    /// 이 앱은 항상 암호화해 저장하므로 정상 사용에서는 평문 파일이 없다.
+    /// </summary>
+    public static LoginState? Load()
+    {
+        if (!File.Exists(FilePath)) return null;
+        try { if (!SafeFile.IsProtected(File.ReadAllBytes(FilePath))) return null; }
+        catch { /* 읽지 못함 — 아래 LoadProtected 가 오류 처리(잠금이면 원본을 건드리지 않음) */ }
+        return SafeFile.LoadProtected<LoginState>(FilePath, s => JsonSerializer.Deserialize<LoginState>(s), () => new LoginState());
+    }
 
-    /// <summary>온라인 로그인 성공 기록. orgMember = 이번 로그인에서 GitHub Organization 멤버 확인을 통과했는지</summary>
-    public static void Save(LoginIdentity who, LoginConfig cfg, bool orgMember = false) =>
-        SafeFile.WriteProtected(FilePath, JsonSerializer.Serialize(Create(who, cfg, orgMember, DateTime.UtcNow)));
+    /// <summary>
+    /// 온라인 로그인 성공 기록. orgMember = 이번 로그인에서 GitHub Organization 멤버 확인을 통과했는지.
+    /// 직전 기록을 .bak 으로 남기지 않는다 — 로그아웃·로그인 끄기(Clear) 뒤에도 예전 로그인 기록이 .bak 에 남아 복구돼 되살아나지 않게.
+    /// </summary>
+    public static void Save(LoginIdentity who, LoginConfig cfg, bool orgMember = false)
+    {
+        SafeFile.WriteProtected(FilePath, JsonSerializer.Serialize(Create(who, cfg, orgMember, DateTime.UtcNow)), keepBackup: false);
+        try { File.Delete(SafeFile.BackupPath(FilePath)); } catch { }   // 예전 버전이 남긴 .bak
+    }
 
     internal static LoginState Create(LoginIdentity who, LoginConfig cfg, bool orgMember, DateTime nowUtc)
     {
@@ -170,6 +186,8 @@ public sealed class LoginState
     public static void Clear()
     {
         try { File.Delete(FilePath); } catch { }
+        // .bak 이 남아 있으면 다음 읽기가 그것으로 복구해 로그아웃·로그인 끄기가 취소된다
+        try { File.Delete(SafeFile.BackupPath(FilePath)); } catch { }
     }
 
     /// <summary>

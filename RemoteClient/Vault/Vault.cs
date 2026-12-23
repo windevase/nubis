@@ -123,6 +123,15 @@ public sealed class VaultEntry : System.ComponentModel.INotifyPropertyChanged
     public VaultEntry Clone() => (VaultEntry)MemberwiseClone();
 }
 
+/// <summary>
+/// vault.json 을 읽지 못해 호스트가 고른 Vault 계정을 확인할 수 없다 (접속하지 않는다).
+/// 다른 계정(프로필·설정 기본)으로 대체하면 엉뚱한 계정으로 로그인을 시도해 계정이 잠기거나 비밀번호가 새어 나갈 수 있다.
+/// </summary>
+public sealed class VaultUnavailableException : InvalidOperationException
+{
+    public VaultUnavailableException(HostEntry host) : base(L.F("vault.json 을 읽지 못해 '{0}' 호스트에 지정한 Vault 계정을 확인할 수 없습니다. 다른 계정으로 대신 접속하지 않습니다.\n시작 때 나온 경고를 참고해 vault.json 을 복구한 뒤 Nubis 를 다시 시작하세요.", host.DisplayName)) { }
+}
+
 /// <summary>vault.json 저장소. 앱 전체에서 하나의 목록을 공유한다 (비대화형 실행 스레드에서도 읽으므로 잠금)</summary>
 public static class VaultStore
 {
@@ -139,7 +148,7 @@ public static class VaultStore
     };
 
     /// <summary>vault.json 을 읽지 못해(.bak 복구도 실패) 빈 목록으로 시작했는지</summary>
-    public static bool LoadFailed { get; private set; }
+    public static bool LoadFailed { get; internal set; }
 
     private static List<VaultEntry> Entries
     {

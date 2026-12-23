@@ -73,10 +73,54 @@ public static class AppPaths
                     }
                     catch { /* 이 파일은 다음 실행에서 다시 시도 */ }
                 }
+                NoteLegacyLeftovers(legacy);
             }
         }
         catch { }
         return dir;
+    }
+
+    // 예전 폴더에 평문으로 남은 계정·서버 목록 파일 (Migrate 가 정적 초기화 중에 채운다 — 초기값을 주지 않는다: 필드 초기화가 다시 비우지 않게)
+    private static List<string>? _legacyLeftovers;
+
+    private static void NoteLegacyLeftovers(string legacyDir)
+    {
+        var left = FindPlaintextLeftovers(legacyDir);
+        if (left.Count == 0) return;
+        (_legacyLeftovers ??= new List<string>()).AddRange(left);
+    }
+
+    /// <summary>
+    /// 예전 폴더(legacyDir)에 남은 평문 계정·서버 목록 파일 (hosts.json 등과 그 .bak). 이미 암호화된 파일은 제외.
+    /// </summary>
+    internal static List<string> FindPlaintextLeftovers(string legacyDir)
+    {
+        var found = new List<string>();
+        foreach (var name in MigratedSecretFiles)
+            foreach (var f in new[] { name, name + ".bak" })
+            {
+                var path = Path.Combine(legacyDir, f);
+                try
+                {
+                    if (File.Exists(path) && !SafeFile.IsProtected(File.ReadAllBytes(path))) found.Add(path);
+                }
+                catch { found.Add(path); }   // 읽지 못한 파일은 평문이 아니라고 단정할 수 없다
+            }
+        return found;
+    }
+
+    /// <summary>
+    /// 앱 시작 때(언어를 정한 뒤) 부른다: 예전 폴더에 평문 서버 목록·계정 파일이 지워지지 않고 남았으면 시작 경고에 올린다.
+    /// 정적 초기화 중에는 아직 화면 언어가 정해지지 않아 여기서 문구를 만든다.
+    /// </summary>
+    public static void ReportLegacyLeftovers()
+    {
+        var left = _legacyLeftovers;
+        if (left == null || left.Count == 0) return;
+        _legacyLeftovers = null;
+        lock (SafeFile.LoadWarnings)
+            SafeFile.LoadWarnings.Add(L.F("예전 폴더에 평문으로 저장된 서버·계정 파일이 남아 있습니다 (자동으로 지우지 못함):\n{0}\n\n다른 프로그램이 쓰고 있지 않은지 확인하고 Nubis 를 다시 시작하면 다시 정리합니다. 그래도 남으면 직접 지우세요.",
+                string.Join("\n", left)));
     }
 
     /// <summary>예전 폴더에서 복사해 온 계정·서버 목록 파일 (평문이면 새 폴더에서 암호화한 뒤 예전 평문을 지운다)</summary>
@@ -89,7 +133,10 @@ public static class AppPaths
     /// </summary>
     internal static void RemoveMigratedPlaintext(string legacyFile, string target)
     {
-        if (Array.IndexOf(MigratedSecretFiles, Path.GetFileName(legacyFile).ToLowerInvariant()) < 0) return;
+        // 직전 저장본(.bak) 평문도 같은 방식으로 (hosts.json.bak 등 — 서버 목록·계정 이름이 그대로 들어 있다)
+        var legacyName = Path.GetFileName(legacyFile).ToLowerInvariant();
+        if (legacyName.EndsWith(".bak", StringComparison.Ordinal)) legacyName = legacyName[..^4];
+        if (Array.IndexOf(MigratedSecretFiles, legacyName) < 0) return;
         if (!File.Exists(legacyFile) || !File.Exists(target)) return;
         var legacyBytes = File.ReadAllBytes(legacyFile);
         if (SafeFile.IsProtected(legacyBytes)) return;
@@ -177,10 +224,15 @@ public static class SafeFile
     public static T LoadProtected<T>(string path, Func<string, T?> parse, Func<T> fallback, out bool failed) where T : class
     {
         failed = false;
-        if (!File.Exists(path)) return fallback();
+        Func<byte[], T?> parseBytes = bytes => parse(UnprotectBytes(bytes));
+        if (!File.Exists(path)) return LoadMissing(path, parseBytes, fallback, true, out failed);
+        byte[] bytes;
+        try { bytes = ReadAllBytesRetry(path); }
+        catch (Exception ex) when (IsTransientReadError(ex)) { return Unreadable(path, ex, fallback, out failed); }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException) { return LoadMissing(path, parseBytes, fallback, true, out failed); }
+        catch (Exception ex) { return Recover(path, parseBytes, fallback, ex.Message.Split('\n')[0], out failed); }
         try
         {
-            var bytes = File.ReadAllBytes(path);
             var value = parse(UnprotectBytes(bytes)) ?? fallback();
             if (!IsProtected(bytes))
             {
@@ -193,8 +245,78 @@ public static class SafeFile
         catch (Exception ex)
         {
             var why = ex is CryptographicException ? L.T("이 PC·이 Windows 계정에서 만든 파일이 아니라 풀 수 없습니다") : ex.Message.Split('\n')[0];
-            return Recover(path, bytes => parse(UnprotectBytes(bytes)), fallback, why, out failed);
+            return Recover(path, parseBytes, fallback, why, out failed);
         }
+    }
+
+    // 공유 위반(백신 검사·다른 프로그램이 잠깐 잡고 있음)·접근 거부는 파일이 손상된 것이 아니다 — 짧게 다시 읽어 보고, 그래도 안 되면 원본을 건드리지 않는다
+    private const int ReadAttempts = 3;
+    private const int ReadRetryDelayMs = 200;
+
+    /// <summary>다시 읽어 볼 만한 읽기 오류: 없는 파일이 아닌 IOException(공유 위반 등) · UnauthorizedAccessException</summary>
+    internal static bool IsTransientReadError(Exception ex) =>
+        ex is UnauthorizedAccessException || (ex is IOException && ex is not (FileNotFoundException or DirectoryNotFoundException));
+
+    private static byte[] ReadAllBytesRetry(string path)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            try { return File.ReadAllBytes(path); }
+            catch (Exception ex) when (attempt < ReadAttempts && IsTransientReadError(ex)) { System.Threading.Thread.Sleep(ReadRetryDelayMs); }
+        }
+    }
+
+    /// <summary>
+    /// 읽기 오류(잠금·권한)로 읽지 못한 경우: 손상이 아니므로 원본을 .bak 으로 덮거나 사본을 만들지 않고, 빈 값(failed = true)으로 시작한다.
+    /// 이 파일 위에 저장하면 원본을 잃으므로 사본을 만들 수 있을 때까지(EnsureOriginalPreserved) 저장을 막아 둔다.
+    /// </summary>
+    private static T Unreadable<T>(string path, Exception ex, Func<T> fallback, out bool failed) where T : class
+    {
+        string key;
+        try { key = Path.GetFullPath(path); } catch { key = path; }
+        lock (CorruptCopied) CorruptCopied[key] = false;
+        if (FirstReport(path))
+            lock (LoadWarnings)
+                LoadWarnings.Add(L.F("{0} 을(를) 읽지 못해 빈 상태로 시작했습니다. 다른 프로그램이 파일을 쓰고 있거나 접근 권한이 없어, 손상으로 보지 않고 원본은 건드리지 않았습니다.\n그 파일을 쓰는 프로그램을 닫고 Nubis 를 다시 시작하세요. 그 전에는 원본을 지키기 위해 이 파일에 저장하지 않습니다.\n({1})",
+                    Path.GetFileName(path), ex.Message.Split('\n')[0]));
+        failed = true;
+        return fallback();
+    }
+
+    // 원본이 없고 .bak 만 있다고 알린 파일 (경로) — 복구를 못 했을 때 읽을 때마다 경고가 쌓이지 않게
+    private static readonly HashSet<string> ReportedMissing = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// 원본 파일이 없을 때: 직전 저장본(.bak)만 남아 있으면 빈 목록으로 시작하지 않고 Recover 처럼 .bak 으로 복구하고 알린다
+    /// (File.Replace 도중 중단·원본만 지워진 경우). 의도해서 지운 것이면 .bak 도 지워야 한다 — 경고에 안내.
+    /// .bak 이 없거나 restoreBackup 이 false 면 fallback (failed = false).
+    /// </summary>
+    private static T LoadMissing<T>(string path, Func<byte[], T?> parseBytes, Func<T> fallback, bool restoreBackup, out bool failed) where T : class
+    {
+        failed = false;
+        var bak = BackupPath(path);
+        if (!restoreBackup || !File.Exists(bak)) return fallback();
+        string key;
+        try { key = Path.GetFullPath(path); } catch { key = path; }
+        bool first;
+        lock (ReportedMissing) first = ReportedMissing.Add(key);
+        try
+        {
+            if (parseBytes(ReadAllBytesRetry(bak)) is { } recovered)
+            {
+                try { if (!File.Exists(path)) File.Copy(bak, path, overwrite: false); } catch { /* 되돌려 쓰지 못함 — 이번 값은 .bak 그대로 쓴다 */ }
+                if (first)
+                    lock (LoadWarnings)
+                        LoadWarnings.Add(L.F("{0} 이(가) 없어 직전 저장본({1})으로 복구했습니다.\n일부러 지운 것이면 {1} 도 함께 지우세요.",
+                            Path.GetFileName(path), bak));
+                return recovered;
+            }
+        }
+        catch { /* .bak 도 읽지 못함 — 빈 값으로 */ }
+        if (first)
+            lock (LoadWarnings)
+                LoadWarnings.Add(L.F("{0} 이(가) 없고 직전 저장본({1})도 읽지 못해 빈 상태로 시작했습니다.", Path.GetFileName(path), bak));
+        return fallback();
     }
 
     /// <summary>
@@ -227,15 +349,28 @@ public static class SafeFile
     public static T Load<T>(string path, Func<string, T?> parse, Func<T> fallback, out bool failed, bool restoreBackup = true) where T : class
     {
         failed = false;
-        if (!File.Exists(path)) return fallback();
+        Func<byte[], T?> parseBytes = bytes => parse(DecodeText(bytes));
+        if (!File.Exists(path)) return LoadMissing(path, parseBytes, fallback, restoreBackup, out failed);
+        byte[] bytes;
+        try { bytes = ReadAllBytesRetry(path); }
+        catch (Exception ex) when (IsTransientReadError(ex)) { return Unreadable(path, ex, fallback, out failed); }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException) { return LoadMissing(path, parseBytes, fallback, restoreBackup, out failed); }
+        catch (Exception ex) { return Recover(path, parseBytes, fallback, ex.Message.Split('\n')[0], out failed, restoreBackup); }
         try
         {
-            return parse(File.ReadAllText(path)) ?? fallback();
+            return parseBytes(bytes) ?? fallback();
         }
         catch (Exception ex)
         {
-            return Recover(path, bytes => parse(Encoding.UTF8.GetString(bytes).TrimStart('﻿')), fallback, ex.Message.Split('\n')[0], out failed, restoreBackup);
+            return Recover(path, parseBytes, fallback, ex.Message.Split('\n')[0], out failed, restoreBackup);
         }
+    }
+
+    /// <summary>File.ReadAllText 와 같게: BOM 으로 인코딩을 알아보고, 없으면 UTF-8</summary>
+    private static string DecodeText(byte[] bytes)
+    {
+        using var reader = new StreamReader(new MemoryStream(bytes), Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+        return reader.ReadToEnd();
     }
 
     // 읽기 실패로 원본 사본(.corrupt)을 만들었는지 (경로 → 성공 여부). 만들지 못했으면 원본 위에 저장하면 내용이 영영 사라진다
@@ -606,8 +741,7 @@ public static class SettingsStore
         // 로그인 설정은 공통 settings.json 에만 둔다 — 프로필 사본에 남으면 아무도 읽지 않는 Client Secret 사본이 생기고,
         // "로그인을 끄려면 settings.json 의 Login → Provider" 안내를 따라 프로필 쪽 파일을 고쳐도 효과가 없어 헷갈린다
         StripGlobalOnly(Current);
-        lock (WriteGate)
-            try { SafeFile.WriteAtomic(FilePath, JsonSerializer.Serialize(Current, WriteOptions)); } catch { }
+        lock (WriteGate) TryWrite(FilePath, Current);
     }
 
     /// <summary>프로필(계정별) 설정에서 공통 설정 전용 값(로그인)을 비운다. 언어는 값만 남아 해가 없어 그대로 둔다</summary>
@@ -617,49 +751,97 @@ public static class SettingsStore
     // 직렬화하는 동안 다른 쪽이 값을 바꿔 예외로 저장이 조용히 빠지지 않게
     private static readonly object WriteGate = new();
 
-    /// <summary>지금 계정의 설정 변경 (테마·글꼴·SFTP·기본 포트 …)</summary>
-    public static void Update(Action<AppSettings> change)
+    /// <summary>
+    /// 마지막 settings.json 저장의 오류 메시지 (성공했으면 null). 저장 결과를 보고 사용자에게 알려야 하는 호출부가 읽는다
+    /// (Update* 가 false 를 돌려준 직후 UI 스레드에서).
+    /// </summary>
+    public static string? LastWriteError { get; private set; }
+
+    private static string? _lastLoggedError;
+
+    /// <summary>
+    /// settings.json 을 쓴다. 읽지 못한 원본의 사본을 만들지 못했으면 덮어쓰지 않는다. 실패하면 false (LastWriteError 에 이유, error.log 에 기록).
+    /// WriteGate 안에서 부른다.
+    /// </summary>
+    private static bool TryWrite(string path, AppSettings settings)
+    {
+        try
+        {
+            if (!SafeFile.EnsureOriginalPreserved(path))
+                throw new IOException(L.F("{0} 을(를) 읽지 못했고 원본 사본도 만들지 못해, 덮어쓰지 않도록 저장하지 않았습니다.", Path.GetFileName(path)));
+            SafeFile.WriteAtomic(path, JsonSerializer.Serialize(settings, WriteOptions));
+            LastWriteError = null;
+            _lastLoggedError = null;
+            return true;
+        }
+        catch (Exception ex)
+        {
+            var message = ex.Message.Split('\n')[0];
+            LastWriteError = message;
+            // 같은 오류가 반복(창 위치 저장 등)돼도 로그가 쌓이지 않게 한 번만
+            if (_lastLoggedError != message)
+            {
+                _lastLoggedError = message;
+                try
+                {
+                    var log = Path.Combine(Path.GetDirectoryName(path) ?? AppPaths.DataDir, "error.log");
+                    LogFiles.Rotate(log);
+                    File.AppendAllText(log, $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] settings.json 저장 실패 ({path}): {ex.Message}\r\n");
+                }
+                catch { /* 로그 실패는 무시 */ }
+            }
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// 지금 계정의 설정 변경 (테마·글꼴·SFTP·기본 포트 …). 저장에 실패하면 false — 메모리 값은 바뀐 채 남는다(이번 실행에는 적용).
+    /// 보안 설정처럼 저장되지 않은 채 적용돼 있으면 안 되는 값은 revertOnFailure 로 메모리 값도 되돌린다.
+    /// </summary>
+    public static bool Update(Action<AppSettings> change, Action<AppSettings>? revertOnFailure = null)
+    {
+        bool ok;
+        lock (WriteGate)
+        {
+            change(Current);
+            ok = TryWrite(FilePath, Current);
+            if (!ok) revertOnFailure?.Invoke(Current);
+        }
+        Changed?.Invoke();
+        return ok;
+    }
+
+    /// <summary>화면 상태(창 크기·그룹 접힘 등) 저장 — 열린 터미널에 설정을 다시 보내지 않는다. 실패하면 false (로그만)</summary>
+    public static bool UpdateState(Action<AppSettings> change)
     {
         lock (WriteGate)
         {
             change(Current);
-            try { SafeFile.WriteAtomic(FilePath, JsonSerializer.Serialize(Current, WriteOptions)); }
-            catch { }
+            return TryWrite(FilePath, Current);
         }
-        Changed?.Invoke();
     }
 
-    /// <summary>화면 상태(창 크기·그룹 접힘 등) 저장 — 열린 터미널에 설정을 다시 보내지 않는다</summary>
-    public static void UpdateState(Action<AppSettings> change)
+    /// <summary>공통 설정 변경 (언어·로그인). 저장에 실패하면 false — Update 와 같다 (revertOnFailure 로 메모리 값 되돌리기)</summary>
+    public static bool UpdateGlobal(Action<AppSettings> change, Action<AppSettings>? revertOnFailure = null)
     {
+        bool ok;
         lock (WriteGate)
         {
-            change(Current);
-            try { SafeFile.WriteAtomic(FilePath, JsonSerializer.Serialize(Current, WriteOptions)); }
-            catch { }
+            change(Global);
+            ok = TryWrite(GlobalPath, Global);
+            if (!ok) revertOnFailure?.Invoke(Global);
         }
+        Changed?.Invoke();
+        return ok;
     }
 
-    /// <summary>공통 설정 변경 (언어·로그인)</summary>
-    public static void UpdateGlobal(Action<AppSettings> change)
+    /// <summary>공통 설정의 상태 값 저장 (새 버전 확인 시각 등) — 열린 터미널에 설정을 다시 보내지 않는다. 실패하면 false (로그만)</summary>
+    public static bool UpdateGlobalState(Action<AppSettings> change)
     {
         lock (WriteGate)
         {
             change(Global);
-            try { SafeFile.WriteAtomic(GlobalPath, JsonSerializer.Serialize(Global, WriteOptions)); }
-            catch { }
-        }
-        Changed?.Invoke();
-    }
-
-    /// <summary>공통 설정의 상태 값 저장 (새 버전 확인 시각 등) — 열린 터미널에 설정을 다시 보내지 않는다</summary>
-    public static void UpdateGlobalState(Action<AppSettings> change)
-    {
-        lock (WriteGate)
-        {
-            change(Global);
-            try { SafeFile.WriteAtomic(GlobalPath, JsonSerializer.Serialize(Global, WriteOptions)); }
-            catch { }
+            return TryWrite(GlobalPath, Global);
         }
     }
 }
@@ -702,8 +884,10 @@ public static class KnownHostStore
     private static Dictionary<string, string>? TryLoad()
     {
         var path = AppPaths.KnownHostsFile;
-        if (!File.Exists(path)) { LoadFailed = false; _failedFile = null; _cache = null; _cacheFile = null; return new Dictionary<string, string>(); }
-        var stamp = Stamp(path);
+        var exists = File.Exists(path);
+        // 원본이 없어도 직전 저장본(.bak)이 있으면 LoadProtected 가 그것으로 복구한다 (빈 목록이면 모든 서버가 "처음 보는 서버" 가 된다)
+        if (!exists && !File.Exists(SafeFile.BackupPath(path))) { LoadFailed = false; _failedFile = null; _cache = null; _cacheFile = null; return new Dictionary<string, string>(); }
+        var stamp = exists ? Stamp(path) : (path, DateTime.MinValue, -1L);
         if (_failedFile is { } f && f == stamp) { LoadFailed = true; return null; }
         if (_cache != null && _cacheFile is { } c && c == stamp) { LoadFailed = false; return _cache; }
         _cache = null;
