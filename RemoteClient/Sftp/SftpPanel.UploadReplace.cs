@@ -23,10 +23,17 @@ public partial class SftpPanel
     /// </summary>
     /// <param name="open">올릴 내용 (부를 때마다 처음부터 읽는 새 스트림 — 교체 실패 때 다시 올린다)</param>
     /// <param name="knownMissing">방금 폴더 목록으로 없다고 확인함 — 다시 묻지 않는다</param>
+    /// <param name="rawReplace">
+    /// 교체를 REALPATH 없이 한다 (MCP sftp_upload): 원본 속성은 LSTAT 으로 보고(링크면 거부 — 승인 뒤 링크로 바뀐 것), 마지막 바꿔치기는 경로를 그대로 posix-rename
+    /// 해서 그사이 그 이름이 링크로 바뀌어도 링크가 가리키는 파일이 아니라 링크 자체만 바뀐다. SftpRaw 를 못 쓰면 예전 방식(RenameFile)
+    /// </param>
     internal static async Task UploadOneAsync(SftpClient c, Func<Stream> open, string remote, IProgress<Renci.SshNet.UploadFileProgressReport> progress, CancellationToken ct,
-        bool knownMissing = false)
+        bool knownMissing = false, bool rawReplace = false)
     {
-        var old = knownMissing ? null : await Task.Run(() => TryGetAttributes(c, remote), ct);
+        rawReplace = rawReplace && SftpRaw.LStatSupported && SftpRaw.PosixRenameSupported && remote.StartsWith('/');
+        var old = knownMissing ? null : await Task.Run(() => rawReplace ? TryLStatAttributes(c, remote) : TryGetAttributes(c, remote), ct);
+        if (rawReplace && old is { IsSymbolicLink: true })
+            throw new InvalidOperationException(L.T("원격 대상이 링크로 바뀌어 덮어쓰지 않았습니다."));
         if (old == null)
         {
             try { await UploadToAsync(c, open, remote, progress, ct); }
@@ -92,16 +99,66 @@ public partial class SftpPanel
                 c.SetAttributes(temp, a);
             }
             catch { /* 권한을 못 옮겨도 교체는 진행 (소유자·그룹은 TryMatchOwner 에서 이미 맞춤) */ }
-            try { c.RenameFile(temp, remote, true); return true; }   // posix-rename: 원자적 교체 (OpenSSH)
-            catch { MarkSwapReplaceUnsupported(c); return false; }   // 이 연결에서는 다음부터 바로 덮어쓴다
+            try
+            {
+                // posix-rename: 원자적 교체 (OpenSSH)
+                if (rawReplace) SftpRaw.PosixRename(c, temp, remote);
+                else c.RenameFile(temp, remote, true);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                // 서버가 posix-rename 을 지원하지 않을 때만 이 연결에서는 다음부터 바로 덮어쓴다 — 권한·일시 오류 등은 이 파일만 직접 덮어쓰고 기억하지 않는다
+                if (IsSwapUnsupportedError(ex)) MarkSwapReplaceUnsupported(c);
+                return false;
+            }
         }, CancellationToken.None);
         if (replaced) return;
 
         // posix-rename 미지원 등으로 교체 실패: 원본은 건드리지 않았으니 원본에 바로 덮어쓰고, 끝나면 임시 파일을 지운다.
         // 이 두 번째 전송이 실패·취소되면 원본이 일부만 덮어써졌을 수 있다 — 임시 파일은 올릴 내용의 완전한 사본이므로 지우지 않고 경로를 알린다
-        try { await UploadToAsync(c, open, remote, progress, ct); }
+        await OverwriteAfterFailedSwapAsync(open, fs => UploadStreamAsync(c, fs, remote, progress, ct), () => Task.Run(() => RemoveQuietly(c, temp)), temp, ct);
+    }
+
+    /// <summary>
+    /// 바꿔치기가 안 돼 원본에 바로 덮어쓰는 두 번째 전송. 원본을 건드리기 전에(이미 취소됨 · 올릴 내용을 다시 못 열어 거부됨) 실패하면
+    /// 원본은 그대로이므로 임시 파일을 지우고 원래 예외를 그대로 던진다. 전송을 시작한 뒤의 실패·취소만 원본이 일부만 덮어써졌을 수 있어
+    /// 임시 파일(올릴 내용의 완전한 사본)을 남기고 <see cref="SftpTempKeptException"/>(InnerException = 원래 예외)으로 알린다
+    /// </summary>
+    internal static async Task OverwriteAfterFailedSwapAsync(Func<Stream> open, Func<Stream, Task> upload, Func<Task> removeTemp, string temp, CancellationToken ct)
+    {
+        Stream fs;
+        try
+        {
+            ct.ThrowIfCancellationRequested();
+            fs = open();
+        }
+        catch
+        {
+            await removeTemp();
+            throw;
+        }
+        try { await using (fs) await upload(fs); }
         catch (Exception ex) { throw new SftpTempKeptException(temp, ex); }
-        await Task.Run(() => { RemoveQuietly(c, temp); });
+        await removeTemp();
+    }
+
+    /// <summary>
+    /// 교체(posix-rename) 실패가 "이 서버는 이 방식을 못 한다"는 뜻인가 — SSH.NET 은 확장이 광고되지 않으면 NotSupportedException,
+    /// 서버가 SSH_FX_OP_UNSUPPORTED 로 답하면 메시지에 unsupported 가 든 SshException 을 던진다. 권한 없음·경로 없음·연결 끊김 등은 아니다
+    /// </summary>
+    internal static bool IsSwapUnsupportedError(Exception ex) => ex switch
+    {
+        NotSupportedException => true,
+        SftpPermissionDeniedException or SftpPathNotFoundException or SshConnectionException or SshOperationTimeoutException => false,
+        SshException e => e.Message.Contains("unsupported", StringComparison.OrdinalIgnoreCase) || e.Message.Contains("not supported", StringComparison.OrdinalIgnoreCase),
+        _ => false,
+    };
+
+    private static Renci.SshNet.Sftp.SftpFileAttributes? TryLStatAttributes(SftpClient c, string path)
+    {
+        try { return SftpRaw.LStat(c, path); }
+        catch (SftpPathNotFoundException) { return null; }
     }
 
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<object, object> NoSwapReplace = new();
@@ -129,8 +186,11 @@ public partial class SftpPanel
     private static async Task UploadToAsync(SftpClient c, Func<Stream> open, string path, IProgress<Renci.SshNet.UploadFileProgressReport> progress, CancellationToken ct)
     {
         await using var fs = open();
-        await c.UploadFileAsync(fs, path, true, progress, ct);
+        await UploadStreamAsync(c, fs, path, progress, ct);
     }
+
+    private static Task UploadStreamAsync(SftpClient c, Stream fs, string path, IProgress<Renci.SshNet.UploadFileProgressReport> progress, CancellationToken ct) =>
+        c.UploadFileAsync(fs, path, true, progress, ct);
 
     /// <summary>
     /// 바꿔치기 업로드를 해도 되는가 — 방금 만든 임시 파일(소유자 = 접속한 사용자)의 소유자·그룹이 원래 파일과 같을 때만.

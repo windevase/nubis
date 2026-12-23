@@ -360,5 +360,12 @@ public static class McpSftpRules
 
     /// <summary>sftp_upload: 로컬 폴더를 훑으며 건너뛴 항목(정션·심볼릭 링크 폴더·열 수 없는 항목) 안내 — 없으면 빈 문자열</summary>
     public static string LocalSkipText(int skipped) =>
-        skipped <= 0 ? "" : $"정션·심볼릭 링크 폴더나 열 수 없는 항목 {skipped}개는 건너뜀 (링크는 따라가지 않음)";
+        skipped <= 0 ? "" : $"정션·심볼릭 링크 폴더·파일이나 열 수 없는 항목 {skipped}개는 건너뜀 (링크는 따라가지 않음)";
+
+    /// <summary>서버가 '/' 가 든 이름을 돌려줘 중단 — MCP 결과·감사 로그용 한국어 원문 (이름의 제어 문자는 드러낸다). SftpRaw 의 예외 문구는 패널용(번역됨)이라 쓰지 않는다</summary>
+    public static string UnsafeNameMessage(string name) => $"서버가 '/' 가 든 이름을 돌려줘 중단했습니다: {McpHelpers.VisibleControlChars(name)}";
+
+    /// <summary>폴더 삭제 도중 폴더가 바뀌어(없어짐 · 링크로 바뀜 · 목록이 다른 곳의 것) 중단 — MCP 결과·감사 로그용 한국어 원문</summary>
+    public static string TreeChangedMessage(string path) =>
+        $"지우는 도중 폴더가 바뀌어(없어짐 · 링크로 바뀜 · 목록이 다른 폴더의 것) 중단했습니다: {McpHelpers.VisibleControlChars(path)} — 이미 지운 항목은 되돌릴 수 없으니 상태를 다시 확인하세요.";
 }

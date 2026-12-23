@@ -338,16 +338,21 @@ public partial class MainWindow
                     var before = deleted;
                     try
                     {
-                        // 패널 삭제와 같은 안전한 재귀 삭제 (SftpRaw.DeleteTree)
-                        SftpRaw.DeleteTree(c, tg.Path, tg.IsDir, tg.IsLink, ct, () =>
+                        // 패널 삭제와 같은 안전한 재귀 삭제 (SftpRaw.DeleteTree). SftpRaw 의 예외 문구는 패널용(번역됨)이라 MCP 결과·감사 로그에는 한국어 원문으로 바꿔 쓴다
+                        try
                         {
-                            // 승인 뒤 늘어난 항목까지 끝없이 지우지 않게 실제 삭제에도 한도를 둔다
-                            if (deleted >= MaxSftpDeleteItems)
+                            SftpRaw.DeleteTree(c, tg.Path, tg.IsDir, tg.IsLink, ct, () =>
                             {
-                                capHit = true;
-                                throw new McpToolException($"지운 항목이 {MaxSftpDeleteItems}개에 이르러 멈췄습니다 (승인 때 {total}개). 남은 항목은 다시 확인하세요.");
-                            }
-                        }, () => deleted++);
+                                // 승인 뒤 늘어난 항목까지 끝없이 지우지 않게 실제 삭제에도 한도를 둔다
+                                if (deleted >= MaxSftpDeleteItems)
+                                {
+                                    capHit = true;
+                                    throw new McpToolException($"지운 항목이 {MaxSftpDeleteItems}개에 이르러 멈췄습니다 (승인 때 {total}개). 남은 항목은 다시 확인하세요.");
+                                }
+                            }, () => deleted++);
+                        }
+                        catch (SftpRaw.UnsafeNameException ex) { throw new McpToolException(McpSftpRules.UnsafeNameMessage(ex.Name)); }
+                        catch (SftpRaw.TreeChangedException ex) { throw new McpToolException(McpSftpRules.TreeChangedMessage(ex.Path)); }
                         donePaths.Add(tg.Path);
                     }
                     // 여러 항목이면 한 항목의 실패(권한 없음 · 그사이 없어짐 · 이상한 이름)로 나머지를 멈추지 않는다 —
@@ -375,7 +380,7 @@ public partial class MainWindow
     private static string ChildPath(string dir, string name)
     {
         try { return SftpRaw.ChildPath(dir, name); }
-        catch (SftpRaw.UnsafeNameException) { throw new McpToolException($"서버가 '/' 가 든 이름을 돌려줘 중단했습니다: {McpHelpers.VisibleControlChars(name)}"); }
+        catch (SftpRaw.UnsafeNameException ex) { throw new McpToolException(McpSftpRules.UnsafeNameMessage(ex.Name)); }
     }
 
     // ---------------- sftp_write ----------------
