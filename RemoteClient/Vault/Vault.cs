@@ -150,6 +150,21 @@ public static class VaultStore
     /// <summary>vault.json 을 읽지 못해(.bak 복구도 실패) 빈 목록으로 시작했는지</summary>
     public static bool LoadFailed { get; internal set; }
 
+    /// <summary>
+    /// vault.json 이 없거나 읽지 못해 직전 저장본(.bak)으로 복구해 읽었는지. .bak 은 최근 추가한 계정이 없을 수 있는 예전 목록이라
+    /// 호스트가 고른 계정을 못 찾아도 정말 지워진 것인지 알 수 없다 — LoadFailed 와 같게 다른 계정으로 대체하지 않는다
+    /// </summary>
+    public static bool LoadRecovered { get; internal set; }
+
+    /// <summary>목록이 온전하지 않을 수 있는 상태 (읽지 못함 · .bak 으로 복구). 저장에 성공하면 풀린다</summary>
+    public static bool MayBeIncomplete => LoadFailed || LoadRecovered;
+
+    /// <summary>테스트용: 적재한 목록을 버려 다음 접근 때 vault.json 을 다시 읽게 한다</summary>
+    internal static void ResetForTests()
+    {
+        lock (Gate) { _entries = null; LoadFailed = false; LoadRecovered = false; }
+    }
+
     private static List<VaultEntry> Entries
     {
         get
@@ -157,8 +172,9 @@ public static class VaultStore
             lock (Gate)
             {
                 if (_entries != null) return _entries;
-                _entries = SafeFile.LoadProtected(FilePath, s => JsonSerializer.Deserialize<List<VaultEntry>>(s, Options), () => new List<VaultEntry>(), out var failed);
+                _entries = SafeFile.LoadProtected(FilePath, s => JsonSerializer.Deserialize<List<VaultEntry>>(s, Options), () => new List<VaultEntry>(), out var failed, out var recovered);
                 LoadFailed = failed;
+                LoadRecovered = recovered;
                 var migrated = false;
                 foreach (var e in _entries) migrated |= e.MigrateLegacy();
                 if (migrated) { try { Save(); } catch { } }
@@ -246,6 +262,7 @@ public static class VaultStore
             throw new IOException(L.T("vault.json 을 읽지 못했고 원본 사본도 만들지 못해, 덮어쓰지 않도록 저장하지 않았습니다. 파일을 복구하거나 다른 곳으로 옮긴 뒤 Nubis 를 다시 시작하세요."));
         SafeFile.WriteProtected(FilePath, JsonSerializer.Serialize(Entries, Options));
         LoadFailed = false;   // 저장했으면 지금 목록이 원본이다 (읽지 못한 원본은 .corrupt 사본에 있다)
+        LoadRecovered = false;
     }
 
     /// <summary>
