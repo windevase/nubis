@@ -86,6 +86,8 @@ public partial class App : Application
         try { K8sStore.Preload(); } catch { }
         // 지난 실행이 비정상 종료해 남은 복호화 kubeconfig (다른 Nubis 가 쓰는 중인 파일은 열려 있어 남는다)
         try { SecureTempFile.CleanupStale(SecureTempFile.K8sDir); } catch { }
+        // 지난 실행이 남긴 SFTP 편집 임시 폴더 (하루 넘게 손대지 않은 것만) — 백그라운드에서, 시작을 늦추지 않게
+        _ = SftpPanel.CleanupTempOnStartup();
 
         var main = new MainWindow();
         MainWindow = main;
