@@ -281,7 +281,7 @@ public class Audit8McpFix2Tests
 
     [Theory]
     [InlineData("Get-Content -Path C:\\Windows\\win.ini")]
-    [InlineData("Get-Content C:\\x.txt -Tail 20")]
+    [InlineData("Get-Content C:\\x.txt -TotalCount 20")]
     [InlineData("Get-ChildItem -Path C:\\ -Recurse")]
     [InlineData("Get-ChildItem -Path C:\\Windows -Filter *.log")]
     [InlineData("Get-Item -Path C:\\Windows")]
@@ -295,9 +295,6 @@ public class Audit8McpFix2Tests
     [InlineData("Get-Process -Name svchost")]
     [InlineData("Get-NetTCPConnection -State Listen")]
     [InlineData("Get-CimInstance Win32_Process -Property Name")]
-    [InlineData("Get-Content x.json | ConvertFrom-Json")]
-    [InlineData("Get-Content x.yml | ConvertFrom-Yaml")]
-    [InlineData("Select-String -Path C:\\x.log -Pattern err")]
     public void PowerShell_정상_조회는_허용(string cmd) => Assert.True(Ps(cmd));
 
     // ---------------------------------------------------------------- 5. send_to_terminal 비ASCII

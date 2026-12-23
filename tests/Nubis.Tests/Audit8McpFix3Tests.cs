@@ -44,7 +44,7 @@ public class Audit8McpFix3Tests
     [Theory]
     [InlineData("Get-Content x.yml | ConvertFrom-Yaml")]
     [InlineData("Get-Content x.yml -Raw | ConvertFrom-Yaml | ConvertTo-Json")]
-    public void ConvertFrom_Yaml_은_계속_허용(string cmd) => Assert.True(Ps(cmd));
+    public void ConvertFrom_Yaml_도_자동_승인하지_않는다(string cmd) => Assert.False(Ps(cmd));   // 문법 개정: ConvertFrom-* 는 | 뒤 파이프 속성 바인딩이 되므로 거부
 
     // ---------------------------------------------------------------- 3. PowerShell: 아는 조회 cmdlet 허용 목록
 
@@ -156,8 +156,8 @@ public class Audit8McpFix3Tests
     [InlineData("Get-ChildItem -Path C:\\ -Recurse -Directory")]
     [InlineData("gci C:\\logs -Filter *.log | Select-Object -First 5 Name")]
     [InlineData("ls C:\\logs -r")]
-    [InlineData("Get-Content C:\\x.log -Tail 5 | Select-String err")]
-    [InlineData("Get-Content -LiteralPath C:\\x.log -Tail 5")]
+    [InlineData("Get-Content C:\\x.log -TotalCount 5 | Select-String err")]
+    [InlineData("Get-Content -LiteralPath C:\\x.log -TotalCount 5")]
     [InlineData("Get-Item C:\\Windows\\System32\\drivers\\etc\\hosts | Format-List *")]
     [InlineData("Get-ItemProperty -Path HKLM:\\SOFTWARE\\Microsoft\\Windows -Name x")]
     [InlineData("Test-Path -Path C:\\x -PathType Leaf")]
@@ -211,10 +211,8 @@ public class Audit8McpFix3Tests
     [InlineData("Get-Service | ConvertTo-Json")]
     [InlineData("Get-Service | ConvertTo-Csv -NoTypeInformation")]
     [InlineData("Get-Process | Out-String")]
-    [InlineData("Resolve-DnsName example.com -Server 8.8.8.8")]
     [InlineData("hostname; whoami")]
     [InlineData("Get-Process | Where-Object { $_.CPU -gt 100 } | ForEach-Object { $_.Name }")]
-    [InlineData("(Get-Process).Count")]
     public void PowerShell_아는_조회_cmdlet_은_자동_승인(string cmd) => Assert.True(Ps(cmd));
 
     // ---------------------------------------------------------------- 4. send_to_terminal 자동 승인: 끝 줄바꿈은 떼고 Enter 한 번

@@ -535,7 +535,7 @@ public class ReadOnlyBypassTests
     public void cmd_UNC_경로와_원격_지정은_거부(string cmd) => Assert.False(Cmd(cmd));
 
     [Theory]
-    [InlineData("Get-Content C:\\x.log -Tail 20")]
+    [InlineData("Get-Content C:\\x.log -TotalCount 20")]
     [InlineData("Get-Process | Sort-Object CPU -Descending | Select-Object -First 5")]
     [InlineData("Get-ChildItem C:\\logs | ForEach-Object { $_.Name }")]
     [InlineData("netstat -ano | findstr 3389")]
@@ -720,8 +720,6 @@ public class ReadOnlyBypassTests
     [InlineData("Get-ChildItem C:\\")]
     [InlineData("Get-ChildItem \"C:\\Program Files\"")]
     [InlineData("Get-Process | Where-Object { $_.CPU -gt 100 }")]
-    [InlineData("(Get-Process).Count")]
-    [InlineData("$p = Get-Process; $p")]
     [InlineData("Get-Process | % { $_.Name }")]
     [InlineData("sc.exe query W3SVC")]
     [InlineData("Get-Service 2>&1 | Out-String")]

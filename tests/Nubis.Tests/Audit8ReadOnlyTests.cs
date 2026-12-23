@@ -163,7 +163,6 @@ public class Audit8ReadOnlyTests
     [InlineData("Get-Process | Format-Wide Name")]
     [InlineData("Get-Process | ConvertTo-Json")]
     [InlineData("Get-Process | ConvertTo-Csv")]
-    [InlineData("Get-Content x.json | ConvertFrom-Json")]
     [InlineData("Get-Service | Select-Object Name | ConvertTo-Html")]
     public void ps_Format_Convert_알려진_이름은_허용(string cmd) => Assert.True(Ps(cmd));
 
