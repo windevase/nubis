@@ -86,14 +86,28 @@ public static class Profiles
     /// 소유자가 처음 로그인했을 때: 로그인 방식을 바꾼 경우 예전 프로필을 새 이름으로 옮기고,
     /// 로그인을 켜기 전 공통 폴더의 데이터를 넘겨받는다.
     /// </summary>
-    public static bool ClaimOwner(LoginConfig cfg, string dir, string rootDir, string usersDir) =>
-        ClaimOwner(cfg, dir, rootDir, usersDir, ShowWarning);
+    public static bool ClaimOwner(LoginConfig cfg, string dir, string rootDir, string usersDir)
+    {
+        var hadPrevious = cfg.PreviousOwnerKey.Length > 0;
+        var ok = ClaimOwner(cfg, dir, rootDir, usersDir, ShowWarning);
+        // 끝났으면 예전 소유자 이름을 settings.json 에서도 지운다 — 남아 있으면 나중에 그 이름의 (별개) 프로필이 새 소유자 프로필로 옮겨질 수 있다
+        if (ok && hadPrevious) SettingsStore.UpdateGlobal(s => s.Login.PreviousOwnerKey = "");
+        return ok;
+    }
 
     /// <summary>
     /// ClaimOwner 본체. 예전 프로필을 옮기지 못하면 warn 으로 알리고, 새 폴더를 만들지 않는다 (PreviousOwnerKey 가 남아 다음 실행 때 다시 시도).
     /// 새 프로필에 이미 데이터가 있으면 합치지 않고 알린다. 옮겼으면 true, 옮길 것이 없었어도 true, 실패·충돌이면 false.
+    /// true 로 끝나면 cfg.PreviousOwnerKey 를 비운다 (메모리 값만 — 4개 인자 오버로드가 settings.json 에도 저장).
     /// </summary>
     public static bool ClaimOwner(LoginConfig cfg, string dir, string rootDir, string usersDir, Action<string>? warn)
+    {
+        var done = ClaimOwnerCore(cfg, dir, rootDir, usersDir, warn);
+        if (done) cfg.PreviousOwnerKey = "";
+        return done;
+    }
+
+    private static bool ClaimOwnerCore(LoginConfig cfg, string dir, string rootDir, string usersDir, Action<string>? warn)
     {
         var prev = cfg.PreviousOwnerKey.Length > 0 ? Path.Combine(usersDir, cfg.PreviousOwnerKey) : null;
         if (prev != null && Directory.Exists(prev) && !SamePath(prev, dir) && !(HasUserData(dir) && !HasUserData(prev)))

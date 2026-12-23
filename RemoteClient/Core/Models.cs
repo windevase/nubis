@@ -242,6 +242,9 @@ public sealed class HostEntry : INotifyPropertyChanged
     /// </summary>
     public HostEntry WithDefaults(CloudProfile? p)
     {
+        // vault.json 을 읽지 못해 이 호스트가 고른 Vault 계정을 찾을 수 없으면, 다른 계정(프로필·설정 기본)으로 조용히 바꿔 로그인하지 않는다
+        if (VaultId != null && VaultStore.LoadFailed && VaultStore.Get(VaultId) == null)
+            throw new VaultUnavailableException(this);
         var (vid, source) = ResolveVault(p);
         var preferVault = vid != null && source == "host";
         var c = vid != null ? VaultStore.Apply(Clone(), vid, preferVault) : this;

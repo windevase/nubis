@@ -258,8 +258,23 @@ public partial class MainWindow
             s.HighlightKeywords = HlKwBox.IsChecked == true;
         });
 
-    private void OnSshKeyPromptClick(object sender, RoutedEventArgs e) =>
-        SettingsStore.Update(s => s.SshHostKeyPrompt = SshKeyPromptBox.IsChecked == true);
+    private void OnSshKeyPromptClick(object sender, RoutedEventArgs e)
+    {
+        var (before, want) = (SettingsStore.Current.SshHostKeyPrompt, SshKeyPromptBox.IsChecked == true);
+        UpdateSecuritySetting(s => s.SshHostKeyPrompt = want, s => s.SshHostKeyPrompt = before, SshKeyPromptBox, before);
+    }
+
+    /// <summary>
+    /// 보안 설정 저장: settings.json 에 쓰지 못하면 메모리 값도 되돌리고(저장되지 않은 채 이번 실행에만 켜 두지 않는다)
+    /// 스위치를 원래대로 돌린 뒤 이유를 알린다. 저장하지 못했는데 바뀐 것처럼 보이지 않게.
+    /// </summary>
+    private void UpdateSecuritySetting(Action<AppSettings> change, Action<AppSettings> revert, System.Windows.Controls.CheckBox box, bool previous)
+    {
+        if (SettingsStore.Update(change, revert)) return;
+        box.IsChecked = previous;
+        Dialog.Show(this, L.F("설정을 저장하지 못해 바꾸지 않았습니다: {0}\n다른 프로그램이 settings.json 을 쓰고 있지 않은지, 폴더에 쓸 수 있는지 확인하세요.", SettingsStore.LastWriteError ?? ""),
+            L.T("설정 저장"), MessageBoxButton.OK, MessageBoxImage.Warning);
+    }
 
     /// <summary>기본 포트 입력란: 1~65535 숫자만 저장하고, 비우거나 잘못 넣으면 표준 포트로 되돌린다</summary>
     private void OnDefaultPortChanged(object sender, RoutedEventArgs e)
@@ -322,6 +337,13 @@ public partial class MainWindow
     {
         var lang = LangEnglish.IsChecked == true ? L.English : L.Korean;
         if (!SaveLanguage(lang)) return;
+        if (SettingsStore.LastWriteError is { } writeError)
+        {
+            // settings.json 에 쓰지 못했으면 다시 시작해도 적용되지 않는다 — "바꿨습니다·다시 시작" 안내를 내지 않는다
+            Dialog.Show(this, L.F("언어 설정을 저장하지 못했습니다: {0}\n다시 시작해도 적용되지 않습니다. 다른 프로그램이 settings.json 을 쓰고 있지 않은지 확인하세요.", writeError),
+                L.T("설정 저장"), MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
         // 새 언어로 안내 (아직 앱은 이전 언어로 떠 있음)
         var msg = lang == L.English
             ? "Language changed to English. Restart Nubis now to apply it?"
@@ -439,7 +461,13 @@ public partial class MainWindow
         {
             if (current.Enabled && Dialog.Show(this, L.T("시작 화면 로그인을 끌까요?\n앞으로는 로그인 없이 Nubis 가 열립니다 (소유자 프로필의 데이터를 그대로 씁니다)."), L.T("시작 화면 로그인"),
                     MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) { LoadLoginSettings(); return; }
-            SettingsStore.UpdateGlobal(s => s.Login = draft);
+            if (!SettingsStore.UpdateGlobal(s => s.Login = draft, s => s.Login = current))
+            {
+                // 로그인을 끄는 설정을 저장하지 못했다 — 로그인 기록을 지우거나 "변경" 으로 남기지 않는다
+                ShowLoginSaveFailed();
+                LoadLoginSettings();
+                return;
+            }
             LoginState.Clear();
             AuditLog.Write("login-settings", new[] { "시작 화면 로그인" }, "사용 안 함", "변경");
             LoadLoginSettings();
@@ -477,7 +505,14 @@ public partial class MainWindow
             draft.PreviousOwnerKey = draft.OwnerKey;
             draft.OwnerKey = who.ProfileKey;
         }
-        SettingsStore.UpdateGlobal(s => s.Login = draft);
+        if (!SettingsStore.UpdateGlobal(s => s.Login = draft, s => s.Login = current))
+        {
+            // 설정을 쓰지 못했으면 "저장했습니다" · 재시작 안내를 내지 않고, 로그인 기록도 남기지 않는다 (다음 실행은 예전 설정 그대로)
+            ShowLoginSaveFailed();
+            LoadLoginSettings();
+            LoginStatusText.Text = L.T("저장하지 못했습니다. 설정은 바뀌지 않았습니다.");
+            return;
+        }
         // 로그인 기록은 설정을 실제로 저장할 때만 남긴다 (테스트 로그인 자체는 기록하지 않음).
         // 저장한 설정·소유자가 된 계정 기준으로 새로 써서, 예전 설정(다른 앱·테넌트·계정)으로 남은 기록이 쓰이지 않게 한다
         try { LoginState.Save(who, draft, orgMember); } catch { LoginState.Clear(); }
@@ -491,6 +526,10 @@ public partial class MainWindow
                   "\n" + L.T("지금 다시 시작할까요?");
         if (Dialog.Show(this, msg, L.T("시작 화면 로그인"), MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes) App.Restart();
     }
+
+    private void ShowLoginSaveFailed() =>
+        Dialog.Show(this, L.F("로그인 설정을 저장하지 못했습니다: {0}\n설정은 바뀌지 않았습니다. 다른 프로그램이 settings.json 을 쓰고 있지 않은지, 폴더에 쓸 수 있는지 확인한 뒤 다시 시도하세요.", SettingsStore.LastWriteError ?? ""),
+            L.T("시작 화면 로그인"), MessageBoxButton.OK, MessageBoxImage.Warning);
 
     private void OnSftpOptionClick(object sender, RoutedEventArgs e) =>
         SettingsStore.Update(s =>
@@ -521,11 +560,17 @@ public partial class MainWindow
         OnSftpEditorChanged(sender, e);
     }
 
-    private void OnAutoReadOnlyClick(object sender, RoutedEventArgs e) =>
-        SettingsStore.Update(s => s.AutoApproveReadOnly = AutoReadOnlyBox.IsChecked == true);
+    private void OnAutoReadOnlyClick(object sender, RoutedEventArgs e)
+    {
+        var (before, want) = (SettingsStore.Current.AutoApproveReadOnly, AutoReadOnlyBox.IsChecked == true);
+        UpdateSecuritySetting(s => s.AutoApproveReadOnly = want, s => s.AutoApproveReadOnly = before, AutoReadOnlyBox, before);
+    }
 
-    private void OnRdpCertClick(object sender, RoutedEventArgs e) =>
-        SettingsStore.Update(s => s.RdpCertWarning = RdpCertBox.IsChecked == true);
+    private void OnRdpCertClick(object sender, RoutedEventArgs e)
+    {
+        var (before, want) = (SettingsStore.Current.RdpCertWarning, RdpCertBox.IsChecked == true);
+        UpdateSecuritySetting(s => s.RdpCertWarning = want, s => s.RdpCertWarning = before, RdpCertBox, before);
+    }
 
     private void OnGpuClick(object sender, RoutedEventArgs e) =>
         SettingsStore.Update(s => s.TerminalGpu = GpuBox.IsChecked == true);

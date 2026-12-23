@@ -32,11 +32,27 @@ public static class CloudStore
     private static string FilePath => Path.Combine(AppPaths.DataDir, "cloud_profiles.json");
     private static readonly JsonSerializerOptions Options = new() { WriteIndented = true, Converters = { new JsonStringEnumConverter() } };
 
-    public static List<CloudProfile> Load() =>
-        SafeFile.LoadProtected(FilePath, s => JsonSerializer.Deserialize<List<CloudProfile>>(s, Options), () => new List<CloudProfile>());
+    /// <summary>
+    /// cloud_profiles.json 을 읽지 못해(.bak 복구도 실패) 빈 목록으로 시작했는지. 이 상태에서 저장하면 원본 자리에 새 목록이 쓰이므로
+    /// Save 는 읽지 못한 원본의 사본(.corrupt)을 만들지 못했으면 덮어쓰지 않는다 (HostStore 와 같다).
+    /// </summary>
+    public static bool LoadFailed { get; private set; }
 
-    public static void Save(IEnumerable<CloudProfile> profiles) =>
+    public static List<CloudProfile> Load()
+    {
+        var profiles = SafeFile.LoadProtected(FilePath, s => JsonSerializer.Deserialize<List<CloudProfile>>(s, Options), () => new List<CloudProfile>(), out var failed);
+        LoadFailed = failed;
+        return profiles;
+    }
+
+    public static void Save(IEnumerable<CloudProfile> profiles)
+    {
+        // 읽지 못한 원본의 사본(.corrupt)도 만들지 못했으면 덮어쓰지 않는다 — 덮어쓰면 클라우드 프로필(계정·리전 설정)을 되찾을 길이 없다
+        if (!SafeFile.EnsureOriginalPreserved(FilePath))
+            throw new IOException(L.T("cloud_profiles.json 을 읽지 못했고 원본 사본도 만들지 못해, 덮어쓰지 않도록 저장하지 않았습니다. 파일을 복구하거나 다른 곳으로 옮긴 뒤 Nubis 를 다시 시작하세요."));
         SafeFile.WriteProtected(FilePath, JsonSerializer.Serialize(profiles, Options));
+        LoadFailed = false;   // 저장했으면 지금 목록이 원본이다 (읽지 못한 원본은 .corrupt 사본에 있다)
+    }
 }
 
 public static class CloudSync

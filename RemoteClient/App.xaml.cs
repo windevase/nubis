@@ -52,6 +52,7 @@ public partial class App : Application
         // 화면 언어: 처음 실행이면 고르게 하고(한국어 기본), 앱 전체 문구에 적용 (바꾸면 다시 시작해야 적용)
         LanguageWindow.EnsureChosen();
         L.Init(SettingsStore.Global.Language);
+        AppPaths.ReportLegacyLeftovers();   // 예전 폴더에 지우지 못하고 남은 평문 서버·계정 파일 (시작 경고로)
 
         // 시작 화면 로그인 (설정한 경우). 로그인에 실패·취소하면 메인 창을 열지 않고 종료
         if (!LoginWindow.EnsureAtStartup(out var signedIn))
@@ -79,13 +80,18 @@ public partial class App : Application
                 dir = Profiles.DirForRun(cfg, dir, AppPaths.UsersDir, claimed: false);
             AppPaths.UseDataDir(dir);
             SettingsStore.UseProfile(inheritGlobal: owner);
+            // 클라우드 인증 경로는 계정별 설정(CloudPaths)이다 — 위 처음 적용은 공통 설정 기준이라 프로필 설정으로 다시 적용
+            // (AWS 자격 체인 · OCI_CLI_CONFIG_FILE 등 환경변수가 다른 프로필 값으로 남지 않게)
+            CloudPaths.Apply();
         }
 
         // vault.json 을 미리 읽는다 — 처음 쓸 때 읽으면 읽기 실패 경고가 시작 경고 창(메인 창 Loaded)에 실리지 않는다
         try { VaultStore.Preload(); } catch { }
         try { K8sStore.Preload(); } catch { }
-        // 지난 실행이 비정상 종료해 남은 복호화 kubeconfig (다른 Nubis 가 쓰는 중인 파일은 열려 있어 남는다)
+        // 지난 실행이 비정상 종료해 남은 복호화 kubeconfig (다른 Nubis 가 쓰는 중인 파일은 열려 있어 남는다).
+        // 이번에 쓰는 프로필뿐 아니라 공통 폴더와 모든 계정 프로필 (지난 실행이 다른 계정이었을 수 있다)
         try { SecureTempFile.CleanupStale(SecureTempFile.K8sDir); } catch { }
+        try { SecureTempFile.CleanupAllStale(AppPaths.RootDir, AppPaths.UsersDir); } catch { }
 
         var main = new MainWindow();
         MainWindow = main;

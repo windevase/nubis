@@ -1,0 +1,14 @@
+{
+  "cloud_profiles.json 을 읽지 못했고 원본 사본도 만들지 못해, 덮어쓰지 않도록 저장하지 않았습니다. 파일을 복구하거나 다른 곳으로 옮긴 뒤 Nubis 를 다시 시작하세요.": "cloud_profiles.json could not be read and a copy of the original could not be made, so nothing was saved to avoid overwriting it. Repair the file or move it elsewhere, then restart Nubis.",
+  "예전 폴더에 평문으로 저장된 서버·계정 파일이 남아 있습니다 (자동으로 지우지 못함):\n{0}\n\n다른 프로그램이 쓰고 있지 않은지 확인하고 Nubis 를 다시 시작하면 다시 정리합니다. 그래도 남으면 직접 지우세요.": "Plaintext server/account files are left in the old folder (they could not be removed automatically):\n{0}\n\nCheck that no other program is using them and restart Nubis to clean up again. If they remain, delete them yourself.",
+  "{0} 을(를) 읽지 못해 빈 상태로 시작했습니다. 다른 프로그램이 파일을 쓰고 있거나 접근 권한이 없어, 손상으로 보지 않고 원본은 건드리지 않았습니다.\n그 파일을 쓰는 프로그램을 닫고 Nubis 를 다시 시작하세요. 그 전에는 원본을 지키기 위해 이 파일에 저장하지 않습니다.\n({1})": "{0} could not be read, so Nubis started empty. Another program is using the file or access is denied, so it was not treated as corrupt and the original was left untouched.\nClose the program using it and restart Nubis. Until then nothing is saved to this file, to protect the original.\n({1})",
+  "{0} 이(가) 없어 직전 저장본({1})으로 복구했습니다.\n일부러 지운 것이면 {1} 도 함께 지우세요.": "{0} was missing, so it was restored from the previous save ({1}).\nIf you deleted it on purpose, delete {1} as well.",
+  "{0} 이(가) 없고 직전 저장본({1})도 읽지 못해 빈 상태로 시작했습니다.": "{0} is missing and the previous save ({1}) could not be read either, so Nubis started empty.",
+  "{0} 을(를) 읽지 못했고 원본 사본도 만들지 못해, 덮어쓰지 않도록 저장하지 않았습니다.": "{0} could not be read and a copy of the original could not be made, so nothing was saved to avoid overwriting it.",
+  "설정을 저장하지 못해 바꾸지 않았습니다: {0}\n다른 프로그램이 settings.json 을 쓰고 있지 않은지, 폴더에 쓸 수 있는지 확인하세요.": "The setting could not be saved, so it was not changed: {0}\nCheck that no other program is using settings.json and that the folder is writable.",
+  "설정 저장": "Save settings",
+  "언어 설정을 저장하지 못했습니다: {0}\n다시 시작해도 적용되지 않습니다. 다른 프로그램이 settings.json 을 쓰고 있지 않은지 확인하세요.": "The language setting could not be saved: {0}\nIt will not apply after a restart. Check that no other program is using settings.json.",
+  "저장하지 못했습니다. 설정은 바뀌지 않았습니다.": "Could not save. The settings were not changed.",
+  "로그인 설정을 저장하지 못했습니다: {0}\n설정은 바뀌지 않았습니다. 다른 프로그램이 settings.json 을 쓰고 있지 않은지, 폴더에 쓸 수 있는지 확인한 뒤 다시 시도하세요.": "The login settings could not be saved: {0}\nThe settings were not changed. Check that no other program is using settings.json and that the folder is writable, then try again.",
+  "vault.json 을 읽지 못해 '{0}' 호스트에 지정한 Vault 계정을 확인할 수 없습니다. 다른 계정으로 대신 접속하지 않습니다.\n시작 때 나온 경고를 참고해 vault.json 을 복구한 뒤 Nubis 를 다시 시작하세요.": "vault.json could not be read, so the Vault account chosen for host '{0}' cannot be checked. Nubis will not connect with a different account instead.\nRepair vault.json using the warning shown at startup, then restart Nubis."
+}
