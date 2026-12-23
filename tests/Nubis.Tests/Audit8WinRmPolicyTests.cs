@@ -51,33 +51,29 @@ public class Audit8WinRmPolicyTests
         Assert.Equal(expected, WinRmPolicy.IsPrivateOrLocal(IPAddress.Parse(ip)));
 
     [Theory]
-    [InlineData("10.1.2.3", 3389, HttpFallback.Allowed)]
-    [InlineData("203.0.113.5", 3389, HttpFallback.Denied)]
-    [InlineData("172.32.0.1", 3389, HttpFallback.Denied)]
-    [InlineData("::1", 3389, HttpFallback.Allowed)]
-    [InlineData("[fe80::1]", 3389, HttpFallback.Allowed)]
-    [InlineData("fe80::1%12", 3389, HttpFallback.Allowed)]
-    [InlineData("2001:db8::1", 3389, HttpFallback.Denied)]
-    [InlineData("[2001:db8::1]", 3389, HttpFallback.Denied)]
-    [InlineData("::ffff:10.0.0.1", 3389, HttpFallback.Allowed)]
-    [InlineData("win01.example.com", 3389, HttpFallback.CheckEndpoint)]
-    [InlineData("localhost", 3389, HttpFallback.CheckEndpoint)]
-    [InlineData("", 3389, HttpFallback.CheckEndpoint)]
-    public void 주소로_폴백_허용_결정(string addr, int hostPort, HttpFallback expected) =>
-        Assert.Equal(expected, WinRmPolicy.Decide(addr, hostPort));
-
-    [Theory]
-    [InlineData("203.0.113.5")]
-    [InlineData("2001:db8::1")]
-    [InlineData("win01.example.com")]
-    public void 호스트_포트를_5985로_지정하면_공인이어도_허용(string addr) =>
-        Assert.Equal(HttpFallback.Allowed, WinRmPolicy.Decide(addr, WinRm.HttpPort));
+    [InlineData("10.1.2.3", HttpFallback.Allowed)]
+    [InlineData("203.0.113.5", HttpFallback.Denied)]
+    [InlineData("172.32.0.1", HttpFallback.Denied)]
+    [InlineData("::1", HttpFallback.Allowed)]
+    [InlineData("[fe80::1]", HttpFallback.Allowed)]
+    [InlineData("fe80::1%12", HttpFallback.Allowed)]
+    [InlineData("2001:db8::1", HttpFallback.Denied)]
+    [InlineData("[2001:db8::1]", HttpFallback.Denied)]
+    [InlineData("::ffff:10.0.0.1", HttpFallback.Allowed)]
+    [InlineData("win01.example.com", HttpFallback.CheckEndpoint)]
+    [InlineData("localhost", HttpFallback.CheckEndpoint)]
+    [InlineData("", HttpFallback.CheckEndpoint)]
+    public void 주소로_폴백_허용_결정(string addr, HttpFallback expected) =>
+        Assert.Equal(expected, WinRmPolicy.Decide(addr));
 
     [Fact]
-    public void 호스트_포트_5986이나_일반_포트는_명시_지정으로_보지_않는다()
+    public void 공인_주소는_호스트_포트와_무관하게_5985를_거부한다()
     {
-        Assert.Equal(HttpFallback.Denied, WinRmPolicy.Decide("203.0.113.5", WinRm.HttpsPort));
-        Assert.Equal(HttpFallback.Denied, WinRmPolicy.Decide("203.0.113.5", 3389));
+        // Decide 는 포트를 받지 않는다 — 호스트 포트(RDP 용)를 5985 로 지정해도 예외가 없다
+        Assert.Equal(HttpFallback.Denied, WinRmPolicy.Decide("203.0.113.5"));
+        Assert.Equal(HttpFallback.Denied, WinRmPolicy.Decide("2001:db8::1"));
+        Assert.Contains("5986", WinRmPolicy.PublicBlockedMessage);
+        Assert.DoesNotContain("호스트 포트", WinRmPolicy.PublicBlockedMessage);
     }
 
     [Fact]
@@ -86,7 +82,6 @@ public class Audit8WinRmPolicyTests
         WinRmPolicy.EnsureRemoteAllowed(IPAddress.Parse("10.0.0.5"));
         WinRmPolicy.EnsureRemoteAllowed(IPAddress.Parse("::ffff:192.168.0.5"));
         var ex = Assert.Throws<WinRmHttpPolicyException>(() => WinRmPolicy.EnsureRemoteAllowed(IPAddress.Parse("203.0.113.5")));
-        Assert.Contains("5985", ex.Message);
         Assert.Contains("5986", ex.Message);
         Assert.Throws<WinRmHttpPolicyException>(() => WinRmPolicy.EnsureRemoteAllowed(null));
     }

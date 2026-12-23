@@ -6,7 +6,7 @@ namespace Nubis;
 /// <summary>5985(HTTP) 자동 폴백을 허용할 주소 판단</summary>
 public enum HttpFallback
 {
-    /// <summary>사설·루프백·링크로컬 IP 리터럴이거나 사용자가 포트를 5985 로 지정했다</summary>
+    /// <summary>사설·루프백·링크로컬 IP 리터럴</summary>
     Allowed,
     /// <summary>호스트 이름 — 미리 해석하지 않고, 실제로 연결된 원격 엔드포인트 IP 로 연결 직후 판단한다</summary>
     CheckEndpoint,
@@ -17,13 +17,13 @@ public enum HttpFallback
 /// <summary>
 /// WinRM 5986(HTTPS) → 5985(HTTP + NTLM 메시지 암호화) 폴백 정책 (UI 와 무관한 순수 함수).
 /// HTTP 는 서버 인증서 검증이 없어 공인망에서는 중간자·다운그레이드 위험이 크므로,
-/// 자동 폴백은 사설/루프백/링크로컬 주소에서만 한다. 사용자가 호스트 포트를 5985 로 직접 지정했으면 그 의사를 존중한다.
+/// 자동 폴백은 사설/루프백/링크로컬 주소에서만 한다. 호스트 포트는 RDP 용이므로 폴백 판단에 쓰지 않는다.
 /// </summary>
 internal static class WinRmPolicy
 {
     /// <summary>오류 메시지 (MCP 결과에만 나가므로 번역하지 않는다)</summary>
     internal const string PublicBlockedMessage =
-        "공인 주소로는 HTTPS(5986)만 자동으로 씁니다. HTTP(5985)를 쓰려면 호스트 포트를 5985 로 지정하세요";
+        "공인 주소로는 HTTPS(5986)만 씁니다. WinRM HTTPS 리스너를 구성하거나 사설 주소(VPN 등)로 접속하세요";
 
     /// <summary>
     /// IPv4: 10/8 · 172.16/12 · 192.168/16 · 100.64/10(CGNAT) · 127/8 · 169.254/16.
@@ -48,12 +48,10 @@ internal static class WinRmPolicy
     }
 
     /// <summary>
-    /// 이 주소로 5985 폴백을 해도 되는지. hostPort 는 호스트에 저장된 포트 —
-    /// WinRM 포트는 고정(5986/5985)이라 호스트 포트는 RDP 등 다른 용도인데, 이것을 5985 로 둔 것을 "HTTP 를 쓰겠다" 는 명시 지정으로 본다
+    /// 이 주소로 5985 폴백을 해도 되는지. 호스트에 저장된 포트는 RDP 용이라 판단에 쓰지 않는다 — 공인 주소는 포트와 무관하게 5986 만
     /// </summary>
-    internal static HttpFallback Decide(string addr, int hostPort)
+    internal static HttpFallback Decide(string addr)
     {
-        if (hostPort == WinRm.HttpPort) return HttpFallback.Allowed;
         var a = (addr ?? "").Trim();
         if (a.Length > 2 && a[0] == '[' && a[^1] == ']') a = a[1..^1];
         if (!IPAddress.TryParse(a, out var ip)) return HttpFallback.CheckEndpoint;

@@ -19,7 +19,7 @@ namespace Nubis;
 
 /// <summary>
 /// WinRM(WS-Management) 원격 명령 실행. 5986(HTTPS) 우선, 실패하면 5985(HTTP + NTLM 메시지 암호화)로 재시도 —
-/// 단 5985 폴백은 사설·루프백·링크로컬 주소(또는 호스트 포트를 5985 로 직접 지정한 경우)에서만 (<see cref="WinRmPolicy"/>).
+/// 단 5985 폴백은 사설·루프백·링크로컬 주소에서만 (<see cref="WinRmPolicy"/>).
 /// PowerShell Invoke-Command 와 달리 로컬 TrustedHosts 설정이 필요 없다.
 /// </summary>
 public static class WinRm
@@ -78,9 +78,9 @@ public static class WinRm
                 errors.Add($"{where} 건너뜀 (이 주소는 HTTPS 인증서가 저장돼 있어 HTTP 로 내려가지 않음)");
                 continue;
             }
-            // 공인 IP 리터럴에는 HTTP 로 내려가지 않는다 (호스트 포트를 5985 로 지정했으면 허용).
+            // 공인 IP 리터럴에는 HTTP 로 내려가지 않는다.
             // 호스트 이름은 미리 해석하지 않고 연결한 원격 IP 로 HttpEncryptedTransport 가 판단한다
-            var fallback = https ? HttpFallback.Allowed : WinRmPolicy.Decide(addr, h.Port);
+            var fallback = https ? HttpFallback.Allowed : WinRmPolicy.Decide(addr);
             if (fallback == HttpFallback.Denied)
             {
                 errors.Add($"{where} 건너뜀 ({WinRmPolicy.PublicBlockedMessage})");
@@ -406,6 +406,7 @@ public static class WinRm
                 UseProxy = false,   // TCP 확인은 직접 연결이므로 SOAP 도 시스템 프록시를 타지 않게
                 PreAuthenticate = true,
                 MaxConnectionsPerServer = 1,
+                AllowAutoRedirect = false,   // WinRM 은 리디렉션을 쓰지 않는다
                 // WinRM HTTPS 리스너는 자체 서명 인증서가 일반적이라 CA 검증 대신 SSH 처럼 지문을 고정한다:
                 // 처음 본 인증서는 저장(accept-new), 이후 바뀌면 거부 (중간자의 NTLM 릴레이 방지)
                 SslOptions = new SslClientAuthenticationOptions
@@ -501,6 +502,7 @@ public static class WinRm
                 MaxConnectionsPerServer = 1,
                 PooledConnectionIdleTimeout = TimeSpan.FromMinutes(5),
                 UseCookies = false,
+                AllowAutoRedirect = false,   // WinRM 은 리디렉션을 쓰지 않는다 (다른 주소·공인망으로 NTLM 이 넘어가지 않게)
                 UseProxy = false,   // TCP 확인은 직접 연결이므로 SOAP 도 시스템 프록시를 타지 않게
             };
             if (_requirePrivateRemote)
