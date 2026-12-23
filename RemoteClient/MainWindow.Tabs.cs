@@ -302,11 +302,29 @@ public partial class MainWindow
         // SFTP 편집 중인 파일이 있으면 그 확인 하나로 대신한다 (설정으로 끌 수 없음)
         if (ConfirmCloseWithSftpEdits(tabs, closingApp: false) is { } ok) return ok;
         var live = tabs.Count(t => t.Status == SessionStatus.Connected && t.Protocol != Protocol.Local);
-        if (live == 0 || !SettingsStore.Current.ConfirmCloseTab) return true;
-        var msg = tabs.Count == 1
-            ? L.F("'{0}' 연결을 끊고 탭을 닫을까요?", tabs.First().Title)
-            : L.F("연결 중인 세션 {0}개를 끊고 탭 {1}개를 닫을까요?", live, tabs.Count);
+        // 클러스터 탭은 로컬 터미널이라 세션 수에 들지 않는다 — 닫으면 같이 멈추는 실행 중 포트 포워딩을 따로 센다 (앱 종료 확인과 같은 방식)
+        var forwards = tabs.Select(t => t.View).OfType<K8sSessionView>().Sum(v => v.Forwards.Count(f => f.IsRunning));
+        if (!SettingsStore.Current.ConfirmCloseTab) return true;
+        var msg = CloseTabsPrompt(tabs.Count, tabs.FirstOrDefault()?.Title ?? "", live, forwards);
+        if (msg == null) return true;
         return Dialog.Show(this, msg, L.T("탭 닫기"), MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes;
+    }
+
+    /// <summary>
+    /// 탭 닫기 확인 문구: 연결된 원격 세션 수 + 실행 중인 쿠버네티스 포트 포워딩 수. 둘 다 0 이면 null (묻지 않음)
+    /// </summary>
+    internal static string? CloseTabsPrompt(int tabCount, string firstTitle, int liveSessions, int k8sForwards)
+    {
+        if (k8sForwards <= 0)
+        {
+            if (liveSessions <= 0) return null;
+            return tabCount == 1
+                ? L.F("'{0}' 연결을 끊고 탭을 닫을까요?", firstTitle)
+                : L.F("연결 중인 세션 {0}개를 끊고 탭 {1}개를 닫을까요?", liveSessions, tabCount);
+        }
+        return liveSessions <= 0
+            ? L.F("실행 중인 쿠버네티스 포트 포워딩 {0}개가 멈춥니다. 탭 {1}개를 닫을까요?", k8sForwards, tabCount)
+            : L.F("연결 중인 세션 {0}개가 끊기고 쿠버네티스 포트 포워딩 {1}개가 멈춥니다. 탭 {2}개를 닫을까요?", liveSessions, k8sForwards, tabCount);
     }
 
     private void CloseTabs(IReadOnlyCollection<SessionTab> tabs)

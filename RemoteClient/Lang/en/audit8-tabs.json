@@ -1,0 +1,5 @@
+{
+  "SFTP 로 편집한 파일을 서버에 올리는 중입니다…": "Uploading files edited over SFTP to the server…",
+  "실행 중인 쿠버네티스 포트 포워딩 {0}개가 멈춥니다. 탭 {1}개를 닫을까요?": "{0} running Kubernetes port forward(s) will stop. Close {1} tab(s)?",
+  "연결 중인 세션 {0}개가 끊기고 쿠버네티스 포트 포워딩 {1}개가 멈춥니다. 탭 {2}개를 닫을까요?": "{0} connected session(s) will be disconnected and {1} Kubernetes port forward(s) will stop. Close {2} tab(s)?"
+}

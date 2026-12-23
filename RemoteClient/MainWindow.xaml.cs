@@ -25,8 +25,9 @@ public partial class MainWindow : Window
     private readonly HashSet<string> _expandedCloud = new();
     private HostEntry? _editing;
 
-    private static readonly Regex QuickRegex = new(
-        @"^(?:(?<proto>ssh|rdp)\s+)?(?:(?<user>[^@\s]+)@)?(?<host>[A-Za-z0-9._\-]+)(?::(?<port>\d{1,5}))?$",
+    // 포트는 [0-9] — \d 는 전각 숫자(２２)도 받아 int.Parse 가 예외를 낸다
+    internal static readonly Regex QuickRegex = new(
+        @"^(?:(?<proto>ssh|rdp)\s+)?(?:(?<user>[^@\s]+)@)?(?<host>[A-Za-z0-9._\-]+)(?::(?<port>[0-9]{1,5}))?$",
         RegexOptions.IgnoreCase);
 
     public MainWindow()
@@ -39,7 +40,7 @@ public partial class MainWindow : Window
             var h = _hosts.FirstOrDefault(x => x.Id == id);
             if (h == null || h.SshBannerOs == kind) return;
             h.SshBannerOs = kind;   // Windows 로고는 HostEntry 가 화면에 알린다
-            SaveHosts();
+            SaveHostsSoon();   // 접속할 때마다 오는 자동 판별 — 디바운스 (종료 때는 FlushPendingHostSave 가 씀)
         });
         // 접속해 알아낸 Linux 배포판 (OS 로고). 판별하는 사이에 주소를 바꿨거나 저장된 배포판을 지웠으면(OS 재설치) 버린다 — 다른 서버 · 옛 OS 의 값일 수 있음
         SshServerOs.DistroDetected += (id, address, port, distro, fromOsRelease, generation) => Dispatcher.BeginInvoke(() =>
@@ -47,7 +48,7 @@ public partial class MainWindow : Window
             var h = _hosts.FirstOrDefault(x => x.Id == id);
             if (!SshServerOs.ShouldApplyDistro(h, address, port, distro, fromOsRelease, generation)) return;
             h!.OsDistro = distro;
-            SaveHosts();
+            SaveHostsSoon();
         });
         _profiles = CloudStore.Load();
         HostEntry.ProfileResolver = id => id == null ? null : _profiles.FirstOrDefault(p => p.Id == id);
@@ -80,7 +81,7 @@ public partial class MainWindow : Window
         // Closing 에서 이미 썼으므로 보통은 할 일이 없다 — Closing 중 예외 등으로 건너뛴 경우의 안전망
         Closed += (_, _) => { try { FlushPendingHostSave(); } catch { } };
         // Windows 로그오프 · 종료: 창 Closing 이 실행된다는 보장이 없어 여기서도 쓴다
-        if (Application.Current != null) Application.Current.SessionEnding += (_, _) => { try { FlushPendingHostSave(); } catch { } };
+        if (Application.Current != null) Application.Current.SessionEnding += (_, _) => { _sessionEnding = true; try { FlushPendingHostSave(); } catch { } };
         PreviewKeyDown += OnWindowKeyDown;
 
         RefreshHosts();
@@ -207,8 +208,14 @@ public partial class MainWindow : Window
 
     private void OnCloseWindow(object sender, RoutedEventArgs e) => Close();
 
+    /// <summary>앱을 닫을 때 SFTP 편집 마지막 업로드를 기다리는 최대 시간</summary>
+    internal static readonly TimeSpan AppCloseFlushWait = TimeSpan.FromSeconds(10);
+    private bool _appCloseWaiting, _appCloseDone, _sessionEnding;
+
     private void OnWindowClosing(object? sender, CancelEventArgs e)
     {
+        if (_appCloseDone) return;   // 업로드 대기를 마치고 다시 닫는 중 — 확인 · 정리는 이미 했다
+        if (_appCloseWaiting) { e.Cancel = true; return; }   // 대기 중에 닫기를 또 누름
         // 디바운스로 미뤄 둔 호스트 · 프로필 저장을 확인 창보다 먼저 쓴다 — Windows 종료 · 로그오프 때 확인 창에서 멈춘 채 강제 종료돼도 남게
         FlushPendingHostSave();
         // SFTP 로 편집 중인 파일이 있으면 설정과 상관없이 묻는다 (닫은 뒤 저장분은 올라가지 않음) — 이 확인이 세션 확인을 대신한다
@@ -228,11 +235,43 @@ public partial class MainWindow : Window
         SaveWindowState();
         FlushPendingHostSave();   // 디바운스로 미뤄 둔 호스트 · 프로필 저장을 닫기 전에 즉시 쓴다
         ShutdownSplitView();   // 나란히 보기 포커스 훅 해제 (MainWindow.SplitView.cs)
+        // 편집 중이던 SFTP 가 있는 탭만 정리 Task 를 모은다 (편집 목록은 닫으면 비워지므로 닫기 전에 센다)
+        var flushing = new List<Task>();
         foreach (var t in _tabs.ToList())
         {
-            try { t.Session.CloseSession(); } catch { }
+            try
+            {
+                var editing = SftpEditingCount(t) > 0;
+                var closed = t.Session.CloseSessionAsync();
+                if (editing) flushing.Add(closed);
+            }
+            catch { }
         }
         ShutdownClaude();
+        // Windows 로그오프 · 종료 중에는 기다릴 수 없다 (닫기를 막으면 강제 종료됨)
+        if (flushing.Count == 0 || _sessionEnding) return;
+        // 정리 Task 는 백그라운드에서 돌고 UI 스레드를 막지 않는다 — 닫기를 잠시 미루고 끝나면(최대 10초) 다시 닫는다
+        e.Cancel = true;
+        _ = WaitFlushThenCloseAsync(flushing);
+    }
+
+    private async Task WaitFlushThenCloseAsync(List<Task> flushing)
+    {
+        _appCloseWaiting = true;
+        IsEnabled = false;   // 기다리는 동안 새 작업을 시작하지 못하게
+        Toast.Show(L.T("SFTP 로 편집한 파일을 서버에 올리는 중입니다…"), ToastKind.Info, (int)AppCloseFlushWait.TotalMilliseconds + 2000);
+        try { await WaitForFlushAsync(flushing, AppCloseFlushWait); }
+        catch { }
+        _appCloseDone = true;
+        Close();
+    }
+
+    /// <summary>tasks 가 모두 끝나길 최대 max 기다린다. 다 끝났으면 true (실패한 Task 도 끝난 것으로 본다), 시간이 지났으면 false</summary>
+    internal static async Task<bool> WaitForFlushAsync(IEnumerable<Task> tasks, TimeSpan max)
+    {
+        var all = Task.WhenAll(tasks);
+        var winner = await Task.WhenAny(all, Task.Delay(max));
+        return ReferenceEquals(winner, all);
     }
 
     /// <summary>저장된 창 위치가 지금 화면 안에 있으면 그대로 연다 (모니터를 뺐으면 기본 위치)</summary>

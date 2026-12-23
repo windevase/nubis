@@ -221,8 +221,13 @@ public partial class MainWindow
 
         var proto = m.Groups["proto"].Value.Equals("rdp", StringComparison.OrdinalIgnoreCase) ? Protocol.Rdp : Protocol.Ssh;
         Connect(MakeQuickHost(proto, m.Groups["host"].Value, m.Groups["user"].Value,
-            m.Groups["port"].Success ? int.Parse(m.Groups["port"].Value) : null));
+            ParseQuickPort(m)));
     }
+
+    /// <summary>QuickRegex 결과의 포트 (없거나 숫자로 읽을 수 없으면 null → 기본 포트). 예외를 내지 않는다</summary>
+    internal static int? ParseQuickPort(System.Text.RegularExpressions.Match m) =>
+        m.Groups["port"].Success && int.TryParse(m.Groups["port"].Value, System.Globalization.NumberStyles.None,
+            System.Globalization.CultureInfo.InvariantCulture, out var port) ? port : null;
 
     /// <summary>
     /// 빠른 접속 대상 (목록에 등록하지 않는 호스트). 화면 빠른 접속 · MCP open_session(target_address) 공통.
