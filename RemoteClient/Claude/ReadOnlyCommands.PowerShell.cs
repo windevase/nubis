@@ -94,7 +94,7 @@ public static partial class ReadOnlyCommands
         ["Get-PfxCertificate"] = PsCommonPathParams.Concat(new[] { "filepath" }).ToArray(),
         ["Get-Help"] = new[] { "path" },
         ["Get-Process"] = new[] { "fileversioninfo" },   // 프로세스 실행 파일의 버전 정보를 읽기만 한다
-        ["Get-WinEvent"] = PsCommonPathParams.Concat(new[] { "filterxpath" }).ToArray(),   // XPath 질의 문자열 (파일 경로 아님)
+        ["Get-WinEvent"] = new[] { "filterxpath" },   // XPath 질의 문자열 (파일 경로 아님). -Path · -LiteralPath 로 evtx 파일을 읽는 것은 거부
         ["Get-NetRoute"] = new[] { "destinationprefix" },
         ["Get-ScheduledTask"] = new[] { "taskpath" }, ["Get-ScheduledTaskInfo"] = new[] { "taskpath" },
     };
@@ -232,8 +232,12 @@ public static partial class ReadOnlyCommands
         if (PsPrivateKeyRx.IsMatch(command)) { reason = "인증서 개인키(PrivateKey)"; return false; }
         if (!PsLex(command, out var statements, out reason)) return false;
         foreach (var pipeline in statements)
+        {
             for (var k = 0; k < pipeline.Count; k++)
                 if (!PsCheckStage(pipeline[k], k == 0, out reason)) return false;
+            // 구간끼리의 관계 (파일 객체 → Select-String · 속성 이름 · WMI 허용 목록 · 레지스트리 · 이벤트 로그)
+            if (!PsPipelineOk(pipeline, out reason)) return false;
+        }
         return true;
     }
 

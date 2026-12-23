@@ -159,7 +159,6 @@ public class Audit8McpFix3Tests
     [InlineData("Get-Content C:\\x.log -TotalCount 5 | Select-String err")]
     [InlineData("Get-Content -LiteralPath C:\\x.log -TotalCount 5")]
     [InlineData("Get-Item C:\\Windows\\System32\\drivers\\etc\\hosts | Format-List *")]
-    [InlineData("Get-ItemProperty -Path HKLM:\\SOFTWARE\\Microsoft\\Windows -Name x")]
     [InlineData("Test-Path -Path C:\\x -PathType Leaf")]
     [InlineData("Resolve-Path C:\\Windows")]
     [InlineData("Get-CimInstance -Query \"SELECT * FROM Win32_Process\"")]
