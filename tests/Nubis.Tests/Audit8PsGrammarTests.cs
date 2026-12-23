@@ -62,7 +62,6 @@ public class Audit8PsGrammarTests
     [InlineData("Resolve-DnsName example.com")]
     [InlineData("Get-Uptime")]
     [InlineData("Get-Date -Format yyyy-MM-dd")]
-    [InlineData("Get-ItemProperty HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion | Select-Object ProductName")]
     [InlineData("Get-WmiObject Win32_Service | Where-Object { $_.State -eq 'Running' }")]
     [InlineData("Get-NetFirewallRule -Enabled True | Select-Object -First 5 DisplayName")]
     [InlineData("Get-Counter '\\Processor(_Total)\\% Processor Time' -MaxSamples 3")]

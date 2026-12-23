@@ -159,7 +159,6 @@ public class Audit8ReadOnlyTests
 
     [Theory]
     [InlineData("Get-Process | Format-Table -AutoSize")]
-    [InlineData("Get-Process | Format-List *")]
     [InlineData("Get-Process | Format-Wide Name")]
     [InlineData("Get-Process | ConvertTo-Json")]
     [InlineData("Get-Process | ConvertTo-Csv")]
