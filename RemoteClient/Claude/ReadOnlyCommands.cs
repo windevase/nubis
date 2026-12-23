@@ -781,6 +781,11 @@ public static class ReadOnlyCommands
     /// -Tail 은 마지막 N 줄을 읽고 끝나므로 허용 (-Wait 과 함께면 -Wait 으로 거부)</summary>
     private static readonly string[] PsWaitParams = { "wait", "continuous" };
 
+    /// <summary>'SELECT * FROM 클래스 [WHERE ...]' — * 는 선택 열에만, WHERE 절에는 * ? 없음</summary>
+    private static readonly System.Text.RegularExpressions.Regex WqlSelectStar = new(
+        @"^\s*select\s+\*\s+from\s+[A-Za-z0-9_]+(\s+where\s+[^*?]*)?\s*$",
+        System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
     /// <summary>Where-Object 의 단순 형태(Where-Object 속성 -eq 값)에서 허용하는 매개변수 — 비교 연산자와 -Property · -Value 만</summary>
     private static readonly HashSet<string> PsWhereParams = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -1142,6 +1147,18 @@ public static class ReadOnlyCommands
         if ((cmdlet.Equals("Get-CimInstance", StringComparison.OrdinalIgnoreCase) || cmdlet.Equals("Get-WmiObject", StringComparison.OrdinalIgnoreCase))
             && args.Any(a => a.Text.Contains("Win32_PingStatus", StringComparison.OrdinalIgnoreCase) || a.Text.Contains("Win32_Product", StringComparison.OrdinalIgnoreCase)))
         { reason = $"부작용이 있는 WMI 클래스 Win32_PingStatus · Win32_Product ({cmdlet})"; return false; }
+
+        // 클래스 이름 와일드카드(Win32_Pro*)로 위 이름 검사를 피하지 못하게: * ? 는 '-Property *' 같은 낱개 '*' 와
+        // 'SELECT * FROM 클래스' 형태의 WQL 에서만 허용 (WQL 의 FROM 은 와일드카드를 받지 않는다)
+        if ((cmdlet.Equals("Get-CimInstance", StringComparison.OrdinalIgnoreCase) || cmdlet.Equals("Get-WmiObject", StringComparison.OrdinalIgnoreCase))
+            && args.Any(a =>
+            {
+                var t = a.Text.Trim('\'', '"');
+                if (t.IndexOf('*') < 0 && t.IndexOf('?') < 0) return false;
+                if (t == "*") return false;
+                return !WqlSelectStar.IsMatch(t);
+            }))
+        { reason = $"WMI 클래스 이름에 와일드카드 ({cmdlet})"; return false; }
 
         foreach (var a in args)
         {

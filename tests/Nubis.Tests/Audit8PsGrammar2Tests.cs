@@ -115,6 +115,20 @@ public class Audit8PsGrammar2Tests
     public void WMI_부작용_클래스_거부(string c) => Assert.False(Ps(c));
 
     [Theory]
+    [InlineData("Get-CimInstance Win32_Pro*")]
+    [InlineData("Get-WmiObject -Class Win32_Pr?duct")]
+    [InlineData("gwmi Win32_P*")]
+    [InlineData("gcim -ClassName *Product")]
+    [InlineData("Get-CimInstance -Query 'select * from Win32_Service where Name like \"a*\"'")]
+    public void WMI_클래스_와일드카드_거부(string c) => Assert.False(Ps(c));
+
+    [Theory]
+    [InlineData("Get-CimInstance Win32_OperatingSystem -Property *")]
+    [InlineData("Get-CimInstance -Query 'select * from Win32_OperatingSystem'")]
+    [InlineData("Get-WmiObject -Query \"SELECT * FROM Win32_Service WHERE State='Running'\"")]
+    public void WMI_정상_조회의_별표는_허용(string c) => Assert.True(Ps(c));
+
+    [Theory]
     [InlineData("wmic os get caption")]
     [InlineData("wmic product get name")]
     [InlineData("wmic process list brief")]
