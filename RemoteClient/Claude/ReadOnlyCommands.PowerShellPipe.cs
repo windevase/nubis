@@ -25,6 +25,16 @@ public static partial class ReadOnlyCommands
     {
         "startinfo", "environment", "password", "secret", "token", "credential", "privatekey", "connectionstring",
         "apikey", "accesskey", "secretkey", "processmodel", "virtualdirector",
+        "scriptcontents", "scriptblock", "definition",   // Get-Command 로 가져온 스크립트(.ps1)·함수의 본문 (ExternalScript.ScriptContents · FunctionInfo.ScriptBlock · Definition)
+    };
+
+    /// <summary>
+    /// 뒤에서 낱개 '*' (Format-List * · Select-Object *) 로 모든 속성을 펼치면 안 되는 첫 구간 cmdlet:
+    /// Get-Process(StartInfo 환경 변수) · Get-Command(스크립트 본문) · Get-Website/Get-IISSite/Get-WebApplication(앱 풀 계정 · 가상 디렉터리) · Get-Item(공급자 항목 — 파일이 아닌 저장소일 수도 있음)
+    /// </summary>
+    private static readonly HashSet<string> PsStarUnsafeSources = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Get-Process", "Get-Command", "Get-Website", "Get-IISSite", "Get-WebApplication", "Get-Item",
     };
 
     /// <summary>password · privatekey 가 들어 있어도 비밀이 아닌 속성 이름 (Get-LocalUser 의 메타데이터 · 인증서 HasPrivateKey 는 개인키 존재 여부일 뿐)</summary>
@@ -55,6 +65,7 @@ public static partial class ReadOnlyCommands
             { reason = $"파일 객체를 Select-String 으로 파이프하면 파일 내용을 읽는다 ({src})"; return false; }
             if (k == 0 && !PsSourceExtraOk(cmdlet, args, out reason)) return false;
             if (k > 0 && !PsSinkPropsOk(cmdlet, src, args, out reason)) return false;
+            if (k > 0 && cmdlet is "ConvertTo-Json" or "ConvertTo-Xml" && !PsConvertDeepOk(pipeline, cmdlets, k, args, out reason)) return false;
         }
         return true;
     }
@@ -79,9 +90,28 @@ public static partial class ReadOnlyCommands
         // 레지스트리·IIS·변수·함수·WSMan 드라이브 (Test-Path 는 존재 확인만이라 허용)
         if (!cmdlet.Equals("Test-Path", StringComparison.OrdinalIgnoreCase) && texts.Any(t => PsProviderDriveRx.IsMatch(t)))
         { reason = "레지스트리·공급자 드라이브(HKLM: · HKCU: · IIS: · Variable: · Function: · WSMan:) 는 자동 승인하지 않음"; return false; }
+        // Get-Command · Get-Help 에 스크립트·배치 파일 경로를 주면 그 파일의 본문(ScriptContents · 주석 도움말)을 읽을 수 있다
+        if (cmdlet is "Get-Command" or "Get-Help" && args.Any(PsPathLikeArg))
+        { reason = $"{cmdlet} 에 경로 모양의 인자(\\ / : · .ps1 .psm1 .psd1 .bat .cmd)는 자동 승인하지 않음"; return false; }
         if (cmdlet is "Get-CimInstance" or "Get-WmiObject") return PsWmiOk(cmdlet, args, out reason);
         if (cmdlet is "Get-WinEvent" or "Get-EventLog") return PsEventLogOk(args, out reason);
         return true;
+    }
+
+    private static readonly Regex PsScriptExtRx = new(@"\.(?:ps1|psm1|psd1|bat|cmd)(?![A-Za-z0-9])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
+    /// <summary>인자(또는 -이름:값 의 값)가 경로 모양인가 — \ / : 가 있거나 스크립트·배치 확장자(.ps1 .psm1 .psd1 .bat .cmd)가 들어 있음</summary>
+    private static bool PsPathLikeArg(PsTok a)
+    {
+        if (a.Kind is not (PsKind.Word or PsKind.Str)) return false;
+        var t = a.Text;
+        if (a.Kind == PsKind.Word && t.StartsWith('-'))
+        {
+            var colon = t.IndexOf(':');
+            if (colon < 0) return false;   // 값 없는 매개변수 이름
+            t = t[(colon + 1)..];
+        }
+        return t.IndexOfAny(new[] { '\\', '/', ':' }) >= 0 || PsScriptExtRx.IsMatch(t);
     }
 
     // ---------------------------------------------------------------- WMI/CIM 허용 목록
@@ -265,9 +295,7 @@ public static partial class ReadOnlyCommands
             return PsPropNamesOk(names, src, wildcards: false, out reason);
         }
         if (!PsPropSinks.Contains(cmdlet)) return true;
-        if (!PsPropNamesOk(PsPropNameTokens(args), src, wildcards: true, out reason)) return false;
-        if ((cmdlet is "ConvertTo-Json" or "ConvertTo-Xml") && !PsDepthOk(args, out reason)) return false;
-        return true;
+        return PsPropNamesOk(PsPropNameTokens(args), src, wildcards: true, out reason);
     }
 
     /// <summary>인자 중 속성 이름이 될 수 있는 낱말들 (-이름 낱말은 제외, -Property:값 의 값은 포함)</summary>
@@ -299,23 +327,103 @@ public static partial class ReadOnlyCommands
             if (hit != null) { reason = $"비밀을 펼칠 수 있는 속성 이름({hit}): {n}"; return false; }
             if (!wildcards || n.IndexOfAny(new[] { '*', '?' }) < 0) continue;
             if (n != "*") { reason = $"속성 이름의 부분 와일드카드: {n}"; return false; }
-            if (string.Equals(src, "Get-Process", StringComparison.OrdinalIgnoreCase)) { reason = "Get-Process 의 모든 속성(*) 은 StartInfo(환경 변수)까지 펼친다"; return false; }
+            if (src != null && PsStarUnsafeSources.Contains(src)) { reason = $"{src} 의 모든 속성(*) 은 StartInfo(환경 변수)·스크립트 본문 등 비밀이 될 수 있는 속성까지 펼친다"; return false; }
         }
         return true;
     }
 
-    /// <summary>ConvertTo-Json · ConvertTo-Xml 의 -Depth (접두 약어 포함)는 2 이하의 숫자만. 깊게 들어가면 StartInfo.EnvironmentVariables 같은 안쪽 속성까지 직렬화된다</summary>
-    private static bool PsDepthOk(List<PsTok> args, out string reason)
+    // ---------------------------------------------------------------- ConvertTo-Json · ConvertTo-Xml (깊이 직렬화)
+
+    /// <summary>
+    /// ConvertTo-Json · ConvertTo-Xml 은 속성을 안쪽까지 직렬화한다 — Get-Process | ConvertTo-Json 은 속성 이름을 하나도 안 줘도 StartInfo.Environment(환경 변수 값)까지 낸다
+    /// (PowerShell 5.1 실측: Json 은 -Depth 1 에서도 환경 변수 값이 나옴, Xml 은 -Depth 3 부터 나옴).
+    /// 그래서 앞 구간이 Select-Object 로 속성 이름을 명시(와일드카드 없음)해 객체를 평평하게 만든 경우만 (-Depth 는 2 이하), 아니면 ConvertTo-Xml 의 -Depth 1 이하만 허용한다.
+    /// ConvertTo-Csv · ConvertTo-Html 은 1단계 속성을 ToString 으로만 바꿔(실측: 환경 변수 값 안 나옴) 이 검사 대상이 아니다
+    /// </summary>
+    private static bool PsConvertDeepOk(List<List<PsTok>> pipeline, List<string?> cmdlets, int k, List<PsTok> args, out string reason)
     {
         reason = "";
+        if (!PsDepthFind(args, out var depth)) { reason = "-Depth 값이 숫자가 아님"; return false; }
+        if (PsProjectedBefore(pipeline, cmdlets, k))
+        {
+            if (depth > 2) { reason = "-Depth 는 2 이하의 숫자만"; return false; }
+            return true;
+        }
+        if (cmdlets[k] == "ConvertTo-Json") { reason = "ConvertTo-Json 은 앞에 Select-Object 로 속성 이름을 명시해야 함 (Get-Process 는 -Depth 1 에서도 환경 변수 값이 나옴)"; return false; }
+        if (depth == null || depth > 1) { reason = "ConvertTo-Xml 은 앞에 Select-Object 로 속성 이름을 명시하거나 -Depth 1 이하여야 함"; return false; }
+        return true;
+    }
+
+    /// <summary>-Depth (접두 약어 포함) 값. 없으면 null. 값이 없거나 숫자가 아니면(자릿수 9 초과 포함) false</summary>
+    private static bool PsDepthFind(List<PsTok> args, out int? depth)
+    {
+        depth = null;
         for (var k = 0; k < args.Count; k++)
         {
             if (args[k].Kind != PsKind.Word || !PsParamName(args[k].Text, out var p) || !"depth".StartsWith(p, StringComparison.Ordinal)) continue;
             var colon = args[k].Text.IndexOf(':');
             string? val = colon >= 0 && colon < args[k].Text.Length - 1 ? args[k].Text[(colon + 1)..]
                 : (k + 1 < args.Count && (args[k + 1].Kind is PsKind.Word or PsKind.Str)) ? args[k + 1].Text : null;
-            if (val == null || !IntAtMost(val, 2)) { reason = "-Depth 는 2 이하의 숫자만"; return false; }
+            if (val == null || !IntAtMost(val, 999_999_999)) return false;
+            depth = Math.Max(depth ?? 0, int.Parse(val, System.Globalization.CultureInfo.InvariantCulture));
         }
         return true;
+    }
+
+    /// <summary>
+    /// k 번째 구간으로 들어오는 객체가 "평평한가" — 바로 앞(거르기만 하는 Where-Object · Sort-Object · Get-Unique 는 건너뜀)이
+    /// 속성 이름을 명시한 Select-Object 이거나, 평평한 결과를 내는 Measure-Object · Get-Member 면 true. 그 밖(원본 cmdlet · Group-Object · ForEach-Object …)은 false
+    /// </summary>
+    private static bool PsProjectedBefore(List<List<PsTok>> pipeline, List<string?> cmdlets, int k)
+    {
+        for (var j = k - 1; j >= 1; j--)
+        {
+            var c = cmdlets[j];
+            if (c == null) return false;
+            if (c is "Where-Object" or "Sort-Object" or "Get-Unique") continue;
+            if (c is "Measure-Object" or "Get-Member") return true;
+            if (c != "Select-Object") return false;
+            return PsSelectExplicit(pipeline[j].Where(t => t.Kind != PsKind.Redir).Skip(1).ToList());
+        }
+        return false;
+    }
+
+    /// <summary>Select-Object 가 속성 이름을 명시했는가: -Property · 위치 인자로 이름 하나 이상, 와일드카드(* ?) 없음, -ExpandProperty · -InputObject · 알 수 없거나 모호한 매개변수 없음</summary>
+    private static bool PsSelectExplicit(List<PsTok> args)
+    {
+        var names = new[] { "property", "expandproperty", "excludeproperty", "first", "last", "skip", "skiplast", "index", "unique", "wait", "inputobject" };
+        var props = 0;
+        bool NameOk(PsTok t) => t.Kind is PsKind.Word or PsKind.Str && t.Text.Length > 0 && t.Text.IndexOfAny(new[] { '*', '?' }) < 0;
+        for (var k = 0; k < args.Count; k++)
+        {
+            var a = args[k];
+            if (a.Kind == PsKind.Comma) continue;
+            if (a.Kind is not (PsKind.Word or PsKind.Str)) return false;
+            if (a.Kind == PsKind.Word && PsParamName(a.Text, out var p))
+            {
+                var m = names.Contains(p) ? p : names.Where(n => n.StartsWith(p, StringComparison.Ordinal)).Take(2).ToList() is { Count: 1 } one ? one[0] : null;
+                if (m == null || m is "expandproperty" or "inputobject") return false;
+                if (m is "unique" or "wait") continue;
+                var colon = a.Text.IndexOf(':');
+                var attached = colon >= 0 && colon < a.Text.Length - 1;
+                if (attached)
+                {
+                    if (m == "property") { if (!NameOk(new PsTok { Kind = PsKind.Str, Text = a.Text[(colon + 1)..] })) return false; props++; }
+                }
+                else
+                {
+                    if (k + 1 >= args.Count || args[k + 1].Kind is not (PsKind.Word or PsKind.Str)) return false;
+                    var v = args[++k];
+                    if (v.Kind == PsKind.Word && PsParamName(v.Text, out _)) return false;
+                    if (m == "property") { if (!NameOk(v)) return false; props++; }
+                }
+                if (m != "property")   // -ExcludeProperty a,b · -Index 1,2 : 쉼표로 이어진 값은 속성 이름으로 세지 않는다
+                    while (k + 2 < args.Count && args[k + 1].Kind == PsKind.Comma) k += 2;
+                continue;
+            }
+            if (!NameOk(a)) return false;
+            props++;
+        }
+        return props > 0;
     }
 }

@@ -46,7 +46,9 @@ public static partial class ReadOnlyCommands
     {
         reason = "";
         tok = new PsTok { Kind = PsKind.Block };
-        if (i == 0 || !char.IsWhiteSpace(s[i - 1])) { reason = "스크립트 블록이 앞 글자에 붙어 있음"; return false; }
+        // 앞은 공백이어야 한다. 예외: 별칭 % · ? 에 바로 붙은 블록(gps|%{ $_.Name } · ?{ $_.Id -gt 4 }) — % · ? 는 낱말로 따로 읽히고 앞이 구간 경계일 때만
+        var glued = i >= 2 && s[i - 1] is '%' or '?' && PsIsSep(s[i - 2]);
+        if (i == 0 || !(char.IsWhiteSpace(s[i - 1]) || glued)) { reason = "스크립트 블록이 앞 글자에 붙어 있음"; return false; }
         var j = i + 1;
         while (true)
         {
