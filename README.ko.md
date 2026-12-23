@@ -79,7 +79,7 @@ flowchart LR
 
 - **Claude 는 비밀번호와 키를 받지 않습니다.** 서버 로그인은 Nubis 가 직접 하고, 도구 결과와 로그에는 비밀번호가 들어가지 않습니다.
 - **서버·계정·데이터에 영향을 주는 동작은 모두 승인 창을 거치고** `claude_audit.log` 에 남습니다. 예외는 읽기 전용 명령뿐이며, Settings 에서 자동 승인을 켰을 때만 해당합니다 (이때도 기록은 남습니다). 그래도 비밀값을 출력하는 조회(`/etc/shadow`, SSH 개인키, 클라우드·kube 자격 파일, `.env`, `printenv`·`Env:` 같은 환경 변수, 셸 기록, `systemctl cat`·속성을 지정하지 않은 `systemctl show`, `docker inspect`/`history` 등)는 읽기 전용이어도 승인 창을 띄우고, 인쇄 가능한 ASCII 가 아닌 글자가 든 명령도 마찬가지입니다. PowerShell 은 조회 cmdlet 과 파이프라인 도구의 제한된 형태만, `ping`·`traceroute` 등은 횟수·크기 상한이 있는 형태만 자동 승인합니다.
-- **Windows 명령은 WinRM 으로 실행합니다.** 5986(HTTPS)이 실패하면 5985(HTTP)로 자동 전환하는 것은 사설 주소일 때만이고, 공인 주소에서 HTTP 를 쓰려면 호스트 포트를 5985 로 지정하세요.
+- **Windows 명령은 WinRM 으로 실행합니다.** 5986(HTTPS)이 실패하면 5985(HTTP)로 자동 전환하는 것은 사설 주소일 때만이고, 공인 주소로는 HTTPS(5986)만 쓰므로 WinRM HTTPS 리스너를 구성하거나 사설 주소(VPN 등)로 접속하세요.
 - **`kubectl` 도 같은 규칙을 따릅니다.** Claude 의 `run_kubectl` 은 승인 창을 거치고 기록에 남으며, 읽기 전용 자동 승인은 `get`·`describe`·`logs`·`top` 같은 명령만 해당하고 Secret 조회는 빠집니다. 클러스터와 인증은 Nubis 에 저장된 값으로 고정되어 `--kubeconfig`·`--server`·`--token` 같은 옵션과 `kubectl config view`, 로컬 파일을 읽고 쓰는 옵션, kubectl 플러그인은 거부합니다.
 - **샌드박스가 아니라 안전장치입니다.** 패널은 사용자와 같은 Windows 계정으로 실행되므로, Nubis 는 계정 파일 읽기·DPAPI 복호화·자기 설정 수정을 막는 Claude Code 거부 규칙도 함께 넘깁니다. 실수와 프롬프트 주입을 막는 용도이고, 실제 보호는 암호화와 승인 창입니다.
 - **저장된 호스트키와 다르면 항상 경고합니다** (사용자 접속이든 Claude 의 명령이든).
