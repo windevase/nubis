@@ -180,7 +180,7 @@ public static partial class ReadOnlyCommands
 
     /// <summary>입력을 기다리지 않고 읽을 파일 인자가 하나 이상 있다 (findstr · find · sort 를 파이프 없이 쓰면 표준 입력을 기다린다)</summary>
     private static bool WinHasFileOperand(string exe, List<string> a) =>
-        exe.Equals("sort", StringComparison.OrdinalIgnoreCase) ? a.Any(x => !WinIsOption(x)) : WinFileOperands(exe, a).Count > 0;
+        exe.Equals("sort", StringComparison.OrdinalIgnoreCase) ? WinReaderPaths("sort", a, out _) is { Count: > 0 } : WinFileOperands(exe, a).Count > 0;
 
     /// <summary>
     /// type · findstr · find 의 파일 인자가 Windows 경로 정규화로 다른 파일을 가리킬 수 있는 모양이 아니다:

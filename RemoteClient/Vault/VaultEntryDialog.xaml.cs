@@ -117,11 +117,13 @@ public partial class VaultEntryDialog : Window
 
         // 저장 후 상태 계산 (입력 > 지우기 > 기존 값)
         var newPassword = PasswordBox.Password;
+        var clearingKey = ClearKeyBox.IsChecked == true;
+        if (clearingKey) _importedKey = null;
         var keyText = KeyBox.Text.Trim();
         if (keyText.Length == 0 && _importedKey != null) keyText = _importedKey.Trim();
         var newPass = PassphraseBox.Password;
         var clearPassword = ClearPasswordBox.IsChecked == true && newPassword.Length == 0;
-        var clearKey = ClearKeyBox.IsChecked == true && keyText.Length == 0;
+        var clearKey = clearingKey && keyText.Length == 0;
         var willHavePassword = newPassword.Length > 0 || (_entry.HasPassword && !clearPassword);
         var willHaveKey = keyText.Length > 0 || (_entry.HasKey && !clearKey);
         if (!willHavePassword && !willHaveKey) { PasswordBox.Focus(); ShowError(L.T("비밀번호나 SSH 키 중 하나는 있어야 합니다.")); return; }

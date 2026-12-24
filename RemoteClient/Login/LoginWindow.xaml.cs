@@ -50,14 +50,19 @@ public partial class LoginWindow : Window
 
     /// <summary>들어온 계정의 프로필 이름 (로그인·오프라인 허용으로 들어왔을 때)</summary>
     private string? _profileKey;
+    private (string[] Targets, string Action, string Detail)? _pendingAudit;
 
     /// <summary>
     /// 앱 시작: 로그인이 필요 없거나(사용 안 함·유지 시간 안) 허용된 계정으로 로그인하면 true.
     /// profileKey = 들어온 계정의 프로필 이름 (로그인을 쓰지 않으면 null)
     /// </summary>
-    public static bool EnsureAtStartup(out string? profileKey)
+    public static bool EnsureAtStartup(out string? profileKey) => EnsureAtStartup(out profileKey, out _);
+
+    /// <summary>앱 시작 로그인. pendingAudit 은 프로필 폴더 전환(AppPaths.UseDataDir) 뒤에 기록한다</summary>
+    internal static bool EnsureAtStartup(out string? profileKey, out (string[] Targets, string Action, string Detail)? pendingAudit)
     {
         profileKey = null;
+        pendingAudit = null;
         var cfg = SettingsStore.Global.Login;
         if (!cfg.Enabled) return true;
         var state = LoginState.Load();
@@ -70,6 +75,7 @@ public partial class LoginWindow : Window
         var w = new LoginWindow(cfg, test: false);
         var ok = w.ShowDialog() == true;
         profileKey = w._profileKey;
+        pendingAudit = w._pendingAudit;
         return ok && profileKey != null;
     }
 
@@ -127,8 +133,12 @@ public partial class LoginWindow : Window
             if (!_test)
             {
                 try { LoginState.Save(who, _cfg, orgMember); } catch { }
+                _pendingAudit = (new[] { $"{LoginConfig.ProviderLabel(who.Provider)} {who.Account}" }, "앱 시작 로그인", "성공");
             }
-            AuditLog.Write("login", new[] { $"{LoginConfig.ProviderLabel(who.Provider)} {who.Account}" }, _test ? "테스트 로그인" : "앱 시작 로그인", "성공");
+            else
+            {
+                AuditLog.Write("login", new[] { $"{LoginConfig.ProviderLabel(who.Provider)} {who.Account}" }, "테스트 로그인", "성공");
+            }
             DialogResult = true;
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { ResetToStart(null); }
@@ -165,7 +175,7 @@ public partial class LoginWindow : Window
                 OfflineButton.Content = L.F("오프라인으로 들어가기 (마지막 로그인 {0:MM-dd HH:mm}, {1})", _state.LastSuccessUtc.ToLocalTime(), _state.Account);
                 OfflineButton.Visibility = Visibility.Visible;
             }
-            else ShowError(message + "\n" + L.T("오프라인 허용은 허용 계정 목록에 있는 계정만 쓸 수 있습니다 (Organization 멤버 허용은 온라인 로그인 필요)."));
+            else ShowError(message + "\n" + L.T("오프라인 허용은 허용 계정 목록에 있거나, 이전 온라인 로그인에서 같은 Organization 멤버로 확인된 계정, 또는 소유자만 쓸 수 있습니다."));
         }
     }
 
@@ -183,7 +193,7 @@ public partial class LoginWindow : Window
     private void OnOffline(object sender, RoutedEventArgs e)
     {
         if (_state == null || !_state.CanEnterWithout(_cfg, TimeSpan.FromDays(_cfg.OfflineDays), DateTime.UtcNow, offline: true)) return;
-        AuditLog.Write("login", new[] { $"{LoginConfig.ProviderLabel(_cfg.Provider)} {_state?.Account}" }, "앱 시작 로그인", "오프라인 허용으로 진입");
+        _pendingAudit = (new[] { $"{LoginConfig.ProviderLabel(_cfg.Provider)} {_state?.Account}" }, "앱 시작 로그인", "오프라인 허용으로 진입");
         _profileKey = _state?.ProfileKey;
         DialogResult = true;
     }

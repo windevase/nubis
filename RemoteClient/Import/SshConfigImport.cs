@@ -23,6 +23,8 @@ public static class SshConfigImport
     public const int MaxGlobEntries = 20000;
     /// <summary>Include 의 * ? 를 펼치는 데 쓸 수 있는 전체 시간(밀리초, 파싱 한 번 전체)</summary>
     public const int MaxGlobMilliseconds = 5000;
+    /// <summary>설정 파일 한 개의 최대 크기 (2MB)</summary>
+    public const long MaxConfigFileBytes = 2 * 1024 * 1024;
 
     /// <summary>테스트용: 이 스레드에서 glob 항목 수 한도를 낮춘다 (파일 2만 개를 만들지 않고 한도 동작을 확인)</summary>
     [ThreadStatic] internal static int? TestGlobEntryLimit;
@@ -39,11 +41,16 @@ public static class SshConfigImport
     /// 설정 텍스트를 읽는다. Include 의 상대 경로는 baseDir(없으면 ~/.ssh) 기준.
     /// blockPath: Include 로 읽을 파일 검사 (막을 이유를 돌려주면 건너뜀) — Claude(MCP) 가 넘긴 내용이 Include 로
     /// Nubis 데이터 폴더·개인키 등을 읽지 못하게 할 때 쓴다
+    /// readFile: Include 파일 읽기 함수 (테스트·샌드박스용, null 이면 File.ReadAllText)
     /// </summary>
-    public static ImportResult Parse(string text, string? baseDir = null, Func<string, string?>? blockPath = null)
+    public static ImportResult Parse(string content, string? baseDir = null, Func<string, string?>? blockPath = null, Func<string, string>? readFile = null)
     {
-        var st = new State(baseDir ?? SshDir) { BlockPath = WithNetworkBlock(blockPath, baseDir ?? SshDir) };
-        ParseText(text ?? "", "config", 0, st);
+        var st = new State(baseDir ?? SshDir)
+        {
+            BlockPath = WithNetworkBlock(blockPath, baseDir ?? SshDir),
+            ReadFile = readFile,
+        };
+        ParseText(content ?? "", "config", 0, st);
         return Build(st);
     }
 
@@ -67,7 +74,15 @@ public static class SshConfigImport
             return Build(st);
         }
         string text;
-        try { text = File.ReadAllText(full); }
+        try
+        {
+            if (new FileInfo(full).Length > MaxConfigFileBytes)
+            {
+                st.Warnings.Add(L.F("설정 파일이 너무 커서 건너뛰었습니다 (2MB 이하): {0}", full));
+                return Build(st);
+            }
+            text = File.ReadAllText(full);
+        }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             st.Warnings.Add(L.F("파일을 읽을 수 없습니다: {0} ({1})", full, ex.Message));
@@ -79,13 +94,15 @@ public static class SshConfigImport
     }
 
     /// <summary>
-    /// Include 대상이 네트워크(UNC)·장치 경로면 건너뛴다 — 설정 파일 안의 "Include \\서버\공유\x" 로 이 PC 가
+    /// Include 대상이 네트워크(UNC)·장치 경로(\??\ 포함)·네트워크로 이어지는 링크면 건너뛴다 — 설정 파일 안의 "Include \\서버\공유\x" 로 이 PC 가
     /// Windows 자격 증명(NTLM)으로 외부 SMB 서버에 접속하지 않게. 설정 파일 자신이 있는 폴더(baseDir) 아래는 예외 (사용자가 직접 고른 위치).
     /// extra 가 있으면 그 검사도 함께 한다
     /// </summary>
     private static Func<string, string?> WithNetworkBlock(Func<string, string?>? extra, string baseDir) => path =>
     {
         var t = path.Trim();
+        if (t.StartsWith(@"\??\", StringComparison.Ordinal) || t.StartsWith("/??/", StringComparison.Ordinal))
+            return L.T("네트워크·장치 경로는 따라 읽지 않습니다.");
         if (t.Length >= 2 && t[0] is '\\' or '/' && t[1] is '\\' or '/')
         {
             var allowed = false;
@@ -101,6 +118,22 @@ public static class SshConfigImport
             }
             if (!allowed) return L.T("네트워크·장치 경로는 따라 읽지 않습니다.");
         }
+        try
+        {
+            var full = Path.GetFullPath(t);
+            var final = McpHelpers.FinalPath(full);
+            if (McpImport.IsUncLike(final))
+            {
+                var allowed = false;
+                if (McpImport.IsUncLike(baseDir))
+                {
+                    var bFull = McpHelpers.FinalPath(Path.GetFullPath(baseDir)).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+                    allowed = final.StartsWith(bFull, StringComparison.OrdinalIgnoreCase);
+                }
+                if (!allowed) return L.T("네트워크 경로로 이어지는 링크는 읽지 않습니다.");
+            }
+        }
+        catch { }
         return extra?.Invoke(path);
     };
 
@@ -129,6 +162,7 @@ public static class SshConfigImport
         public Block Current;
         public bool MatchWarned;
         public Func<string, string?>? BlockPath;
+        public Func<string, string>? ReadFile;
         /// <summary>지금 읽고 있는 파일들 (Include 사슬) — 자기 자신을 다시 포함하면 끊는다.
         /// 깊이 한도만으로는 "Include conf.d/*" 를 서로 포함하는 파일 N개가 N^8 번 읽혀 멈춘 것처럼 된다</summary>
         public readonly HashSet<string> Reading = new(StringComparer.OrdinalIgnoreCase);
@@ -242,7 +276,27 @@ public static class SshConfigImport
                 return;
             }
             string text;
-            try { text = File.ReadAllText(file); }
+            try
+            {
+                if (st.ReadFile != null)
+                {
+                    text = st.ReadFile(file);
+                    if (text.Length > MaxConfigFileBytes)
+                    {
+                        st.Warnings.Add(L.F("Include 파일이 너무 커서 건너뛰었습니다 (2MB 이하): {0}", file));
+                        continue;
+                    }
+                }
+                else
+                {
+                    if (new FileInfo(file).Length > MaxConfigFileBytes)
+                    {
+                        st.Warnings.Add(L.F("Include 파일이 너무 커서 건너뛰었습니다 (2MB 이하): {0}", file));
+                        continue;
+                    }
+                    text = File.ReadAllText(file);
+                }
+            }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 st.Warnings.Add(L.F("파일을 읽을 수 없습니다: {0} ({1})", file, ex.Message));
@@ -515,7 +569,7 @@ public static class SshConfigImport
         string? jump = null;
         if (proxyKey == "proxyjump" && proxyArgs != null)
         {
-            var hops = proxyArgs[0].Split(',');
+            var hops = string.Join("", proxyArgs).Split(',');
             var hop = hops[0].Trim();
             if (hop.StartsWith("ssh://", StringComparison.OrdinalIgnoreCase)) hop = hop[6..].TrimEnd('/');
             if (hop.Length > 0 && !hop.Equals("none", StringComparison.OrdinalIgnoreCase))

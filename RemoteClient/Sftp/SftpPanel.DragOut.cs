@@ -67,7 +67,7 @@ public partial class SftpPanel
 
         CleanupDragTemp();
         var dir = Path.Combine(DragTempRoot, Guid.NewGuid().ToString("N")[..12]);
-        var data = new SftpDragData(this, items, DragTargets(items.Select(i => i.Name), dir), dir);
+        var data = new SftpDragData(this, items, UniqueTargets(items.Select(i => (i.Name, i.IsDir)), dir), dir);
         try { DragDrop.DoDragDrop(FileList, data, DragDropEffects.Copy | DragDropEffects.Move); }
         catch (System.Runtime.InteropServices.COMException) { }
         // 탐색기 등 놓은 쪽이 COM IDataObject 를 끌기가 끝난 뒤에도 붙잡고 있을 수 있다 — 패널·항목 목록을 끊어 패널(탭)이 그 때문에 남지 않게
@@ -99,10 +99,16 @@ public partial class SftpPanel
     {
         if (_busy) return false;
         Directory.CreateDirectory(dir);
+        TrackTempDir(dir);
         var task = DownloadCoreAsync(items.Zip(targets, (i, t) => (i, t)).ToList(), dir, L.T("끌어다 놓은 위치"));
         var frame = new DispatcherFrame();
         task.ContinueWith(_ => Dispatcher.BeginInvoke(() => frame.Continue = false), TaskScheduler.Default);
         Dispatcher.PushFrame(frame);
+        if (!task.IsCompleted)
+        {
+            try { _cts?.Cancel(); } catch (ObjectDisposedException) { }
+            return false;
+        }
         return task.Result != null;
     }
 
@@ -158,7 +164,7 @@ public partial class SftpPanel
         {
             if (_done || _panel is not { } panel) return _result;
             if (_downloading) return null;
-            if (System.Windows.Forms.Control.MouseButtons != System.Windows.Forms.MouseButtons.None) return _targets.ToArray();
+            if ((System.Windows.Forms.Control.MouseButtons & System.Windows.Forms.MouseButtons.Left) != 0) return _targets.ToArray();
             _downloading = true;
             try
             {
@@ -201,10 +207,14 @@ public partial class SftpPanel
     /// - 파일을 가리키는 링크는 가리키는 파일의 내용을 받는다
     /// - Windows 이름으로 바꾼 뒤 겹치는 이름(대소문자만 다름·a:b 와 a_b)은 "이름 (1)" 로 — 서로 덮어쓰지 않게
     /// </summary>
+    internal const int MaxPlanDepth = 256;
+
     private static void Plan(SftpClient c, string remote, bool isDir, string local,
-        List<(string, string, long)> files, List<string> dirs, List<string> skipped, CancellationToken ct, SftpFileAttributes? known = null)
+        List<(string, string, long)> files, List<string> dirs, List<string> skipped, CancellationToken ct, SftpFileAttributes? known = null, int depth = 0)
     {
         ct.ThrowIfCancellationRequested();
+        if (depth > MaxPlanDepth)
+            throw new IOException(L.F("폴더 깊이가 최대 한도({0})를 넘어 중단했습니다: {1}", MaxPlanDepth, remote));
         if (!isDir)
         {
             // 직접 고른 항목도 장치·FIFO·소켓이면 받지 않는다 — /dev/zero·/dev/urandom 은 끝없이, FIFO 는 멈춘다
@@ -237,7 +247,7 @@ public partial class SftpPanel
         }
         var targets = UniqueTargets(children.Select(ch => (ch.Name, ch.IsDir)), local);
         for (var i = 0; i < children.Count; i++)
-            Plan(c, children[i].Remote, children[i].IsDir, targets[i], files, dirs, skipped, ct);
+            Plan(c, children[i].Remote, children[i].IsDir, targets[i], files, dirs, skipped, ct, depth: depth + 1);
     }
 
     /// <summary>받지 않을 특수 파일인가 — 서버가 소켓·FIFO·문자/블록 장치로 명시한 것만 (종류를 모르면 일반 파일로 본다)</summary>
@@ -272,11 +282,23 @@ public partial class SftpPanel
     /// </summary>
     public static string SafeLocalName(string name)
     {
+        const int maxLen = 230;
         var chars = name.Select(ch => ch < 32 || "\\/:*?\"<>|".Contains(ch) ? '_' : ch).ToArray();
         var s = new string(chars).TrimEnd('.', ' ');
+        if (s.Length > maxLen)
+        {
+            var ext = Path.GetExtension(s);
+            if (ext.Length > 0 && ext.Length < maxLen - 1)
+                s = s[..(maxLen - ext.Length)].TrimEnd('.', ' ') + ext;
+            else
+                s = s[..maxLen].TrimEnd('.', ' ');
+        }
         if (s.Length == 0 || s is "." or "..") s = "_";
         var stem = s.Split('.')[0].ToUpperInvariant();
-        if (stem is "CON" or "PRN" or "AUX" or "NUL" || (stem.Length == 4 && (stem.StartsWith("COM") || stem.StartsWith("LPT")) && char.IsDigit(stem[3])))
+        var isComOrLpt = stem.Length == 4 &&
+                         (stem.StartsWith("COM", StringComparison.Ordinal) || stem.StartsWith("LPT", StringComparison.Ordinal)) &&
+                         (char.IsAsciiDigit(stem[3]) || stem[3] is '\u00B9' or '\u00B2' or '\u00B3');
+        if (stem is "CON" or "PRN" or "AUX" or "NUL" or "CONIN$" or "CONOUT$" || isComOrLpt)
             s = "_" + s;
         return s;
     }

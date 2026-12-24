@@ -15,6 +15,9 @@ public static partial class AnsibleInventoryImport
 {
     // ───────────────────────── 호스트 패턴 ─────────────────────────
 
+    /// <summary>한 패턴 안에 허용할 최대 범위([a:b]) 개수 (중첩 재귀 스택 오버플로 방지)</summary>
+    private const int MaxRangesPerPattern = 8;
+
     /// <summary>"web[01:03].example.com:2222" → 이름 목록 + 포트. 범위 안의 콜론은 포트로 보지 않는다</summary>
     internal static (List<string> Names, int? Port, bool Truncated) ExpandHostPattern(string pattern, int limit)
     {
@@ -29,13 +32,20 @@ public static partial class AnsibleInventoryImport
             body = body.Substring(0, colon);
         }
         var names = new List<string>();
-        bool truncated = Expand(body, names, limit);
+        var stepBudget = (int)Math.Clamp((long)Math.Max(limit, 1) * (MaxRangesPerPattern + 2), 64, 600_000);
+        bool truncated = Expand(body, names, limit, 0, ref stepBudget);
         return (names, port, truncated);
     }
 
-    /// <summary>범위를 재귀로 펼친다. limit 개를 넘으면 멈추고 true</summary>
-    private static bool Expand(string pattern, List<string> output, int limit)
+    /// <summary>범위를 재귀로 펼친다. limit 개 또는 반복 예산/깊이를 넘으면 멈추고 true</summary>
+    private static bool Expand(string pattern, List<string> output, int limit, int depth, ref int stepBudget)
     {
+        if (depth >= MaxRangesPerPattern)
+        {
+            // 더 깊게 펼치지 않고 리터럴로 처리 (잘렸음을 알려 폭주 패턴을 드러낸다)
+            if (RangePattern.IsMatch(pattern)) return true;
+            return ExpandLiteral(pattern, output, limit);
+        }
         var m = RangePattern.Match(pattern);
         if (!m.Success) { if (output.Count >= limit) return true; output.Add(pattern); return false; }
 
@@ -51,16 +61,26 @@ public static partial class AnsibleInventoryImport
             if (!long.TryParse(start, NumberStyles.None, CultureInfo.InvariantCulture, out var s)
                 || !long.TryParse(end, NumberStyles.None, CultureInfo.InvariantCulture, out var e))
                 return ExpandLiteral(pattern, output, limit);
+            if (s > e) return false;
             // 시작값에 앞자리 0 이 있으면 그 자릿수로 맞춘다 (Ansible 과 같음)
             var fmt = start.Length > 1 && start[0] == '0' ? "D" + start.Length.ToString(CultureInfo.InvariantCulture) : "D";
-            for (long i = s; i <= e; i += step)
-                if (Expand(head + i.ToString(fmt, CultureInfo.InvariantCulture) + tail, output, limit)) return true;
+            for (long i = s; ; )
+            {
+                if (--stepBudget < 0) return true;
+                if (Expand(head + i.ToString(fmt, CultureInfo.InvariantCulture) + tail, output, limit, depth + 1, ref stepBudget)) return true;
+                if (e - i < step) break;
+                i += step;
+            }
             return false;
         }
         if (start.Length == 1 && end.Length == 1 && char.IsAsciiLetter(start[0]) && char.IsAsciiLetter(end[0]))
         {
+            if (start[0] > end[0]) return false;
             for (int c = start[0]; c <= end[0]; c += step)
-                if (Expand(head + (char)c + tail, output, limit)) return true;
+            {
+                if (--stepBudget < 0) return true;
+                if (Expand(head + (char)c + tail, output, limit, depth + 1, ref stepBudget)) return true;
+            }
             return false;
         }
         return ExpandLiteral(pattern, output, limit);

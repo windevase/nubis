@@ -142,7 +142,7 @@ public static class KubectlArgs
         if (args.Count == 0) return L.T("kubectl 인자가 없습니다.");
         if (args.Count > 200) return L.T("kubectl 인자가 너무 많습니다.");
         // 플러그인: kubectl 은 앞쪽의 전역 옵션을 건너뛴 첫 비옵션 인자로 kubectl-<이름> 을 PATH 에서 찾아 실행한다 (krew 등 포함).
-        // -n default myplugin · create -n default myplugin 처럼 선행 전역 옵션으로 우회하지 못하게 SubcommandIndex 로 찾는다
+        // -n default myplugin · --warnings-as-errors foo · create -n default myplugin 처럼 선행 전역 옵션으로 우회하지 못하게 SubcommandIndex 로 찾는다
         var pluginSubIdx = SubcommandIndex(args);
         if (pluginSubIdx >= 0)
         {
@@ -150,16 +150,35 @@ public static class KubectlArgs
                 return L.F("kubectl 플러그인({0})은 실행할 수 없습니다 — 기본 kubectl 명령만 쓸 수 있습니다.", args[pluginSubIdx]);
             if (args[pluginSubIdx] == "create")
             {
-                // create 뒤에도 전역 옵션(-n default 등)이 올 수 있으므로 실제 하위 명령을 찾아 검사
-                var rest = new string[args.Count - pluginSubIdx - 1];
-                for (var k = 0; k < rest.Length; k++) rest[k] = args[pluginSubIdx + 1 + k];
-                var createSub = SubcommandIndex(rest);
-                if (createSub >= 0 && !CreateSubs.Contains(rest[createSub]))
-                    return L.F("kubectl 플러그인({0})은 실행할 수 없습니다 — 기본 kubectl 명령만 쓸 수 있습니다.", "create " + rest[createSub]);
+                // create 뒤에도 전역·create 옵션(-n default · --save-config · --dry-run=client · -o yaml 등)이 올 수 있으므로 실제 하위 명령을 찾아 검사
+                var createSub = CreateSubcommandIndex(args, pluginSubIdx + 1);
+                if (createSub == -2)
+                    return L.T("kubectl 하위 명령을 확인할 수 없습니다 — 기본 kubectl 명령만 쓸 수 있습니다.");
+                if (createSub >= 0 && !CreateSubs.Contains(args[createSub]))
+                    return L.F("kubectl 플러그인({0})은 실행할 수 없습니다 — 기본 kubectl 명령만 쓸 수 있습니다.", "create " + args[createSub]);
             }
         }
-        else if (!args[0].StartsWith('-') && !Builtins.Contains(args[0]))
-            return L.F("kubectl 플러그인({0})은 실행할 수 없습니다 — 기본 kubectl 명령만 쓸 수 있습니다.", args[0]);
+        else
+        {
+            // 하위 명령 위치를 확정할 수 없으면 fail-closed: 순수 도움말(-h/--help)만 허용하고,
+            // 끝 표시(--) 앞의 첫 비옵션 토큰이 기본 명령이 아니면 플러그인 메시지로, 그 밖에는 하위 명령 미확인으로 거부
+            var purelyHelp = args.All(a => a is "-h" or "--help");
+            if (!purelyHelp)
+            {
+                var limit = TerminatorIndex(args);
+                string? firstVerb = null;
+                for (var k = 0; k < limit; k++)
+                {
+                    var tok = args[k];
+                    if (tok.Length == 0 || tok[0] == '-') continue;
+                    firstVerb = tok;
+                    break;
+                }
+                if (firstVerb != null && !Builtins.Contains(firstVerb))
+                    return L.F("kubectl 플러그인({0})은 실행할 수 없습니다 — 기본 kubectl 명령만 쓸 수 있습니다.", firstVerb);
+                return L.T("kubectl 하위 명령을 확인할 수 없습니다 — 기본 kubectl 명령만 쓸 수 있습니다.");
+            }
+        }
         var allowed = fixedCluster ? Array.Empty<string>() : ClusterSelect;
         var end = TerminatorIndex(args);
         if (end < args.Count)
@@ -348,8 +367,65 @@ public static class KubectlArgs
     };
 
     /// <summary>
+    /// 하위 명령 앞에 올 수 있는 실제 kubectl 루트 불리언 옵션 (값을 받지 않음; --flag=bool 형식도 허용).
+    /// 주의: -A/--all-namespaces 는 루트 옵션이 아니므로 여기에 넣지 않는다 (SubcommandIndex("-A get") == -1 유지).
+    /// </summary>
+    private static readonly HashSet<string> GlobalBoolLong = new(StringComparer.Ordinal)
+    {
+        "--warnings-as-errors", "--disable-compression", "--match-server-version", "--help",
+    };
+
+    private const string GlobalBoolShort = "h";
+
+    /// <summary>
+    /// create 뒤에 오는 옵션 중 하위 명령을 찾기 위해 건너뛸 값 받는 옵션.
+    /// (불리언 옵션은 LongBool / --edit / --save-config / --raw 등을 사용)
+    /// </summary>
+    private static readonly HashSet<string> CreateValueLong = new(StringComparer.Ordinal)
+    {
+        "--output", "--template", "--filename", "--kustomize", "--selector", "--field-manager", "--dry-run", "--validate", "--raw",
+    };
+
+    private static readonly HashSet<string> CreateValueShort = new(StringComparer.Ordinal)
+    {
+        "-o", "-f", "-k", "-l",
+    };
+
+    /// <summary>
+    /// kubectl create 의 실제 하위 명령 위치 (create 전용 및 전역 옵션 건너뜀).
+    /// -1 = 알려진 옵션만 거쳐 끝에 도달(또는 --), -2 = 알 수 없거나 형식이 잘못된 옵션(fail-closed 거부 대상)
+    /// </summary>
+    private static int CreateSubcommandIndex(IReadOnlyList<string> args, int start)
+    {
+        for (var i = start; i < args.Count; i++)
+        {
+            var x = args[i];
+            if (x != x.Trim()) return -2;
+            if (x.Length == 0) return -2;
+            if (x == "--") return -1;
+            if (x[0] != '-') return i;
+            var eq = x.IndexOf('=');
+            if (x.StartsWith("--", StringComparison.Ordinal))
+            {
+                var name = LongName(eq < 0 ? x : x[..eq]);
+                if (GlobalValue.Contains(name)) { if (eq < 0 && ++i >= args.Count) return -1; continue; }
+                if (name is "--dry-run" or "--validate" or "--windows-line-endings") { continue; }
+                if (CreateValueLong.Contains(name)) { if (eq < 0 && ++i >= args.Count) return -1; continue; }
+                if (LongBool.Contains(name) || GlobalBoolLong.Contains(name) || name == "--edit" || name == "--save-config") continue;
+                return -2;
+            }
+            if (x.Length == 2 && (GlobalValue.Contains(x) || CreateValueShort.Contains(x))) { if (++i >= args.Count) return -1; continue; }
+            if (x.Length > 2 && (GlobalValue.Contains(x[..2]) || CreateValueShort.Contains(x[..2]))) continue;
+            if (x.Length >= 2 && x[1..].All(c => ShortBool.IndexOf(c) >= 0 || c == 'R')) continue;
+            return -2;
+        }
+        return -1;
+    }
+
+    /// <summary>
     /// 첫 하위 명령의 위치 (ReadOnlyCommands 와 run_kubectl 이 같이 쓴다). cobra 가 하위 명령을 찾을 때(stripFlags)처럼
-    /// 루트의 값 받는 옵션(-n x · --namespace=x · -nx · -v 6 · --context x 등)은 값까지 건너뛴다.
+    /// 루트의 값 받는 옵션(-n x · --namespace=x · -nx · -v 6 · --context x 등)은 값까지,
+    /// 알려진 루트 불리언 옵션(--warnings-as-errors · --disable-compression · --match-server-version · -h/--help)은 혼자 건너뛴다.
     /// 그 밖의 옵션이 앞에 있거나 하위 명령이 없으면 -1 — cobra 는 루트에 없는 옵션 '-x 값' · '--x 값' 의 다음 인자를 값으로 건너뛰므로
     /// (-A get pods 는 get 이 -A 의 값이 되어 오류, -A logs apply -f x 는 apply 가 명령) 어디가 하위 명령인지 확신할 수 없다.
     /// 호출하는 쪽은 -1 이면 보수적으로 판단한다
@@ -368,10 +444,12 @@ public static class KubectlArgs
             {
                 var name = LongName(eq < 0 ? x : x[..eq]);
                 if (GlobalValue.Contains(name)) { if (eq < 0 && ++i >= args.Count) return -1; continue; }
+                if (GlobalBoolLong.Contains(name)) continue;
                 return -1;
             }
             if (x.Length == 2 && GlobalValue.Contains(x)) { if (++i >= args.Count) return -1; continue; }   // -n x
             if (x.Length > 2 && GlobalValue.Contains(x[..2])) continue;                                       // -n=x · -nx
+            if (x.Length == 2 && GlobalBoolShort.IndexOf(x[1]) >= 0) continue;                                // -h
             return -1;
         }
         return -1;
@@ -402,18 +480,25 @@ public static class KubectlArgs
         return null;
     }
 
-    /// <summary>kubectl 이 읽으면 안 되는 폴더: 지금·공통·옛 데이터 폴더, 기본 위치 %APPDATA%\Nubis, ~/.ssh</summary>
+    /// <summary>kubectl 이 읽으면 안 되는 폴더: 지금·공통·옛 데이터 폴더, 기본 위치 %APPDATA%\Nubis, ~/.ssh 및 클라우드 자격 증명 폴더</summary>
     private static List<string> ProtectedDirs()
     {
         var appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
         var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         // 자격 증명 폴더도 — -f 로 읽은 JSON·YAML 이 kubectl 디코드 오류 메시지에 내용째 찍힐 수 있다
-        return new List<string>
+        var dirs = new List<string>
         {
             AppPaths.DataDir, AppPaths.RootDir, ClaudeGuard.LegacyDataDir, Path.Combine(appData, "Nubis"), Path.Combine(home, ".ssh"),
             Path.Combine(home, ".kube"), Path.Combine(home, ".aws"), Path.Combine(home, ".azure"), Path.Combine(home, ".oci"),
-            Path.Combine(home, ".docker"), Path.Combine(home, ".config", "gcloud"), Path.Combine(appData, "gcloud"),
+            Path.Combine(home, ".tccli"), Path.Combine(home, ".docker"), Path.Combine(home, ".config", "gcloud"), Path.Combine(appData, "gcloud"),
         };
+        try
+        {
+            foreach (var v in SettingsStore.Current.CloudPaths.Values)
+                if (!string.IsNullOrWhiteSpace(v)) dirs.Add(v.Trim());
+        }
+        catch { }
+        return dirs;
     }
 
     /// <summary>
@@ -424,6 +509,7 @@ public static class KubectlArgs
     {
         static bool Sep(char c) => c is '\\' or '/';
         if (path.Length >= 2 && Sep(path[0]) && Sep(path[1])) return true;                          // \\srv\share · \\?\ · //
+        if (path.StartsWith(@"\??\", StringComparison.Ordinal) || path.StartsWith("/??/", StringComparison.Ordinal)) return true; // \??\ NT device path
         if (path.Length >= 2 && path[1] == ':' && (path.Length == 2 || !Sep(path[2]))) return true; // C: · C:상대
         if (path.IndexOf(':', Math.Min(2, path.Length)) >= 0) return true;                          // file:stream
         string full;
@@ -544,13 +630,16 @@ public static class Kubectl
         if (!string.IsNullOrWhiteSpace(configured))
         {
             var p = Environment.ExpandEnvironmentVariables(configured.Trim().Trim('"'));
+            if (McpImport.IsUncLike(p) || p.StartsWith(@"\??\", StringComparison.Ordinal) || p.StartsWith("/??/", StringComparison.Ordinal)) return null;
             return File.Exists(p) ? p : null;
         }
         foreach (var dir in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(';', StringSplitOptions.RemoveEmptyEntries))
         {
             try
             {
-                var p = Path.Combine(dir.Trim().Trim('"'), "kubectl.exe");
+                var d = dir.Trim().Trim('"');
+                if (McpImport.IsUncLike(d) || d.StartsWith(@"\??\", StringComparison.Ordinal) || d.StartsWith("/??/", StringComparison.Ordinal)) continue;
+                var p = Path.Combine(d, "kubectl.exe");
                 if (File.Exists(p)) return p;
             }
             catch { }
@@ -631,13 +720,13 @@ public static class Kubectl
     private static (HashSet<string> Names, long At)? _persistentCache;
     private const int RunCacheMs = 30_000;
 
-    /// <summary>Locate 결과를 30초 캐시 (자동 새로고침마다 PATH 를 뒤지지 않게). 캐시된 파일이 사라졌으면 다시 찾는다</summary>
-    private static string? LocateCached(string? configured)
+    /// <summary>Locate 결과를 30초 캐시 (자동 새로고침마다 PATH 를 뒤지지 않게). configured 나 PATH 가 바뀌었거나 캐시된 파일이 사라졌으면 다시 찾는다</summary>
+    public static string? LocateCached(string? configured)
     {
         var key = (configured ?? "") + "|" + (Environment.GetEnvironmentVariable("PATH") ?? "");
         var now = Environment.TickCount64;
         lock (CacheLock)
-            if (_locateCache is { } c && c.Key == key && now - c.At < RunCacheMs && c.Exe != null && File.Exists(c.Exe))
+            if (_locateCache is { } c && c.Key == key && now - c.At < RunCacheMs && (c.Exe == null || File.Exists(c.Exe)))
                 return c.Exe;
         var exe = Locate(configured);
         lock (CacheLock) _locateCache = (key, exe, now);

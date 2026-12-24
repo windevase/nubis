@@ -46,8 +46,11 @@ public sealed class DeviceFlow
         // 서버 장애(5xx)는 연결 실패와 같이 본다 — 오프라인 허용 안내가 나오게 (설정 오류로 오인하지 않게)
         if ((int)res.StatusCode >= 500) throw new HttpRequestException(L.F("로그인 서버 오류 (HTTP {0})", (int)res.StatusCode));
         var body = await res.Content.ReadAsStringAsync(ct);
+        var mediaType = res.Content.Headers.ContentType?.MediaType;
+        if (!string.IsNullOrEmpty(mediaType) && !mediaType.Contains("json", StringComparison.OrdinalIgnoreCase))
+            throw new HttpRequestException(L.F("로그인 서버 대신 다른 응답을 받았습니다 (HTTP {0}). 네트워크 또는 캡티브 포털을 확인하세요.", (int)res.StatusCode));
         try { return ParseClone(body); }
-        catch (JsonException) { throw new LoginException(L.F("로그인 서버 응답을 읽을 수 없습니다 (HTTP {0}). Client ID 를 확인하세요.", (int)res.StatusCode)); }
+        catch (JsonException) { throw new HttpRequestException(L.F("로그인 서버 응답을 읽을 수 없습니다 (HTTP {0}). 네트워크 상태를 확인하세요.", (int)res.StatusCode)); }
     }
 
     private static string? Str(JsonElement e, string name) =>
@@ -153,7 +156,7 @@ public sealed class DeviceFlow
                 var aud = Str(claims, "aud");
                 if (!string.Equals(aud, _cfg.ClientId.Trim(), StringComparison.OrdinalIgnoreCase))
                     throw new LoginException(L.T("로그인 정보 형식이 올바르지 않습니다."));
-                if (claims.TryGetProperty("exp", out var expEl) && expEl.TryGetInt64(out var exp) &&
+                if (!claims.TryGetProperty("exp", out var expEl) || !expEl.TryGetInt64(out var exp) ||
                     DateTimeOffset.FromUnixTimeSeconds(exp) <= DateTimeOffset.UtcNow.AddMinutes(-5))
                     throw new LoginException(L.T("로그인 정보 형식이 올바르지 않습니다."));
                 var tid = Str(claims, "tid");
@@ -162,8 +165,16 @@ public sealed class DeviceFlow
                     throw new LoginException(L.T("로그인 정보 형식이 올바르지 않습니다."));
                 // email 클레임은 사용자가 바꿀 수 있고 확인되지 않은 값일 수 있어 허용 판단에 쓰지 않는다 (preferred_username 만)
                 var account = Str(claims, "preferred_username") ?? throw new LoginException(L.T("Microsoft 계정 이름을 읽지 못했습니다."));
+                if (account.Contains("#EXT#", StringComparison.OrdinalIgnoreCase))
+                    throw new LoginException(L.T("외부 게스트 계정은 로그인할 수 없습니다."));
+                var isGuest = MicrosoftIsGuest(claims);
+                var isMultiTenant = cfgTenant.Length == 0 ||
+                                    cfgTenant.Equals("organizations", StringComparison.OrdinalIgnoreCase) ||
+                                    cfgTenant.Equals("common", StringComparison.OrdinalIgnoreCase);
+                if (isGuest && isMultiTenant)
+                    throw new LoginException(L.T("외부 게스트 계정은 다중 테넌트 설정에서 로그인할 수 없습니다."));
                 return new LoginIdentity(LoginProviderKind.Microsoft, account, Str(claims, "name") ?? account, Str(claims, "oid") ?? "",
-                    MicrosoftDomainVerified(tid));
+                    !isGuest && MicrosoftDomainVerified(tid));
             }
         }
         throw new LoginException(L.T("로그인 제공자가 설정되지 않았습니다."));
@@ -182,6 +193,16 @@ public sealed class DeviceFlow
     /// <summary>Microsoft: 회사·학교(Entra) 계정이면 true. 개인 계정 테넌트이거나 tid 가 없으면 false</summary>
     public static bool MicrosoftDomainVerified(string? tid) =>
         !string.IsNullOrWhiteSpace(tid) && !string.Equals(tid.Trim(), MicrosoftConsumerTenant, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Microsoft: B2B 게스트 토큰 여부 (acct != 0 또는 idp 가 iss 와 다름)</summary>
+    public static bool MicrosoftIsGuest(JsonElement claims)
+    {
+        if (claims.TryGetProperty("acct", out var acctEl) && acctEl.TryGetInt32(out var acct) && acct != 0)
+            return true;
+        var idp = Str(claims, "idp");
+        var iss = Str(claims, "iss");
+        return !string.IsNullOrWhiteSpace(idp) && !string.Equals(idp.Trim(), iss?.Trim(), StringComparison.OrdinalIgnoreCase);
+    }
 
     /// <summary>GitHub Organization 활성 멤버인지 (read:org 권한)</summary>
     public async Task<bool> IsGitHubOrgMemberAsync(string accessToken, CancellationToken ct)
@@ -210,7 +231,9 @@ public sealed class DeviceFlow
         using var res = await Http.SendAsync(req, ct);
         if ((int)res.StatusCode >= 500) throw new HttpRequestException(L.F("로그인 서버 오류 (HTTP {0})", (int)res.StatusCode));
         if (!res.IsSuccessStatusCode) throw new LoginException(L.F("계정 정보를 읽지 못했습니다 (HTTP {0}).", (int)res.StatusCode));
-        return ParseClone(await res.Content.ReadAsStringAsync(ct));
+        var body = await res.Content.ReadAsStringAsync(ct);
+        try { return ParseClone(body); }
+        catch (JsonException) { throw new HttpRequestException(L.F("로그인 서버 응답을 읽을 수 없습니다 (HTTP {0}). 네트워크 상태를 확인하세요.", (int)res.StatusCode)); }
     }
 
     /// <summary>JSON 을 읽어 문서와 무관한 사본으로 돌려준다 (JsonDocument 의 풀 버퍼는 바로 반납)</summary>

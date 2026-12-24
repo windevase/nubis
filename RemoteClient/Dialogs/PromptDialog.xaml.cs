@@ -6,11 +6,12 @@ namespace Nubis;
 /// <summary>한 줄 입력 대화상자 (새 폴더, 이름 변경 등)</summary>
 public partial class PromptDialog : Window
 {
+    private bool _allowEmpty;
     private PromptDialog() => InitializeComponent();
 
-    public static string? Ask(Window? owner, string title, string label, string initial = "")
+    public static string? Ask(Window? owner, string title, string label, string initial = "", bool allowEmpty = false)
     {
-        var dlg = new PromptDialog();
+        var dlg = new PromptDialog { _allowEmpty = allowEmpty };
         if (owner != null && owner.IsLoaded) dlg.Owner = owner;
         else
         {
@@ -35,7 +36,7 @@ public partial class PromptDialog : Window
 
     private void OnOk(object sender, RoutedEventArgs e)
     {
-        if (string.IsNullOrWhiteSpace(InputBox.Text)) { InputBox.Focus(); return; }
+        if (!_allowEmpty && string.IsNullOrWhiteSpace(InputBox.Text)) { InputBox.Focus(); return; }
         DialogResult = true;
     }
 

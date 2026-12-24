@@ -21,7 +21,7 @@ $api = "https://www.virustotal.com/api/v3"
 $headers = @{ "x-apikey" = $env:VT_API_KEY }
 $script:lastCall = [datetime]::MinValue
 
-function Invoke-Vt([string]$Method, [string]$Uri, $Form = $null) {
+function Invoke-Vt([string]$Method, [string]$Uri, $Form = $null, [int]$RetriesLeft = 3) {
     # 분당 4회 한도
     $wait = 16 - ((Get-Date) - $script:lastCall).TotalSeconds
     if ($wait -gt 0) { Start-Sleep -Seconds ([math]::Ceiling($wait)) }
@@ -29,11 +29,17 @@ function Invoke-Vt([string]$Method, [string]$Uri, $Form = $null) {
     $p = @{ Method = $Method; Uri = $Uri; Headers = $headers; SkipHttpErrorCheck = $true; StatusCodeVariable = "code"; TimeoutSec = 1800 }
     if ($Form) { $p.Form = $Form }
     $r = Invoke-RestMethod @p
-    if ($code -eq 429) { Write-Host "  API 한도 초과 — 60초 대기"; Start-Sleep 60; return Invoke-Vt $Method $Uri $Form }
+    if ($code -eq 429) {
+        if ($r.error.code -eq "QuotaExceededError") { throw "VirusTotal 일일/월간 한도 초과: $($r.error.message)" }
+        if ($RetriesLeft -le 0) { throw "VirusTotal HTTP 429 재시도 횟수 초과" }
+        Write-Host "  API 한도 초과 — 60초 대기 (남은 재시도 $RetriesLeft)"
+        Start-Sleep 60
+        return Invoke-Vt $Method $Uri $Form ($RetriesLeft - 1)
+    }
     [pscustomobject]@{ Code = [int]$code; Body = $r }
 }
 
-function Send-File([string]$File) {
+function Send-File([string]$File, [int]$RetriesLeft = 3) {
     # 32MB 를 넘으면 전용 업로드 주소를 받아서 올린다 (포터블 zip 등)
     $uploadUri = "$api/files"
     if ((Get-Item $File).Length -gt 32MB) {
@@ -41,14 +47,25 @@ function Send-File([string]$File) {
         if ($u.Code -ne 200) { throw "upload_url 실패: HTTP $($u.Code)" }
         $uploadUri = $u.Body.data
     }
+    if (([uri]$uploadUri).Scheme -ne 'https') { throw "허용되지 않는 업로드 주소 스킴: $uploadUri" }
     # 업로드는 curl 로 — Invoke-RestMethod -Form 의 multipart(filename* 등)를 대용량 업로드 주소가 HTTP 400 으로 거부했다.
     # API 키는 명령줄에 남지 않게 헤더 파일로 넘긴다
+    $wait = 16 - ((Get-Date) - $script:lastCall).TotalSeconds
+    if ($wait -gt 0) { Start-Sleep -Seconds ([math]::Ceiling($wait)) }
     $hdr = New-TemporaryFile; $resp = New-TemporaryFile
     try {
         [IO.File]::WriteAllText($hdr, "x-apikey: $($env:VT_API_KEY)")
+        $resolved = (Resolve-Path $File).Path
         $script:lastCall = Get-Date
-        $code = & curl -sS -o $resp -w "%{http_code}" -H "@$hdr" -F "file=@$((Resolve-Path $File).Path)" $uploadUri
+        $code = & curl -sS -o $resp -w "%{http_code}" -H "@$hdr" -F "file=@`"$resolved`"" $uploadUri
         $body = Get-Content $resp -Raw | ConvertFrom-Json -ErrorAction SilentlyContinue
+        if ($code -eq "429") {
+            if ($body.error.code -eq "QuotaExceededError") { throw "VirusTotal 일일/월간 한도 초과: $($body.error.message)" }
+            if ($RetriesLeft -le 0) { throw "VirusTotal 업로드 HTTP 429 재시도 횟수 초과" }
+            Write-Host "  업로드 API 한도 초과 — 60초 대기 (남은 재시도 $RetriesLeft)"
+            Start-Sleep 60
+            return Send-File $File ($RetriesLeft - 1)
+        }
         if ($code -ne "200") { throw "업로드 실패: HTTP $code $($body.error.message)" }
         $body.data.id
     } finally { Remove-Item $hdr, $resp -ErrorAction SilentlyContinue }
@@ -88,8 +105,10 @@ foreach ($file in $Path) {
 
     # 분석 직후에는 파일 보고서 반영이 늦을 수 있어 한 번 더 조회
     $f = Invoke-Vt GET "$api/files/$sha"
+    if ($f.Code -ne 200) { throw "결과 조회 실패: HTTP $($f.Code) $($f.Body.error.message)" }
     $attr = $f.Body.data.attributes
     $stats = $attr.last_analysis_stats
+    if ($null -eq $stats) { throw "분석 통계가 아직 없습니다 ($file)" }
     $hits = @($attr.last_analysis_results.PSObject.Properties.Value |
         Where-Object { $_.category -in "malicious", "suspicious" } |
         Sort-Object engine_name)
@@ -113,7 +132,8 @@ $rows | Format-Table File, Malicious, Suspicious, Undetected -AutoSize | Out-Str
 if ($env:GITHUB_STEP_SUMMARY) {
     $md = @("### VirusTotal", "", "| File | Malicious | Suspicious | Undetected | Engines | Report |", "|---|---|---|---|---|---|")
     foreach ($r in $rows) {
-        $md += "| ``$($r.File)`` | $($r.Malicious) | $($r.Suspicious) | $($r.Undetected) | $(if ($r.Engines) { $r.Engines } else { '-' }) | [VirusTotal]($($r.Link)) |"
+        $engines = if ($r.Engines) { $r.Engines.Replace('|', '\|') } else { '-' }
+        $md += "| ``$($r.File)`` | $($r.Malicious) | $($r.Suspicious) | $($r.Undetected) | $engines | [VirusTotal]($($r.Link)) |"
     }
     $md -join "`n" | Add-Content -Encoding utf8 $env:GITHUB_STEP_SUMMARY
 }

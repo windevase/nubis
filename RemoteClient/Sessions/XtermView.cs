@@ -125,7 +125,9 @@ public sealed class XtermView : UserControl
     public XtermView()
     {
         var bg = TerminalThemes.Get(SettingsStore.Current.TerminalTheme).BackgroundColor;
-        Background = new SolidColorBrush(bg);
+        var brush = new SolidColorBrush(bg);
+        brush.Freeze();
+        Background = brush;
         _web.DefaultBackgroundColor = System.Drawing.Color.FromArgb(bg.R, bg.G, bg.B);
         Content = _web;
         Loaded += async (_, _) => await InitWebAsync();
@@ -389,12 +391,26 @@ public sealed class XtermView : UserControl
         Dispatcher.BeginInvoke(new Action(() => OpenLink(uri)));
     }
 
+    /// <summary>링크 열기 전 사용자 확인이 필요한지 (UserInfo, Punycode/IDN, Loopback 은 항상 확인)</summary>
+    internal static bool ShouldConfirmLink(string uri, bool requestedConfirm)
+    {
+        if (requestedConfirm) return true;
+        if (!Uri.TryCreate(uri, UriKind.Absolute, out var u)) return true;
+        return !string.IsNullOrEmpty(u.UserInfo)
+               || !string.Equals(u.Host, u.IdnHost, StringComparison.OrdinalIgnoreCase)
+               || u.IdnHost.StartsWith("xn--", StringComparison.OrdinalIgnoreCase)
+               || u.IdnHost.Contains(".xn--", StringComparison.OrdinalIgnoreCase)
+               || u.IsLoopback;
+    }
+
     /// <param name="confirm">
     /// OSC 8 링크는 보이는 글자와 실제 주소가 다를 수 있어 확인을 받는다. 화면 글자에서 찾은 주소(Ctrl+클릭)는 보이는 글자가 곧 주소라 바로 연다
+    /// (단 UserInfo·IDN/Punycode·Loopback 은 항상 확인)
     /// </param>
     private void OpenLink(string? uri, bool confirm = true)
     {
         if (_closed || WebLink(uri) is not { } link) return;
+        confirm = ShouldConfirmLink(link, confirm);
         var owner = Window.GetWindow(this);
         if (confirm && Dialog.Show(owner, L.T("터미널의 링크를 기본 브라우저로 열까요?\n아래 주소가 맞는지 확인하세요."), L.T("링크 열기"),
                 MessageBoxButton.YesNo, MessageBoxImage.Question, link) != MessageBoxResult.Yes)
@@ -584,7 +600,9 @@ public sealed class XtermView : UserControl
         var s = SettingsStore.Current;
         var theme = TerminalThemes.Get(s.TerminalTheme);
         var c = theme.BackgroundColor;
-        Background = new SolidColorBrush(c);
+        var brush = new SolidColorBrush(c);
+        brush.Freeze();
+        Background = brush;
         _web.DefaultBackgroundColor = System.Drawing.Color.FromArgb(c.R, c.G, c.B);
         Post(new
         {
@@ -740,6 +758,7 @@ public sealed class XtermView : UserControl
         var limit = Math.Min(sb.Length, cut + 4096);
         for (var i = cut; i < limit; i++)
             if (sb[i] == '\n') return i + 1;
+        if (cut < sb.Length && char.IsLowSurrogate(sb[cut])) cut++;
         return cut;
     }
 

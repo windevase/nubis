@@ -130,7 +130,7 @@ public partial class MainWindow
 
     private void UpdateKubectlBar()
     {
-        var path = Kubectl.Locate(SettingsStore.Current.KubectlPath);
+        var path = Kubectl.LocateCached(SettingsStore.Current.KubectlPath);
         if (path != null)
         {
             K8sKubectlIcon.Text = "";
@@ -296,7 +296,7 @@ public partial class MainWindow
 
     private void SetK8sNamespace(K8sCluster c)
     {
-        if (PromptDialog.Ask(this, L.T("기본 네임스페이스"), L.T("비우면 kubeconfig 의 값 (없으면 default)"), c.DefaultNamespace) is not { } ns) return;
+        if (PromptDialog.Ask(this, L.T("기본 네임스페이스"), L.T("비우면 kubeconfig 의 값 (없으면 default)"), c.DefaultNamespace, allowEmpty: true) is not { } ns) return;
         ns = ns.Trim();
         if (ns.Length > 0 && !K8sCluster.IsValidNamespace(ns))
         {
@@ -308,7 +308,7 @@ public partial class MainWindow
 
     private void SetK8sGroup(K8sCluster c)
     {
-        if (PromptDialog.Ask(this, L.T("그룹"), L.T("비우면 그룹 없음"), c.Group) is not { } g) return;
+        if (PromptDialog.Ask(this, L.T("그룹"), L.T("비우면 그룹 없음"), c.Group, allowEmpty: true) is not { } g) return;
         var group = g.Trim();
         UpdateK8s(c.Id, x => x.Group = group);
     }
@@ -359,6 +359,8 @@ public partial class MainWindow
         {
             _k8sHealth.Remove(id);
             _k8sAuthCache.Remove(id);
+            var openTabs = _tabs.Where(t => t.K8sClusterId == id).ToList();
+            if (openTabs.Count > 0) CloseTabsNow(openTabs);
         }
         RefreshK8sIfVisible();
         return error;
@@ -502,7 +504,7 @@ public partial class MainWindow
     /// <summary>kubectl 이 있고 인증을 풀 수 있는지. 아니면 알리고 false</summary>
     private bool EnsureK8sReady(K8sCluster c)
     {
-        if (Kubectl.Locate(SettingsStore.Current.KubectlPath) == null)
+        if (Kubectl.LocateCached(SettingsStore.Current.KubectlPath) == null)
         {
             Dialog.Show(this, L.T("kubectl 을 찾지 못했습니다. 설치하거나(winget install Kubernetes.kubectl) Kubernetes 페이지에서 경로를 지정하세요."),
                 "Kubernetes", MessageBoxButton.OK, MessageBoxImage.Warning);

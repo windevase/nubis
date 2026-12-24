@@ -47,6 +47,8 @@ public sealed partial class SshSessionView
         if (_sftp is { IsVisible: true, IsOpen: true } panel) { _ = RevealPathAsync(panel, clicked); return; }
         _pendingReveal = clicked;   // 홈 폴더(~ 경로)를 알려면 패널이 열려 있어야 한다 — 열린 뒤 OpenSftpAsync 가 이어서
         if (_sftp is not { IsVisible: true }) ToggleSftp(true);
+        else if (_sftp is { IsOpen: false } existing && _sftpOpening?.IsCompleted != false)
+            _sftpOpening = OpenSftpAsync(existing);
     }
 
     private static async System.Threading.Tasks.Task RevealPathAsync(SftpPanel panel, string clicked)

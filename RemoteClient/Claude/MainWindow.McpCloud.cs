@@ -136,17 +136,36 @@ public partial class MainWindow
             var sshPath = SshConfigImport.DefaultPath;
             if (File.Exists(sshPath))
             {
-                var r = SshConfigImport.ParseFile(sshPath);
-                lines.Add($"- ~/.ssh/config: 있음 ({sshPath}) — 서버 {r.Hosts.Count}개" + (r.Warnings.Count > 0 ? $", 경고 {r.Warnings.Count}건" : ""));
+                var sshDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".ssh");
+                Func<string, string?> includeGuard = p => McpImport.BlockedFollowPathReason(p, AppPaths.DataDir, AppPaths.RootDir, sshDir, allowSshDir: true);
+                try
+                {
+                    var (sshFull, sshText) = ReadImportFile(sshPath, McpImportSource.SshConfig, McpImport.MaxFileBytes);
+                    var r = SshConfigImport.Parse(sshText, Path.GetDirectoryName(sshFull), includeGuard, f => ReadFollowedImportFile(f, includeGuard, McpImport.MaxFileBytes));
+                    lines.Add($"- ~/.ssh/config: 있음 ({sshPath}) — 서버 {r.Hosts.Count}개" + (r.Warnings.Count > 0 ? $", 경고 {r.Warnings.Count}건" : ""));
+                }
+                catch (Exception ex) { lines.Add($"- ~/.ssh/config: 있음 ({sshPath}) — 읽기 실패: {CloudProviders.FirstLine(ex.Message)}"); }
             }
             else lines.Add("- ~/.ssh/config: 없음");
 
             var mrPath = MRemoteNgImport.DefaultPath;
             if (File.Exists(mrPath))
             {
-                var r = MRemoteNgImport.ParseFile(mrPath);
-                lines.Add($"- mRemoteNG 연결 파일: 있음 ({mrPath}) — 서버 {r.Hosts.Count}개" +
-                          (r.Warnings.Count > 0 ? $", 경고: {CloudProviders.FirstLine(r.Warnings[0])}" : ""));
+                try
+                {
+                    var (_, mrBytes) = ReadImportBytes(mrPath, McpImportSource.MRemoteNg, McpImport.MaxFileBytes);
+                    var sample = DecodeImportText(mrBytes);
+                    if (McpImport.LooksLikePrivateKey(sample))
+                        lines.Add($"- mRemoteNG 연결 파일: 있음 ({mrPath}) — 읽기 실패: 개인키가 들어 있는 파일");
+                    else
+                    {
+                        using var ms = new MemoryStream(mrBytes, writable: false);
+                        var r = MRemoteNgImport.ParseStream(ms);
+                        lines.Add($"- mRemoteNG 연결 파일: 있음 ({mrPath}) — 서버 {r.Hosts.Count}개" +
+                                  (r.Warnings.Count > 0 ? $", 경고 {r.Warnings.Count}건" : ""));
+                    }
+                }
+                catch (Exception ex) { lines.Add($"- mRemoteNG 연결 파일: 있음 ({mrPath}) — 읽기 실패: {ex.GetType().Name}"); }
             }
             else lines.Add("- mRemoteNG 연결 파일(confCons.xml): 기본 위치에 없음");
 

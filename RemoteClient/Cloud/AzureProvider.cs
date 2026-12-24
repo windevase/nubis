@@ -43,8 +43,9 @@ public sealed class AzureProvider : ICloudProvider
         return $"az login --tenant {tid}";
     }
 
-    // az CLI 로 토큰을 받는 데 수 초가 걸리므로 테넌트별로 만료 5분 전까지 재사용
+    // az CLI 로 토큰을 받는 데 수 초가 걸리므로 테넌트별로 만료 5분 전까지 재사용 (동시 콜드 미스는 single-flight)
     private static readonly ConcurrentDictionary<string, AccessToken> TokenCache = new();
+    private static readonly ConcurrentDictionary<string, SemaphoreSlim> TokenLocks = new();
 
     /// <summary>구독 찾기(DiscoverAsync)에서 테넌트 토큰을 동시에 받는 수 (az 프로세스 동시 실행 수)</summary>
     internal const int TenantParallelism = 3;
@@ -73,18 +74,29 @@ public sealed class AzureProvider : ICloudProvider
         var key = CacheKey(tenant);
         if (TokenCache.TryGetValue(key, out var cached) && cached.ExpiresOn > DateTimeOffset.UtcNow.AddMinutes(5))
             return cached.Token;
-        var cred = new AzureCliCredential(new AzureCliCredentialOptions
+        var gate = TokenLocks.GetOrAdd(key, _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync(ct);
+        try
         {
-            TenantId = string.IsNullOrEmpty(tenant) ? null : tenant,
-            ProcessTimeout = TimeSpan.FromSeconds(60),
-        });
-        var t = await cred.GetTokenAsync(new TokenRequestContext(new[] { Arm + "/.default" }), ct);
-        // 로그인할 때마다 키(azureProfile.json 수정 시각)가 바뀌어 이전 키의 토큰이 남으므로, 만료된 항목은 넣을 때 정리한다
-        var now = DateTimeOffset.UtcNow;
-        foreach (var old in TokenCache)
-            if (old.Value.ExpiresOn <= now) TokenCache.TryRemove(old.Key, out _);
-        TokenCache[key] = t;
-        return t.Token;
+            if (TokenCache.TryGetValue(key, out cached) && cached.ExpiresOn > DateTimeOffset.UtcNow.AddMinutes(5))
+                return cached.Token;
+            var cred = new AzureCliCredential(new AzureCliCredentialOptions
+            {
+                TenantId = string.IsNullOrEmpty(tenant) ? null : tenant,
+                ProcessTimeout = TimeSpan.FromSeconds(60),
+            });
+            var t = await cred.GetTokenAsync(new TokenRequestContext(new[] { Arm + "/.default" }), ct);
+            // 로그인할 때마다 키(azureProfile.json 수정 시각)가 바뀌어 이전 키의 토큰이 남으므로, 만료된 항목은 넣을 때 정리한다
+            var now = DateTimeOffset.UtcNow;
+            foreach (var old in TokenCache)
+                if (old.Value.ExpiresOn <= now) TokenCache.TryRemove(old.Key, out _);
+            TokenCache[key] = t;
+            return t.Token;
+        }
+        finally
+        {
+            gate.Release();
+        }
     }
 
     /// <summary>
@@ -306,7 +318,16 @@ public sealed class AzureProvider : ICloudProvider
     private const int AksParallelism = 4;
 
     /// <summary>AKS 목록 한 항목에서 꺼낸 값</summary>
-    internal sealed record AksInfo(string Id, string Name, string Location, string Fqdn, string Version, string State, bool Aad);
+    internal sealed record AksInfo(string Id, string Name, string Location, string Fqdn, string Version, string State, bool Aad, string? ServerAppId = null);
+
+    /// <summary>ARM 리소스 ID 검증 (Bearer 토큰을 보내기 전 경로 조작·임의 URL 차단)</summary>
+    internal static bool IsValidAksResourceId(string id) =>
+        !string.IsNullOrWhiteSpace(id)
+        && id.StartsWith("/subscriptions/", StringComparison.OrdinalIgnoreCase)
+        && !id.Contains("..", StringComparison.Ordinal)
+        && !id.Contains('?')
+        && !id.Contains('#')
+        && !id.Contains('\\');
 
     /// <summary>
     /// 구독의 AKS 클러스터. 목록에는 CA 인증서가 없어 클러스터마다 listClusterUserCredential(자격 증명을 읽는 POST, 리소스는 바뀌지 않음)로
@@ -340,8 +361,12 @@ public sealed class AzureProvider : ICloudProvider
         {
             try
             {
-                var cred = await CloudProviders.SendJsonAsync(HttpMethod.Post,
-                    $"{Arm}{a.Id}/listClusterUserCredential?api-version={AksApi}", token, null, ct);
+                if (!IsValidAksResourceId(a.Id))
+                    throw new InvalidOperationException("Azure AKS: invalid resource ID");
+                var credUrl = $"{Arm}{a.Id}/listClusterUserCredential?api-version={AksApi}";
+                if (!IsTrustedArmUrl(credUrl))
+                    throw new InvalidOperationException("Azure AKS: untrusted credential URL");
+                var cred = await CloudProviders.SendJsonAsync(HttpMethod.Post, credUrl, token, null, ct);
                 var yaml = CredentialKubeconfig(cred) ?? throw new InvalidOperationException("listClusterUserCredential returned no kubeconfig");
                 return (IEnumerable<CloudCluster>)new[] { BuildAksCluster(a, yaml, p.TenantId) };
             }
@@ -375,8 +400,11 @@ public sealed class AzureProvider : ICloudProvider
         var state = power.Equals("Stopped", StringComparison.OrdinalIgnoreCase)
             ? "stopped"
             : CloudCluster.NormalizeState(props.Str("provisioningState"));
-        var aad = props.Obj("aadProfile").ValueKind == JsonValueKind.Object;
-        return new AksInfo(c.Str("id"), c.Str("name"), c.Str("location"), fqdn, version, state, aad);
+        var aadProfile = props.Obj("aadProfile");
+        var aad = aadProfile.ValueKind == JsonValueKind.Object;
+        var serverAppId = aad ? aadProfile.Str("serverAppID") : null;
+        return new AksInfo(c.Str("id"), c.Str("name"), c.Str("location"), fqdn, version, state, aad,
+            string.IsNullOrWhiteSpace(serverAppId) ? null : serverAppId);
     }
 
     /// <summary>listClusterUserCredential 응답의 첫 kubeconfig (base64) 를 YAML 로. 없으면 null</summary>
@@ -402,8 +430,9 @@ public sealed class AzureProvider : ICloudProvider
             var (server, ca) = ClusterOfKubeconfig(kubeconfig);
             if (string.IsNullOrEmpty(server)) server = endpoint;
             if (string.IsNullOrEmpty(server)) throw new InvalidOperationException("kubeconfig has no server");
+            if (endpoint.Length == 0) endpoint = server;
             context = a.Name;
-            yaml = Kubeconfig.BuildExec(context, server, ca, "kubelogin", KubeloginArgs(tenantId));
+            yaml = Kubeconfig.BuildExec(context, server, ca, "kubelogin", KubeloginArgs(tenantId, a.ServerAppId));
             auth = K8sAuthKind.Azure;
         }
         else
@@ -412,6 +441,7 @@ public sealed class AzureProvider : ICloudProvider
             var contexts = Kubeconfig.ReadContexts(kubeconfig);
             if (contexts.Count == 0) throw new InvalidOperationException("kubeconfig has no context");
             context = contexts[0].Name;
+            if (endpoint.Length == 0) endpoint = contexts[0].Server ?? "";
             // context 수와 관계없이 Extract 를 거친다 (파일 참조 · 경로 검사가 같은 규칙으로 — 하나뿐이라고 원문을 그대로 저장하지 않는다)
             yaml = Kubeconfig.Extract(kubeconfig, context, null);
             auth = Kubeconfig.DetectAuth(yaml);
@@ -425,9 +455,12 @@ public sealed class AzureProvider : ICloudProvider
     /// 없으면 az 의 기본(현재 구독) 테넌트 토큰을 받아, 동기화(프로필 테넌트로 조회)와 다른 테넌트로 인증된다.
     /// GUID·도메인 형식이 아닌 값은 넣지 않는다 (exec 인자라 셸은 거치지 않지만 옵션처럼 보이는 값 차단)
     /// </summary>
-    internal static List<string> KubeloginArgs(string? tenantId)
+    internal static List<string> KubeloginArgs(string? tenantId, string? serverAppId = null)
     {
-        var args = new List<string> { "get-token", "--login", "azurecli", "--server-id", AksAadServerId };
+        var sid = !string.IsNullOrWhiteSpace(serverAppId) && Guid.TryParse(serverAppId.Trim(), out _)
+            ? serverAppId.Trim()
+            : AksAadServerId;
+        var args = new List<string> { "get-token", "--login", "azurecli", "--server-id", sid };
         var t = tenantId?.Trim();
         if (!string.IsNullOrEmpty(t) && IsTenantIdLike(t)) args.AddRange(new[] { "--tenant-id", t });
         return args;

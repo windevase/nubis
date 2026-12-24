@@ -111,7 +111,7 @@ Get-FileHash .\Nubis-<버전>-portable-win-x64.zip -Algorithm SHA256
 ```
 
 - 배포 파일은 이 저장소의 소스로 [GitHub Actions](.github/workflows/build.yml) 만 만든다 (`v*` 태그를 푸시하면 테스트·빌드 후 릴리스). 로컬에서 만든 파일은 배포하지 않는다.
-- 릴리스 설명마다 zip 의 VirusTotal 검사 결과 링크가 있다.
+- 릴리스 설명마다 `Nubis.exe` 와 포터블 `.zip` 의 VirusTotal 검사 결과 링크가 있다.
 - 커밋·리뷰: [windevase](https://github.com/windevase)
 
 ## 개인정보

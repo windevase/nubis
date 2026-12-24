@@ -100,10 +100,19 @@ public partial class MessageDialog : Window
         if (glyph != null)
         {
             dlg.IconBadge.Visibility = Visibility.Visible;
-            dlg.IconBadge.Background = new SolidColorBrush(Color.FromArgb(0x29, color.R, color.G, color.B));
+            var badgeBg = new SolidColorBrush(Color.FromArgb(0x29, color.R, color.G, color.B));
+            badgeBg.Freeze();
+            var glyphFg = new SolidColorBrush(color);
+            glyphFg.Freeze();
+            dlg.IconBadge.Background = badgeBg;
             dlg.IconGlyph.Text = glyph;
-            dlg.IconGlyph.Foreground = new SolidColorBrush(color);
-            if (icon is MessageBoxImage.Warning or MessageBoxImage.Error) dlg.Frame.BorderBrush = new SolidColorBrush(Color.FromArgb(0x80, color.R, color.G, color.B));
+            dlg.IconGlyph.Foreground = glyphFg;
+            if (icon is MessageBoxImage.Warning or MessageBoxImage.Error)
+            {
+                var frameBrush = new SolidColorBrush(Color.FromArgb(0x80, color.R, color.G, color.B));
+                frameBrush.Freeze();
+                dlg.Frame.BorderBrush = frameBrush;
+            }
         }
         return dlg;
     }

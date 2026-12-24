@@ -48,11 +48,14 @@ public sealed class McpServer : IDisposable
     private readonly Dictionary<string, McpTool> _tools;
     private readonly string _instructions;
     // 처리 중인 요청 id(JSON 원문) → 취소 토큰. notifications/cancelled 가 오면 취소한다
+    private readonly object _inflightLock = new();
+    private long _generation;
     private readonly ConcurrentDictionary<string, CancellationTokenSource> _inflight = new();
     // 등록 전에 도착한 취소 알림의 요청 id → 받은 시각(UTC). 요청이 등록될 때 확인하고, EarlyCancelTtl 이 지나면 버린다
     private readonly ConcurrentDictionary<string, DateTime> _earlyCancels = new();
     private readonly CancellationTokenSource _disposeCts = new();
-    private readonly SemaphoreSlim _concurrency = new(32, 32);
+    private readonly SemaphoreSlim _bodyConcurrency = new(128, 128);
+    private readonly SemaphoreSlim _toolConcurrency = new(32, 32);
     private static readonly TimeSpan BodyReadTimeout = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan EarlyCancelTtl = TimeSpan.FromSeconds(30);
     // 선취소 기록의 최대 개수 — 새 요청이 오지 않아 시간 기준 정리가 돌지 않아도 이 이상 쌓이지 않는다
@@ -131,6 +134,21 @@ public sealed class McpServer : IDisposable
             },
         };
         File.WriteAllText(path, JsonSerializer.Serialize(cfg, new JsonSerializerOptions { WriteIndented = true }));
+        try
+        {
+            var fi = new FileInfo(path);
+            var sec = fi.GetAccessControl();
+            sec.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+            var user = System.Security.Principal.WindowsIdentity.GetCurrent().User;
+            if (user != null)
+                sec.AddAccessRule(new System.Security.AccessControl.FileSystemAccessRule(
+                    user, System.Security.AccessControl.FileSystemRights.FullControl, System.Security.AccessControl.AccessControlType.Allow));
+            var system = new System.Security.Principal.SecurityIdentifier(System.Security.Principal.WellKnownSidType.LocalSystemSid, null);
+            sec.AddAccessRule(new System.Security.AccessControl.FileSystemAccessRule(
+                system, System.Security.AccessControl.FileSystemRights.FullControl, System.Security.AccessControl.AccessControlType.Allow));
+            fi.SetAccessControl(sec);
+        }
+        catch { }
         return path;
     }
 
@@ -155,13 +173,9 @@ public sealed class McpServer : IDisposable
                 await Task.Delay(100);
                 continue;
             }
-            try { await _concurrency.WaitAsync(_disposeCts.Token); }
-            catch (OperationCanceledException) { try { ctx.Response.Close(); } catch { } break; }
-            _ = Task.Run(async () =>
-            {
-                try { await Handle(ctx); }
-                finally { _concurrency.Release(); }
-            });
+            long gen;
+            lock (_inflightLock) gen = _generation;
+            _ = Task.Run(() => Handle(ctx, gen));
         }
     }
 
@@ -169,12 +183,18 @@ public sealed class McpServer : IDisposable
     {
         if (string.IsNullOrWhiteSpace(host)) return false;
         var h = host.Trim();
-        return h.Equals($"127.0.0.1:{port}", StringComparison.OrdinalIgnoreCase)
+        if (h.Equals($"127.0.0.1:{port}", StringComparison.OrdinalIgnoreCase)
             || h.Equals($"localhost:{port}", StringComparison.OrdinalIgnoreCase)
-            || h.Equals($"[::1]:{port}", StringComparison.OrdinalIgnoreCase);
+            || h.Equals($"[::1]:{port}", StringComparison.OrdinalIgnoreCase))
+            return true;
+        if (port == 80 && (h.Equals("127.0.0.1", StringComparison.OrdinalIgnoreCase)
+            || h.Equals("localhost", StringComparison.OrdinalIgnoreCase)
+            || h.Equals("[::1]", StringComparison.OrdinalIgnoreCase)))
+            return true;
+        return false;
     }
 
-    private async Task Handle(HttpListenerContext ctx)
+    private async Task Handle(HttpListenerContext ctx, long gen)
     {
         var res = ctx.Response;
         try
@@ -209,8 +229,12 @@ public sealed class McpServer : IDisposable
                 return;
             }
             string? body;
-            using (var readCts = CancellationTokenSource.CreateLinkedTokenSource(_disposeCts.Token))
+            var bodyGate = false;
+            try
             {
+                await _bodyConcurrency.WaitAsync(_disposeCts.Token);
+                bodyGate = true;
+                using var readCts = CancellationTokenSource.CreateLinkedTokenSource(_disposeCts.Token);
                 readCts.CancelAfter(BodyReadTimeout);
                 try { body = await ReadBodyAsync(ctx.Request.InputStream, MaxRequestBytes, readCts.Token); }
                 catch (OperationCanceledException) when (!_disposeCts.IsCancellationRequested)
@@ -218,6 +242,15 @@ public sealed class McpServer : IDisposable
                     res.StatusCode = 408;
                     return;
                 }
+            }
+            catch (OperationCanceledException) when (_disposeCts.IsCancellationRequested)
+            {
+                res.StatusCode = 503;
+                return;
+            }
+            finally
+            {
+                if (bodyGate) _bodyConcurrency.Release();
             }
             if (body == null)
             {
@@ -269,12 +302,38 @@ public sealed class McpServer : IDisposable
             object reply;
             var key = id.GetRawText();
             using var cts = new CancellationTokenSource();
-            _inflight[key] = cts;
-            // 등록보다 먼저 도착한 취소 알림이 있으면 바로 취소한다 (등록 → 확인 순서라 CancelRequest 와 엇갈려도 놓치지 않음)
-            PruneEarlyCancels();
-            if (_earlyCancels.TryRemove(key, out _))
+            var cancelledByGen = false;
+            var duplicate = false;
+            lock (_inflightLock)
+            {
+                if (_generation != gen)
+                {
+                    cancelledByGen = true;
+                }
+                else if (!_inflight.TryAdd(key, cts))
+                {
+                    duplicate = true;
+                }
+                else
+                {
+                    // 등록보다 먼저 도착한 취소 알림이 있으면 바로 취소한다 (잠금 안에서 확인하므로 CancelRequest/CancelAll 과 엇갈리지 않음)
+                    PruneEarlyCancels();
+                    if (_earlyCancels.TryRemove(key, out _))
+                    {
+                        try { cts.Cancel(); } catch (ObjectDisposedException) { }
+                    }
+                }
+            }
+            if (duplicate)
+            {
+                await WriteJson(res, ErrorReply(id, -32600, "Duplicate in-flight request id"));
+                return;
+            }
+            if (cancelledByGen)
             {
                 try { cts.Cancel(); } catch (ObjectDisposedException) { }
+                await WriteJson(res, ErrorReply(id, -32603, "Request cancelled"));
+                return;
             }
             try
             {
@@ -293,7 +352,8 @@ public sealed class McpServer : IDisposable
             }
             finally
             {
-                _inflight.TryRemove(new KeyValuePair<string, CancellationTokenSource>(key, cts));
+                lock (_inflightLock)
+                    _inflight.TryRemove(new KeyValuePair<string, CancellationTokenSource>(key, cts));
             }
 
             await WriteJson(res, reply);
@@ -366,16 +426,19 @@ public sealed class McpServer : IDisposable
     /// </summary>
     private void CancelRequest(string key)
     {
-        PruneEarlyCancels();
-        // 한도에 닿으면 가장 오래된 기록부터 버린다 (드문 경로라 정렬 비용은 문제없음)
-        if (_earlyCancels.Count >= MaxEarlyCancels)
-            foreach (var old in _earlyCancels.OrderBy(kv => kv.Value).Take(_earlyCancels.Count - MaxEarlyCancels + 1).ToList())
-                _earlyCancels.TryRemove(old);
-        _earlyCancels[key] = DateTime.UtcNow;
-        if (_inflight.TryGetValue(key, out var target))
+        lock (_inflightLock)
         {
-            _earlyCancels.TryRemove(key, out _);
-            try { target.Cancel(); } catch (ObjectDisposedException) { }
+            PruneEarlyCancels();
+            // 한도에 닿으면 가장 오래된 기록부터 버린다 (드문 경로라 정렬 비용은 문제없음)
+            if (_earlyCancels.Count >= MaxEarlyCancels)
+                foreach (var old in _earlyCancels.OrderBy(kv => kv.Value).Take(_earlyCancels.Count - MaxEarlyCancels + 1).ToList())
+                    _earlyCancels.TryRemove(old);
+            _earlyCancels[key] = DateTime.UtcNow;
+            if (_inflight.TryGetValue(key, out var target))
+            {
+                _earlyCancels.TryRemove(key, out _);
+                try { target.Cancel(); } catch (ObjectDisposedException) { }
+            }
         }
     }
 
@@ -394,10 +457,14 @@ public sealed class McpServer : IDisposable
     /// </summary>
     public void CancelAll()
     {
-        _earlyCancels.Clear();   // 이전 claude 의 요청 id 가 새 claude 의 같은 id 를 취소하지 않게
-        foreach (var cts in _inflight.Values)
+        lock (_inflightLock)
         {
-            try { cts.Cancel(); } catch (ObjectDisposedException) { }
+            _generation++;
+            _earlyCancels.Clear();   // 이전 claude 의 요청 id 가 새 claude 의 같은 id 를 취소하지 않게
+            foreach (var cts in _inflight.Values)
+            {
+                try { cts.Cancel(); } catch (ObjectDisposedException) { }
+            }
         }
     }
 
@@ -430,8 +497,11 @@ public sealed class McpServer : IDisposable
                 var args = p.TryGetProperty("arguments", out var a) ? a.Clone() : EmptyArgs;
                 if (!_tools.TryGetValue(name, out var tool))
                     return ToolResult($"알 수 없는 도구: {name}", true);
+                var toolGate = false;
                 try
                 {
+                    await _toolConcurrency.WaitAsync(ct);
+                    toolGate = true;
                     // 핸들러와 그 안의 await·OnUi 호출이 McpRequest.Token 으로 이 요청의 취소를 볼 수 있게 한다
                     McpRequest.Current.Value = ct;
                     var result = await tool.Handler(args);
@@ -456,6 +526,10 @@ public sealed class McpServer : IDisposable
                 {
                     Log($"도구 {name} 오류: {ex}");
                     return ToolResult($"도구 실행 중 오류: {ex.Message}", true);
+                }
+                finally
+                {
+                    if (toolGate) _toolConcurrency.Release();
                 }
 
             default:

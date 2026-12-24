@@ -107,14 +107,14 @@ public partial class MainWindow
     /// 포커스를 잃을 때 저장하는 입력란을 지금 저장 (창을 닫을 때 — 포커스가 그 칸에 있으면 LostFocus 가 오지 않을 수 있다).
     /// 값이 그대로면 아무것도 하지 않는다
     /// </summary>
-    private void CommitSettingsInputs()
+    private void CommitSettingsInputs(bool interactive = true)
     {
         if (SettingsPage.Visibility != Visibility.Visible) return;
         try
         {
             OnSftpEditorChanged(SftpEditorBox, new RoutedEventArgs());
             OnCloudSyncIntervalChanged(CloudSyncIntervalBox, new RoutedEventArgs());
-            OnDefaultPortChanged(DefSshPortBox, new RoutedEventArgs());
+            OnDefaultPortChanged(DefSshPortBox, new RoutedEventArgs(), interactive);
         }
         catch { }
     }
@@ -277,7 +277,9 @@ public partial class MainWindow
     }
 
     /// <summary>기본 포트 입력란: 1~65535 숫자만 저장하고, 비우거나 잘못 넣으면 표준 포트로 되돌린다</summary>
-    private void OnDefaultPortChanged(object sender, RoutedEventArgs e)
+    private void OnDefaultPortChanged(object sender, RoutedEventArgs e) => OnDefaultPortChanged(sender, e, interactive: true);
+
+    private void OnDefaultPortChanged(object sender, RoutedEventArgs e, bool interactive)
     {
         var ssh = int.TryParse(DefSshPortBox.Text.Trim(), out var a) && a is >= 1 and <= 65535 ? a : HostEntry.DefaultPort(Protocol.Ssh);
         var rdp = int.TryParse(DefRdpPortBox.Text.Trim(), out var b) && b is >= 1 and <= 65535 ? b : HostEntry.DefaultPort(Protocol.Rdp);
@@ -287,9 +289,9 @@ public partial class MainWindow
         if (oldSsh == ssh && oldRdp == rdp) return;
 
         // 클라우드 호스트 포트도 함께 바뀌는 경우 조용히 바꾸지 않고 몇 개인지 알리고 고르게 한다
-        var moveHosts = true;
+        var moveHosts = interactive;
         var affected = CloudHostsOnDefaultPorts(oldSsh, oldRdp, ssh != oldSsh, rdp != oldRdp).Count();
-        if (affected > 0)
+        if (affected > 0 && interactive)
         {
             var pick = Dialog.Choose(this,
                 L.F("포트를 따로 지정하지 않은 클라우드 프로필의 호스트 {0}개가 이전 기본 포트를 쓰고 있습니다. 이 호스트들의 포트도 새 기본 포트로 바꿀까요?", affected),
@@ -307,8 +309,9 @@ public partial class MainWindow
         // settings.json 에 쓰지 못함 — 값은 되돌렸고 클라우드 호스트 포트도 그대로다. 입력란을 저장돼 있는 값으로 되돌리고 알린다
         DefSshPortBox.Text = oldSsh.ToString();
         DefRdpPortBox.Text = oldRdp.ToString();
-        Dialog.Show(this, L.F("기본 포트를 저장하지 못해 바꾸지 않았습니다: {0}\n다른 프로그램이 settings.json 을 쓰고 있지 않은지, 폴더에 쓸 수 있는지 확인하세요.", SettingsStore.LastWriteError ?? ""),
-            L.T("설정 저장"), MessageBoxButton.OK, MessageBoxImage.Warning);
+        if (interactive)
+            Dialog.Show(this, L.F("기본 포트를 저장하지 못해 바꾸지 않았습니다: {0}\n다른 프로그램이 settings.json 을 쓰고 있지 않은지, 폴더에 쓸 수 있는지 확인하세요.", SettingsStore.LastWriteError ?? ""),
+                L.T("설정 저장"), MessageBoxButton.OK, MessageBoxImage.Warning);
     }
 
     /// <summary>포트를 따로 지정하지 않은 클라우드 프로필의 호스트 중 이전 기본 포트를 쓰는 것 (바꿀 프로토콜만)</summary>
@@ -344,7 +347,16 @@ public partial class MainWindow
         // 바꿀 호스트는 기본 포트를 바꾸기 전에 고른다 (사용자가 호스트별로 바꾼 포트는 유지)
         var targets = moveHosts ? CloudHostsOnDefaultPorts(oldSsh, oldRdp, ssh != oldSsh, rdp != oldRdp).ToList() : new List<HostEntry>();
         if (!SaveDefaultPortSettings(ssh, rdp)) return false;
-        foreach (var h in targets) h.Port = h.Protocol == Protocol.Ssh ? ssh : rdp;
+        foreach (var h in targets)
+        {
+            var newPort = h.Protocol == Protocol.Ssh ? ssh : rdp;
+            if (h.Port != newPort)
+            {
+                h.Port = newPort;
+                h.OsDistro = null;
+                SshServerOs.ForgetProbes(h.Id);
+            }
+        }
         if (targets.Count > 0) { SaveHosts(); RefreshHosts(); }
         moved = targets.Count;
         return true;
@@ -417,7 +429,7 @@ public partial class MainWindow
               "\n" + L.T("설정을 잘못해 들어갈 수 없으면 %APPDATA%\\Nubis\\settings.json 의 \"Login\" → \"Provider\" 를 \"None\" 으로 바꾸세요.")
             : L.T("현재: 사용 안 함");
         if (CurrentProfileKey is { } key)
-            LoginStatusText.Text += "\n" + (key == c.OwnerKey ? L.F("프로필: {0} (소유자)", key) : L.F("프로필: {0} — 로그인 설정은 소유자 계정만 바꿀 수 있습니다", key));
+            LoginStatusText.Text += "\n" + (string.Equals(key, c.OwnerKey, StringComparison.OrdinalIgnoreCase) ? L.F("프로필: {0} (소유자)", key) : L.F("프로필: {0} — 로그인 설정은 소유자 계정만 바꿀 수 있습니다", key));
         // 소유자가 아니면 저장 버튼만이 아니라 입력란·방식 선택도 막는다 (고쳐도 저장되지 않는 칸을 열어 두지 않게)
         var editable = CanEditLogin;
         LoginSaveButton.IsEnabled = editable;
@@ -512,7 +524,7 @@ public partial class MainWindow
         // 소유자 = 로그인을 설정한 계정. 소유자가 로그인 방식을 바꾸면 다음 실행 때 프로필을 새 이름으로 옮긴다
         var firstSetup = draft.OwnerKey.Length == 0;
         if (firstSetup) draft.OwnerKey = who.ProfileKey;
-        else if (draft.OwnerKey != who.ProfileKey)
+        else if (!string.Equals(draft.OwnerKey, who.ProfileKey, StringComparison.OrdinalIgnoreCase))
         {
             // 다른 계정으로 테스트 로그인하면 소유자와 프로필 폴더가 그 계정으로 넘어간다 — 조용히 넘기지 않고 확인
             var targetHasData = Profiles.HasUserData(Profiles.Dir(who.ProfileKey));

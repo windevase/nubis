@@ -1,5 +1,6 @@
 using System;
 using System.Linq;
+using System.Security.Cryptography;
 using System.Text;
 using Renci.SshNet;
 
@@ -19,9 +20,9 @@ public static class SudoSftp
 {
     /// <summary>sftp-server 위치 찾기: sshd_config 의 Subsystem 경로 → 배포판별 기본 경로</summary>
     public const string FindServerScript =
-        "p=$(awk '$1==\"Subsystem\" && $2==\"sftp\" {print $3; exit}' /etc/ssh/sshd_config 2>/dev/null); " +
+        "/bin/sh -c 'p=$(awk '\''$1==\"Subsystem\" && $2==\"sftp\" {print $3; exit}'\'' /etc/ssh/sshd_config 2>/dev/null); " +
         "for c in \"$p\" /usr/lib/openssh/sftp-server /usr/libexec/openssh/sftp-server /usr/lib/ssh/sftp-server /usr/libexec/sftp-server /usr/lib/sftp-server; do " +
-        "[ -n \"$c\" ] && [ -x \"$c\" ] && { echo \"$c\"; exit 0; }; done; exit 1";
+        "case \"$c\" in /*) [ -f \"$c\" ] && [ -x \"$c\" ] && { echo \"$c\"; exit 0; };; esac; done; exit 1'";
 
     /// <summary>sh 작은따옴표 인용</summary>
     public static string Quote(string s) => "'" + s.Replace("'", "'\\''") + "'";
@@ -41,14 +42,21 @@ public static class SudoSftp
     public static string ServerCommand(string server, string user, bool withPassword) =>
         withPassword ? $"sudo -k -S -p '' -u {Quote(user)} {Quote(server)}" : $"sudo -n -u {Quote(user)} {Quote(server)}";
 
+    /// <summary>비밀번호에 줄바꿈(\r/\n)이 포함됐는가 — sudo -S 에 한 줄로 보낼 수 없음</summary>
+    public static bool HasNewline(string? password) =>
+        password != null && (password.Contains('\r') || password.Contains('\n'));
+
     /// <summary>sudo -n 실패가 "비밀번호가 필요함" 때문인가 (그 외는 비밀번호로도 안 됨)</summary>
     public static bool NeedsPassword(string stderr) =>
         stderr.Contains("password is required", StringComparison.OrdinalIgnoreCase) ||
+        stderr.Contains("interactive authentication is required", StringComparison.OrdinalIgnoreCase) ||
+        stderr.Contains("terminal is required", StringComparison.OrdinalIgnoreCase) ||
         stderr.Contains("비밀번호가 필요", StringComparison.Ordinal) || stderr.Contains("암호가 필요", StringComparison.Ordinal);
 
     /// <summary>sudo 비밀번호가 틀려서 실패했나 (그 외 사유는 다른 비밀번호로 다시 해도 소용없음)</summary>
     public static bool IsWrongPassword(string stderr) =>
         stderr.Contains("incorrect password", StringComparison.OrdinalIgnoreCase) ||
+        stderr.Contains("authentication failed", StringComparison.OrdinalIgnoreCase) ||
         stderr.Contains("try again", StringComparison.OrdinalIgnoreCase) ||
         stderr.Contains("no password was provided", StringComparison.OrdinalIgnoreCase);
 
@@ -83,8 +91,12 @@ public static class SudoSftp
         if (!SharedSftpClient.Supported || shell is not { IsConnected: true })
             throw new SudoException(L.T("터미널 연결을 공유할 수 없어 다른 사용자 권한으로 열 수 없습니다."));
 
-        var server = Run(shell, FindServerScript).Output.Trim();
-        if (server.Length == 0) throw new SudoException(L.T("서버에서 sftp-server 를 찾지 못했습니다."));
+        var server = Run(shell, FindServerScript).Output
+            .Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries)
+            .Select(l => l.Trim())
+            .LastOrDefault(l => l.Length > 0) ?? "";
+        if (server.Length == 0 || !server.StartsWith('/') || server.Any(char.IsControl))
+            throw new SudoException(L.T("서버에서 sftp-server 를 찾지 못했습니다."));
         var home = Run(shell, HomeCommand(user)).Output.Trim();
         if (!home.StartsWith('/')) home = user == "root" ? "/root" : "/home/" + user;
 
@@ -98,7 +110,7 @@ public static class SudoSftp
         string? lastError = null;
         foreach (var candidate in new[] { cachedPassword, loginPassword }.Distinct())
         {
-            if (string.IsNullOrEmpty(candidate)) continue;
+            if (string.IsNullOrEmpty(candidate) || HasNewline(candidate)) continue;
             var r = CheckPassword(shell, user, server, candidate);
             if (r.Exit == 0) { password = candidate; break; }
             lastError = r.Error;
@@ -108,6 +120,7 @@ public static class SudoSftp
         {
             var typed = askPassword(lastError == null ? "" : L.T("sudo 비밀번호가 틀렸습니다."))
                 ?? throw new SudoException(L.T("sudo 비밀번호 입력이 취소되었습니다."));
+            if (HasNewline(typed)) throw new SudoException(L.T("sudo 비밀번호에 줄바꿈 문자를 사용할 수 없습니다."));
             var r = CheckPassword(shell, user, server, typed);
             if (r.Exit != 0) throw new SudoException(Explain(r.Error));
             password = typed;
@@ -142,13 +155,23 @@ public static class SudoSftp
     /// <summary>비밀번호 한 줄을 넣고 입력을 닫는다 — 틀리면 sudo 가 다음 줄 대신 EOF 를 읽고 바로 끝난다(실패 1회)</summary>
     private static (int Exit, string Output, string Error) CheckPassword(SshClient shell, string user, string server, string password)
     {
+        if (HasNewline(password)) throw new SudoException(L.T("sudo 비밀번호에 줄바꿈 문자를 사용할 수 없습니다."));
         using var cmd = shell.CreateCommand(CheckPasswordCommand(user, server));
         cmd.CommandTimeout = TimeSpan.FromSeconds(30);
         var ar = cmd.BeginExecute();
-        using (var input = cmd.CreateInputStream())
+        var bytes = Encoding.UTF8.GetBytes(password + "\n");
+        try
         {
-            var bytes = Encoding.UTF8.GetBytes(password + "\n");
+            using var input = cmd.CreateInputStream();
             input.Write(bytes, 0, bytes.Length);
+        }
+        catch
+        {
+            // 서버가 채널을 먼저 닫아도 EndExecute 로 cmd.Error 를 읽어 원인을 돌려준다
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(bytes);
         }
         cmd.EndExecute(ar);
         return (cmd.ExitStatus ?? -1, cmd.Result ?? "", cmd.Error ?? "");

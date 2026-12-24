@@ -199,9 +199,11 @@ public partial class MainWindow
         var profile = h.CloudProfileId is { } pid && profiles.TryGetValue(pid, out var p) ? p : null;
         if (q.StartsWith("vault:", StringComparison.OrdinalIgnoreCase))
             return VaultStore.Get(h.EffectiveVaultId(profile)) is { } v && VaultNameMatches(v.Name, q[6..], vaultNames);
+        var user = h.EffectiveUsername(profile);
         return Contains(h.DisplayName, q) || Contains(h.Address, q) || Contains(h.PrivateIp, q) || Contains(h.PublicIp, q) ||
-               Contains(h.Username, q) || Contains(h.Group, q) || Contains(h.ProtocolText, q) ||
-               Contains(h.CloudInstanceId, q) || Contains(h.CloudRegion, q) || Contains(h.Os, q) || Contains(h.OsDistro, q) || Contains(h.Purpose, q) || Contains(h.TagsText, q) ||
+               Contains(user, q) || Contains(h.Username, q) || Contains(h.Group, q) || Contains(h.ProtocolText, q) ||
+               Contains(h.CloudInstanceId, q) || Contains(h.CloudRegion, q) || Contains(h.Os, q) || Contains(h.OsDistro, q) || Contains(h.Purpose, q) ||
+               (h.Tags != null && h.Tags.Any(kv => Contains(kv.Key, q) || Contains(kv.Value, q))) ||
                Contains(profile?.GroupName, q);
     }
 
@@ -319,11 +321,13 @@ public partial class MainWindow
     {
         _pendingSaveTimer?.Stop();
         if (_hostSavePending) SaveHosts();   // SaveHosts 가 대기 표시를 지운다
-        if (_profileSavePending)
-        {
-            _profileSavePending = false;
-            SaveProfiles();
-        }
+        if (_profileSavePending) SaveProfiles();   // SaveProfiles 가 저장 성공 후 대기 표시를 지운다
+    }
+
+    private void OnCardToolTipOpening(object sender, ToolTipEventArgs e)
+    {
+        if (sender is FrameworkElement { DataContext: HostEntry h } fe)
+            fe.ToolTip = h.ToolTipText;
     }
 
     /// <summary>카드(또는 공유 우클릭 메뉴의 대상 카드)의 호스트</summary>

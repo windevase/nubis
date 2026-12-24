@@ -168,7 +168,7 @@ public sealed class RdpAxHost : AxHost
             var ax = Pool.Pop();
             // 끊기가 끝내 끝나지 않는 컨트롤은 풀 자리를 영원히 막아, 그 뒤 반납되는 컨트롤이 모두 해제(핸들·스레드 누수)된다 → 버린다
             if (ax.IsDeadInPool(out var state)) { ax.Shutdown(); continue; }
-            if (state == 0 && IsReusable(ax._staleDisconnectPending, DateTime.UtcNow - ax._releasedAt))
+            if (state == 0 && !ax._staleDisconnectPending)
             {
                 ax._staleDisconnectPending = false;
                 found = ax;
@@ -201,6 +201,7 @@ public sealed class RdpAxHost : AxHost
         // 풀에 보관하는 동안 이전 탭의 비밀번호가 컨트롤에 남지 않게 지운다 (다음 연결은 Connect 에서 항상 다시 설정)
         // (연결이 막 끊기는 중이면 거부될 수 있다 — 치명으로 보지 않는다. 다음 Connect 가 항상 새로 설정하므로 풀에 넣어도 된다)
         try { ax.Ocx.AdvancedSettings9.ClearTextPassword = ""; } catch { }
+        try { ax.NonScriptable?.ResetPassword(); } catch { }
         if (ocxFailed || ax.IsDisposed || ax.Faulted) { ax.Shutdown(); return; }
         // 상한 검사 전에 풀의 죽은 항목을 먼저 비운다 — 안 그러면 죽은 항목이 자리를 막아 정상 컨트롤이 해제(핸들·스레드 누수)된다
         PruneDeadPooled();
@@ -213,6 +214,7 @@ public sealed class RdpAxHost : AxHost
     {
         state = 0;
         if (IsDisposed || Faulted) return true;
+        if (_staleDisconnectPending && DateTime.UtcNow - _releasedAt >= StaleWait) return true;
         try { state = (int)Ocx.Connected; } catch { return true; }
         return IsStuck(state, DateTime.UtcNow - _releasedAt);
     }
@@ -257,6 +259,7 @@ public sealed class RdpAxHost : AxHost
             if (!_owner._sessionActive)
             {
                 _owner._staleDisconnectPending = false;   // 반납 때 끊은 이전 세션의 이벤트 — 이제 다시 내줘도 된다
+                try { _owner.NonScriptable?.ResetPassword(); } catch { }
                 return;
             }
             _owner._sessionActive = false;

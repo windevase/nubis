@@ -1,12 +1,13 @@
 diff --git a/src/Renci.SshNet/SftpClient.cs b/src/Renci.SshNet/SftpClient.cs
-index 947139f..bcb7912 100644
+index 947139f..51872b1 100644
 --- a/src/Renci.SshNet/SftpClient.cs
 +++ b/src/Renci.SshNet/SftpClient.cs
-@@ -2649,6 +2649,13 @@ private ISftpSession CreateAndConnectToSftpSession()
+@@ -2649,6 +2649,14 @@ private ISftpSession CreateAndConnectToSftpSession()
                                                                 _operationTimeout,
                                                                 ConnectionInfo.Encoding,
                                                                 ServiceFactory.CreateSftpResponseFactory());
 +            var subsystem = sftpSession as SubsystemSession;
++            SftpServerError = null;
 +            if (subsystem is not null && SftpServerCommand is not null)
 +            {
 +                subsystem.ExecCommand = SftpServerCommand;
@@ -16,7 +17,7 @@ index 947139f..bcb7912 100644
              try
              {
                  sftpSession.Connect();
-@@ -2656,11 +2663,34 @@ private ISftpSession CreateAndConnectToSftpSession()
+@@ -2656,11 +2664,34 @@ private ISftpSession CreateAndConnectToSftpSession()
              }
              catch
              {
@@ -52,9 +53,15 @@ index 947139f..bcb7912 100644
          /// An <see cref="IProgress{T}"/> implementation that posts callbacks to the threadpool.
          /// </summary>
 diff --git a/src/Renci.SshNet/SubsystemSession.cs b/src/Renci.SshNet/SubsystemSession.cs
-index 3185cf5..a42712f 100644
+index 3185cf5..bee8ca6 100644
 --- a/src/Renci.SshNet/SubsystemSession.cs
 +++ b/src/Renci.SshNet/SubsystemSession.cs
+@@ -1,4 +1,4 @@
+-﻿using System;
++using System;
+ using System.Globalization;
+ using System.Runtime.ExceptionServices;
+ using System.Threading;
 @@ -35,6 +35,34 @@ internal abstract class SubsystemSession : ISubsystemSession
          /// <inheritdoc/>
          public int OperationTimeout { get; set; }
@@ -80,12 +87,12 @@ index 3185cf5..a42712f 100644
 +            {
 +                lock (_execError)
 +                {
-+                    return _execError.ToString();
++                    return System.Text.Encoding.UTF8.GetString(_execError.ToArray());
 +                }
 +            }
 +        }
 +
-+        private readonly System.Text.StringBuilder _execError = new System.Text.StringBuilder();
++        private readonly System.Collections.Generic.List<byte> _execError = new System.Collections.Generic.List<byte>();
 +
          /// <summary>
          /// Occurs when an error occurred.
@@ -109,7 +116,7 @@ index 3185cf5..a42712f 100644
              {
                  // close channel session
                  Disconnect();
-@@ -136,7 +172,12 @@ public void Connect()
+@@ -136,7 +172,19 @@ public void Connect()
                  // signal subsystem failure
                  throw new SshException(string.Format(CultureInfo.InvariantCulture,
                                                       "Subsystem '{0}' could not be executed.",
@@ -119,11 +126,18 @@ index 3185cf5..a42712f 100644
 +
 +            if (ExecCommand is not null && ExecPreamble is { Length: > 0 })
 +            {
-+                _channel.SendData(ExecPreamble);
++                try
++                {
++                    _channel.SendData(ExecPreamble);
++                }
++                finally
++                {
++                    System.Array.Clear(ExecPreamble, 0, ExecPreamble.Length);
++                }
              }
  
              OnChannelOpen();
-@@ -156,6 +197,7 @@ public void Disconnect()
+@@ -156,6 +204,7 @@ public void Disconnect()
                  channel.DataReceived -= Channel_DataReceived;
                  channel.Exception -= Channel_Exception;
                  channel.Closed -= Channel_Closed;
@@ -131,7 +145,7 @@ index 3185cf5..a42712f 100644
                  channel.Dispose();
              }
          }
-@@ -221,6 +263,18 @@ private void Channel_DataReceived(object sender, ChannelDataEventArgs e)
+@@ -221,6 +270,23 @@ private void Channel_DataReceived(object sender, ChannelDataEventArgs e)
              }
          }
  
@@ -139,10 +153,15 @@ index 3185cf5..a42712f 100644
 +        {
 +            lock (_execError)
 +            {
-+                // keep the first 4 KB only - enough for a sudo or shell error message
-+                if (_execError.Length < 4096)
++                // keep the first 4 KB of raw stderr bytes only - enough for a sudo or shell error message
++                var remaining = 4096 - _execError.Count;
++                if (remaining > 0 && e.Data.Count > 0)
 +                {
-+                    _ = _execError.Append(System.Text.Encoding.UTF8.GetString(e.Data.Array, e.Data.Offset, e.Data.Count));
++                    var take = System.Math.Min(remaining, e.Data.Count);
++                    for (var i = 0; i < take; i++)
++                    {
++                        _execError.Add(e.Data.Array[e.Data.Offset + i]);
++                    }
 +                }
 +            }
 +        }

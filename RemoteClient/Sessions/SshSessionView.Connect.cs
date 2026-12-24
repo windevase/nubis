@@ -10,6 +10,16 @@ namespace Nubis;
 /// <summary>SSH 탭: 연결·인증·실패 처리·자동 재연결</summary>
 public sealed partial class SshSessionView
 {
+    /// <summary>동시에 여러 SSH 탭이 연결할 때 모달 인증·호스트키 창이 겹쳐 뜨지 않도록 직렬화한다</summary>
+    private static readonly System.Threading.SemaphoreSlim PromptGate = new(1, 1);
+
+    private T AskSerialized<T>(Func<T> action)
+    {
+        PromptGate.Wait();
+        try { return Dispatcher.Invoke(action); }
+        finally { PromptGate.Release(); }
+    }
+
     // ---------- SSH ----------
     private async Task ConnectAsync()
     {
@@ -72,7 +82,14 @@ public sealed partial class SshSessionView
         // 사용자명/인증 수단이 없거나, 직전 시도에서 인증이 거부됐으면 물어본다
         if (_askCredentials || string.IsNullOrWhiteSpace(user) || (string.IsNullOrEmpty(password) && !_host.HasKey && !SshAuth.HasDefaultKeyFiles()))
         {
-            var cred = CredentialDialog.Ask(Window.GetWindow(this), $"{_host.DisplayName} ({_host.Address})", user, _saveCredentials != null);
+            (string User, string Password, bool Save)? cred;
+            await PromptGate.WaitAsync();
+            try
+            {
+                if (_closed) { _connecting = false; return; }
+                cred = CredentialDialog.Ask(Window.GetWindow(this), $"{_host.DisplayName} ({_host.Address})", user, _saveCredentials != null);
+            }
+            finally { PromptGate.Release(); }
             if (_closed) { _connecting = false; return; }
             if (cred == null)
             {
@@ -93,7 +110,7 @@ public sealed partial class SshSessionView
         var target = $"{user}@{_host.DisplayName} ({_host.Address})";
         // 서버의 인증 질문(OTP·비밀번호 변경 등)은 사용자에게 묻고, 로그인 전 안내문(배너)·질문 진행은 터미널에 보여준다
         var prompter = new AuthPrompter(
-            req => Dispatcher.Invoke(() => _closed ? null : AuthPromptDialog.Ask(Window.GetWindow(this), target, req)),
+            req => AskSerialized(() => _closed ? null : AuthPromptDialog.Ask(Window.GetWindow(this), target, req)),
             banner => _term.Info(banner.TrimEnd().Replace("\r\n", "\n").Replace("\n", "\r\n"), "36"),
             _source?.PromptAnswers?.Invoke(),
             _source?.RememberAnswer is { } rememberAnswer ? (q, a) => Dispatcher.Invoke(() => rememberAnswer(q, a)) : null)
@@ -123,7 +140,7 @@ public sealed partial class SshSessionView
                     _term.Info(L.F("점프 서버 {0} ({1}) 를 거쳐 연결합니다.", jump.DisplayName, jump.Address));
                     var jumpTarget = L.F("점프 서버 · {0}@{1} ({2})", jump.Username, jump.DisplayName, jump.Address);
                     jumpPrompter = new AuthPrompter(
-                        req => Dispatcher.Invoke(() => _closed ? null : AuthPromptDialog.Ask(Window.GetWindow(this), jumpTarget, req)),
+                        req => AskSerialized(() => _closed ? null : AuthPromptDialog.Ask(Window.GetWindow(this), jumpTarget, req)),
                         banner => _term.Info(banner.TrimEnd().Replace("\r\n", "\n").Replace("\n", "\r\n"), "36"));
                     // 점프 서버 호스트키도 대상 서버와 같은 정책으로 (설정 "처음 보는 서버 확인"·바뀐 키 경고)
                     tunnel = JumpTunnel.Open(jump, _host.Address, _host.Port, jumpPrompter, VerifyJumpHostKey, jumpBuildInfo);

@@ -149,7 +149,15 @@ public partial class MainWindow : Window
         var cloud = NavCloud.IsChecked == true;
         var vault = NavVault.IsChecked == true;
         var k8s = NavK8s.IsChecked == true;
-        HostsPage.Visibility = !known && !settings && !cloud && !vault && !k8s ? Visibility.Visible : Visibility.Collapsed;
+        var leavingHosts = known || settings || cloud || vault || k8s;
+        if (leavingHosts && _editorOpen)
+        {
+            TryCloseEditor();
+            if (_editorOpen) { NavHosts.IsChecked = true; return; }
+        }
+        if (!settings && SettingsPage.Visibility == Visibility.Visible)
+            CommitSettingsInputs(interactive: true);
+        HostsPage.Visibility = !leavingHosts ? Visibility.Visible : Visibility.Collapsed;
         K8sPage.Visibility = k8s ? Visibility.Visible : Visibility.Collapsed;
         if (k8s) RefreshK8s();
         KnownPage.Visibility = known ? Visibility.Visible : Visibility.Collapsed;
@@ -215,6 +223,7 @@ public partial class MainWindow : Window
     /// <summary>앱을 닫을 때 SFTP 편집 마지막 업로드를 기다리는 최대 시간</summary>
     internal static readonly TimeSpan AppCloseFlushWait = TimeSpan.FromSeconds(10);
     private bool _appCloseWaiting, _appCloseDone, _sessionEnding;
+    internal bool _restarting;
 
     private void OnWindowClosing(object? sender, CancelEventArgs e)
     {
@@ -222,19 +231,23 @@ public partial class MainWindow : Window
         if (_appCloseWaiting) { e.Cancel = true; return; }   // 대기 중에 닫기를 또 누름
         // 디바운스로 미뤄 둔 호스트 · 프로필 저장을 확인 창보다 먼저 쓴다 — Windows 종료 · 로그오프 때 확인 창에서 멈춘 채 강제 종료돼도 남게
         FlushPendingHostSave();
-        // SFTP 로 편집 중인 파일이 있으면 설정과 상관없이 묻는다 (닫은 뒤 저장분은 올라가지 않음) — 이 확인이 세션 확인을 대신한다
-        if (ConfirmCloseWithSftpEdits(_tabs, closingApp: true) is { } ok)
+        // 재시작(App.Restart) 중에는 종료 확인 창을 띄우지 않고 정리(SaveWindowState·Flush·CloseSession·ShutdownClaude)만 실행한다
+        if (!_restarting)
         {
-            if (!ok) { e.Cancel = true; return; }
-        }
-        // 로컬 PowerShell 은 세지 않고, 탭 닫기 확인을 끈 설정(ConfirmCloseTab)도 따른다. 클러스터 탭의 실행 중인 포트 포워딩도 알린다
-        else if (SettingsStore.Current.ConfirmCloseTab &&
-            CloseAppPrompt(LiveRemoteSessionCount(_tabs.Select(t => (t.Protocol, t.Status))),
-                _tabs.Select(t => t.View).OfType<K8sSessionView>().Sum(v => v.Forwards.Count(f => f.IsRunning))) is { } prompt &&
-            Dialog.Show(this, prompt, "Nubis", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
-        {
-            e.Cancel = true;
-            return;
+            // SFTP 로 편집 중인 파일이 있으면 설정과 상관없이 묻는다 (닫은 뒤 저장분은 올라가지 않음) — 이 확인이 세션 확인을 대신한다
+            if (ConfirmCloseWithSftpEdits(_tabs, closingApp: true) is { } ok)
+            {
+                if (!ok) { e.Cancel = true; return; }
+            }
+            // 로컬 PowerShell 은 세지 않고, 탭 닫기 확인을 끈 설정(ConfirmCloseTab)도 따른다. 클러스터 탭의 실행 중인 포트 포워딩도 알린다
+            else if (SettingsStore.Current.ConfirmCloseTab &&
+                CloseAppPrompt(LiveRemoteSessionCount(_tabs.Select(t => (t.Protocol, t.Status))),
+                    _tabs.Select(t => t.View).OfType<K8sSessionView>().Sum(v => v.Forwards.Count(f => f.IsRunning))) is { } prompt &&
+                Dialog.Show(this, prompt, "Nubis", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
+            {
+                e.Cancel = true;
+                return;
+            }
         }
         SaveWindowState();
         FlushPendingHostSave();   // 디바운스로 미뤄 둔 호스트 · 프로필 저장을 닫기 전에 즉시 쓴다
@@ -253,7 +266,7 @@ public partial class MainWindow : Window
         }
         ShutdownClaude();
         // Windows 로그오프 · 종료 중에는 기다릴 수 없다 (닫기를 막으면 강제 종료됨)
-        if (flushing.Count == 0 || _sessionEnding) return;
+        if (flushing.Count == 0 || _sessionEnding || _restarting) return;
         // 정리 Task 는 백그라운드에서 돌고 UI 스레드를 막지 않는다 — 닫기를 잠시 미루고 끝나면(최대 10초) 다시 닫는다
         e.Cancel = true;
         _ = WaitFlushThenCloseAsync(flushing);
@@ -338,7 +351,7 @@ public partial class MainWindow : Window
 
     private void SaveWindowState()
     {
-        CommitSettingsInputs();
+        CommitSettingsInputs(interactive: !_sessionEnding && !_restarting);
         var r = WindowState == WindowState.Normal ? new Rect(Left, Top, ActualWidth, ActualHeight) : RestoreBounds;
         var claude = ClaudeColumn.ActualWidth > 0 ? ClaudeColumn.ActualWidth : _claudeWidth;
         // 최소화한 채 닫으면 WindowState 는 Minimized — 최소화 직전 상태(최대화 여부)를 저장

@@ -22,9 +22,19 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag }}
         run: |
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Invalid tag format: $TAG" >&2
+            exit 1
+          fi
           gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p '*.zip' -D scan
-          unzip -q scan/*.zip -d scan/x
-          cp scan/x/Nubis/Nubis.exe scan/
+          for z in scan/*.zip; do
+            unzip -q "$z" -d scan/x
+          done
+          if [ ! -f scan/x/Nubis/Nubis.exe ] || [ -L scan/x/Nubis/Nubis.exe ]; then
+            echo "Missing or symlinked scan/x/Nubis/Nubis.exe" >&2
+            exit 1
+          fi
+          cp -P scan/x/Nubis/Nubis.exe scan/
           # Nubis.dll 은 따로 올리지 않는다 — 샌드박스가 DLL 을 단독 exe 로 실행하다 죽어
           # 의심 행동으로 표시한다. 앱 코드(Nubis.dll)는 zip 검사에 포함된다
           sha256sum scan/*.zip scan/Nubis.*

@@ -229,9 +229,9 @@ public static partial class ImportMerge
     /// <summary>그룹: "모두 이 그룹으로" 가 우선, 아니면 "앞에 붙일 이름 / 가져온 그룹"</summary>
     public static string ResolveGroup(string? group, ImportDefaults d)
     {
-        if (d.GroupOverride != null) return d.GroupOverride.Trim();
-        var p = d.GroupPrefix?.Trim() ?? "";
-        var g = group?.Trim() ?? "";
+        if (d.GroupOverride != null) return CleanText(d.GroupOverride).Trim();
+        var p = CleanText(d.GroupPrefix).Trim();
+        var g = CleanText(group).Trim();
         if (p.Length > 0 && g.Length > 0) return $"{p} / {g}";
         return p.Length > 0 ? p : g;
     }
@@ -430,7 +430,7 @@ public static partial class ImportMerge
         if (name.Length > 0 && !IsAddressName(name, row.Source.Address)) target.Label = name;
         // 가져온 그룹 정보가 없으면 기존 그룹을 지우거나 "앞에 붙일 이름" 만으로 바꾸지 않는다
         // ("모두 이 그룹으로" 를 고른 경우만 그 값으로)
-        if (d.GroupOverride != null) target.Group = d.GroupOverride.Trim();
+        if (d.GroupOverride != null) target.Group = CleanText(d.GroupOverride).Trim();
         else if (!string.IsNullOrWhiteSpace(CleanText(row.Source.Group))) target.Group = ResolveGroup(CleanText(row.Source.Group), d);
         if (CleanText(row.Source.Username).Trim() is { Length: > 0 } user) target.Username = user;
         return before != (target.Label, target.Group, target.Username);

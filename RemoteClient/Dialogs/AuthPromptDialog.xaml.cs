@@ -48,11 +48,18 @@ public partial class AuthPromptDialog : Window
         // 창은 SSH 연결 스레드의 요청으로 뜬다 — 다른 창이 앞에 있어도 입력이 바로 이 창으로 가게 활성화하고 첫 칸에 키보드 포커스
         ContentRendered += (_, _) =>
         {
+            _shownAt = System.Environment.TickCount64;
             Activate();
             if (_inputs.FirstOrDefault() is { } first) { first.Focus(); Keyboard.Focus(first); }
         };
+        Closed += (_, _) =>
+        {
+            foreach (var c in _inputs)
+                if (c is PasswordBox pb) pb.Clear();
+        };
     }
 
+    private long _shownAt;
     private readonly List<bool> _secret = [];
     // 빈 값으로 보내기를 한 번 확인받은 칸 (빈 OTP 를 보내 인증 시도 횟수를 낭비하지 않게)
     private readonly HashSet<int> _emptyConfirmed = [];
@@ -65,6 +72,7 @@ public partial class AuthPromptDialog : Window
         var dlg = new AuthPromptDialog(target, req);
         if (owner != null && owner.IsLoaded) dlg.Owner = owner;
         else dlg.WindowStartupLocation = WindowStartupLocation.CenterScreen;
+        Dialog.RestoreIfMinimized(dlg.Owner);
         if (dlg.ShowDialog() != true) return null;
         for (var i = 0; i < dlg._remember.Count && i < req.Remember.Length; i++)
             req.Remember[i] = dlg._remember[i] is { IsChecked: true, IsEnabled: true };
@@ -73,6 +81,8 @@ public partial class AuthPromptDialog : Window
 
     private void OnOk(object sender, RoutedEventArgs e)
     {
+        // 창이 방금 뜬 직후(다른 곳에서 입력하던 Enter 등)에는 제출되지 않도록 잠시 막는다
+        if (_shownAt != 0 && System.Environment.TickCount64 - _shownAt < 200) return;
         // 가려진 칸(OTP·비밀번호)이 비어 있으면 한 번은 그 칸으로 보낸다 — 여러 칸에서 첫 칸 Enter 로 바로 보내지거나
         // 빈 OTP 가 나가 서버의 인증 시도 횟수를 쓰지 않게. 한 번 더 확인을 누르면 빈 값 그대로 보낸다 ("Press enter" 질문).
         // 빈 칸이 여러 개여도(비밀번호 변경의 두 칸 등) 확인은 한 번만 — 처음 보는 빈 칸을 모두 확인한 것으로 두고 첫 칸으로 보낸다

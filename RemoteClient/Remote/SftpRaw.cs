@@ -33,6 +33,44 @@ public static class SftpRaw
     private static readonly MethodInfo? PosixRenameMethod = SessionType?.GetMethod("RequestPosixRename", new[] { typeof(string), typeof(string) });
     private static readonly MethodInfo? LStatMethod = SessionType?.GetMethod("RequestLStat", new[] { typeof(string) });
     private static readonly MethodInfo? RmDirMethod = SessionType?.GetMethod("RequestRmDir", new[] { typeof(string) });
+    private static readonly Type? FileStreamType = typeof(SftpClient).Assembly.GetType("Renci.SshNet.Sftp.SftpFileStream");
+    private static readonly MethodInfo? FileStreamOpenMethod =
+        SessionType != null && FileStreamType != null
+            ? FileStreamType.GetMethod(
+                "Open",
+                BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public,
+                null,
+                new[] { SessionType, typeof(string), typeof(FileMode), typeof(FileAccess), typeof(int), typeof(bool) },
+                null)
+            : null;
+
+    /// <summary>REALPATH 없이 SSH_FXP_OPEN(CREAT|EXCL|WRITE) 으로 새 파일 스트림을 열 수 있는가</summary>
+    public static bool OpenCreateNewSupported =>
+        (SessionProperty?.GetMethod != null || SessionField != null) && FileStreamOpenMethod != null;
+
+    /// <summary>
+    /// 경로를 REALPATH 로 풀지 않고 SSH_FXP_OPEN(CREAT|EXCL|WRITE) 으로 새 파일을 연다.
+    /// 이미 파일이나 심볼릭 링크가 있으면 서버가 실패로 돌려준다.
+    /// </summary>
+    internal static Stream OpenCreateNewWrite(SftpClient client, string path)
+    {
+        RequireAbsolute(path);
+        ArgumentNullException.ThrowIfNull(client);
+        if (!OpenCreateNewSupported)
+            throw new NotSupportedException("SftpFileStream.Open internal method is not available in this SSH.NET version.");
+        var session = (SessionProperty?.GetMethod != null ? SessionProperty.GetValue(client) : SessionField!.GetValue(client))
+                      ?? throw new SshConnectionException("Client not connected.");
+        var bufferSize = (int)Math.Clamp(client.BufferSize, 4096u, 1024u * 1024u);
+        try
+        {
+            return (Stream)FileStreamOpenMethod!.Invoke(null, new object[] { session, path, FileMode.CreateNew, FileAccess.Write, bufferSize, false })!;
+        }
+        catch (TargetInvocationException ex) when (ex.InnerException != null)
+        {
+            ExceptionDispatchInfo.Capture(ex.InnerException).Throw();
+            throw;
+        }
+    }
 
     /// <summary>리플렉션 대상이 모두 있는가 (SSH.NET 업데이트로 내부 구조가 바뀌었는지 테스트가 확인)</summary>
     public static bool Supported =>
@@ -225,15 +263,19 @@ public static class SftpRaw
     /// 다시 LSTAT 해 링크 아닌 폴더인지 보고, 목록 항목의 FullName 이 기대한 폴더에서 나왔는지 본다. 어긋나면 <see cref="TreeChangedException"/> 으로 멈춘다.
     /// 항목마다 취소를 보고, beforeDelete(한도 검사) → 지움 → deleted(개수) 순으로 부른다. <see cref="TreeDeleteSupported"/> 가 아니면 호출하지 않는다
     /// </summary>
+    public const int MaxTreeDepth = 256;
+
     public static void DeleteTree(SftpClient c, string path, bool isDir, bool isLink, System.Threading.CancellationToken ct,
         Action? beforeDelete = null, Action? deleted = null) =>
-        DeleteTreeCore(c, path, null, isDir, isLink, ct, beforeDelete, deleted);
+        DeleteTreeCore(c, path, null, isDir, isLink, ct, beforeDelete, deleted, 0);
 
     // canon: 이 폴더의 서버 쪽 실제 경로. 맨 위 폴더는 첫 항목의 FullName 에서 알아낸다 (요청 경로의 앞쪽에 링크가 있어도 정상이므로 요청 경로와 직접 비교하지 않는다)
     private static void DeleteTreeCore(SftpClient c, string path, string? canon, bool isDir, bool isLink, System.Threading.CancellationToken ct,
-        Action? beforeDelete, Action? deleted)
+        Action? beforeDelete, Action? deleted, int depth)
     {
         ct.ThrowIfCancellationRequested();
+        if (depth > MaxTreeDepth)
+            throw new IOException(L.F("폴더 깊이가 최대 한도({0})를 넘어 중단했습니다: {1}", MaxTreeDepth, path.Replace('\n', ' ').Replace('\r', ' ')));
         var step = TreeStep.Remove;
         if (isDir && !isLink)
         {
@@ -265,7 +307,7 @@ public static class SftpRaw
             if (canon != null && !ListingEntryMatches(canon, f.FullName, f.Name))
                 throw new TreeChangedException(L.F("폴더 목록이 요청한 폴더가 아닌 곳의 것이라 중단했습니다: {0}", path.Replace('\n', ' ').Replace('\r', ' ')), path);
             DeleteTreeCore(c, ChildPath(path, f.Name), canon == null ? null : SftpPanel.Combine(canon, f.Name),
-                f.IsDirectory && !f.IsSymbolicLink, f.IsSymbolicLink, ct, beforeDelete, deleted);
+                f.IsDirectory && !f.IsSymbolicLink, f.IsSymbolicLink, ct, beforeDelete, deleted, depth + 1);
             if (RecheckDue(++processed)) RequirePlainDirectory(c, path);
         }
         ct.ThrowIfCancellationRequested();

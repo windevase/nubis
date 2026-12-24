@@ -277,13 +277,57 @@ public partial class MainWindow
         var t = await SftpTargetAsync(a);
         var h = t.Host;
         var path = Arg(a, "path");
-        await ApproveRemoteRead("sftp_list", t, $"폴더 목록: {(path.Length > 0 ? path : "(홈)")}");
+        var what = $"폴더 목록: {(path.Length > 0 ? path : "(홈)")}";
+        var sensitive = path.Length > 0 && McpHelpers.IsSensitiveRemotePath(path);
+        var preApproved = !SettingsStore.Current.AutoApproveReadOnly || t.Elevated || sensitive;
+        if (preApproved)
+            await ApproveRemoteRead("sftp_list", t, what, sensitive);
+
+        (string dir, string real, string? output) result;
+        try
+        {
+            result = await WithSftp(t, c =>
+            {
+                var d = path.Length > 0 ? path : c.WorkingDirectory;
+                var r = c.Get(d).FullName;
+                if (McpSftpRules.NeedsRealPathApproval(d, r))
+                    return (d, r, (string?)null);
+                var listDir = r.Length > 0 ? r : d;
+                var items = c.ListDirectory(listDir).Where(f => f.Name is not "." and not "..")
+                    .OrderByDescending(f => f.IsDirectory).ThenBy(f => f.Name, StringComparer.Ordinal).ToList();
+                var sb = new StringBuilder($"[{h.DisplayName}] {listDir} — {items.Count}개{(items.Count > 500 ? " (앞 500개)" : "")}\n종류 | 권한 | 크기 | 수정 시각 | 이름\n");
+                foreach (var f in items.Take(500))
+                    sb.AppendLine($"{(f.IsDirectory ? "dir" : f.IsSymbolicLink ? "link" : "file")} | {Perms(f)} | {(f.IsDirectory ? "-" : SftpPanel.HumanSize(f.Length))} | {f.LastWriteTime:yyyy-MM-dd HH:mm} | {f.Name}");
+                return (d, r, sb.ToString());
+            });
+        }
+        catch
+        {
+            if (!preApproved)
+                AuditLog.Write("sftp_list", new[] { t.Label }, what, "자동 승인(읽기 전용)·실패");
+            throw;
+        }
+        var (dir, real, output) = result;
+
+        if (output != null)
+        {
+            if (!preApproved)
+                AuditLog.Write("sftp_list", new[] { t.Label }, what, "자동 승인(읽기 전용)");
+            return output;
+        }
+
+        // SFTP 채널을 닫은 상태에서 실제 경로 승인을 받는다 (동기 대기 교착 방지)
+        await ApproveRemoteRead("sftp_list", t, $"{what}\n실제 경로: {McpHelpers.VisibleControlChars(real)}", sensitive: true);
         return await WithSftp(t, c =>
         {
-            var dir = path.Length > 0 ? path : c.WorkingDirectory;
-            var items = c.ListDirectory(dir).Where(f => f.Name is not "." and not "..")
+            var d2 = path.Length > 0 ? path : c.WorkingDirectory;
+            var r2 = c.Get(d2).FullName;
+            if (r2 != real && McpSftpRules.NeedsRealPathApproval(d2, r2))
+                throw new McpToolException("승인을 기다리는 동안 원격 폴더의 실제 경로가 바뀌어 목록을 읽지 않았습니다.");
+            var listDir = r2.Length > 0 ? r2 : d2;
+            var items = c.ListDirectory(listDir).Where(f => f.Name is not "." and not "..")
                 .OrderByDescending(f => f.IsDirectory).ThenBy(f => f.Name, StringComparer.Ordinal).ToList();
-            var sb = new StringBuilder($"[{h.DisplayName}] {dir} — {items.Count}개{(items.Count > 500 ? " (앞 500개)" : "")}\n종류 | 권한 | 크기 | 수정 시각 | 이름\n");
+            var sb = new StringBuilder($"[{h.DisplayName}] {listDir} — {items.Count}개{(items.Count > 500 ? " (앞 500개)" : "")}\n종류 | 권한 | 크기 | 수정 시각 | 이름\n");
             foreach (var f in items.Take(500))
                 sb.AppendLine($"{(f.IsDirectory ? "dir" : f.IsSymbolicLink ? "link" : "file")} | {Perms(f)} | {(f.IsDirectory ? "-" : SftpPanel.HumanSize(f.Length))} | {f.LastWriteTime:yyyy-MM-dd HH:mm} | {f.Name}");
             return sb.ToString();
@@ -294,6 +338,29 @@ public partial class MainWindow
         (f.OwnerCanRead ? "r" : "-") + (f.OwnerCanWrite ? "w" : "-") + (f.OwnerCanExecute ? "x" : "-") +
         (f.GroupCanRead ? "r" : "-") + (f.GroupCanWrite ? "w" : "-") + (f.GroupCanExecute ? "x" : "-") +
         (f.OthersCanRead ? "r" : "-") + (f.OthersCanWrite ? "w" : "-") + (f.OthersCanExecute ? "x" : "-");
+
+    private static string ReadRemoteText(Renci.SshNet.SftpClient c, HostEntry h, string displayPath, string readPath, int max, bool tail)
+    {
+        var attr = c.GetAttributes(readPath);
+        if (attr.IsDirectory) throw new McpToolException("폴더입니다. sftp_list 를 쓰세요.");
+        // 장치·FIFO·소켓은 읽지 않는다 (FIFO 는 쓰는 쪽이 없으면 응답 제한 시간까지 멈춘다)
+        if (!attr.IsRegularFile) throw new McpToolException("일반 파일이 아닙니다 (장치·FIFO·소켓 등).");
+        using var s = c.OpenRead(readPath);
+        var size = attr.Size;
+        var fromMiddle = tail && size > max;
+        if (fromMiddle) s.Seek(size - max, SeekOrigin.Begin);
+        var buf = new byte[Math.Min(max, size > 0 ? size : max)];
+        var read = 0;
+        while (read < buf.Length) { var n = s.Read(buf, read, buf.Length - read); if (n <= 0) break; read += n; }
+        var data = buf.AsSpan(0, read);
+        if (McpHelpers.LooksBinary(data)) throw new McpToolException($"바이너리 파일로 보입니다 ({SftpPanel.HumanSize(size)}). 필요하면 sftp_download 로 받으세요.");
+        // 파일 중간에서 시작하거나(끝 읽기) 중간에서 끊겼으면(앞 읽기) 경계에서 잘린 UTF-8 글자를 버린다
+        var text = McpHelpers.DecodeUtf8Slice(data, cutStart: fromMiddle, cutEnd: !tail && size > read);
+        var cut = size > read ? (tail ? $" (끝 {SftpPanel.HumanSize(read)}만)" : $" (앞 {SftpPanel.HumanSize(read)}만)") : "";
+        // 수정 시각·크기: sftp_write 로 고칠 때 expected_mtime_utc · expected_size 로 그대로 넘긴다 (읽은 뒤 바뀌었는지 확인)
+        return $"[{h.DisplayName}] {displayPath} — {SftpPanel.HumanSize(size)}{cut}\n" +
+               $"mtime_utc={McpSftpRules.FormatMtime(attr.LastWriteTimeUtc)} size={size}\n{text}";
+    }
 
     private async Task<string> SftpReadAsync(JsonElement a)
     {
@@ -306,38 +373,50 @@ public partial class MainWindow
         var tail = BoolArg(a, "tail") == true;
         var what = $"파일 읽기: {path} ({(tail ? "끝 " : "앞 ")}{SftpPanel.HumanSize(max)})";
         // 개인키·/etc/shadow·.env 처럼 비밀이 든 경로는 자동 승인 설정이 켜져 있어도 승인 창
-        await ApproveRemoteRead("sftp_read", t, what, McpHelpers.IsSensitiveRemotePath(path));
+        var sensitive = McpHelpers.IsSensitiveRemotePath(path);
+        var preApproved = !SettingsStore.Current.AutoApproveReadOnly || t.Elevated || sensitive;
+        if (preApproved)
+            await ApproveRemoteRead("sftp_read", t, what, sensitive);
+
+        (string real, string? output) result;
+        try
+        {
+            result = await WithSftp(t, c =>
+            {
+                // 승인을 물었든 자동 승인됐든 심볼릭 링크를 따라간 실제 경로로 한 번 더 본다 (/tmp/x → /etc/shadow 같은 우회 방지).
+                // 요청 경로가 비밀 경로라 이미 물었어도 링크 너머의 실제 경로는 사용자가 못 본 것이므로, 실제 경로가 다르고 비밀 경로면
+                // 채널을 닫은 뒤 실제 경로를 보여 주는 승인을 한 번 더 받는다 (거부하면 읽지 않음).
+                var r = c.Get(path).FullName;
+                if (McpSftpRules.NeedsRealPathApproval(path, r))
+                    return (r, (string?)null);
+                var readPath = r.Length > 0 ? r : path;
+                return (r, ReadRemoteText(c, h, path, readPath, max, tail));
+            });
+        }
+        catch
+        {
+            if (!preApproved)
+                AuditLog.Write("sftp_read", new[] { t.Label }, what, "자동 승인(읽기 전용)·실패");
+            throw;
+        }
+        var (real, output) = result;
+
+        if (output != null)
+        {
+            if (!preApproved)
+                AuditLog.Write("sftp_read", new[] { t.Label }, what, "자동 승인(읽기 전용)");
+            return output;
+        }
+
+        // SFTP 채널을 닫은 상태에서 실제 경로 승인을 받는다 (동기 대기 교착 방지)
+        await ApproveRemoteRead("sftp_read", t, $"{what}\n실제 경로: {McpHelpers.VisibleControlChars(real)}", sensitive: true);
         return await WithSftp(t, c =>
         {
-            // 승인을 물었든 자동 승인됐든 심볼릭 링크를 따라간 실제 경로로 한 번 더 본다 (/tmp/x → /etc/shadow 같은 우회 방지).
-            // 요청 경로가 비밀 경로라 이미 물었어도 링크 너머의 실제 경로는 사용자가 못 본 것이므로, 실제 경로가 다르고 비밀 경로면
-            // 실제 경로를 보여 주는 승인을 한 번 더 받는다 (거부하면 읽지 않음). Get 은 서버의 realpath 로 경로를 풀어 준다 (OpenSSH).
-            // 그리고 확인한 그 실제 경로를 연다 — 확인 뒤 원래 경로의 링크를 바꿔치기해도 확인하지 않은 파일을 읽지 않게.
-            // 한계: realpath 를 풀어 주지 않는 SFTP 서버, 하드 링크, 실제 경로의 상위 폴더를 그사이 링크로 바꾸는 경우는 막지 못한다
-            var readPath = path;
-            var real = c.Get(path).FullName;
-            if (McpSftpRules.NeedsRealPathApproval(path, real))
-                ApproveRemoteRead("sftp_read", t, $"{what}\n실제 경로: {McpHelpers.VisibleControlChars(real)}", sensitive: true).GetAwaiter().GetResult();
-            if (real.Length > 0) readPath = real;
-            var attr = c.GetAttributes(readPath);
-            if (attr.IsDirectory) throw new McpToolException("폴더입니다. sftp_list 를 쓰세요.");
-            // 장치·FIFO·소켓은 읽지 않는다 (FIFO 는 쓰는 쪽이 없으면 응답 제한 시간까지 멈춘다)
-            if (!attr.IsRegularFile) throw new McpToolException("일반 파일이 아닙니다 (장치·FIFO·소켓 등).");
-            using var s = c.OpenRead(readPath);
-            var size = attr.Size;
-            var fromMiddle = tail && size > max;
-            if (fromMiddle) s.Seek(size - max, SeekOrigin.Begin);
-            var buf = new byte[Math.Min(max, size > 0 ? size : max)];
-            var read = 0;
-            while (read < buf.Length) { var n = s.Read(buf, read, buf.Length - read); if (n <= 0) break; read += n; }
-            var data = buf.AsSpan(0, read);
-            if (McpHelpers.LooksBinary(data)) throw new McpToolException($"바이너리 파일로 보입니다 ({SftpPanel.HumanSize(size)}). 필요하면 sftp_download 로 받으세요.");
-            // 파일 중간에서 시작하거나(끝 읽기) 중간에서 끊겼으면(앞 읽기) 경계에서 잘린 UTF-8 글자를 버린다
-            var text = McpHelpers.DecodeUtf8Slice(data, cutStart: fromMiddle, cutEnd: !tail && size > read);
-            var cut = size > read ? (tail ? $" (끝 {SftpPanel.HumanSize(read)}만)" : $" (앞 {SftpPanel.HumanSize(read)}만)") : "";
-            // 수정 시각·크기: sftp_write 로 고칠 때 expected_mtime_utc · expected_size 로 그대로 넘긴다 (읽은 뒤 바뀌었는지 확인)
-            return $"[{h.DisplayName}] {path} — {SftpPanel.HumanSize(size)}{cut}\n" +
-                   $"mtime_utc={McpSftpRules.FormatMtime(attr.LastWriteTimeUtc)} size={size}\n{text}";
+            var r2 = c.Get(path).FullName;
+            if (r2 != real && McpSftpRules.NeedsRealPathApproval(path, r2))
+                throw new McpToolException("승인을 기다리는 동안 원격 파일의 실제 경로가 바뀌어 읽지 않았습니다.");
+            var readPath = r2.Length > 0 ? r2 : path;
+            return ReadRemoteText(c, h, path, readPath, max, tail);
         });
     }
 }

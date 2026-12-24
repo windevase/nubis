@@ -38,7 +38,9 @@
                         <TextBlock x:Name="InstructionText" Foreground="{StaticResource DialogText}" TextWrapping="Wrap" LineHeight="19" Margin="12,9"/>
                     </ScrollViewer>
                 </Border>
-                <StackPanel x:Name="FieldsPanel" Margin="0,2,0,0"/>
+                <ScrollViewer MaxHeight="260" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
+                    <StackPanel x:Name="FieldsPanel" Margin="0,2,0,0"/>
+                </ScrollViewer>
                 <TextBlock x:Name="HintText" Foreground="{StaticResource Warning}" Margin="0,12,0,0" TextWrapping="Wrap" Visibility="Collapsed"/>
             </StackPanel>
             <Border Grid.Row="1" Background="{StaticResource Layer2Bg}" BorderBrush="{StaticResource StrokeSubtle}" BorderThickness="0,1,0,0"

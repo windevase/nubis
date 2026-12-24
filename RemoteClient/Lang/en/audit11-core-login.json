@@ -1,0 +1,11 @@
+{
+  "로그인 서버 대신 다른 응답을 받았습니다 (HTTP {0}). 네트워크 또는 캡티브 포털을 확인하세요.": "Received an unexpected response instead of the login server (HTTP {0}). Check your network or captive portal.",
+  "로그인 서버 응답을 읽을 수 없습니다 (HTTP {0}). 네트워크 상태를 확인하세요.": "Could not read the login server response (HTTP {0}). Check your network connection.",
+  "외부 게스트 계정은 로그인할 수 없습니다.": "External guest accounts cannot sign in.",
+  "외부 게스트 계정은 다중 테넌트 설정에서 로그인할 수 없습니다.": "External guest accounts cannot sign in with a multi-tenant configuration.",
+  "Microsoft 에서 @도메인 허용 규칙을 쓰려면 organizations·common 대신 해당 조직의 Tenant ID 또는 도메인을 입력하세요.": "To use @domain allow rules with Microsoft, enter your organization's Tenant ID or domain instead of organizations or common.",
+  "오프라인 허용은 허용 계정 목록에 있거나, 이전 온라인 로그인에서 같은 Organization 멤버로 확인된 계정, 또는 소유자만 쓸 수 있습니다.": "Offline access is available only to accounts in the allowlist, accounts verified as members of the same Organization on a previous online sign-in, or the owner.",
+  "실행 파일 경로를 확인할 수 없어 다시 시작하지 못했습니다. 직접 닫고 다시 실행하세요.": "Could not determine the executable path to restart. Close and reopen Nubis manually.",
+  "새 Nubis 프로세스를 시작하지 못했습니다. 직접 닫고 다시 실행하세요.": "Could not start a new Nubis process. Close and reopen Nubis manually.",
+  "다시 시작하지 못했습니다: {0}": "Could not restart: {0}"
+}

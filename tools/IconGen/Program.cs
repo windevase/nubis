@@ -12,6 +12,12 @@ static class Program
     [STAThread]
     static void Main(string[] args)
     {
+        if (args.Length == 0)
+        {
+            Console.Error.WriteLine("Usage: IconGen <output-dir> [preview.png]");
+            Environment.ExitCode = 1;
+            return;
+        }
         System.Threading.Thread.CurrentThread.CurrentCulture = System.Globalization.CultureInfo.InvariantCulture;
         var outDir = args[0];
         Directory.CreateDirectory(outDir);
@@ -19,7 +25,7 @@ static class Program
         var pngs = new List<byte[]>();
         foreach (var s in sizes) pngs.Add(Png(Render(s)));
         File.WriteAllBytes(Path.Combine(outDir, "nubis.ico"), BuildIco(sizes, pngs));
-        File.WriteAllBytes(Path.Combine(outDir, "nubis-256.png"), Png(Render(256)));
+        File.WriteAllBytes(Path.Combine(outDir, "nubis-256.png"), pngs[^1]);
         File.WriteAllBytes(Path.Combine(outDir, "nubis-512.png"), Png(Render(512)));
         if (args.Length > 1) File.WriteAllBytes(args[1], Png(PreviewSheet()));
         Console.WriteLine("ok");

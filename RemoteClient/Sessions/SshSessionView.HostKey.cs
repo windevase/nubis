@@ -104,7 +104,7 @@ public sealed partial class SshSessionView
                L.T("저장된 값과 다릅니다. 서버를 다시 설치했거나 IP 가 다른 서버로 바뀐 경우가 아니라면 중간자 공격일 수 있습니다.\n그래도 새 키로 교체하고 접속할까요?"),
                L.F("{0}\n저장된 값: {1}\n현재 값:   {2}", knownFrom, known, fp), MessageBoxImage.Warning);
 
-        var ok = Dispatcher.Invoke(() =>
+        var ok = AskSerialized(() =>
             !_closed && Dialog.Show(Window.GetWindow(this), msg, title, MessageBoxButton.YesNo, icon, detail) == MessageBoxResult.Yes);
         if (ok)
         {

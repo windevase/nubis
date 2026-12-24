@@ -19,23 +19,24 @@ public partial class MainWindow
     private async Task<string> TestConnectionAsync(JsonElement a)
     {
         var ct = McpRequest.Token;
-        var (h, conn, viaNote) = await OnUi(() =>
+        var (conn, viaNote) = await OnUi(() =>
         {
             var x = ResolveOneHost(Arg(a, "host"));
             // 점프 서버·RD 게이트웨이를 거치는 호스트는 이 PC 에서의 직접 TCP 시험이 실제 접속 경로가 아니다 — 결과에 밝힌다
             var via = x.JumpHostId != null ? $"점프 서버 {JumpName(x.JumpHostId)} 경유"
                     : x.RdpGateway != null ? $"RD 게이트웨이 {McpHelpers.VisibleControlChars(x.RdpGateway)} 경유" : null;
-            return (x, WithProfileDefaults(x), via);
+            return (WithProfileDefaults(x), via);
         });
         var timeout = TimeSpan.FromSeconds(Math.Clamp(IntArg(a, "timeout_sec") ?? 4, 1, 20));
         var custom = a.ValueKind == JsonValueKind.Object && a.TryGetProperty("ports", out var pe) && pe.ValueKind == JsonValueKind.Array
             ? McpHelpers.ParsePorts(pe.EnumerateArray().Select(x => x.ToString())) : Array.Empty<int>();
         var ports = custom.Length > 0 ? custom
-            : h.Protocol == Protocol.Ssh ? new[] { h.Port }
-            : new[] { h.Port, WinRm.HttpsPort, WinRm.HttpPort }.Distinct().ToArray();
+            : conn.Protocol == Protocol.Ssh ? new[] { conn.Port }
+            : new[] { conn.Port, WinRm.HttpsPort, WinRm.HttpPort }.Distinct().ToArray();
 
-        var sb = new StringBuilder($"[{h.DisplayName}] {h.ProtocolText}, 시도 순서: {string.Join(" → ", SshExec.AddressOrder(h))}" +
-                                   (h.IsStopped ? $"  ⚠ 클라우드 상태: {h.CloudState}" : "") + "\n");
+        var addrs = SshExec.AddressOrder(conn);
+        var sb = new StringBuilder($"[{conn.DisplayName}] {conn.ProtocolText}, 시도 순서: {string.Join(" → ", addrs)}" +
+                                   (conn.IsStopped ? $"  ⚠ 클라우드 상태: {conn.CloudState}" : "") + "\n");
         if (viaNote != null)
             sb.AppendLine($"⚠ 직접 연결 경로가 아님 ({viaNote}) — 아래는 이 PC 에서 호스트 주소로 직접 TCP 를 시험한 결과이며 실제 접속은 경유 서버를 지납니다.");
         // 주소 2개 × 포트 10개 × 최대 20초라 길어질 수 있다 — Claude 가 요청을 취소하면 다음 시도 전에 멈춘다
@@ -43,7 +44,7 @@ public partial class MainWindow
         {
             if (ct.IsCancellationRequested) throw new McpToolException("Claude 쪽에서 요청이 취소되어 진단을 멈췄습니다.");
         }
-        foreach (var addr in SshExec.AddressOrder(h))
+        foreach (var addr in addrs)
         {
             StopIfCancelled();
             sb.AppendLine($"\n## {addr}");
@@ -67,7 +68,7 @@ public partial class MainWindow
                     cts.CancelAfter(timeout);
                     await tcp.ConnectAsync(ips, port, cts.Token);
                     var line = $"  {port}/tcp 열림 ({sw.ElapsedMilliseconds}ms)";
-                    if (h.Protocol == Protocol.Ssh && port == h.Port)
+                    if (conn.Protocol == Protocol.Ssh && port == conn.Port)
                     {
                         // SSH 서버는 접속하자마자 배너(SSH-2.0-...)를 보낸다 — 방화벽·다른 서비스와 구분
                         try
@@ -94,13 +95,13 @@ public partial class MainWindow
         }
         StopIfCancelled();   // 마지막 포트의 배너 대기 중 취소된 경우
         // run_command 와 같은 기준: SSH 는 비밀번호·키·기본 키 파일(~/.ssh/id_*) 중 하나, WinRM(RDP 호스트)은 비밀번호만
-        var noAccount = string.IsNullOrWhiteSpace(conn.Username) || (h.Protocol == Protocol.Ssh
+        var noAccount = string.IsNullOrWhiteSpace(conn.Username) || (conn.Protocol == Protocol.Ssh
             ? string.IsNullOrEmpty(conn.Password) && !conn.HasKey && !SshAuth.HasDefaultKeyFiles()
             : string.IsNullOrEmpty(conn.Password));
         if (noAccount)
             sb.AppendLine("\n참고: 이 호스트에는 저장된 계정이 없어 run_command 등 비대화형 접속은 실패합니다 (호스트·Vault 에 계정 저장 필요).");
         var result = sb.ToString();
-        AuditLog.Write("test_connection", new[] { h.DisplayName }, string.Join(",", ports), "조회");
+        AuditLog.Write("test_connection", new[] { conn.DisplayName }, string.Join(",", ports), "조회");
         return result;
     }
 

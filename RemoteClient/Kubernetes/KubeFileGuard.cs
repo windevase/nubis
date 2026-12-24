@@ -17,8 +17,8 @@ public static class KubeFileGuard
     /// <summary>환경 변수 표기: %X% · $X · ${X} · $(X). 풀지 않고 거부한다 (검사한 경로와 실제로 읽는 경로가 어긋나지 않게)</summary>
     private static readonly Regex EnvNotation = new(@"%[^%\\/\s]+%|\$[A-Za-z_{(]", RegexOptions.CultureInvariant);
 
-    private static readonly HashSet<string> SecretDirs = new(StringComparer.OrdinalIgnoreCase) { ".ssh", ".aws", ".azure", ".oci" };
-    private static readonly HashSet<string> KeyFileNames = new(StringComparer.OrdinalIgnoreCase) { "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519" };
+    private static readonly HashSet<string> SecretDirs = new(StringComparer.OrdinalIgnoreCase) { ".ssh", ".aws", ".azure", ".oci", ".tccli" };
+    private static readonly HashSet<string> KeyFileNames = new(StringComparer.OrdinalIgnoreCase) { "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "id_ed25519_sk", "id_ecdsa_sk" };
     private static readonly HashSet<string> SecretFileNames = new(StringComparer.OrdinalIgnoreCase) { ".vault-token", ".git-credentials", ".netrc", "_netrc" };
 
     public static bool HasEnvNotation(string path) => EnvNotation.IsMatch(path);
@@ -31,30 +31,36 @@ public static class KubeFileGuard
     /// field 가 tokenFile 이면 허용 목록도 적용한다 — 해석된 최종 경로가 kubeconfig 파일이 있는 폴더(baseDir) · ~/.kube · ~/.minikube 아래일 때만 읽는다
     /// (tokenFile 내용은 토큰으로 서버에 그대로 가므로, 인증서 필드와 달리 "그 밖의 모든 파일" 을 열어 두지 않는다)
     /// </summary>
-    public static string? Blocked(string raw, string path, string dataDir, string? rootDir, string? field = null, string? baseDir = null)
+    public static string? Blocked(string raw, string path, string dataDir, string? rootDir, string? field = null, string? baseDir = null, IReadOnlyCollection<string>? allowedDirs = null)
     {
         if (HasEnvNotation(raw) || HasEnvNotation(path))
             return L.T("환경 변수 표기(%X% · $X)가 든 경로는 읽지 않습니다. 실제 경로로 바꿔 주세요.");
+        var tPath = path.Trim();
+        if (tPath.StartsWith(@"\??\", StringComparison.Ordinal) || tPath.StartsWith("/??/", StringComparison.Ordinal))
+            return L.T("네트워크 경로(UNC)·장치 경로의 인증 파일은 읽지 않습니다.");
         var sshDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".ssh");
         // UNC·장치 경로 · 상대 경로 · 데이터 폴더 · ~/.ssh — MCP 가져오기와 같은 기본 검사 (여는 순간 접속이 일어나지 않게 FinalPath 보다 먼저)
         if (McpK8sRules.BlockedReferencedFile(path, dataDir, rootDir, sshDir) is { } basic) return Localize(basic);
         string full;
-        try { full = Path.GetFullPath(path.Trim()); }
+        try { full = Path.GetFullPath(tPath); }
         catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { return L.T("잘못된 경로입니다."); }
         var final = McpHelpers.FinalPath(full);
         var reason = SegmentReason(full) ?? (final.Equals(full, StringComparison.OrdinalIgnoreCase) ? null : SegmentReason(final));
         if (reason != null) return reason;
-        if (field == "tokenFile" && !TokenFileAllowed(full, final, baseDir))
+        if (field == "tokenFile" && !TokenFileAllowed(full, final, baseDir, allowedDirs))
             return L.T("tokenFile 은 kubeconfig 파일이 있는 폴더, ~/.kube, ~/.minikube 안의 파일만 읽습니다.");
         return null;
     }
 
-    /// <summary>tokenFile 허용 폴더: kubeconfig 파일이 있는 폴더(드라이브 루트는 제외) · ~/.kube · ~/.minikube</summary>
-    private static bool TokenFileAllowed(string full, string final, string? baseDir)
+    /// <summary>tokenFile 허용 폴더: kubeconfig 파일이 있는 폴더(드라이브 루트는 제외) · 다중 KUBECONFIG 폴더 · ~/.kube · ~/.minikube</summary>
+    private static bool TokenFileAllowed(string full, string final, string? baseDir, IReadOnlyCollection<string>? allowedDirs = null)
     {
         var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         var roots = new List<string> { Path.Combine(home, ".kube"), Path.Combine(home, ".minikube") };
         if (!string.IsNullOrWhiteSpace(baseDir)) roots.Add(baseDir);
+        if (allowedDirs != null)
+            foreach (var d in allowedDirs)
+                if (!string.IsNullOrWhiteSpace(d)) roots.Add(d);
         foreach (var root in roots)
         {
             string d;

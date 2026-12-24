@@ -101,7 +101,10 @@ public partial class MainWindow
         {
             // 가려진 RDP 화면은 갱신되지 않으므로 보이게 한 뒤 그려질 시간을 준다 (포커스는 옮기지 않음)
             ShowTabWithoutFocus(tab);
-            await Task.Delay(700);
+            try { await Task.Delay(700, McpRequest.Token); }
+            catch (OperationCanceledException) { throw new McpToolException("Claude 쪽에서 요청이 취소되어 캡처하지 않았습니다."); }
+            if (!_tabs.Contains(tab) || !tab.View.IsDescendantOf(this))
+                throw new McpToolException("캡처하는 동안 탭이 닫혔거나 화면에서 분리되어 캡처하지 못했습니다.");
         }
         // 기다리는 동안 창이 최소화됐으면(사용자·set_window_state) 빈 화면을 정상 결과로 돌려주지 않는다
         if (WindowState == WindowState.Minimized)

@@ -74,6 +74,8 @@ public partial class MainWindow
             {
                 var plan = ImportMerge.Plan(result.Hosts, _hosts, ImportDefaultsFor(args, out _, out _));
                 var (selected, unmatched) = McpImport.SelectRows(plan.Rows, args.Select, args.UpdateExisting);
+                if (args.Source != McpImportSource.Ad)
+                    AuditLog.Write("import_hosts", new[] { detail }, $"preview source={McpImport.SourceName(args.Source)} rows={plan.Rows.Count} selected={selected.Count}", "미리보기");
                 var text = McpImport.FormatPreview(detail, plan.Rows, selected, result.Warnings, args.UpdateExisting);
                 return unmatched.Count > 0 ? McpImport.UnmatchedMessage(plan.Rows, unmatched, args.UpdateExisting) + "\n\n" + text : text;
             });
@@ -113,22 +115,25 @@ public partial class MainWindow
             // 파서는 파일 읽기 · 큰 입력 처리로 오래 걸릴 수 있어 백그라운드에서
             return await Task.Run(() =>
             {
+                Func<string, string> readFollowed = f => ReadFollowedImportFile(f, includeGuard, McpImport.MaxFileBytes);
                 if (args.Text != null)
                 {
                     var r = args.Source switch
                     {
                         McpImportSource.Table => TableImport.Parse(args.Text),
-                        McpImportSource.SshConfig => SshConfigImport.Parse(args.Text, null, includeGuard),
+                        McpImportSource.SshConfig => SshConfigImport.Parse(args.Text, null, includeGuard, readFollowed),
                         McpImportSource.MRemoteNg => MRemoteNgImport.Parse(args.Text),
                         McpImportSource.Rdp => RdpFileImport.Parse(args.Text, ""),
-                        _ => AnsibleInventoryImport.Parse(args.Text),
+                        _ => AnsibleInventoryImport.Parse(args.Text, null, includeGuard, readFollowed),
                     };
                     return (r, label, $"{name} (붙여 넣은 내용)");
                 }
 
                 if (args.Source == McpImportSource.Rdp)
                 {
-                    var (rdp, rdpText) = ReadImportFile(args.Path!, McpImportSource.Rdp, RdpFileImport.MaxFileBytes);
+                    var (rdp, rdpBytes) = ReadImportBytes(args.Path!, McpImportSource.Rdp, RdpFileImport.MaxFileBytes);
+                    var rdpText = RdpFileImport.Decode(rdpBytes);
+                    if (McpImport.LooksLikePrivateKey(rdpText)) throw new McpToolException("개인키가 들어 있는 파일은 읽을 수 없습니다.");
                     return (RdpFileImport.Parse(rdpText, RdpFileImport.NameFromPath(rdp)), $"{label} ({rdp})", $"{name} ({rdp})");
                 }
 
@@ -147,9 +152,9 @@ public partial class MainWindow
                 {
                     McpImportSource.Table => TableImport.Parse(text),
                     // Include 의 상대 경로는 이 파일이 있는 폴더 기준 (ParseFile 과 같음)
-                    McpImportSource.SshConfig => SshConfigImport.Parse(text, dir, includeGuard),
+                    McpImportSource.SshConfig => SshConfigImport.Parse(text, dir, includeGuard, readFollowed),
                     // 인벤토리 옆의 group_vars · host_vars 도 (화면의 파일 불러오기와 같음)
-                    _ => AnsibleInventoryImport.Parse(text, dir, includeGuard),
+                    _ => AnsibleInventoryImport.Parse(text, dir, includeGuard, readFollowed),
                 };
                 return (result, $"{label} ({full})", $"{name} ({full})");
             });
@@ -216,6 +221,28 @@ public partial class MainWindow
         var text = DecodeImportText(bytes);
         if (McpImport.LooksLikePrivateKey(text)) throw new McpToolException("개인키가 들어 있는 파일은 읽을 수 없습니다.");
         return (full, text);
+    }
+
+    /// <summary>파서가 Include / group_vars 등으로 따라 읽는 파일을 안전하게 읽는다 (하드링크·최종 경로 재검증·크기 제한·개인키 차단)</summary>
+    private static string ReadFollowedImportFile(string path, Func<string, string?> includeGuard, long maxBytes)
+    {
+        if (includeGuard(path) is { } why) throw new McpToolException(why);
+        var full = Path.GetFullPath(path.Trim());
+        using var fs = McpHelpers.OpenReadNoHardLinks(full);
+        var final = McpHelpers.FinalPathOfHandle(fs.SafeFileHandle);
+        if (final != null && includeGuard(final) is { } finalWhy) throw new McpToolException(finalWhy);
+        if (fs.Length > maxBytes) throw new McpToolException($"파일이 너무 큽니다 ({fs.Length:N0} 바이트, 최대 {maxBytes:N0}).");
+        using var ms = new MemoryStream((int)Math.Min(fs.Length, maxBytes));
+        var buf = new byte[16 * 1024];
+        int n;
+        while ((n = fs.Read(buf, 0, buf.Length)) > 0)
+        {
+            if (ms.Length + n > maxBytes) throw new McpToolException($"파일이 너무 큽니다 (최대 {maxBytes:N0} 바이트).");
+            ms.Write(buf, 0, n);
+        }
+        var text = DecodeImportText(ms.ToArray());
+        if (McpImport.LooksLikePrivateKey(text)) throw new McpToolException("개인키가 들어 있는 파일은 읽을 수 없습니다.");
+        return text;
     }
 
     /// <summary>

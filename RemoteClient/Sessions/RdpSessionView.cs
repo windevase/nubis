@@ -334,27 +334,32 @@ public sealed partial class RdpSessionView : UserControl, ISessionView
             var d = RdpDefaults.Load();
             ocx.ColorDepth = d.ColorDepth;
             ocx.ConnectingText = L.F("{0} 에 연결 중...", _host.DisplayName);
+            try { ocx.FullScreenTitle = _host.DisplayName; } catch { }
 
             var adv = ocx.AdvancedSettings9;
             adv.RDPPort = _host.Port;
-            // NLA(CredSSP): 기본은 켬. Entra ID 가입 PC 처럼 끄라고 한 호스트(또는 Default.rdp 의 enablecredsspsupport:i:0)만 끈다 —
+            // NLA(CredSSP): 기본은 켬. Default.rdp 가 조용히 NLA 를 끄지 못하게 하고 호스트에서 명시적으로 끈 경우만 끈다 —
             // 끄면 접속 전 인증 없이 원격 로그인 화면까지 연결되고, 계정은 그 화면에서 확인된다
-            _credSspOff = !d.CredSspFor(_host);
+            _credSspOff = _host.RdpDisableNla;
             adv.EnableCredSspSupport = !_credSspOff;
             // 서버 인증(인증서) 검증: 2 = 확인 실패 시 경고 후 선택(기본), 0 = 경고 없이 연결(자체 서명 인증서 환경용 설정)
-            adv.AuthenticationLevel = SettingsStore.Current.RdpCertWarning ? 2 : 0;
+            var authLevel = EffectiveAuthLevel(SettingsStore.Current.RdpCertWarning, _credSspOff, _password);
+            adv.AuthenticationLevel = authLevel;
             adv.SmartSizing = true;              // 해상도 갱신 전까지는 창 크기에 맞춰 축소/확대 (Nubis 탭 동작)
             adv.RedirectClipboard = d.RedirectClipboard;
             adv.EnableAutoReconnect = d.AutoReconnect;
             adv.BitmapPersistence = d.BitmapPersistence ? 1 : 0;
-            try { adv.RedirectPrinters = d.RedirectPrinters; } catch { }
-            try { adv.RedirectDrives = d.RedirectDrives; } catch { }
-            try { adv.RedirectSmartCards = d.RedirectSmartCards; } catch { }
-            // 연결 품질: 자동 감지(7)면 대역폭을 재서 화면 효과를 알아서 정하고, 직접 고른 경우에만 화면 효과 플래그를 적용
+            // Default.rdp 가 조용히 프린터·드라이브·스마트카드 리디렉션을 켜지 않도록 항상 끈다
+            try { adv.RedirectPrinters = false; } catch { }
+            try { adv.RedirectDrives = false; } catch { }
+            try { adv.RedirectSmartCards = false; } catch { }
+            // 연결 품질: 자동 감지(7)면 대역폭을 재서 화면 효과를 알아서 정하고, 직접 고른 경우에만 화면 효과 플래그를 적용 (풀 재사용 대비 항상 초기화)
             try { adv.BandwidthDetection = d.BandwidthDetection; adv.NetworkConnectionType = d.ConnectionType; } catch { }
-            if (d.ConnectionType != 7) { try { adv.PerformanceFlags = d.PerformanceFlags; } catch { } }
-            // 풀에서 재사용한 컨트롤일 수 있으므로 비밀번호는 항상 덮어쓴다 (이전 호스트 비밀번호가 남지 않게)
-            adv.ClearTextPassword = _password ?? "";
+            try { adv.PerformanceFlags = d.ConnectionType != 7 ? d.PerformanceFlags : 0; } catch { }
+            // 풀에서 재사용한 컨트롤일 수 있으므로 비밀번호는 항상 초기화 후 설정 (이전 호스트 비밀번호가 남지 않게)
+            try { _rdp.NonScriptable?.ResetPassword(); } catch { }
+            if (ShouldSendClearTextPassword(_credSspOff, authLevel, _password)) adv.ClearTextPassword = _password!;
+            else adv.ClearTextPassword = "";
 
             ApplyGateway(ocx, d);
             try { ocx.SecuredSettings3.KeyboardHookMode = d.KeyboardHook; } catch { }   // Win/Alt+Tab 키 전달 방식
@@ -371,7 +376,8 @@ public sealed partial class RdpSessionView : UserControl, ISessionView
     }
 
     /// <summary>
-    /// RD 게이트웨이 (IMsRdpClientTransportSettings2). 호스트에 적은 게이트웨이 → Default.rdp 의 게이트웨이 순.
+    /// RD 게이트웨이 (IMsRdpClientTransportSettings2). 호스트에 명시적으로 적은 게이트웨이만 사용한다
+    /// (Default.rdp 의 게이트웨이로 비-게이트웨이 호스트가 조용히 우회되지 않게).
     /// 풀에서 재사용한 컨트롤일 수 있으므로 게이트웨이를 쓰지 않을 때도 "안 씀" 으로 덮어쓴다 (이전 호스트 설정이 남지 않게).
     /// </summary>
     private void ApplyGateway(dynamic ocx, RdpDefaults d)
@@ -379,10 +385,10 @@ public sealed partial class RdpSessionView : UserControl, ISessionView
         try
         {
             var ts = ocx.TransportSettings2;
-            if (d.GatewayFor(_host.RdpGateway) is { } gw)
+            if (!string.IsNullOrWhiteSpace(_host.RdpGateway))
             {
-                ts.GatewayHostname = gw.Host;
-                ts.GatewayUsageMethod = (uint)gw.Usage;
+                ts.GatewayHostname = _host.RdpGateway.Trim();
+                ts.GatewayUsageMethod = 1u;
                 ts.GatewayProfileUsageMethod = 1u;                      // 이 설정을 쓴다 (explicit)
                 ts.GatewayCredsSource = (uint)d.GatewayCredsSource;
                 ts.GatewayCredSharing = d.GatewayCredSharing ? 1u : 0u; // 게이트웨이에도 원격 PC 와 같은 계정
@@ -401,6 +407,18 @@ public sealed partial class RdpSessionView : UserControl, ISessionView
             throw new InvalidOperationException(L.F("RD 게이트웨이 설정을 적용하지 못했습니다: {0}", ex.Message), ex);
         }
     }
+
+    /// <summary>NLA 를 끄고 자동 로그인 비밀번호를 보낼 때는 인증서 검증(2)을 강제한다</summary>
+    internal static int EffectiveAuthLevel(bool certWarning, bool credSspOff, string? password)
+    {
+        var level = certWarning ? 2 : 0;
+        if (credSspOff && level == 0 && !string.IsNullOrEmpty(password)) return 2;
+        return level;
+    }
+
+    /// <summary>비밀번호를 컨트롤에 설정해도 되는지: NLA 끔 + AuthenticationLevel 0 이면 보내지 않는다</summary>
+    internal static bool ShouldSendClearTextPassword(bool credSspOff, int authLevel, string? password) =>
+        !string.IsNullOrEmpty(password) && (!credSspOff || authLevel != 0);
 
     /// <summary>게이트웨이를 쓰기로 한 연결(호스트 게이트웨이, 또는 Default.rdp 게이트웨이 + 사용 방식 0 아님)에서 적용 실패는 연결 중단 사유</summary>
     internal static bool GatewayFailureIsFatal(RdpDefaults d, string? hostGateway) => d.GatewayFor(hostGateway) != null;

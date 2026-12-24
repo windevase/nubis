@@ -21,9 +21,9 @@ public sealed class RdpDefaults
     public int PerformanceFlags { get; init; }
     public bool BitmapPersistence { get; init; } = true;
     public bool RedirectClipboard { get; init; } = true;
-    public bool RedirectPrinters { get; init; } = true;
+    public bool RedirectPrinters { get; init; }
     public bool RedirectDrives { get; init; }
-    public bool RedirectSmartCards { get; init; } = true;
+    public bool RedirectSmartCards { get; init; }
     /// <summary>0 로컬에서 재생, 1 원격에서 재생, 2 재생 안 함</summary>
     public int AudioMode { get; init; }
     public bool AutoReconnect { get; init; } = true;

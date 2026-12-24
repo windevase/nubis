@@ -407,7 +407,7 @@ internal static class McpHostParity
         }
         if (h.Protocol == Protocol.Rdp)
         {
-            sb.AppendLine($"RD 게이트웨이: {h.RdpGateway ?? "없음 (mstsc 기본 설정)"}");
+            sb.AppendLine($"RD 게이트웨이: {h.RdpGateway ?? "없음"}");
             sb.AppendLine($"NLA(CredSSP): {(h.RdpDisableNla ? "끔" : "켬")}");
         }
         if (jumpUsers > 0) sb.AppendLine($"이 호스트를 점프 서버로 쓰는 호스트: {jumpUsers}개");

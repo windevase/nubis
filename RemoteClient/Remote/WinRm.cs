@@ -227,7 +227,7 @@ public static class WinRm
                 {
                     // 서버 대기 시간도 남은 제한 시간을 넘기지 않게 (고정 20초면 제한이 짧을 때 최대 20초 더 걸린다)
                     recv = await t.SendAsync(Envelope(t.Url, "http://schemas.microsoft.com/wbem/wsman/1/windows/shell/Receive", shellId, null,
-                        $"<rsp:Receive><rsp:DesiredStream CommandId=\"{commandId}\">stdout stderr</rsp:DesiredStream></rsp:Receive>",
+                        $"<rsp:Receive><rsp:DesiredStream CommandId=\"{Xml(commandId)}\">stdout stderr</rsp:DesiredStream></rsp:Receive>",
                         ReceiveWaitSec(deadline - DateTime.UtcNow)), ct);
                 }
                 catch (WinRmFaultException f) when (f.IsOperationTimeout) { continue; }   // 아직 출력 없음
@@ -554,7 +554,9 @@ public static class WinRm
             if (blob == null || status is not (NegotiateAuthenticationStatusCode.ContinueNeeded or NegotiateAuthenticationStatusCode.Completed))
                 throw new AuthenticationException($"NTLM 초기화 실패: {status}");
             using var r1 = await PostRawAsync(null, "Negotiate " + Convert.ToBase64String(blob), ct);
-            var challengeHeader = r1.Headers.WwwAuthenticate.FirstOrDefault(h => h.Scheme is "Negotiate" or "NTLM")?.Parameter;
+            var challengeHeader = r1.Headers.WwwAuthenticate
+                .FirstOrDefault(h => (string.Equals(h.Scheme, "Negotiate", StringComparison.OrdinalIgnoreCase) || string.Equals(h.Scheme, "NTLM", StringComparison.OrdinalIgnoreCase)) && !string.IsNullOrEmpty(h.Parameter))
+                ?.Parameter;
             if (r1.StatusCode != HttpStatusCode.Unauthorized || string.IsNullOrEmpty(challengeHeader))
                 throw new AuthenticationException($"NTLM 챌린지를 받지 못했습니다 (HTTP {(int)r1.StatusCode})");
 
@@ -609,18 +611,19 @@ public static class WinRm
             var idx = IndexOf(raw, marker);
             if (idx < 0) return UnencryptedBody(raw, code);
             var start = idx + marker.Length;
-            var end = IndexOf(raw, Encoding.ASCII.GetBytes($"--{Boundary}--"), start);
-            if (end < 0) end = raw.Length;
+            var end = LastIndexOf(raw, Encoding.ASCII.GetBytes($"--{Boundary}--"), start);
+            if (end < 0)
+                throw new WinRmFatalException("응답 복호화 실패 (손상된 응답 — 닫는 경계 없음)");
             var payload = raw.AsSpan(start, end - start);
             // [서명 길이(4)][서명][암호문] → NTLM Unwrap 입력은 서명+암호문
             if (payload.Length < 4)
                 throw new WinRmFatalException("응답 복호화 실패 (손상된 응답)");
             var sigLen = System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(payload[..4]);
-            if (sigLen < 0 || sigLen > payload.Length - 4)
+            if (sigLen <= 0 || sigLen > payload.Length - 4)
                 throw new WinRmFatalException("응답 복호화 실패 (손상된 응답)");
             var token = payload[4..];
             var plain = new ArrayBufferWriter<byte>();
-            if (_auth.Unwrap(token, plain, out _) != NegotiateAuthenticationStatusCode.Completed)
+            if (_auth.Unwrap(token, plain, out var wasEncrypted) != NegotiateAuthenticationStatusCode.Completed || !wasEncrypted)
                 throw new WinRmFatalException("응답 복호화 실패");
             return Encoding.UTF8.GetString(plain.WrittenSpan);
         }
@@ -628,6 +631,17 @@ public static class WinRm
         private static int IndexOf(byte[] hay, byte[] needle, int from = 0)
         {
             for (var i = from; i <= hay.Length - needle.Length; i++)
+            {
+                var ok = true;
+                for (var j = 0; j < needle.Length && ok; j++) ok = hay[i + j] == needle[j];
+                if (ok) return i;
+            }
+            return -1;
+        }
+
+        private static int LastIndexOf(byte[] hay, byte[] needle, int from)
+        {
+            for (var i = hay.Length - needle.Length; i >= from; i--)
             {
                 var ok = true;
                 for (var j = 0; j < needle.Length && ok; j++) ok = hay[i + j] == needle[j];

@@ -139,13 +139,20 @@ public partial class SftpPanel : UserControl
 
     private async void OnTerminalCwd(object sender, RoutedEventArgs e)
     {
-        var p = _getTerminalCwd == null ? null : await _getTerminalCwd();
-        if (string.IsNullOrEmpty(p))
+        try
         {
-            ShowStatus(L.T("터미널 현재 폴더를 알 수 없습니다. 프롬프트에서 경로를 읽을 수 없고, 셸이 현재 폴더를 알려주지 않습니다(OSC 7)."));
-            return;
+            var p = _getTerminalCwd == null ? null : await _getTerminalCwd();
+            if (string.IsNullOrEmpty(p))
+            {
+                ShowStatus(L.T("터미널 현재 폴더를 알 수 없습니다. 프롬프트에서 경로를 읽을 수 없고, 셸이 현재 폴더를 알려주지 않습니다(OSC 7)."));
+                return;
+            }
+            if (!_closed) await NavigateAsync(p);
         }
-        await NavigateAsync(p);
+        catch (Exception ex)
+        {
+            if (!_closed) ShowStatus(L.F("열 수 없습니다: {0}", ex.Message), kind: ToastKind.Error);
+        }
     }
 
     // ===================== 연결 / 탐색 =====================
@@ -327,10 +334,11 @@ public partial class SftpPanel : UserControl
             // 항목 만들기는 백그라운드에서 — 수만 개짜리 폴더(/usr/lib 등)에서 UI 스레드를 잡지 않게 (SftpItem 의 붓은 고정(Freeze)돼 스레드와 무관)
             var items = await Task.Run(() => files.Select(f =>
             {
+                var logicalPath = Combine(path, f.Name);
                 var t = f.IsSymbolicLink && linkTarget.TryGetValue(f.FullName, out var a) ? a : null;
                 return new SftpItem
                 {
-                    Name = f.Name, FullName = f.FullName, IsLink = f.IsSymbolicLink,
+                    Name = f.Name, FullName = logicalPath, IsLink = f.IsSymbolicLink,
                     IsDir = t?.IsDirectory ?? f.IsDirectory,
                     IsSpecial = t != null
                         ? IsSpecialFile(t.IsSocket, t.IsNamedPipe, t.IsCharacterDevice, t.IsBlockDevice)
@@ -538,6 +546,8 @@ public partial class SftpPanel : UserControl
         // 두 번 불려도(탭 닫기 + 창 닫기 등) 같은 정리를 기다리게 — 두 번째가 바로 끝나 SSH 연결을 먼저 닫지 않게
         if (_closeTask != null) return _closeTask;
         _closed = true;   // 지금 연결 중인 ClientCoreAsync 는 연결이 끝나면 스스로 닫는다
+        _sudoPassword = null;
+        _sudoLoginPasswordUsed = null;
         // 여기서 예외가 나가면 부르는 쪽(CloseSession)의 SSH 정리가 통째로 빠진다 — 동기 부분은 무엇도 던지지 않게
         List<EditSession> sessions = [];
         var uploading = false;

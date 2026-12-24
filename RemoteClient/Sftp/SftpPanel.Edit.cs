@@ -147,6 +147,7 @@ public partial class SftpPanel
                 throw new InvalidOperationException(L.F("장치·FIFO·소켓 같은 특수 파일은 열 수 없습니다: {0}", item.Name));
             await Task.Run(CleanupEditTemp);   // 임시 폴더가 많으면 디스크를 오래 훑는다 — UI 스레드에서 돌리지 않는다
             var host = SafeLocalName(_getAuth()?.Host.DisplayName ?? "sftp");
+            EnsureProtectedTempRoot(Path.Combine(Path.GetTempPath(), "Nubis"));
             dir = Path.Combine(EditTempRoot, host, Guid.NewGuid().ToString("N")[..8]);
             Directory.CreateDirectory(dir);
             var local = Path.Combine(dir, SafeLocalName(item.Name));
@@ -458,7 +459,40 @@ public partial class SftpPanel
         ".rdp", ".wsb", ".ws", ".sct", ".msh", ".msh1", ".msh2", ".mshxml", ".msh1xml", ".msh2xml", ".ps2", ".ps2xml", ".psc2",
         ".appinstaller", ".jnlp", ".ade", ".adp", ".mda", ".mdb", ".mde", ".accde", ".ins", ".isp", ".job", ".pyc", ".pyo", ".mof",
         ".mht", ".mhtml",
+        ".udl", ".printerexport", ".iqy", ".dqy", ".oqy", ".rqy", ".xla", ".xlam", ".ppa", ".ppam", ".slk", ".cdxml", ".mjs", ".cjs", ".ahk", ".au3",
     };
+
+    /// <summary>%TEMP%\Nubis 폴더를 재분석 지점이 아닌지 확인하고 현재 사용자 + SYSTEM 전용 DACL 로 만든다</summary>
+    internal static void EnsureProtectedTempRoot(string root)
+    {
+        if (Directory.Exists(root))
+        {
+            var attrs = File.GetAttributes(root);
+            if ((attrs & FileAttributes.ReparsePoint) != 0)
+                throw new IOException(L.T("임시 폴더가 심볼릭 링크/정션으로 바뀌어 있어 중단했습니다."));
+        }
+        else
+        {
+            Directory.CreateDirectory(root);
+        }
+        try
+        {
+            var sec = new System.Security.AccessControl.DirectorySecurity();
+            sec.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+            var flags = System.Security.AccessControl.InheritanceFlags.ContainerInherit | System.Security.AccessControl.InheritanceFlags.ObjectInherit;
+            var user = System.Security.Principal.WindowsIdentity.GetCurrent().User;
+            if (user != null)
+                sec.AddAccessRule(new System.Security.AccessControl.FileSystemAccessRule(user,
+                    System.Security.AccessControl.FileSystemRights.FullControl, flags,
+                    System.Security.AccessControl.PropagationFlags.None, System.Security.AccessControl.AccessControlType.Allow));
+            sec.AddAccessRule(new System.Security.AccessControl.FileSystemAccessRule(
+                new System.Security.Principal.SecurityIdentifier(System.Security.Principal.WellKnownSidType.LocalSystemSid, null),
+                System.Security.AccessControl.FileSystemRights.FullControl, flags,
+                System.Security.AccessControl.PropagationFlags.None, System.Security.AccessControl.AccessControlType.Allow));
+            new DirectoryInfo(root).SetAccessControl(sec);
+        }
+        catch { }
+    }
 
     /// <summary>받은 파일에 "인터넷에서 받음" 표시(Zone.Identifier, ZoneId=3) — Office 보호된 보기·SmartScreen 이 적용되게. 실패해도 무시</summary>
     private static void MarkFromInternet(string local)

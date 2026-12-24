@@ -71,10 +71,10 @@ public partial class MainWindow
         if (copy == null) { RefreshVault(); return false; }
         var openedAt = copy.Updated;
         var ok = VaultEntryDialog.Edit(this, copy);
-        // 창이 열린 동안 다른 곳(Claude 의 vault_update 등)에서 이 계정이 저장됐으면 창의 옛 값으로 덮어쓰지 않는다
-        if (ok && VaultStore.Get(id) is { } now && now.Updated != openedAt)
+        // 창이 열린 동안 다른 곳(Claude 의 vault_update·vault_delete 등)에서 이 계정이 바뀌었거나 삭제됐으면 옛 값으로 덮어쓰거나 되살리지 않는다
+        if (ok && (VaultStore.Get(id) is not { } now || now.Updated != openedAt))
         {
-            Dialog.Show(this, L.T("이 창이 열려 있는 동안 다른 곳에서 이 계정이 바뀌어 저장하지 않았습니다. 다시 열어 수정하세요."), "Vault",
+            Dialog.Show(this, L.T("이 창이 열려 있는 동안 다른 곳에서 이 계정이 변경되거나 삭제되어 저장하지 않았습니다."), "Vault",
                 MessageBoxButton.OK, MessageBoxImage.Warning);
             RefreshVault();
             return false;

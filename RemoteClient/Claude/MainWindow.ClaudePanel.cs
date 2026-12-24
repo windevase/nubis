@@ -91,7 +91,7 @@ public partial class MainWindow
                     _claudeRunningDot = new System.Windows.Shapes.Ellipse
                     {
                         Width = 7, Height = 7, Margin = new Thickness(6, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center,
-                        Fill = new SolidColorBrush(Color.FromRgb(0x4C, 0xC3, 0x8A)), Visibility = Visibility.Collapsed,
+                        Fill = (Brush)FindResource("Success"), Visibility = Visibility.Collapsed,
                     };
                     sp.Children.Add(_claudeRunningDot);
                     _claudeToggleTip = btn.ToolTip;
@@ -189,6 +189,13 @@ public partial class MainWindow
 
         _claudeView = new LocalTerminalView(() =>
         {
+            // Enter 로 다시 시작할 때도 MCP 설정과 권한 거부 규칙 파일을 최신 상태로 복원한다
+            try
+            {
+                if (_mcp != null) _mcp.WriteClientConfig(McpConfigPath);
+                File.WriteAllText(guardPath, ClaudeGuard.BuildSettingsJson(AppPaths.DataDir, ActiveContextPath, AppPaths.RootDir, ClaudeGuard.LegacyDataDir), new UTF8Encoding(false));
+            }
+            catch { }
             var exe = FindClaude();
             if (exe == null)
                 // /c 로 바로 끝내면 패널이 "Enter 키를 누르면 다시 시작" 을 보여 주고, Enter 때 다시 찾는다 (설치 후 앱 재시작 불필요)

@@ -159,6 +159,7 @@
   // (vim·htop 등이 드래그 내내 화면 전체를 다시 그려 보내지 않게)
   let resizePostTimer = 0;
   term.onResize(({ cols, rows }) => {
+    findDirty = true;
     clearTimeout(resizePostTimer);
     resizePostTimer = setTimeout(() => post({ t: 'resize', cols: term.cols, rows: term.rows }), 80);
   });
@@ -306,7 +307,11 @@
         line.getCell(x, cell);
         const w = cell.getWidth();
         if (w === 0) continue;   // 넓은 글자의 뒤 칸
-        const ch = cell.isInvisible() ? ' ' : (cell.getChars() || ' ');
+        const camouflaged = (term.options.minimumContrastRatio === 1) &&
+          !cell.isFgDefault() && !cell.isBgDefault() &&
+          cell.getFgColorMode() === cell.getBgColorMode() &&
+          cell.getFgColor() === cell.getBgColor();
+        const ch = (cell.isInvisible() || camouflaged) ? ' ' : (cell.getChars() || ' ');
         for (let k = 0; k < ch.length; k++) pos.push(x, y, w);
         text += ch;
       }
@@ -424,14 +429,17 @@
   const findText = document.getElementById('findText');
   const findCount = document.getElementById('findCount');
   let findPos = null;   // 마지막으로 찾은 위치 { y, x }
+  let findDirty = true;
+  let lastQuery = '';
+  let cachedHits = [];
 
   function openFind() {
     findBox.style.display = 'flex';
     const sel = term.getSelection();
-    if (sel && !sel.includes('\n')) findText.value = sel;
+    if (sel && !sel.includes('\n')) { findText.value = sel; findDirty = true; }
     findText.focus(); findText.select();
   }
-  function closeFind() { findBox.style.display = 'none'; findPos = null; findCount.textContent = ''; findText.style.borderColor = ''; term.clearSelection(); term.focus(); }
+  function closeFind() { findBox.style.display = 'none'; findPos = null; findDirty = true; lastQuery = ''; cachedHits = []; findCount.textContent = ''; findText.style.borderColor = ''; term.clearSelection(); term.focus(); }
 
   /**
    * 한 줄의 글자와 각 글자의 화면 칸 위치·폭. 한글·한자 같은 넓은 글자는 2칸이라
@@ -451,35 +459,43 @@
   /** 대소문자 무시, 줄 단위로 찾기. dir: 1 = 아래(다음), -1 = 위(이전) */
   function find(dir) {
     const q = findText.value.toLowerCase();
-    if (!q) { findCount.textContent = ''; findText.style.borderColor = ''; return; }
-    const b = term.buffer.active;
-    const total = b.length;
-    const hits = [];
-    for (let y = 0; y < total; y++) {
-      const line = b.getLine(y); if (!line) continue;
-      // 글자마다 셀을 읽는 칸 매핑은 찾는 말이 들어 있는 줄에서만 — 입력할 때마다 스크롤백(1만 줄) 전체의 셀을 훑지 않게 (CPU)
-      const raw = line.translateToString(true);
-      const low = raw.toLowerCase();
-      if (low.indexOf(q) < 0) continue;
-      // 순수 ASCII 줄은 1글자 = 1셀이므로 비싼 getCell 반복(lineCells)을 건너뛴다
-      let isAscii = true;
-      for (let k = 0; k < raw.length; k++) { if (raw.charCodeAt(k) > 0x7F) { isAscii = false; break; } }
-      if (isAscii) {
-        let i = low.indexOf(q);
-        while (i >= 0) {
-          hits.push({ y, x: i, len: q.length });
-          i = low.indexOf(q, i + 1);
-        }
-      } else {
-        const c = lineCells(line);
-        const s = c.s.toLowerCase();
-        let i = s.indexOf(q);
-        while (i >= 0) {
-          const last = i + q.length - 1;
-          hits.push({ y, x: c.col[i], len: c.col[last] + c.wid[last] - c.col[i] });
-          i = s.indexOf(q, i + 1);
+    if (!q) { lastQuery = ''; cachedHits = []; findDirty = true; findCount.textContent = ''; findText.style.borderColor = ''; return; }
+    let hits;
+    if (!findDirty && q === lastQuery) {
+      hits = cachedHits;
+    } else {
+      const b = term.buffer.active;
+      const total = b.length;
+      hits = [];
+      for (let y = 0; y < total; y++) {
+        const line = b.getLine(y); if (!line) continue;
+        // 글자마다 셀을 읽는 칸 매핑은 찾는 말이 들어 있는 줄에서만 — 입력할 때마다 스크롤백(1만 줄) 전체의 셀을 훑지 않게 (CPU)
+        const raw = line.translateToString(true);
+        const low = raw.toLowerCase();
+        if (low.indexOf(q) < 0) continue;
+        // 순수 ASCII 줄은 1글자 = 1셀이므로 비싼 getCell 반복(lineCells)을 건너뛴다
+        let isAscii = true;
+        for (let k = 0; k < raw.length; k++) { if (raw.charCodeAt(k) > 0x7F) { isAscii = false; break; } }
+        if (isAscii) {
+          let i = low.indexOf(q);
+          while (i >= 0) {
+            hits.push({ y, x: i, len: q.length });
+            i = low.indexOf(q, i + 1);
+          }
+        } else {
+          const c = lineCells(line);
+          const s = c.s.toLowerCase();
+          let i = s.indexOf(q);
+          while (i >= 0) {
+            const last = i + q.length - 1;
+            hits.push({ y, x: c.col[i], len: c.col[last] + c.wid[last] - c.col[i] });
+            i = s.indexOf(q, i + 1);
+          }
         }
       }
+      lastQuery = q;
+      cachedHits = hits;
+      findDirty = false;
     }
     // 찾은 게 없으면 입력란 테두리·개수를 빨갛게 (있으면 원래대로)
     findText.style.borderColor = hits.length ? '' : 'var(--danger)';
@@ -749,7 +765,7 @@
     const m = e.data;
     switch (m.t) {
       // 다 그린 뒤 글자 수를 앱에 돌려준다 — 앱은 안 그려진 분량이 많으면 보내기를 멈춘다 (흐름 제어)
-      case 'out': { const n = m.d.length; term.write(m.d, () => { post({ t: 'ack', n }); afterWrite(); }); break; }
+      case 'out': { findDirty = true; const n = m.d.length; term.write(m.d, () => { post({ t: 'ack', n }); afterWrite(); }); break; }
       case 'offline': showReconnect(String(m.label || '')); break;
       case 'online': hideReconnect(); break;
       case 'watch':

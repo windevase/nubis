@@ -87,6 +87,7 @@ public partial class ImportHostsDialog : Window
                 foreach (var row in _plan.Rows) row.PropertyChanged -= OnRowChanged;
             RowList.ItemsSource = null;
             WarningsList.ItemsSource = null;
+            AdPasswordBox.Clear();
             if (_view != null) _view.Filter = null;
         };
         _ready = true;
@@ -195,9 +196,17 @@ public partial class ImportHostsDialog : Window
     private void OnLoadFile(object sender, RoutedEventArgs e)
     {
         var path = FilePathBox.Text.Trim().Trim('"');
-        if (!CheckFile(path)) return;
-        if (_fileIsSsh) Load(() => SshConfigImport.ParseFile(path), "~/.ssh/config");
-        else Load(() => MRemoteNgImport.ParseFile(path), "mRemoteNG");
+        if (path.Length == 0) { ShowStatus(L.T("파일 경로를 입력하세요."), true); return; }
+        if (_fileIsSsh) Load(() =>
+        {
+            if (!File.Exists(path)) throw new FileNotFoundException(L.F("파일을 찾을 수 없습니다: {0}", path));
+            return SshConfigImport.ParseFile(path);
+        }, "~/.ssh/config");
+        else Load(() =>
+        {
+            if (!File.Exists(path)) throw new FileNotFoundException(L.F("파일을 찾을 수 없습니다: {0}", path));
+            return MRemoteNgImport.ParseFile(path);
+        }, "mRemoteNG");
     }
 
     private void OnBrowseAnsible(object sender, RoutedEventArgs e)
@@ -212,15 +221,11 @@ public partial class ImportHostsDialog : Window
         if (text.Trim().Length > 0) { Load(() => AnsibleInventoryImport.Parse(text), L.T("Ansible 인벤토리")); return; }
         var path = AnsiblePathBox.Text.Trim().Trim('"');
         if (path.Length == 0) { ShowStatus(L.T("인벤토리 파일을 고르거나 내용을 붙여 넣으세요."), true); return; }
-        if (!CheckFile(path)) return;
-        Load(() => AnsibleInventoryImport.ParseFile(path), L.T("Ansible 인벤토리"));
-    }
-
-    private bool CheckFile(string path)
-    {
-        if (path.Length > 0 && File.Exists(path)) return true;
-        ShowStatus(path.Length == 0 ? L.T("파일 경로를 입력하세요.") : L.F("파일을 찾을 수 없습니다: {0}", path), true);
-        return false;
+        Load(() =>
+        {
+            if (!File.Exists(path)) throw new FileNotFoundException(L.F("파일을 찾을 수 없습니다: {0}", path));
+            return AnsibleInventoryImport.ParseFile(path);
+        }, L.T("Ansible 인벤토리"));
     }
 
     private string? Browse(string current, string filter)
@@ -229,7 +234,7 @@ public partial class ImportHostsDialog : Window
         try
         {
             var dir = Path.GetDirectoryName(current.Trim().Trim('"'));
-            if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir)) dlg.InitialDirectory = dir;
+            if (!string.IsNullOrEmpty(dir) && !McpImport.IsUncLike(dir) && Directory.Exists(dir)) dlg.InitialDirectory = dir;
         }
         catch (ArgumentException) { /* 경로에 쓸 수 없는 글자 — 기본 위치에서 연다 */ }
         return dlg.ShowDialog(this) == true ? dlg.FileName : null;
@@ -275,7 +280,11 @@ public partial class ImportHostsDialog : Window
         if (result.Hosts.Count == 0) msg += " " + L.T("가져올 서버가 없습니다.");
         ShowStatus(msg, result.Hosts.Count == 0);
 
-        WarningsList.ItemsSource = result.Warnings.ToList();
+        const int maxWarnings = 200;
+        var shownWarnings = result.Warnings.Count > maxWarnings
+            ? result.Warnings.Take(maxWarnings).Append(L.F("... 외 {0}건 생략", result.Warnings.Count - maxWarnings)).ToList()
+            : result.Warnings.ToList();
+        WarningsList.ItemsSource = shownWarnings;
         WarningsTitle.Text = L.F("경고 {0}개", result.Warnings.Count);
         WarningsBox.Visibility = result.Warnings.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
     }

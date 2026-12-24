@@ -1,5 +1,6 @@
 using System;
 using System.Reflection;
+using System.Security.Cryptography;
 using Renci.SshNet;
 
 namespace Nubis;
@@ -64,6 +65,11 @@ public sealed class SharedSftpClient : SftpClient
             if (serverCommand != null) throw new ServerCommandException(ex.Message, serverError, ex);
             throw;
         }
+        finally
+        {
+            if (preamble != null) CryptographicOperations.ZeroMemory(preamble);
+            client.SftpServerPreamble = null;
+        }
     }
 
     protected override void OnConnected()
@@ -79,9 +85,9 @@ public sealed class SharedSftpClient : SftpClient
 
     protected override void OnDisconnecting()
     {
-        // SFTP 채널을 닫은 뒤 세션을 놓아준다 → 이어지는 BaseClient 의 세션 해제가 아무것도 하지 않음 (Dispose 도 이 경로)
-        try { base.OnDisconnecting(); }
-        finally { Release(); }
+        // 터미널 세션을 먼저 놓아준다 — BaseClient.OnDisconnecting 이 살아 있는 터미널 Session._isDisconnecting = true 로 만들지 않게
+        Release();
+        base.OnDisconnecting();
     }
 
     private void Release() => SessionProperty?.SetValue(this, null);

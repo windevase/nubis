@@ -147,6 +147,10 @@ internal static class McpImport
         var prefix = Str(a, "group_prefix")?.Trim();
         if (prefix is { Length: 0 }) prefix = null;
         if (group != null && prefix != null) throw new McpToolException("group 과 group_prefix 중 하나만 지정하세요.");
+        if (group != null && McpHelpers.HasInvisibleChars(group))
+            throw new McpToolException("group 에 보이지 않는 제어 문자·양방향 문자가 있습니다.");
+        if (prefix != null && McpHelpers.HasInvisibleChars(prefix))
+            throw new McpToolException("group_prefix 에 보이지 않는 제어 문자·양방향 문자가 있습니다.");
 
         var select = StrList(a, "select");
         if (select.Count > MaxSelect) throw new McpToolException($"select 는 최대 {MaxSelect}개입니다.");
@@ -411,10 +415,17 @@ internal static class McpImport
 
         if (UnderAny(full, final, dataDir) || (rootDir != null && UnderAny(full, final, rootDir)) || UnderAny(full, final, ClaudeGuard.LegacyDataDir))
             return "Nubis 데이터 폴더(계정·Vault·설정)의 파일은 읽을 수 없습니다.";
+        var tccliDir = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".tccli");
+        if (UnderAny(full, final, tccliDir)) return "~/.tccli 폴더(클라우드 자격 증명)의 파일은 읽을 수 없습니다.";
+        if (SettingsStore.Current.CloudPaths?.Values is { } cloudPaths)
+            foreach (var cp in cloudPaths)
+                if (!string.IsNullOrWhiteSpace(cp) && UnderAny(full, final, cp.Trim()))
+                    return "클라우드 자격 증명 경로의 파일은 읽을 수 없습니다.";
         foreach (var p in new[] { full, final })
         {
             var name = System.IO.Path.GetFileName(p).ToLowerInvariant();
             if ((name.StartsWith("id_", StringComparison.Ordinal) && !name.EndsWith(".pub", StringComparison.Ordinal)) ||
+                name is "id_ed25519_sk" or "id_ecdsa_sk" ||
                 name.EndsWith(".ppk", StringComparison.Ordinal) || name.EndsWith(".pem", StringComparison.Ordinal) ||
                 name.EndsWith(".key", StringComparison.Ordinal) || name.EndsWith(".pfx", StringComparison.Ordinal) ||
                 name.EndsWith(".p12", StringComparison.Ordinal))

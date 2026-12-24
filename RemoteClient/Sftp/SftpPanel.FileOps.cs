@@ -14,41 +14,42 @@ public partial class SftpPanel
     private async void OnNewFolder(object sender, RoutedEventArgs e)
     {
         // 아직 목록을 못 열었으면(연결 실패 등) 현재 폴더가 비어 있어 Combine 이 "/이름" — 루트에 만들게 된다
-        if (_cwd.Length == 0) return;
-        var name = PromptDialog.Ask(Window.GetWindow(this), L.T("새 폴더"), L.F("{0} 에 만들 폴더 이름", _cwd));
+        var cwd = _cwd;
+        if (cwd.Length == 0) return;
+        var name = PromptDialog.Ask(Window.GetWindow(this), L.T("새 폴더"), L.F("{0} 에 만들 폴더 이름", cwd));
         if (string.IsNullOrEmpty(name)) return;
         if (ValidateRemoteName(name) is { } invalid) { Dialog.Show(Window.GetWindow(this)!, invalid, L.T("새 폴더")); return; }
         try
         {
-            var c = await ClientAsync();
-            var path = Combine(_cwd, name);
-            await Task.Run(() => c.CreateDirectory(path));
-            await NavigateAsync(_cwd, select: path);   // 만든 폴더를 골라 보이게 (수천 개 목록에서 찾지 않아도 되게)
+            var path = Combine(cwd, name);
+            await WithClientLockAsync(c => Task.Run(() => { c.CreateDirectory(path); return true; }));
+            if (!_closed) await NavigateAsync(cwd, select: path);   // 만든 폴더를 골라 보이게 (수천 개 목록에서 찾지 않아도 되게)
         }
-        catch (Exception ex) { Dialog.Show(Window.GetWindow(this)!, ex.Message, L.T("새 폴더")); }
+        catch (Exception ex) { if (!_closed) Dialog.Show(Window.GetWindow(this)!, ex.Message, L.T("새 폴더")); }
     }
 
     private async void OnRename(object sender, RoutedEventArgs e)
     {
         if (FileList.SelectedItem is not SftpItem item) return;
+        var cwd = _cwd;
         var name = PromptDialog.Ask(Window.GetWindow(this), L.T("이름 변경"), item.FullName, item.Name);
         if (string.IsNullOrEmpty(name) || name == item.Name) return;
         // "/" 가 들어가면 다른 폴더로 옮겨지고, ".." 등은 엉뚱한 경로가 된다
         if (ValidateRemoteName(name) is { } invalid) { Dialog.Show(Window.GetWindow(this)!, invalid, L.T("이름 변경")); return; }
         try
         {
-            var c = await ClientAsync();
             var newPath = Combine(ParentPath(item.FullName), name);
             // 경로를 그대로 보낸다 — RenameFile 은 REALPATH 로 경로를 풀어, 목록을 읽은 뒤 그 이름이 링크로 바뀌었으면 링크가 가리키는 원본을 옮겨 버린다.
             // 링크 아닌 항목도 SftpRaw 를 쓸 수 있으면 항상 그쪽으로 (못 쓰는 버전의 링크는 SftpRaw 가 거부)
-            await Task.Run(() =>
+            await WithClientLockAsync(c => Task.Run(() =>
             {
                 if (SftpRaw.UseRawRename(item.IsLink, SftpRaw.Supported)) SftpRaw.Rename(c, item.FullName, newPath);
                 else c.RenameFile(item.FullName, newPath);
-            });
-            await NavigateAsync(_cwd, select: newPath);   // 정렬 위치가 바뀐 항목을 골라 보이게
+                return true;
+            }));
+            if (!_closed) await NavigateAsync(cwd, select: newPath);   // 정렬 위치가 바뀐 항목을 골라 보이게
         }
-        catch (Exception ex) { Dialog.Show(Window.GetWindow(this)!, ex.Message, L.T("이름 변경")); }
+        catch (Exception ex) { if (!_closed) Dialog.Show(Window.GetWindow(this)!, ex.Message, L.T("이름 변경")); }
     }
 
     private async void OnDelete(object sender, RoutedEventArgs e)
@@ -80,9 +81,9 @@ public partial class SftpPanel
         }
         // 취소해도 그 전까지 지운 것은 사라졌다 — 말없이 끝내지 않고 알린다
         catch (OperationCanceledException) { result = L.T("삭제를 취소했습니다. 이미 삭제한 항목은 되돌릴 수 없습니다."); }
-        catch (Exception ex) { Dialog.Show(Window.GetWindow(this)!, ex.Message, L.T("삭제")); }
+        catch (Exception ex) { if (!_closed) Dialog.Show(Window.GetWindow(this)!, ex.Message, L.T("삭제")); }
         finally { EndTransfer(result, kind); }
-        await NavigateAsync(_cwd);
+        if (!_closed) await NavigateAsync(_cwd);
     }
 
     private void OnCopyPath(object sender, RoutedEventArgs e)

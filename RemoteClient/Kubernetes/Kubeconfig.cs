@@ -160,9 +160,9 @@ public static partial class Kubeconfig
     /// context 하나만 담은 독립 kubeconfig. baseDir 은 원본 파일이 있던 폴더 (상대 경로 인증서 파일을 찾는 기준, 붙여넣기면 null).
     /// 인증서·키·토큰 파일은 *-data / token 으로 넣는다. 읽지 못하면 FormatException (화면에 보이는 문구)
     /// </summary>
-    public static string Extract(string yaml, string context, string? baseDir) => Extract(Load(yaml), context, baseDir);
+    public static string Extract(string yaml, string context, string? baseDir, IReadOnlyCollection<string>? allowedDirs = null) => Extract(Load(yaml), context, baseDir, allowedDirs);
 
-    public static string Extract(KubeconfigDoc d, string context, string? baseDir)
+    public static string Extract(KubeconfigDoc d, string context, string? baseDir, IReadOnlyCollection<string>? allowedDirs = null)
     {
         var root = d.Root;
         var ctxItem = Named(root, "contexts", context) ?? throw new FormatException(L.F("context '{0}' 이(가) 없습니다.", context));
@@ -172,7 +172,7 @@ public static partial class Kubeconfig
         var clusterItem = Named(root, "clusters", clusterName) ?? throw new FormatException(L.F("cluster '{0}' 이(가) 없습니다.", clusterName));
         var userItem = Named(root, "users", userName);
 
-        var cluster = CopyInlined(Map(clusterItem, "cluster") ?? new YamlMappingNode(), baseDir,
+        var cluster = CopyInlined(Map(clusterItem, "cluster") ?? new YamlMappingNode(), baseDir, allowedDirs,
             ("certificate-authority", "certificate-authority-data", true));
         var newCluster = new YamlMappingNode { { "name", Q(clusterName) }, { "cluster", cluster } };
 
@@ -184,12 +184,12 @@ public static partial class Kubeconfig
         };
         if (userItem != null)
         {
-            var user = CopyInlined(Map(userItem, "user") ?? new YamlMappingNode(), baseDir,
+            var user = CopyInlined(Map(userItem, "user") ?? new YamlMappingNode(), baseDir, allowedDirs,
                 ("client-certificate", "client-certificate-data", true),
                 ("client-key", "client-key-data", true),
                 ("tokenFile", "token", false));
             ResolveExecCommand(user, baseDir, required: true);
-            InlineAuthProviderCa(user, baseDir);
+            InlineAuthProviderCa(user, baseDir, allowedDirs);
             doc.Add("users", new YamlSequenceNode(new YamlMappingNode { { "name", Q(userName) }, { "user", user } }));
         }
         doc.Add("contexts", new YamlSequenceNode(new YamlMappingNode { { "name", Q(context) }, { "context", CopyContext(ctx) } }));
@@ -244,6 +244,37 @@ public static partial class Kubeconfig
             { "current-context", Q(name) },
         };
         return Save(doc);
+    }
+
+    /// <summary>
+    /// context 의 클러스터 항목에 전송 보안/라우팅 위험 옵션(proxy-url · insecure-skip-tls-verify: true · tls-server-name)이 있는지 돌려준다.
+    /// </summary>
+    public static List<string> ClusterTransportRisks(KubeconfigDoc doc, string context)
+    {
+        var risks = new List<string>();
+        var root = doc.Root;
+        var clusterName = Named(root, "contexts", context) is { } ci && Map(ci, "context") is { } ctx ? Str(ctx, "cluster") ?? "" : "";
+        if (Named(root, "clusters", clusterName) is not { } cl || Map(cl, "cluster") is not { } cm) return risks;
+        if (Str(cm, "proxy-url") is { Length: > 0 } proxy)
+            risks.Add($"proxy-url={proxy}");
+        if (Str(cm, "insecure-skip-tls-verify") is { } insec && insec.Equals("true", StringComparison.OrdinalIgnoreCase))
+            risks.Add("insecure-skip-tls-verify=true");
+        if (Str(cm, "tls-server-name") is { Length: > 0 } sni)
+            risks.Add($"tls-server-name={sni}");
+        return risks;
+    }
+
+    /// <summary>context 의 namespace 값만 가볍게 읽는다 (없으면 null)</summary>
+    public static string? ContextNamespace(string yaml, string context)
+    {
+        try
+        {
+            var doc = Load(yaml);
+            var ctx = Named(doc.Root, "contexts", context) is { } ci ? Map(ci, "context")
+                : Items(doc.Root, "contexts").Select(i => Map(i, "context")).FirstOrDefault(m => m != null);
+            return ctx != null && Str(ctx, "namespace") is { Length: > 0 } ns ? ns : null;
+        }
+        catch { return null; }
     }
 
     /// <summary>context 의 기본 네임스페이스를 바꾼 사본 (클러스터의 "기본 네임스페이스" 설정을 kubectl 에 반영)</summary>
@@ -440,7 +471,7 @@ public static partial class Kubeconfig
     }
 
     /// <summary>파일 경로 키(certificate-authority 등)를 내용 키(*-data)로 바꾼 사본</summary>
-    private static YamlMappingNode CopyInlined(YamlMappingNode m, string? baseDir, params (string FileKey, string DataKey, bool Base64)[] rules)
+    private static YamlMappingNode CopyInlined(YamlMappingNode m, string? baseDir, IReadOnlyCollection<string>? allowedDirs, params (string FileKey, string DataKey, bool Base64)[] rules)
     {
         var copy = new YamlMappingNode();
         foreach (var (k, v) in m.Children)
@@ -453,7 +484,7 @@ public static partial class Kubeconfig
             // 빈 값(certificate-authority: "")·스칼라가 아닌 값은 kubectl 처럼 없는 것으로 본다 (ReferencedFiles 와 같은 규칙) —
             // 그대로 읽으면 기준 폴더 자체를 파일로 읽으려다 가져오기가 실패한다
             if (v is not YamlScalarNode { Value: { Length: > 0 } path }) continue;
-            var bytes = ReadReferenced(path, baseDir, rule.FileKey);
+            var bytes = ReadReferenced(path, baseDir, rule.FileKey, allowedDirs);
             copy.Add(rule.DataKey, Q(rule.Base64 ? Convert.ToBase64String(bytes) : System.Text.Encoding.UTF8.GetString(bytes).Trim()));
         }
         return copy;
@@ -495,12 +526,12 @@ public static partial class Kubeconfig
         return baseDir == null ? null : Path.Combine(baseDir, expanded);
     }
 
-    private static byte[] ReadReferenced(string path, string? baseDir, string field)
+    private static byte[] ReadReferenced(string path, string? baseDir, string field, IReadOnlyCollection<string>? allowedDirs = null)
     {
         var expanded = ResolvePath(path, baseDir)
                        ?? throw new FormatException(L.F("붙여 넣은 kubeconfig 가 파일 '{0}' 을(를) 가리킵니다. 파일로 가져오거나 *-data 값으로 바꿔 주세요.", path));
         // 읽기 직전 마지막 방어선 — 가져오기 창·MCP 의 사전 검사와 같은 규칙 (민감 파일을 읽어 클러스터 인증으로 저장하지 않는다)
-        if (KubeFileGuard.Blocked(path, expanded, AppPaths.DataDir, AppPaths.RootDir, field, baseDir) is { } why)
+        if (KubeFileGuard.Blocked(path, expanded, AppPaths.DataDir, AppPaths.RootDir, field, baseDir, allowedDirs) is { } why)
             throw new FormatException(L.F("인증 파일 '{0}' 을(를) 읽지 않습니다: {1}", path, why));
         try
         {
@@ -533,7 +564,7 @@ public static partial class Kubeconfig
     /// 독립 kubeconfig 는 임시 파일로 쓰여 상대 경로가 어긋나고, 가져오기 때 확인한 파일과 나중에 읽는 파일이 달라질 수 있어서다.
     /// 같은 맵에 -data 가 이미 있으면 그것이 우선이고 파일 키는 버린다 (CopyInlined 와 같은 규칙). user 맵을 직접 바꾼다
     /// </summary>
-    private static void InlineAuthProviderCa(YamlMappingNode user, string? baseDir)
+    private static void InlineAuthProviderCa(YamlMappingNode user, string? baseDir, IReadOnlyCollection<string>? allowedDirs = null)
     {
         if (Map(user, "auth-provider") is not { } ap || Map(ap, "config") is not { } cfg) return;
         if (Get(cfg, "idp-certificate-authority") is not { } fileNode) return;
@@ -543,7 +574,7 @@ public static partial class Kubeconfig
             if (k is YamlScalarNode { Value: "idp-certificate-authority" })
             {
                 if (Has(cfg, "idp-certificate-authority-data") || fileNode is not YamlScalarNode { Value: { Length: > 0 } path }) continue;
-                newCfg.Add("idp-certificate-authority-data", Q(Convert.ToBase64String(ReadReferenced(path, baseDir, "idp-certificate-authority"))));
+                newCfg.Add("idp-certificate-authority-data", Q(Convert.ToBase64String(ReadReferenced(path, baseDir, "idp-certificate-authority", allowedDirs))));
             }
             else newCfg.Add(k, v);
         }
@@ -607,8 +638,8 @@ public static partial class Kubeconfig
 /// </summary>
 public static class KubeconfigImport
 {
-    /// <summary>읽은 원본. BaseDir 은 상대 경로(인증서·exec 명령)를 찾는 기준 폴더 (여러 파일을 합쳤으면 null — 경로는 이미 절대 경로)</summary>
-    public sealed record Source(string Yaml, string? BaseDir, string? Error);
+    /// <summary>읽은 원본. BaseDir 은 상대 경로(인증서·exec 명령)를 찾는 기준 폴더 (여러 파일을 합쳤으면 null — 경로는 이미 절대 경로). AllowedDirs 는 다중 KUBECONFIG 병합 시 원본 폴더들</summary>
+    public sealed record Source(string Yaml, string? BaseDir, string? Error, IReadOnlyList<string>? AllowedDirs = null);
 
     /// <summary>context 한 줄의 정보 (토큰·인증서 값 없음)</summary>
     public sealed record ContextInfo(KubeContext Context, K8sAuthKind Auth, string? ExecCommand, bool AlreadyImported, bool DefaultSelected,
@@ -656,6 +687,7 @@ public static class KubeconfigImport
     {
         if (paths.Count == 1) return ReadPath(paths[0]);
         var parts = new List<(string, string?)>();
+        var dirs = new List<string>();
         foreach (var p in paths)
         {
             if (ReadFile(p, out var text, out var err) is not { } dir)
@@ -664,9 +696,10 @@ public static class KubeconfigImport
                 return new("", null, err);
             }
             parts.Add((text, dir));
+            if (dir.Length > 0 && !dirs.Contains(dir, StringComparer.OrdinalIgnoreCase)) dirs.Add(dir);
         }
         if (parts.Count == 0) return new("", null, L.T("KUBECONFIG 가 가리키는 파일이 하나도 없습니다."));
-        try { return new(Kubeconfig.Merge(parts), null, null); }
+        try { return new(Kubeconfig.Merge(parts), null, null, dirs); }
         catch (FormatException ex) { return new("", null, ex.Message); }
     }
 
@@ -692,14 +725,14 @@ public static class KubeconfigImport
     /// 악성 kubeconfig 가 tokenFile 로 개인키·자격 파일을 토큰으로 서버에 보내거나 UNC 로 자격 증명을 흘리지 못하게 한다.
     /// 붙여넣기(pasted)는 기준 폴더가 없고 눈으로 확인하기 어려우므로 파일 참조 자체를 거부한다. 문제 없으면 null, 있으면 화면에 보일 이유
     /// </summary>
-    public static string? BlockedFile(KubeconfigDoc doc, string context, string? baseDir, bool pasted)
+    public static string? BlockedFile(KubeconfigDoc doc, string context, string? baseDir, bool pasted, IReadOnlyCollection<string>? allowedDirs = null)
     {
         var refs = Kubeconfig.FileReferences(doc, context, baseDir);
         if (refs.Count > 0)
         {
             if (pasted) return L.F("붙여 넣은 kubeconfig 가 파일 '{0}' 을(를) 가리킵니다. 파일로 가져오거나 *-data 값으로 바꿔 주세요.", refs[0].Path);
             foreach (var r in refs)
-                if (KubeFileGuard.Blocked(r.RawPath, r.Path, AppPaths.DataDir, AppPaths.RootDir, r.Field, baseDir) is { } why)
+                if (KubeFileGuard.Blocked(r.RawPath, r.Path, AppPaths.DataDir, AppPaths.RootDir, r.Field, baseDir, allowedDirs) is { } why)
                     return L.F("인증 파일 '{0}' 을(를) 읽지 않습니다: {1}", r.Path, why);
         }
         // exec 환경 변수의 UNC·장치 경로·file:// · 확인 창에서 잘리는 긴 인자 — 가져오는 순간 보이지 않는 곳으로 접속하거나 확인 창이 일부만 보이게 하지 않는다
@@ -707,9 +740,9 @@ public static class KubeconfigImport
     }
 
     /// <summary>context 하나를 독립 kubeconfig 를 가진 클러스터로 (인증 파일을 읽어 넣는다). 읽지 못하면 FormatException</summary>
-    public static K8sCluster ToCluster(KubeconfigDoc doc, KubeContext ctx, string? baseDir, string group)
+    public static K8sCluster ToCluster(KubeconfigDoc doc, KubeContext ctx, string? baseDir, string group, IReadOnlyCollection<string>? allowedDirs = null)
     {
-        var one = Kubeconfig.Extract(doc, ctx.Name, baseDir);
+        var one = Kubeconfig.Extract(doc, ctx.Name, baseDir, allowedDirs);
         return new K8sCluster
         {
             Name = ctx.Name,

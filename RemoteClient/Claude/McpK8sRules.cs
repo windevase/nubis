@@ -154,7 +154,8 @@ internal static class McpK8sRules
     public static string? BlockedReferencedFile(string path, string dataDir, string? rootDir, string sshDir)
     {
         var t = path.Trim();
-        if (McpImport.IsUncLike(t)) return "네트워크 경로(UNC)·장치 경로의 인증 파일은 읽지 않습니다.";
+        if (McpImport.IsUncLike(t) || t.StartsWith(@"\??\", StringComparison.Ordinal) || t.StartsWith("/??/", StringComparison.Ordinal))
+            return "네트워크 경로(UNC)·장치 경로의 인증 파일은 읽지 않습니다.";
         if (!Path.IsPathRooted(t)) return "상대 경로 인증 파일은 kubeconfig 파일 위치를 알 때만 읽습니다.";
         // 해석한 뒤에도 전체 경로가 아니면(드라이브 상대 C:x · 루트 상대 \Users\x) 읽는 순간의 현재 드라이브·폴더에 따라 가리키는 곳이 달라진다
         if (!Path.IsPathFullyQualified(t)) return "드라이브·루트 기준 상대 경로(C:x · \\x)는 읽지 않습니다. 전체 경로로 적어 주세요.";
@@ -361,7 +362,8 @@ internal static class McpK8sRules
     /// 미리보기 표 — context 이름 · API 서버 · 인증 방식 · 네임스페이스 · 상태만 (토큰 · 인증서 · 키 · exec 인자는 넣지 않는다)
     /// </summary>
     public static string FormatPreview(string sourceLabel, IReadOnlyList<KubeconfigImport.ContextInfo> infos,
-        IReadOnlyCollection<KubeconfigImport.ContextInfo> selected, IReadOnlyDictionary<string, int> fileCounts, int maxRows = 100)
+        IReadOnlyCollection<KubeconfigImport.ContextInfo> selected, IReadOnlyDictionary<string, int> fileCounts, int maxRows = 100,
+        IReadOnlyDictionary<string, List<string>>? transportRisks = null)
     {
         var sb = new StringBuilder();
         sb.AppendLine($"출처: {McpHelpers.VisibleControlChars(sourceLabel)}");
@@ -371,8 +373,11 @@ internal static class McpK8sRules
         {
             var state = i.AlreadyImported ? "이미 있음" : selected.Contains(i) ? "가져옴" : "선택 안 함";
             var c = i.Context;
+            var riskText = transportRisks != null && transportRisks.TryGetValue(c.Name, out var risks) && risks.Count > 0
+                ? " | ⚠ " + string.Join(", ", risks.Select(McpHelpers.VisibleControlChars))
+                : "";
             sb.AppendLine($"{state} | {McpHelpers.VisibleControlChars(c.Name)} | {McpHelpers.VisibleControlChars(c.Server ?? "-")} | {AuthText(i)} | " +
-                          $"{(K8sCluster.ImportedNamespace(c.Namespace) is { Length: > 0 } ns ? ns : "default")} | {fileCounts.GetValueOrDefault(c.Name)}개");
+                          $"{(K8sCluster.ImportedNamespace(c.Namespace) is { Length: > 0 } ns ? ns : "default")} | {fileCounts.GetValueOrDefault(c.Name)}개{riskText}");
         }
         if (infos.Count > maxRows) sb.AppendLine($"… 외 {infos.Count - maxRows}개");
         return sb.ToString().TrimEnd();

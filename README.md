@@ -111,7 +111,7 @@ Get-FileHash .\Nubis-<version>-portable-win-x64.zip -Algorithm SHA256
 ```
 
 - Release binaries are built only by [GitHub Actions](.github/workflows/build.yml) from this repository's source (a `v*` tag builds, tests and publishes the release). Locally built files are never published.
-- Each release's notes link a VirusTotal scan of the zip.
+- Each release's notes link VirusTotal scans of both `Nubis.exe` and the portable `.zip`.
 - Committers and reviewers: [windevase](https://github.com/windevase)
 
 ## Privacy

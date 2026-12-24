@@ -26,9 +26,22 @@ public partial class MainWindow
         ShowOnboarding();
     }
 
+    private static bool _claudeFoundCache;
+    private static long _claudeFoundCheckedAt;
+
+    private static bool IsClaudeAvailable()
+    {
+        var now = Environment.TickCount64;
+        if (_claudeFoundCheckedAt != 0 && now - _claudeFoundCheckedAt < 10_000)
+            return _claudeFoundCache;
+        _claudeFoundCache = FindClaude() != null;
+        _claudeFoundCheckedAt = now;
+        return _claudeFoundCache;
+    }
+
     private void ShowOnboarding()
     {
-        if (OnboardingWindow.Show(this, FindClaude() != null) is not { } pick) return;
+        if (OnboardingWindow.Show(this, IsClaudeAvailable()) is not { } pick) return;
         if (pick.AskClaude) AskClaude(GuidePrompt(pick.Topic));
         else OpenTopic(pick.Topic);
     }

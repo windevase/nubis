@@ -94,12 +94,18 @@ public static partial class ReadOnlyCommands
             var isSwitch = exe switch
             {
                 "find" => FindSwitchRx.IsMatch(x),
-                "sort" or "more" => x.Length > 1 && x[0] == '/',
+                "sort" => x.Length > 1 && x[0] is '/' or '-',
+                "more" => x.Length > 1 && x[0] == '/',
                 _ => false,
             };
             if (exe == "more" && x.Length > 1 && x[0] == '+' && x[1..].All(char.IsAsciiDigit)) continue;
             if (!isSwitch) { positional.Add(x); continue; }
-            if (exe == "sort") { if (x.Length == 2 && char.ToLowerInvariant(x[1]) is 'm' or 'l' or 't') i++; continue; }
+            if (exe == "sort")
+            {
+                var sw = x[1..].ToLowerInvariant();
+                if (sw is "m" or "memory" or "l" or "locale" or "t" or "temporary" or "rec" or "record_maximum") i++;
+                continue;
+            }
             if (exe == "find") bareSwitch = true;
         }
         // find 의 첫 위치 인자는 검색 문자열. 단 따옴표를 벗긴 낱말이라 find "/i" 파일 의 "/i" 가 스위치로 보였을 수 있다 —
@@ -167,7 +173,7 @@ public static partial class ReadOnlyCommands
     private static PsPk ResolvePsParam(PsParamSpec sp, string p, out string full)
     {
         full = p;
-        if (p is "ea" or "wa" or "ia") return PsPk.Value;
+        if (p is "ea" or "wa" or "infa") return PsPk.Value;
         if (p is "vb" or "db") return PsPk.Switch;
         if (p == "pspath") return PsPk.Path;
         if (sp.RecurseAliases.Contains(p)) { full = "recurse"; return PsPk.Switch; }

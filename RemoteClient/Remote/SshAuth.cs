@@ -38,6 +38,8 @@ public sealed class AuthPrompter(Func<AuthPromptRequest, string[]?> ask, Action<
     internal Action<string>? Banner => banner;
     internal string? Remembered(string prompt) =>
         !SkipRemembered && remembered != null && remembered.TryGetValue(prompt, out var a) ? a : null;
+    internal const int MaxRememberedPerSession = 16;
+    internal int RememberedSavedCount { get; set; }
     internal Action<string, string>? RememberAnswer => remember;
 
     /// <summary>
@@ -210,7 +212,7 @@ public static class SshAuth
         {
             // 지정한 키: SHA-2 서명 먼저, ssh-rsa(SHA-1)는 옛 서버용으로 맨 뒤 (SSH.NET 기본 순서는 ssh-rsa 가 처음).
             // rsa-sha2 를 모르는 옛 OpenSSH(7.2 미만)면 ssh-rsa 를 먼저 (모르는 알고리즘 시도로 실패 횟수를 쓰지 않게)
-            methods.Add(new PrivateKeyAuthenticationMethod(user, new AlgorithmSource(key.HostKeyAlgorithms.ToList(), specifiedKey: true, ServerVersion)));
+            methods.Add(new PrivateKeyAuthenticationMethod(user, new AlgorithmSource(key.HostKeyAlgorithms.ToList(), specifiedKey: true, ServerVersion, [key])));
         }
         else
         {
@@ -219,10 +221,17 @@ public static class SshAuth
             // 서버의 MaxAuthTries(기본 6)를 공개키 시도로 다 써 버리면 비밀번호·OTP 까지 가지 못하고 끊긴다.
             // 옛 OpenSSH·다른 SSH 서버(네트워크 장비 등)는 ssh-rsa 만 받을 수 있어 남겨 둔다 (2차 점검에서 빼 버려 기본 id_rsa 로 붙던 옛 서버가 안 되던 문제)
             var algs = new List<HostAlgorithm>();
+            var ownedKeys = new List<IDisposable>();
             if (SshAgent.KeySource() is { } agent) algs.AddRange(agent.HostKeyAlgorithms);
-            foreach (var k in LoadDefaultKeys()) algs.AddRange(k.HostKeyAlgorithms);
+            foreach (var k in LoadDefaultKeys())
+            {
+                if (k is IDisposable d) ownedKeys.Add(d);
+                algs.AddRange(k.HostKeyAlgorithms);
+            }
             if (PickAlgorithms(algs, Sha1Rsa.Last).Count > 0)
-                methods.Add(new PrivateKeyAuthenticationMethod(user, new AlgorithmSource(algs, specifiedKey: false, ServerVersion)));
+                methods.Add(new PrivateKeyAuthenticationMethod(user, new AlgorithmSource(algs, specifiedKey: false, ServerVersion, ownedKeys)));
+            else
+                foreach (var d in ownedKeys) d.Dispose();
         }
         var state = new KbdAuth.State();
         if (!string.IsNullOrEmpty(loginPassword) || prompter != null)
@@ -262,9 +271,15 @@ public static class SshAuth
     /// 공개키 인증에 내밀 서명 알고리즘 목록 — 읽을 때(= SSH.NET 이 인증할 때, 서버 배너를 받은 뒤) 서버에 맞춰 PickAlgorithms 로 정리한다.
     /// 배너를 아직 모르면 ssh-rsa 를 맨 뒤에 둔다 (옛 서버 호환)
     /// </summary>
-    private sealed class AlgorithmSource(IReadOnlyList<HostAlgorithm> algs, bool specifiedKey, Func<string?> serverVersion) : IPrivateKeySource
+    private sealed class AlgorithmSource(IReadOnlyList<HostAlgorithm> algs, bool specifiedKey, Func<string?> serverVersion, IReadOnlyList<IDisposable> ownedKeys) : IPrivateKeySource, IDisposable
     {
         public IReadOnlyCollection<HostAlgorithm> HostKeyAlgorithms => PickAlgorithms(algs, Sha1RsaFor(serverVersion(), specifiedKey));
+
+        public void Dispose()
+        {
+            foreach (var d in ownedKeys)
+                try { d.Dispose(); } catch { }
+        }
     }
 
     /// <summary>ssh-rsa(SHA-1) 서명을 어떻게 낼지</summary>
@@ -356,12 +371,41 @@ public static class SshAuth
         }
     }
 
+    internal const int MaxKbdPrompts = 16;
+    internal const int MaxKbdInstructionLength = 4096;
+    internal const int MaxKbdPromptLength = 512;
+
+    internal static string SanitizePromptText(string? s, int maxLen, bool allowNewline = false)
+    {
+        if (string.IsNullOrEmpty(s)) return "";
+        var sb = new System.Text.StringBuilder(Math.Min(s.Length, maxLen));
+        foreach (var ch in s)
+        {
+            if (sb.Length >= maxLen) break;
+            if (ch is '\u200E' or '\u200F' or '\u061C' or (>= '\u202A' and <= '\u202E') or (>= '\u2066' and <= '\u2069'))
+                continue;
+            if (char.IsControl(ch))
+            {
+                if (allowNewline && ch is '\n' or '\t') sb.Append(ch);
+                else if (ch == '\r') continue;
+                else sb.Append(' ');
+                continue;
+            }
+            sb.Append(ch);
+        }
+        return sb.ToString().Trim();
+    }
+
     /// <summary>keyboard-interactive 질문 응답: 로그인 비밀번호 질문은 저장된 비밀번호로(한 번만), 나머지는 사용자에게</summary>
     private static void Answer(AuthenticationPromptEventArgs e, string password, KbdAuth.State state, AuthPrompter? prompter, AuthBuildInfo? info = null)
     {
         prompter?.MarkAuthStarted();
+        if (e.Prompts.Count > MaxKbdPrompts)
+            throw new SshAuthenticationException("Too many authentication prompts from server.");
         var prompts = e.Prompts.OrderBy(p => p.Id).ToList();
-        var auto = KbdAuth.AutoFill(prompts.Select(p => p.Request).ToList(), password, state);
+        var promptTexts = prompts.Select(p => SanitizePromptText(p.Request, MaxKbdPromptLength)).ToList();
+        var instruction = SanitizePromptText(e.Instruction, MaxKbdInstructionLength, allowNewline: true);
+        var auto = KbdAuth.AutoFill(promptTexts, password, state);
         for (var i = 0; i < prompts.Count; i++)
             if (auto[i] != null) { prompts[i].Response = auto[i]; if (info != null) info.PasswordSent = true; }
 
@@ -370,36 +414,36 @@ public static class SshAuth
         var memo = new string?[prompts.Count];
         if (prompter != null)
             for (var i = 0; i < prompts.Count; i++)
-                if (auto[i] == null && prompter.Remembered(prompts[i].Request.Trim()) is { } a && KbdAuth.CanRemember(prompts[i].Request.Trim(), prompts[i].IsEchoed, a))
+                if (auto[i] == null && prompter.Remembered(promptTexts[i]) is { } a && KbdAuth.CanRemember(promptTexts[i], prompts[i].IsEchoed, a))
                 {
                     prompts[i].Response = memo[i] = a;
                     prompter.UsedRemembered = true;
                 }
-        var rest = prompts.Where((_, i) => auto[i] == null && memo[i] == null).ToList();
+        var restIndices = Enumerable.Range(0, prompts.Count).Where(i => auto[i] == null && memo[i] == null).ToList();
 
         if (prompter != null)
         {
             // OpenSSH 처럼 서버의 질문을 터미널에 보여준다 — 어느 단계에서 실패했는지 알 수 있게 (비밀번호·가려진 값은 쓰지 않음)
-            prompter.LastAnsweredWithSavedPassword = rest.Count == 0 && auto.Any(x => x != null) && memo.All(x => x == null);
+            prompter.LastAnsweredWithSavedPassword = restIndices.Count == 0 && auto.Any(x => x != null) && memo.All(x => x == null);
             if (prompter.Banner is { } show)
             {
                 var lines = new List<string>();
-                if (!string.IsNullOrWhiteSpace(e.Instruction)) lines.Add(e.Instruction.Trim());
+                if (!string.IsNullOrWhiteSpace(instruction)) lines.Add(instruction);
                 for (var i = 0; i < prompts.Count; i++)
-                    lines.Add(prompts[i].Request.Trim() + "  " + (auto[i] != null ? L.T("(비밀번호로 답함)")
+                    lines.Add(promptTexts[i] + "  " + (auto[i] != null ? L.T("(비밀번호로 답함)")
                         : memo[i] != null ? (memo[i]!.Length == 0 ? L.T("(기억한 답: 빈 값)") : L.F("(기억한 답: {0})", memo[i]!))
                         : L.T("(입력 창)")));
                 if (lines.Count > 0) show(string.Join("\n", lines));
             }
         }
-        if (rest.Count == 0) return;
+        if (restIndices.Count == 0) return;
 
         if (prompter == null)
-            throw new SshAuthenticationException(KbdAuth.NonInteractiveError(rest[0].Request, state.PasswordUsed));
+            throw new SshAuthenticationException(KbdAuth.NonInteractiveError(promptTexts[restIndices[0]], state.PasswordUsed));
 
-        var canRemember = prompter.RememberAnswer != null;
-        var req = new AuthPromptRequest(L.T("서버가 추가 인증을 요구합니다"), e.Instruction?.Trim() ?? "",
-            rest.Select(p => new AuthPromptField(p.Request.Trim(), !p.IsEchoed, canRemember)).ToList());
+        var canRemember = prompter.RememberAnswer != null && prompter.RememberedSavedCount < AuthPrompter.MaxRememberedPerSession;
+        var req = new AuthPromptRequest(L.T("서버가 추가 인증을 요구합니다"), instruction,
+            restIndices.Select(i => new AuthPromptField(promptTexts[i], !prompts[i].IsEchoed, canRemember)).ToList());
         var answers = prompter.Ask(req);
         if (answers == null)
         {
@@ -408,13 +452,18 @@ public static class SshAuth
         }
         prompter.AnsweredByUser = true;
         var answered = new List<(string Prompt, string Answer)>();
-        for (var i = 0; i < rest.Count; i++)
+        for (var idx = 0; idx < restIndices.Count; idx++)
         {
-            var answer = i < answers.Length ? answers[i] : "";
-            rest[i].Response = answer;
-            answered.Add((rest[i].Request.Trim(), answer));
-            if (req.Remember[i] && KbdAuth.CanRemember(rest[i].Request.Trim(), rest[i].IsEchoed, answer))
-                prompter.RememberAnswer?.Invoke(rest[i].Request.Trim(), answer);
+            var i = restIndices[idx];
+            var answer = idx < answers.Length ? answers[idx] : "";
+            prompts[i].Response = answer;
+            answered.Add((promptTexts[i], answer));
+            if (req.Remember[idx] && prompter.RememberedSavedCount < AuthPrompter.MaxRememberedPerSession &&
+                KbdAuth.CanRemember(promptTexts[i], prompts[i].IsEchoed, answer))
+            {
+                prompter.RememberedSavedCount++;
+                prompter.RememberAnswer?.Invoke(promptTexts[i], answer);
+            }
         }
         // PAM 이 keyboard-interactive 로 비밀번호 변경을 요구함 ("New password:" → "Retype new password:") —
         // 두 값이 같으면 연결 성공 뒤 저장된 비밀번호를 새 값으로 갱신하도록 기록 (질문이 여러 번에 나뉘어 와도 State 가 이어 준다)
@@ -479,8 +528,9 @@ public static class SshAuth
             return (key, usedPass && !ownPassphrase);
         }
         if (string.IsNullOrWhiteSpace(host.KeyPath)) return (null, false);
-        var fileKey = OpenKey(System.IO.File.ReadAllBytes(host.KeyPath), password, out var filePass);
-        return (fileKey, filePass);
+        var ownFilePass = !string.IsNullOrEmpty(host.KeyPassphrase);
+        var fileKey = OpenKey(System.IO.File.ReadAllBytes(host.KeyPath), ownFilePass ? host.KeyPassphrase : password, out var filePass);
+        return (fileKey, filePass && !ownFilePass);
     }
 
     /// <summary>
@@ -563,7 +613,7 @@ public static class SshAuth
     public static List<string> SkippedEncryptedDefaultKeys()
     {
         var names = new List<string>();
-        LoadDefaultKeys(names);
+        foreach (var k in LoadDefaultKeys(names)) (k as IDisposable)?.Dispose();
         if (names.Count == 0) return names;
         var dir = DefaultKeyDir ?? System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".ssh");
         var agentBlobs = SshAgent.PipeExists()

@@ -130,9 +130,9 @@ public static partial class ReadOnlyCommands
         @"(?<![\w.])env(?!\w)|\$\s*ENV|\$\s|input_filename|__loc__|__prog|(?<![\w.])(?:import|include|modulemeta)(?!\w)",
         RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
-    /// <summary>jq: --rawfile · --slurpfile · -f/--from-file · -L/--library-path 는 임의 파일을 읽는다. 프로그램에 환경 변수·모듈 접근이 없어야 한다</summary>
+    /// <summary>jq: --rawfile · --slurpfile · --argfile · --run-tests · -f/--from-file · -L/--library-path 는 임의 파일을 읽는다. 프로그램에 환경 변수·모듈 접근이 없어야 한다</summary>
     private static bool ShJqOk(List<string> a) =>
-        !a.Any(x => LongPrefix(x, "rawfile", "slurpfile", "from-file", "library-path") || ShortHas(x, "fL") || JqUnsafeRx.IsMatch(x));
+        !a.Any(x => LongPrefix(x, "rawfile", "slurpfile", "argfile", "run-tests", "from-file", "library-path") || ShortHas(x, "fL") || JqUnsafeRx.IsMatch(x));
 
     private static readonly HashSet<string> PsLongValue = new(StringComparer.Ordinal)
     {

@@ -33,7 +33,11 @@ jobs:
         shell: pwsh
         run: |
           # v1.2.3 태그면 그 버전, 아니면 csproj 버전
-          $ver = if ($env:GITHUB_REF -like 'refs/tags/v*') { $env:GITHUB_REF_NAME.Substring(1) } else { '' }
+          $ver = ''
+          if ($env:GITHUB_REF -like 'refs/tags/v*') {
+            if ($env:GITHUB_REF_NAME -notmatch '^v\d+\.\d+\.\d+$') { throw "태그 이름이 v1.2.3 형식이 아닙니다: $env:GITHUB_REF_NAME" }
+            $ver = $env:GITHUB_REF_NAME.Substring(1)
+          }
           ./build.ps1 publish -Version $ver
 
       - uses: actions/upload-artifact@v7
@@ -142,8 +146,12 @@ jobs:
             $lines += "| ``$name`` | ``$hash`` | $scan |"
           }
           $body = gh release view $env:GITHUB_REF_NAME --json body --jq .body
-          (@($body) + $lines) -join "`n" | Set-Content -Encoding utf8 notes.md
-          gh release edit $env:GITHUB_REF_NAME --notes-file notes.md
+          if ($LASTEXITCODE -ne 0) { throw "gh release view 실패: $env:GITHUB_REF_NAME" }
+          if (($body -join "`n") -notmatch '### Checksums · VirusTotal') {
+            (@($body) + $lines) -join "`n" | Set-Content -Encoding utf8 notes.md
+            gh release edit $env:GITHUB_REF_NAME --notes-file notes.md
+            if ($LASTEXITCODE -ne 0) { throw "gh release edit 실패: $env:GITHUB_REF_NAME" }
+          }
 
       - name: 이전 릴리스 정리 (v* 태그 — 설명은 남기고 다운로드 파일만 최신 릴리스에)
         shell: pwsh
@@ -152,16 +160,27 @@ jobs:
         run: |
           # 이전 릴리스는 지우지 않는다 — 릴리스 설명이 이 저장소의 변경 기록이다. 첨부 파일(zip · SHA256SUMS)만 지워
           # 예전 버전을 받아 쓰지 않게 하고, 설명 맨 위에 최신 릴리스 안내를 한 번 넣는다 (체크섬 · VirusTotal 링크는 해시 주소라 그대로 열린다)
-          $note = '> ⬇️ Downloads are on the [latest release](https://github.com/${{ github.repository }}/releases/latest). · 다운로드 파일은 [최신 릴리스](https://github.com/${{ github.repository }}/releases/latest)에 있습니다.'
-          $tags = gh release list --limit 1000 --json tagName --jq '.[].tagName' | Where-Object { $_ -and $_ -ne $env:GITHUB_REF_NAME }
+          $note = "> ⬇️ Downloads are on the [latest release](https://github.com/$($env:GITHUB_REPOSITORY)/releases/latest). · 다운로드 파일은 [최신 릴리스](https://github.com/$($env:GITHUB_REPOSITORY)/releases/latest)에 있습니다."
+          $rawTags = gh release list --limit 1000 --json tagName --jq '.[].tagName'
+          if ($LASTEXITCODE -ne 0) { throw "gh release list 실패" }
+          $tags = $rawTags | Where-Object { $_ -and $_ -ne $env:GITHUB_REF_NAME }
           foreach ($t in $tags) {
-            foreach ($a in (gh release view $t --json assets --jq '.assets[].name')) {
-              if ($a) { gh release delete-asset $t $a --yes; "첨부 삭제: $t / $a" }
+            $assets = gh release view $t --json assets --jq '.assets[].name'
+            if ($LASTEXITCODE -ne 0) { throw "gh release view assets 실패: $t" }
+            foreach ($a in $assets) {
+              if ($a) {
+                gh release delete-asset $t $a --yes
+                if ($LASTEXITCODE -ne 0) { throw "gh release delete-asset 실패: $t / $a" }
+                "첨부 삭제: $t / $a"
+              }
             }
-            $body = (gh release view $t --json body --jq .body) -join "`n"
+            $rawBody = gh release view $t --json body --jq .body
+            if ($LASTEXITCODE -ne 0) { throw "gh release view body 실패: $t" }
+            $body = $rawBody -join "`n"
             if ($body -notmatch 'releases/latest\)') {
               ($note + "`n`n" + $body) | Set-Content -Encoding utf8 old-notes.md
               gh release edit $t --notes-file old-notes.md
+              if ($LASTEXITCODE -ne 0) { throw "gh release edit 실패: $t" }
               "안내 추가: $t"
             }
           }

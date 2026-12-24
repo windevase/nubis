@@ -64,8 +64,29 @@ public sealed class K8sCluster
     [JsonIgnore] public bool IsCloud => CloudProfileId != null;
     [JsonIgnore] public bool IsStopped => IsCloud && !string.IsNullOrEmpty(State) && !State.Equals("running", StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>표시용 네임스페이스 (비어 있으면 default)</summary>
-    [JsonIgnore] public string NamespaceOrDefault => string.IsNullOrWhiteSpace(DefaultNamespace) ? "default" : DefaultNamespace;
+    private string? _cachedNsKey;
+    private string? _cachedNsValue;
+
+    /// <summary>표시용 네임스페이스 (DefaultNamespace 가 비어 있으면 kubeconfig 의 context namespace, 그것도 없으면 default)</summary>
+    [JsonIgnore]
+    public string NamespaceOrDefault
+    {
+        get
+        {
+            if (!string.IsNullOrWhiteSpace(DefaultNamespace)) return DefaultNamespace;
+            if (!string.IsNullOrEmpty(ProtectedKubeconfig))
+            {
+                var key = ProtectedKubeconfig + "|" + ContextName;
+                if (_cachedNsKey != key)
+                {
+                    _cachedNsValue = Nubis.Kubeconfig.ContextNamespace(Kubeconfig, ContextName);
+                    _cachedNsKey = key;
+                }
+                if (!string.IsNullOrWhiteSpace(_cachedNsValue)) return _cachedNsValue!;
+            }
+            return "default";
+        }
+    }
 
     /// <summary>네임스페이스 이름 규칙 (RFC 1123 label) — kubeconfig 에 그대로 들어가므로 다른 값은 받지 않는다</summary>
     public static bool IsValidNamespace(string? ns) =>

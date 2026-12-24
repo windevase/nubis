@@ -67,7 +67,6 @@ public sealed class PseudoConsoleProcess : IDisposable
     private IntPtr _hpc;
     private SafeFileHandle? _inputWrite, _outputRead;
     private FileStream? _input;
-    private Process? _process;
     private IntPtr _hProcess, _hThread;
     private readonly object _procLock = new();   // _hProcess 닫기 ↔ TerminateProcess
     private IntPtr _job;   // KILL_ON_JOB_CLOSE Job (PTY 수명 동안 유지, KillTreeOnClose 일 때만)
@@ -134,8 +133,6 @@ public sealed class PseudoConsoleProcess : IDisposable
                 _hThread = pi.hThread;
                 try { if (KillTreeOnClose) _job = CreateKillOnCloseJob(pi.hProcess); }
                 finally { ResumeThread(pi.hThread); }
-                // 하위 프로세스까지 정리하기 위한 Process 객체 (이미 끝났으면 null — 종료 대기는 핸들로 함)
-                try { _process = Process.GetProcessById(pi.dwProcessId); } catch { _process = null; }
             }
             finally { Marshal.FreeHGlobal(env); }
         }
@@ -297,11 +294,9 @@ public sealed class PseudoConsoleProcess : IDisposable
         _disposed = true;
         try
         {
-            // 트리 정리는 Claude 패널만. PowerShell 탭은 셸만 끝낸다 — 콘솔에 붙은 자식은 아래 ClosePc(의사 콘솔 닫기)로 끝나고,
-            // 따로 창을 띄운 GUI 앱(code ., Start-Process notepad 등)은 남는다
-            // 이미 끝난 프로세스는 건드리지 않는다 — 그 사이 WaitExitAsync 가 핸들을 닫아 값이 다른 핸들로 재사용됐을 수 있다
-            if (_process != null) { if (!_process.HasExited) _process.Kill(entireProcessTree: KillTreeOnClose); }
-            else lock (_procLock) { if (_hProcess != IntPtr.Zero) TerminateProcess(_hProcess, 1); }
+            // 트리 정리는 Claude 패널만 (_job 닫기로 커널이 프로세스 트리를 정리).
+            // PowerShell 탭은 셸 핸들(_hProcess)만 끝내므로 PID 재사용으로 다른 프로세스를 죽일 위험이 없다.
+            lock (_procLock) { if (_hProcess != IntPtr.Zero) TerminateProcess(_hProcess, 1); }
         }
         catch { }
         // Job 을 닫으면 남은 하위 프로세스(Kill 이 놓친 손자 포함)가 모두 끝난다
@@ -321,7 +316,6 @@ public sealed class PseudoConsoleProcess : IDisposable
         }
         var ht = Interlocked.Exchange(ref _hThread, IntPtr.Zero);
         if (ht != IntPtr.Zero) CloseHandle(ht);
-        _process?.Dispose();
         // 구독자(탭의 람다)를 놓는다 — 종료 대기가 끝나기 전까지 이 객체가 살아 있어도 화면을 붙잡지 않게.
         // Exited 는 WaitExitAsync 가 아직 부를 수 있지만, 닫는 쪽(LocalTerminalView)은 닫힌 뒤의 종료 알림을 쓰지 않는다
         Output = null;

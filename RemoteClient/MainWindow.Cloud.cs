@@ -15,7 +15,7 @@ public partial class MainWindow
 
     private void SaveProfiles()
     {
-        try { CloudStore.Save(_profiles); }
+        try { CloudStore.Save(_profiles); _profileSavePending = false; }
         catch (Exception ex)
         {
             if (SafeFile.ShouldNotifySaveFailure(CloudStore.FilePath)) Dialog.Show(this, L.F("클라우드 프로필 저장 실패: {0}", ex.Message), "Nubis");
@@ -85,7 +85,8 @@ public partial class MainWindow
         List<CloudCandidate> candidates;
         try
         {
-            candidates = await Task.Run(() => CloudProviders.Get(section.Provider).DiscoverAsync(System.Threading.CancellationToken.None));
+            using var cts = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(60));
+            candidates = await Task.Run(() => CloudProviders.Get(section.Provider).DiscoverAsync(cts.Token));
         }
         catch (Exception ex)
         {
@@ -232,12 +233,16 @@ public partial class MainWindow
     private void RemoveProfileClusters(Guid profileId)
     {
         var all = K8sStore.All();
-        if (!all.Any(c => c.CloudProfileId == profileId)) return;
+        var removingIds = all.Where(c => c.CloudProfileId == profileId).Select(c => c.Id).ToHashSet();
+        if (removingIds.Count == 0) return;
         try { K8sStore.ReplaceAll(all.Where(c => c.CloudProfileId != profileId).ToList()); }
         catch (Exception ex)
         {
             Dialog.Show(this, L.F("쿠버네티스 클러스터 목록을 저장하지 못했습니다: {0}", ex.Message), L.T("프로필 제거"), MessageBoxButton.OK, MessageBoxImage.Error);
+            return;
         }
+        var openTabs = _tabs.Where(t => t.K8sClusterId is { } cid && removingIds.Contains(cid)).ToList();
+        if (openTabs.Count > 0) CloseTabsNow(openTabs);
         // 지운 클러스터의 연결 상태·인증 캐시는 RefreshK8s 에서 정리된다 (페이지를 열 때도 다시 그린다)
         if (K8sPage.Visibility == Visibility.Visible) RefreshK8s();
     }

@@ -48,7 +48,12 @@ public sealed class BulkEdit
             if (SetVault) h.VaultId = VaultId;
             if (ClearOwnCredentials) ClearCredentials(h);
             if (Username != null) h.Username = Username.Trim();
-            if (Port is >= 1 and <= 65535) h.Port = Port.Value;
+            if (Port is >= 1 and <= 65535 && h.Port != Port.Value)
+            {
+                h.Port = Port.Value;
+                h.OsDistro = null;
+                SshServerOs.ForgetProbes(h.Id);
+            }
             if (UsePublicIp != null && h.HasPublicIp) h.UsePublicIp = UsePublicIp.Value;
         }
         if (Favorite != null) h.Favorite = Favorite.Value;

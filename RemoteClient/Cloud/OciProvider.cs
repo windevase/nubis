@@ -26,7 +26,7 @@ public sealed partial class OciProvider : ICloudProvider
     /// <summary>페이지 무한 반복 방지 (페이지 토큰이 계속 바뀌며 끝나지 않는 경우)</summary>
     private const int MaxPages = 1000;
 
-    private static readonly Regex ProfileNamePattern = new("^[A-Za-z0-9_.@-]+$", RegexOptions.CultureInvariant);
+    private static readonly Regex ProfileNamePattern = new("^[A-Za-z0-9][A-Za-z0-9_.@-]*$", RegexOptions.CultureInvariant);
     private static readonly Regex RegionPattern = new("^[a-z0-9-]+$", RegexOptions.CultureInvariant);
 
     public CloudProvider Kind => CloudProvider.Oci;

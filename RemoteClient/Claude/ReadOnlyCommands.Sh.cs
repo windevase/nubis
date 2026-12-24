@@ -402,6 +402,13 @@ public static partial class ReadOnlyCommands
             case "blkid":
                 // -g 캐시 정리, -c <파일> 캐시 파일 지정 · -w <파일> 캐시 쓰기 (sudo blkid -c /etc/fstab 은 fstab 을 캐시로 덮어씀)
                 return !a.Any(x => ShortHas(x, "gcw") || LongPrefix(x, "garbage-collect", "cache-file", "write-cache"));
+            case "md5sum":
+            case "sha1sum":
+            case "sha256sum":
+            case "sha512sum":
+            case "cksum":
+                // -c/--check 는 입력 파일 내용을 읽어 목록의 다른 파일들까지 검증한다 (임의 파일 내용·존재 노출 가능)
+                return !a.Any(x => ShortHas(x, "c") || LongPrefix(x, "check"));
             default:
                 return true;
         }

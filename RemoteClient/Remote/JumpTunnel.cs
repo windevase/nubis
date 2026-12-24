@@ -43,9 +43,9 @@ public sealed class JumpTunnel : IDisposable
             throw new JumpTunnelException(L.F("점프 서버 '{0}' 에 저장된 사용자명이 없습니다 (호스트·Vault 에 계정을 저장하세요).", jump.DisplayName), JumpFailure.Config);
         ConnectionInfo connInfo;
         try { connInfo = SshAuth.Build(jump, jump.Username, jump.Password, prompter: prompter, info: info); }
-        catch (SshKeyLoadException ex)
+        catch (Exception ex) when (ex is SshKeyLoadException or InvalidOperationException)
         {
-            // 점프 서버의 키를 읽지 못함 (키 암호 틀림 등) — 설정 문제라 다시 시도하지 않는다
+            // 점프 서버의 키를 읽지 못함 (키 암호 틀림 등) 또는 비대화형 인증 정보 없음 — 설정 문제라 다시 시도하지 않는다
             throw new JumpTunnelException(L.F("점프 서버 '{0}' — {1}", jump.DisplayName, ex.Message), JumpFailure.Config, ex);
         }
         var client = new SshClient(connInfo) { KeepAliveInterval = TimeSpan.FromSeconds(30) };

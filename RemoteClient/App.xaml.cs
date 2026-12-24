@@ -55,7 +55,7 @@ public partial class App : Application
         AppPaths.ReportLegacyLeftovers();   // 예전 폴더에 지우지 못하고 남은 평문 서버·계정 파일 (시작 경고로)
 
         // 시작 화면 로그인 (설정한 경우). 로그인에 실패·취소하면 메인 창을 열지 않고 종료
-        if (!LoginWindow.EnsureAtStartup(out var signedIn))
+        if (!LoginWindow.EnsureAtStartup(out var signedIn, out var pendingLoginAudit))
         {
             Shutdown();
             return;
@@ -74,7 +74,7 @@ public partial class App : Application
         {
             Profiles.ActiveKey = key;
             var dir = Profiles.Dir(key);
-            var owner = key == cfg.OwnerKey;
+            var owner = string.Equals(key, cfg.OwnerKey, StringComparison.OrdinalIgnoreCase);
             // 예전 소유자 프로필을 옮기지 못했으면 이번 실행은 예전 폴더를 그대로 쓴다 (빈 새 폴더로 시작해 데이터가 가려지지 않게).
             // PreviousOwnerKey 가 남아 있어 다음 실행 때 다시 옮긴다
             if (owner && !Profiles.ClaimOwner(cfg, dir, AppPaths.RootDir, AppPaths.UsersDir))
@@ -85,6 +85,8 @@ public partial class App : Application
             // (AWS 자격 체인 · OCI_CLI_CONFIG_FILE 등 환경변수가 다른 프로필 값으로 남지 않게)
             CloudPaths.Apply();
         }
+        if (pendingLoginAudit is { } audit)
+            AuditLog.Write("login", audit.Targets, audit.Action, audit.Detail);
 
         // vault.json 을 미리 읽는다 — 처음 쓸 때 읽으면 읽기 실패 경고가 시작 경고 창(메인 창 Loaded)에 실리지 않는다
         try { VaultStore.Preload(); } catch { }
@@ -177,10 +179,27 @@ public partial class App : Application
         try
         {
             var exe = Environment.ProcessPath;
+            if (exe == null)
+            {
+                Dialog.Show(L.T("실행 파일 경로를 확인할 수 없어 다시 시작하지 못했습니다. 직접 닫고 다시 실행하세요."),
+                    "Nubis", MessageBoxButton.OK, MessageBoxImage.Error);
+                return false;
+            }
             // 새 프로세스는 이 프로세스가 끝나 단일 인스턴스 잠금이 풀릴 때까지 기다렸다가 시작한다
-            if (exe != null) System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(exe, WaitPreviousArg) { UseShellExecute = false });
+            if (System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(exe, WaitPreviousArg) { UseShellExecute = false }) == null)
+            {
+                Dialog.Show(L.T("새 Nubis 프로세스를 시작하지 못했습니다. 직접 닫고 다시 실행하세요."),
+                    "Nubis", MessageBoxButton.OK, MessageBoxImage.Error);
+                return false;
+            }
         }
-        catch { }
+        catch (Exception ex)
+        {
+            Dialog.Show(L.F("다시 시작하지 못했습니다: {0}", ex.Message),
+                "Nubis", MessageBoxButton.OK, MessageBoxImage.Error);
+            return false;
+        }
+        if (Current.MainWindow is Nubis.MainWindow mw) mw._restarting = true;
         Current.Shutdown();
         return true;
     }

@@ -25,8 +25,17 @@ public partial class SftpPanel
         (e.OriginalSource as FrameworkElement)?.DataContext is SftpItem { IsDir: true } dir ? dir.FullName : _cwd;
 
     /// <summary>이 패널에서 끌어낸 항목을 같은 패널에 다시 놓는 경우 (받았다가 그대로 다시 올리게 되므로 막는다)</summary>
-    private bool IsOwnDrag(IDataObject data) =>
-        data.GetDataPresent(SftpDragData.SourceFormat) && data.GetData(SftpDragData.SourceFormat) as string == _panelId;
+    private bool IsOwnDrag(IDataObject data)
+    {
+        try
+        {
+            return data.GetDataPresent(SftpDragData.SourceFormat) && data.GetData(SftpDragData.SourceFormat) as string == _panelId;
+        }
+        catch (System.Runtime.InteropServices.COMException)
+        {
+            return false;
+        }
+    }
 
     private void OnDragOver(object sender, DragEventArgs e)
     {
@@ -55,7 +64,14 @@ public partial class SftpPanel
         if (_cwd.Length == 0 || IsOwnDrag(e.Data)) return;
         var target = DropTarget(e);
         // 다른 SFTP 패널에서 끌어온 경우 여기서 GetData 가 원본 서버에서 임시 폴더로 받아 온다 (서버 간 복사)
-        if (e.Data.GetData(DataFormats.FileDrop) is string[] paths && paths.Length > 0) await UploadAsync(paths, target);
+        try
+        {
+            if (e.Data.GetData(DataFormats.FileDrop) is string[] paths && paths.Length > 0) await UploadAsync(paths, target);
+        }
+        catch (System.Runtime.InteropServices.COMException ex)
+        {
+            ShowStatus(L.F("업로드 실패: {0}", ex.Message), kind: ToastKind.Error);
+        }
     }
 
     private async void OnUploadClick(object sender, RoutedEventArgs e)

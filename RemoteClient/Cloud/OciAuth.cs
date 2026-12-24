@@ -102,8 +102,9 @@ public static class OciConfig
                 continue;
             }
             if (current == null) continue;   // 섹션 밖의 줄은 무시
-            var idx = line.IndexOf('=');
-            if (idx < 0) idx = line.IndexOf(':');
+            var eqIdx = line.IndexOf('=');
+            var colIdx = line.IndexOf(':');
+            var idx = eqIdx >= 0 && colIdx >= 0 ? Math.Min(eqIdx, colIdx) : (eqIdx >= 0 ? eqIdx : colIdx);
             if (idx <= 0) continue;
             var key = line[..idx].Trim();
             var value = line[(idx + 1)..].Trim();
@@ -194,9 +195,14 @@ public sealed class OciSigner : IDisposable
             keyId = $"{p.Tenancy.Trim()}/{p.User!.Trim()}/{p.Fingerprint!.Trim()}";
         }
 
+        if (HasInvalidKeyIdChar(keyId))
+            throw new InvalidOperationException(L.T("OCI 서명 키 식별자에 허용되지 않는 문자가 포함되어 있습니다."));
         var rsa = LoadKey(p.KeyFile, p.PassPhrase);
         return new OciSigner(rsa, keyId, p.IsSession, expires);
     }
+
+    private static bool HasInvalidKeyIdChar(string keyId) =>
+        keyId.Length == 0 || keyId.Any(c => c == '"' || char.IsControl(c) || char.IsWhiteSpace(c));
 
     /// <summary>PEM(PKCS#1 / PKCS#8 / 암호화 PKCS#8) RSA 개인 키 읽기</summary>
     private static RSA LoadKey(string keyFile, string? passPhrase)
@@ -345,9 +351,12 @@ public sealed class OciSigner : IDisposable
         byte[] sig;
         lock (_lock) sig = _rsa.SignData(Encoding.UTF8.GetBytes(signingString), HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
 
+        if (HasInvalidKeyIdChar(KeyId))
+            throw new InvalidOperationException(L.T("OCI 서명 키 식별자에 허용되지 않는 문자가 포함되어 있습니다."));
         var auth = $"Signature version=\"1\",keyId=\"{KeyId}\",algorithm=\"rsa-sha256\",headers=\"{SignedHeaders(withBody)}\",signature=\"{Convert.ToBase64String(sig)}\"";
         req.Headers.Remove("Authorization");
-        req.Headers.TryAddWithoutValidation("Authorization", auth);
+        if (!req.Headers.TryAddWithoutValidation("Authorization", auth))
+            throw new InvalidOperationException(L.T("OCI 서명 Authorization 헤더를 설정하지 못했습니다."));
     }
 
     public void Dispose() => _rsa.Dispose();

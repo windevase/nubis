@@ -26,7 +26,7 @@ public sealed class HostEntry : INotifyPropertyChanged
     public string? KeyPath { get; set; }
     /// <summary>Vault 계정 (사용자명·비밀번호·SSH 키). 고르면 이 계정이 호스트에 직접 적은 값보다 우선 (적은 값은 숨김, 해제하면 다시 사용)</summary>
     public Guid? VaultId { get; set; }
-    /// <summary>RDP: RD 게이트웨이 ("host" 또는 "host:port"). 비우면 mstsc 의 Default.rdp 게이트웨이 설정을 따른다</summary>
+    /// <summary>RDP: RD 게이트웨이 ("host" 또는 "host:port"). 비우면 RD 게이트웨이 없이 직접 연결한다</summary>
     public string? RdpGateway { get; set; }
     /// <summary>
     /// RDP: NLA(CredSSP)를 쓰지 않는다 (.rdp 의 enablecredsspsupport:i:0). Microsoft Entra ID(Azure AD)에 가입된 PC 에
@@ -309,6 +309,15 @@ public sealed class HostEntry : INotifyPropertyChanged
         return port is >= 1 and <= 65535 ? port : DefaultPort(p);
     }
 
+    /// <summary>실제로 로그인할 사용자명: EffectiveVaultId 계정의 사용자명 → 호스트 Username → 프로필 DefaultUsername</summary>
+    public string EffectiveUsername(CloudProfile? profile)
+    {
+        var vaultUser = VaultStore.Get(EffectiveVaultId(profile))?.Username;
+        if (!string.IsNullOrWhiteSpace(vaultUser)) return vaultUser;
+        if (!string.IsNullOrWhiteSpace(Username)) return Username;
+        return profile?.DefaultUsername ?? "";
+    }
+
     public HostEntry Clone()
     {
         var c = (HostEntry)MemberwiseClone();
@@ -319,6 +328,7 @@ public sealed class HostEntry : INotifyPropertyChanged
         c.PromptAnswers = PromptAnswers == null ? null : new Dictionary<string, string>(PromptAnswers);
         c.Tags = Tags == null ? null : new Dictionary<string, string>(Tags, StringComparer.OrdinalIgnoreCase);
         c.PortForwards = PortForwards?.ConvertAll(r => r.Clone());
+        c.Jump = Jump?.Clone();
         return c;
     }
 
@@ -329,14 +339,15 @@ public sealed class HostEntry : INotifyPropertyChanged
     public bool RefreshCredentialsFrom(HostEntry fresh)
     {
         // 점프 서버(바뀐 점프 서버 계정·주소 포함)는 계정 변경 여부와 상관없이 늘 최신으로
-        Jump = fresh.Jump;
+        Jump = fresh.Jump?.Clone();
         JumpHostId = fresh.JumpHostId;
         // 비밀번호는 풀어서 비교한다 — DPAPI 암호문은 같은 비밀번호도 암호화할 때마다 달라 "바뀜" 으로 잘못 판단했다
         var changed = Username != fresh.Username || !SamePassword(ProtectedPassword, fresh.ProtectedPassword) || KeyPath != fresh.KeyPath ||
-                      KeyMaterial != fresh.KeyMaterial || KeyPassphrase != fresh.KeyPassphrase || VaultId != fresh.VaultId;
+                      KeyMaterial != fresh.KeyMaterial || KeyPassphrase != fresh.KeyPassphrase || VaultId != fresh.VaultId ||
+                      RdpGateway != fresh.RdpGateway || RdpDisableNla != fresh.RdpDisableNla;
         if (!changed) return false;
-        (Username, ProtectedPassword, KeyPath, KeyMaterial, KeyPassphrase, VaultId) =
-            (fresh.Username, fresh.ProtectedPassword, fresh.KeyPath, fresh.KeyMaterial, fresh.KeyPassphrase, fresh.VaultId);
+        (Username, ProtectedPassword, KeyPath, KeyMaterial, KeyPassphrase, VaultId, RdpGateway, RdpDisableNla) =
+            (fresh.Username, fresh.ProtectedPassword, fresh.KeyPath, fresh.KeyMaterial, fresh.KeyPassphrase, fresh.VaultId, fresh.RdpGateway, fresh.RdpDisableNla);
         return true;
     }
 

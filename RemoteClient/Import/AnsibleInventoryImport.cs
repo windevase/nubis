@@ -55,21 +55,57 @@ public static partial class AnsibleInventoryImport
     /// 파일을 읽어 파싱한다. 인벤토리 옆의 group_vars/ · host_vars/ 변수 파일도 읽는다 (Ansible 과 같이 인벤토리 안 변수보다 우선).
     /// 파일을 못 읽으면 예외를 그대로 던진다 (호출하는 화면이 표시)
     /// </summary>
-    public static ImportResult ParseFile(string path) =>
-        Parse(ImportText.ReadFile(path), Path.GetDirectoryName(Path.GetFullPath(path)));
+    public static ImportResult ParseFile(string path)
+    {
+        var full = Path.GetFullPath(path);
+        var varsDir = Path.GetDirectoryName(full);
+        return Parse(ImportText.ReadFile(full), varsDir, DefaultBlockPath(varsDir));
+    }
+
+    /// <summary>기본 변수 파일 차단 규칙: UNC · \??\ 장치 경로 · UNC 로 이어지는 심볼릭 링크 거부</summary>
+    private static Func<string, string?> DefaultBlockPath(string? baseDir) => path =>
+    {
+        var t = (path ?? "").Trim();
+        if (t.StartsWith(@"\??\", StringComparison.Ordinal) || t.StartsWith("/??/", StringComparison.Ordinal))
+            return L.T("네트워크·장치 경로는 따라 읽지 않습니다.");
+        if (McpImport.IsUncLike(t))
+        {
+            var allowed = false;
+            if (!string.IsNullOrEmpty(baseDir) && McpImport.IsUncLike(baseDir))
+            {
+                try
+                {
+                    var bFull = Path.GetFullPath(baseDir).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+                    var tFull = Path.GetFullPath(t);
+                    allowed = tFull.StartsWith(bFull, StringComparison.OrdinalIgnoreCase);
+                }
+                catch { allowed = false; }
+            }
+            if (!allowed) return L.T("네트워크·장치 경로는 따라 읽지 않습니다.");
+        }
+        try
+        {
+            var full = Path.GetFullPath(t);
+            if (McpImport.IsUncLike(McpHelpers.FinalPath(full)))
+                return L.T("네트워크 경로로 이어지는 링크는 읽지 않습니다.");
+        }
+        catch { }
+        return null;
+    };
 
     /// <summary>
     /// INI / YAML 을 자동 판별해 파싱한다. varsDir 를 주면 그 폴더의 group_vars/ · host_vars/ 를 읽는다.
     /// blockPath: 변수 파일 검사 (막을 이유를 돌려주면 건너뜀 — MCP 에서 데이터 폴더 등 차단용)
+    /// readFile: 변수 파일 읽기 함수 (테스트·샌드박스용, null 이면 ImportText.ReadFile)
     /// </summary>
-    public static ImportResult Parse(string text, string? varsDir = null, Func<string, string?>? blockPath = null)
+    public static ImportResult Parse(string text, string? varsDir = null, Func<string, string?>? blockPath = null, Func<string, string>? readFile = null)
     {
         text ??= "";
         if (text.Length > 0 && text[0] == '﻿') text = text.Substring(1);
         var inv = new Inventory();
         if (LooksLikeYaml(text)) ParseYaml(text, inv);
         else ParseIni(text, inv);
-        if (!string.IsNullOrEmpty(varsDir)) LoadVarsDirs(inv, varsDir, blockPath);
+        if (!string.IsNullOrEmpty(varsDir)) LoadVarsDirs(inv, varsDir, blockPath, readFile);
         return inv.Build();
     }
 

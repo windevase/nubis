@@ -38,32 +38,73 @@ public partial class SftpPanel
     {
         if (rawReplace && !(SftpRaw.LStatSupported && SftpRaw.PosixRenameSupported && remote.StartsWith('/')))
             throw new McpToolException(McpSftpRules.RawReplaceUnavailableMessage(remote));
-        var old = knownMissing ? null : await Task.Run(() => rawReplace ? TryLStatAttributes(c, remote) : TryGetAttributes(c, remote), ct);
+        var old = knownMissing ? null : await Task.Run(() => rawReplace || (SftpRaw.LStatSupported && remote.StartsWith('/')) ? TryLStatAttributes(c, remote) : TryGetAttributes(c, remote), ct);
         if (rawReplace && old is { IsSymbolicLink: true })
             throw new McpToolException(McpSftpRules.LinkChangedMessage(remote));
         if (old == null)
         {
             // 로컬 스트림을 먼저 열어 열기 실패 시 존재하던 원격 파일을 지우지 않게 하고,
-            // rawReplace 모드에서는 FileMode.CreateNew(O_CREAT|O_EXCL) 로 심볼릭 링크/동시 생성 TOCTOU 를 막는다
+            // OpenCreateNewWrite(SSH_FXF_CREAT|EXCL, REALPATH 없음)로 심볼릭 링크/동시 생성 TOCTOU 를 막는다
             using var local = open();
             var remoteCreated = false;
+            var alreadyExists = false;
             try
             {
-                if (rawReplace)
+                ct.ThrowIfCancellationRequested();
+                if (SftpRaw.OpenCreateNewSupported && remote.StartsWith('/'))
+                {
+                    Stream? remoteStream = null;
+                    try
+                    {
+                        remoteStream = await Task.Run(() => SftpRaw.OpenCreateNewWrite(c, remote), ct);
+                        remoteCreated = true;
+                    }
+                    catch (SftpException) when (!rawReplace)
+                    {
+                        // knownMissing 이후 동시 생성된 경우 — 지우지 않고 아래 덮어쓰기 경로로 넘긴다
+                        alreadyExists = true;
+                    }
+                    if (remoteStream != null)
+                    {
+                        await using (remoteStream)
+                        {
+                            var buf = new byte[32 * 1024];
+                            ulong uploaded = 0;
+                            int n;
+                            while ((n = await local.ReadAsync(buf, ct)) > 0)
+                            {
+                                ct.ThrowIfCancellationRequested();
+                                await remoteStream.WriteAsync(buf.AsMemory(0, n), ct);
+                                uploaded += (ulong)n;
+                                ReportUploadProgress(progress, uploaded);
+                            }
+                            await remoteStream.FlushAsync(ct);
+                        }
+                        return;
+                    }
+                }
+                else if (rawReplace)
                 {
                     await Task.Run(() => { using var _ = c.Open(remote, FileMode.CreateNew, FileAccess.Write); }, ct);
                     remoteCreated = true;
+                    await UploadStreamAsync(c, local, remote, progress, ct);
+                    return;
                 }
                 else
                 {
                     remoteCreated = true;
+                    await UploadStreamAsync(c, local, remote, progress, ct);
+                    return;
                 }
-                await UploadStreamAsync(c, local, remote, progress, ct);
             }
             catch
             {
                 if (remoteCreated) await Task.Run(() => { RemoveQuietly(c, remote); });
                 throw;
+            }
+            if (alreadyExists)
+            {
+                await UploadStreamAsync(c, local, remote, progress, ct);
             }
             return;
         }
@@ -377,9 +418,28 @@ public partial class SftpPanel
     /// 빈 파일을 "없을 때만" 만들고(O_CREAT|O_EXCL — 이미 있거나 링크면 실패) 소유자만 읽고 쓰게(0600) 한다.
     /// 내용은 그 뒤에 쓰므로 umask 권한(0644)으로 내용이 보이는 순간이 없다. 권한 변경 실패는 무시 (파일은 이미 내 것)
     /// </summary>
+    internal static readonly System.Reflection.MethodInfo? UploadProgressSetter =
+        typeof(Renci.SshNet.UploadFileProgressReport)
+            .GetProperty(nameof(Renci.SshNet.UploadFileProgressReport.TotalBytesUploaded))
+            ?.GetSetMethod(nonPublic: true);
+
+    internal static void ReportUploadProgress(IProgress<Renci.SshNet.UploadFileProgressReport> progress, ulong uploaded)
+    {
+        if (UploadProgressSetter == null) return;
+        try
+        {
+            object boxed = default(Renci.SshNet.UploadFileProgressReport);
+            UploadProgressSetter.Invoke(boxed, new object[] { uploaded });
+            progress.Report((Renci.SshNet.UploadFileProgressReport)boxed);
+        }
+        catch { }
+    }
+
     private static void CreatePrivate(SftpClient c, string path)
     {
-        using (c.Open(path, FileMode.CreateNew, FileAccess.Write)) { }
+        using (SftpRaw.OpenCreateNewSupported && path.StartsWith('/')
+            ? SftpRaw.OpenCreateNewWrite(c, path)
+            : c.Open(path, FileMode.CreateNew, FileAccess.Write)) { }
         try
         {
             var a = c.GetAttributes(path);

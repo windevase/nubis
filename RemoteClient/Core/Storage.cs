@@ -197,18 +197,31 @@ public static class SafeFile
         }
         try
         {
-            if (keepBackup && File.Exists(path))
+            const int attempts = 3;
+            const int retryDelayMs = 60;
+            for (var attempt = 1; ; attempt++)
             {
                 try
                 {
-                    File.Replace(tmp, path, BackupPath(path), ignoreMetadataErrors: true);
+                    if (keepBackup && File.Exists(path))
+                    {
+                        try
+                        {
+                            File.Replace(tmp, path, BackupPath(path), ignoreMetadataErrors: true);
+                            return;
+                        }
+                        catch (IOException) { /* 아래 Move 로 (Replace 가 실패해도 tmp 는 남아 있다) */ }
+                        catch (UnauthorizedAccessException) { }
+                        catch (PlatformNotSupportedException) { }
+                    }
+                    File.Move(tmp, path, overwrite: true);
                     return;
                 }
-                catch (IOException) { /* 아래 Move 로 (Replace 가 실패해도 tmp 는 남아 있다) */ }
-                catch (UnauthorizedAccessException) { }
-                catch (PlatformNotSupportedException) { }
+                catch (Exception ex) when (attempt < attempts && (ex is IOException or UnauthorizedAccessException))
+                {
+                    System.Threading.Thread.Sleep(retryDelayMs);
+                }
             }
-            File.Move(tmp, path, overwrite: true);
         }
         catch
         {
@@ -684,12 +697,15 @@ public static class HostStore
 
     public static List<HostEntry> Load()
     {
-        var hosts = SafeFile.LoadProtected(AppPaths.HostsFile, s => JsonSerializer.Deserialize<List<HostEntry>>(s, Options), () => new List<HostEntry>(), out var failed);
-        LoadFailed = failed;
-        var migrated = false;
-        foreach (var h in hosts) migrated |= h.MigrateLegacyVault();
-        if (migrated) { try { Save(hosts); } catch { } }
-        return hosts;
+        lock (WriteGate)
+        {
+            var hosts = SafeFile.LoadProtected(AppPaths.HostsFile, s => JsonSerializer.Deserialize<List<HostEntry>>(s, Options), () => new List<HostEntry>(), out var failed);
+            LoadFailed = failed;
+            var migrated = false;
+            foreach (var h in hosts) migrated |= h.MigrateLegacyVault();
+            if (migrated) { try { Save(hosts); } catch { } }
+            return hosts;
+        }
     }
 
     private static readonly object WriteGate = new();

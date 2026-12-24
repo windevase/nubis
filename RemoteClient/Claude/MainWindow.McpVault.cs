@@ -352,7 +352,16 @@ public partial class MainWindow
             throw new McpToolException("승인을 기다리는 동안 Vault 계정이 지워져 바꾸지 않았습니다.");
         }
         var id = target?.Id;
-        SettingsStore.Update(x => { if (rdp) x.DefaultRdpVaultId = id; else x.DefaultSshVaultId = id; });
+        var prevId = cur;
+        var saved = SettingsStore.Update(
+            x => { if (rdp) x.DefaultRdpVaultId = id; else x.DefaultSshVaultId = id; },
+            revertOnFailure: x => { if (rdp) x.DefaultRdpVaultId = prevId; else x.DefaultSshVaultId = prevId; });
+        if (!saved)
+        {
+            var reason = SettingsStore.LastWriteError ?? "알 수 없음";
+            AuditLog.Write("vault_set_default", new[] { $"{proto} 기본 계정" }, command, "실패: 저장하지 못함 (" + reason + ")");
+            throw new McpToolException($"settings.json 에 저장하지 못해 기본 Vault 계정을 바꾸지 않았습니다: {reason}");
+        }
         if (SettingsPage.Visibility == Visibility.Visible) RefreshPreferences();
         RefreshVault();
         RefreshHosts();

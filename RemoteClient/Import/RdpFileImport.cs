@@ -85,6 +85,7 @@ public static class RdpFileImport
     /// </summary>
     public static ImportResult Parse(string text, string name)
     {
+        text = (text ?? "").TrimStart('\uFEFF');
         var result = ImportResult.Empty();
         var label = CleanName(name);
         if (label.Length > MaxNameLength) label = label[..MaxNameLength].Trim();

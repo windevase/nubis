@@ -97,6 +97,7 @@ public partial class MainWindow
         if (_hosts.Contains(saved))
         {
             saved.LastConnected = DateTime.Now;
+            _hostsDirtyOnHome = true;
             SaveHostsSoon();   // 연결 시각은 몇 초 늦게 저장돼도 된다 — 일괄 연결이 호스트 수만큼 저장하지 않게 묶는다
         }
         return tab;
@@ -199,8 +200,12 @@ public partial class MainWindow
             ? entry : null;
     }
 
-    private HostEntry WithProfileDefaults(HostEntry h) =>
-        AttachJump(h, h.WithDefaults(_profiles.FirstOrDefault(p => p.Id == h.CloudProfileId)));
+    private HostEntry WithProfileDefaults(HostEntry h)
+    {
+        var c = h.WithDefaults(_profiles.FirstOrDefault(p => p.Id == h.CloudProfileId));
+        if (ReferenceEquals(c, h)) c = h.Clone();
+        return AttachJump(h, c);
+    }
 
     /// <summary>
     /// 점프 서버(ProxyJump): 목록의 다른 SSH 호스트를 접속용 사본(계정·주소 채운 것)으로 붙인다.
@@ -295,12 +300,19 @@ public partial class MainWindow
             DispatcherPriority.Loaded);
     }
 
+    private bool _hostsDirtyOnHome;
+
     private void SelectHome()
     {
         foreach (var t in _tabs) t.IsSelected = false;
         HideSplitLayout();   // 나란히 보기 훅·머리줄 (MainWindow.SplitView.cs)
         SessionsHost.Visibility = Visibility.Collapsed;
         HomeView.Visibility = Visibility.Visible;
+        if (_hostsDirtyOnHome)
+        {
+            _hostsDirtyOnHome = false;
+            RefreshHosts();
+        }
         // 선택된 홈 탭은 본문 바탕(Layer2)과 이어진다. 선택 해제는 Brushes.Transparent — XAML 트리거가 이 인스턴스로 판단한다
         HomeTab.Background = (Brush)FindResource("Layer2Bg");
         UpdateActiveContext();

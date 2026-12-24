@@ -30,7 +30,7 @@ public static partial class ReadOnlyCommands
     {
         // 프로세스·서비스·파일·레지스트리
         "Get-Process", "Get-Service", "Get-ChildItem", "Get-Content", "Get-Item", "Get-ItemProperty", "Get-ItemPropertyValue",
-        "Get-Location", "Get-PSDrive", "Get-Acl", "Get-FileHash", "Get-AuthenticodeSignature", "Get-PfxCertificate",
+        "Get-Location", "Get-PSDrive", "Get-Acl", "Get-FileHash", "Get-AuthenticodeSignature",
         "Test-Path", "Resolve-Path", "Set-Location",
         // 시스템 정보
         "Get-Date", "Get-Uptime", "Get-TimeZone", "Get-Culture", "Get-Host", "Get-ComputerInfo", "Get-HotFix", "Get-CimInstance", "Get-WmiObject",

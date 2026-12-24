@@ -130,9 +130,9 @@ public static partial class ReadOnlyCommands
     private static readonly ReadSpec GrepSpec = new()
     {
         FirstIsPattern = true, ShortValue = "ABCDdm", ShortPattern = "e", ShortPathPattern = "f", ShortRecursive = "rR", DirRecurse = true,
-        LongValue = S("after-context before-context context max-count include exclude exclude-dir directories devices label binary-files group-separator"),
+        LongValue = S("after-context before-context max-count include exclude exclude-dir directories devices label binary-files group-separator"),
         LongPattern = S("regexp"), LongPathPattern = S("file"), LongPath = S("exclude-from"), LongRecursive = S("recursive dereference-recursive"),
-        LongFlag = S("ignore-case no-ignore-case invert-match word-regexp line-regexp count files-with-matches files-without-match only-matching quiet silent " +
+        LongFlag = S("context ignore-case no-ignore-case invert-match word-regexp line-regexp count files-with-matches files-without-match only-matching quiet silent " +
                      "no-messages with-filename no-filename line-number byte-offset initial-tab null null-data text basic-regexp extended-regexp fixed-strings " +
                      "perl-regexp no-group-separator line-buffered unix-byte-offsets binary color colour help version"),
     };
@@ -197,7 +197,7 @@ public static partial class ReadOnlyCommands
         ["jq"] = new()
         {
             FirstIsPattern = true, ShortValue = "L", ShortPathPattern = "f",
-            LongValue = S("indent library-path"), LongValue2 = S("arg argjson"), LongPath2 = S("slurpfile rawfile"), LongPathPattern = S("from-file"),
+            LongValue = S("indent library-path"), LongValue2 = S("arg argjson"), LongPath2 = S("slurpfile rawfile argfile"), LongPathPattern = S("from-file"),
             LongFlag = S("null-input raw-input slurp compact-output raw-output join-output ascii-output sort-keys color-output monochrome-output tab seq stream " +
                          "unbuffered exit-status args jsonargs help version"),
         },
@@ -373,7 +373,7 @@ public static partial class ReadOnlyCommands
     {
         why = "";
         foreach (var p in ShExtraPathOptions(cmd, a))
-            if (!ReadAllowedLinux(p, _shCwd)) { why = $"파일 목록·내용을 읽는 옵션의 대상이 허용 위치가 아님: {p}"; return false; }
+            if (p == "-" || !ReadAllowedLinux(p, _shCwd)) { why = $"파일 목록·내용을 읽는 옵션의 대상이 허용 위치가 아님: {p}"; return false; }
         return ShDevPathsOk(cmd, a, out why);
     }
 
@@ -385,7 +385,9 @@ public static partial class ReadOnlyCommands
         var recursive = false;
         if (ShReadSpecs.TryGetValue(cmd, out var spec)) paths = ShReadOperands(spec, a, out recursive);
         else ShTakeInputRedirects(a, paths);
-        paths.AddRange(ShExtraPathOptions(cmd, a));
+        var extraPaths = ShExtraPathOptions(cmd, a);
+        if (extraPaths.Any(p => p == "-")) { why = "파일 목록·내용을 읽는 옵션의 대상에 표준 입력(-)은 허용하지 않음"; return false; }
+        paths.AddRange(extraPaths);
         var cwd = _shCwd;
         foreach (var p in paths)
         {

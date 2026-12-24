@@ -116,7 +116,7 @@ public static partial class AnsibleInventoryImport
                 limit = Math.Min(MaxHosts, remaining);
             }
             var (names, port, truncated) = ExpandHostPattern(pattern, limit);
-            if (hasRange) _expanded += names.Count;
+            if (hasRange) _expanded += Math.Max(names.Count, truncated ? limit : 1);
             if (truncated) { if (limit < MaxHosts) _expansionLimitHit = true; else _limitHit = true; }
             foreach (var name in names)
             {

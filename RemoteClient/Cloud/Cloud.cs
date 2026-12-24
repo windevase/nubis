@@ -280,11 +280,13 @@ public static class CloudProviders
         AutomaticDecompression = System.Net.DecompressionMethods.GZip | System.Net.DecompressionMethods.Deflate,
     }) { Timeout = TimeSpan.FromSeconds(60) };
 
-    /// <summary>CLI 명령(--profile 등)에 안전하게 넣을 수 있는 프로필 이름인지 확인 (영숫자 · _ · . · @ · - 와 선택적으로 / 만 허용)</summary>
+    /// <summary>CLI 명령(--profile 등)에 안전하게 넣을 수 있는 프로필 이름인지 확인 (영숫자로 시작, 영숫자 · _ · . · @ · - 와 선택적으로 / 만 허용)</summary>
     internal static string SafeCliProfileName(string? name, string fallback = "default", bool allowSlash = false)
     {
         var n = (name ?? "").Trim();
         if (n.Length == 0) return fallback;
+        if (!char.IsAsciiLetterOrDigit(n[0]))
+            throw new InvalidOperationException($"Invalid cloud profile name: {n}");
         foreach (var ch in n)
             if (!((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch is '_' or '.' or '@' or '-' || (allowSlash && ch == '/')))
                 throw new InvalidOperationException($"Invalid cloud profile name: {n}");
@@ -318,7 +320,11 @@ public static class CloudProviders
         return (bag.ToList(), errors.OrderBy(e => e, StringComparer.Ordinal).ToList());
     }
 
-    internal static string FirstLine(string s) => (s ?? "").Split('\n')[0].Trim();
+    internal static string FirstLine(string s)
+    {
+        var line = (s ?? "").Split('\n')[0].Trim();
+        return line.Length > 500 ? line[..500] + "…" : line;
+    }
 
     // JsonElement 편의 함수
     internal static string Str(this JsonElement e, string name) =>
@@ -353,10 +359,17 @@ public static class CloudProviders
                 // JsonDocument 는 풀(ArrayPool)에서 빌린 버퍼를 쓰므로 Dispose 로 돌려준다 (매 조회마다 버퍼가 GC 로만 회수되지 않게)
                 using var errDoc = JsonDocument.Parse(body);
                 var err = errDoc.RootElement.Obj("error");
-                msg = err.ValueKind == JsonValueKind.Object ? err.Str("message") : body;
+                if (err.ValueKind == JsonValueKind.Object)
+                {
+                    msg = err.Str("message");
+                    if (string.IsNullOrWhiteSpace(msg)) msg = err.Str("code");
+                }
+                else msg = body;
             }
             catch { msg = body; }
-            throw new HttpRequestException($"{(int)resp.StatusCode} {FirstLine(msg)}");
+            var snippet = FirstLine(msg);
+            if (snippet.Length > 300) snippet = snippet[..300] + "…";
+            throw new HttpRequestException($"{(int)resp.StatusCode} {snippet}", inner: null, statusCode: resp.StatusCode);
         }
         // Clone 한 값은 문서와 무관하게 남으므로 문서는 바로 돌려준다
         using var doc = JsonDocument.Parse(body);

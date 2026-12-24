@@ -483,7 +483,9 @@ public partial class MainWindow
     private static void CreateNewRemoteFile(SftpClient c, string path, Stream source, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        var s = c.Open(path, FileMode.CreateNew, FileAccess.Write);
+        var s = SftpRaw.OpenCreateNewSupported && path.StartsWith('/')
+            ? SftpRaw.OpenCreateNewWrite(c, path)
+            : c.Open(path, FileMode.CreateNew, FileAccess.Write);
         try
         {
             try

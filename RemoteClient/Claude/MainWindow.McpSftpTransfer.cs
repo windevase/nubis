@@ -234,6 +234,27 @@ public partial class MainWindow
         if (mode == "overwrite" && !SftpRaw.PosixRenameSupported)
             throw new McpToolException("이 SSH.NET 버전에서는 링크를 건드리지 않고 파일을 교체할 수 없어(posix-rename 없음) on_conflict=overwrite 를 쓸 수 없습니다.");
 
+        // UNC 경로는 존재 확인·정규화(FinalPath)만으로도 그 서버에 Windows 자격 증명(NTLM)을 보낼 수 있다.
+        // 외부 공유는 BlockedUploadReason 이 허용하지만, 파일 시스템에 닿기 전에 먼저 사용자 승인을 받는다
+        var uncLocals = locals.Where(McpImport.IsUncLike).ToList();
+        if (uncLocals.Count > 0)
+        {
+            foreach (var u in uncLocals)
+            {
+                if (u.Length >= 4 && (u[3] is '\\' or '/') &&
+                    ((u[0] is '\\' or '/') && (u[1] is '\\' or '/') && u[2] is '?' or '.' || (u[0] is '\\' or '/') && u[1] == '?' && u[2] == '?'))
+                    throw new McpToolException("장치 경로는 업로드할 수 없습니다. 드라이브 경로(C:\\...)나 일반 네트워크 공유 경로를 쓰세요.");
+                if (McpHelpers.IsLocalOrAdminUnc(u))
+                    throw new McpToolException("이 PC 를 가리키는 네트워크 경로나 관리 공유($)는 업로드할 수 없습니다. 드라이브 경로(C:\\...)를 쓰세요.");
+            }
+            var uncWhat = string.Join("\n", uncLocals.Select(McpHelpers.VisibleControlChars));
+            var uncOk = await OnUiAsync(() => AskApprovalAsync("sftp_upload", L.T("Claude 가 네트워크 경로(UNC) 접근을 요청합니다"),
+                L.T("파일 정보를 확인하기 위해 아래 네트워크 경로에 접속합니다. 이 PC 의 Windows 자격 증명(NTLM)이 해당 서버로 전송됩니다. 믿을 수 있는 서버인지 확인하세요."),
+                new[] { conn.Label }, uncWhat));
+            AuditLog.Write("sftp_upload", new[] { conn.Label }, $"UNC 사전 확인: {string.Join(", ", uncLocals)}", uncOk ? "승인" : "거부");
+            if (!uncOk) throw new McpToolException("사용자가 네트워크 경로(UNC) 접근을 거부했습니다.");
+        }
+
         // 로컬 폴더 훑기·파일마다 검사는 디스크를 오래 읽을 수 있어 UI 스레드에서 돌지 않게 (앞의 await 가 UI 스레드에서 이어질 수 있음)
         var tops = await Task.Run(() => ScanUploadLocals(locals, McpRequest.Token), McpRequest.Token);
         var fileCount = tops.Sum(t => t.Files.Count);

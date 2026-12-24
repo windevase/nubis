@@ -16,6 +16,7 @@ public partial class SftpPanel
     private string? _runAs;
     /// <summary>확인된 sudo 비밀번호 — 같은 패널에서 다시 열 때 묻지 않게 (메모리에만)</summary>
     private string? _sudoPassword;
+    private string? _sudoLoginPasswordUsed;
     private readonly HashSet<string> _runAsFailed = [];
     /// <summary>전송 중이라 상태줄에 못 띄운 알림 — 전송이 끝날 때 결과 문구에 붙인다</summary>
     private string? _pendingNotice;
@@ -80,11 +81,18 @@ public partial class SftpPanel
         if (_runAs is not { } user) return null;
         if (user == auth.User) { _runAs = null; return null; }
         var shell = _getShell?.Invoke();
+        var loginPassword = SudoLoginPassword?.Invoke() ?? auth.Password;
+        if (_sudoLoginPasswordUsed != null && !string.Equals(_sudoLoginPasswordUsed, loginPassword, StringComparison.Ordinal))
+            _sudoPassword = null;
         try
         {
             var (client, home, password) = await Task.Run(() =>
-                SudoSftp.Open(shell, user, SudoLoginPassword?.Invoke() ?? auth.Password, _sudoPassword, reason => Dispatcher.Invoke(() => AskSudoPassword(auth, user, reason))));
-            if (password != null) _sudoPassword = password;
+                SudoSftp.Open(shell, user, loginPassword, _sudoPassword, reason => Dispatcher.Invoke(() => AskSudoPassword(auth, user, reason))));
+            if (password != null)
+            {
+                _sudoPassword = password;
+                _sudoLoginPasswordUsed = loginPassword;
+            }
             _home = home;
             return client;
         }
@@ -115,6 +123,8 @@ public partial class SftpPanel
     public void ResetRunAs() => Dispatcher.Invoke(() =>
     {
         _runAs = null;
+        _sudoPassword = null;
+        _sudoLoginPasswordUsed = null;
         _runAsFailed.Clear();
         _separateAuthFailed = null;
         _followFailed = null;

@@ -316,7 +316,7 @@ public static partial class ReadOnlyCommands
 
     private static readonly string[] GrepValueLong =
     {
-        "include", "exclude", "exclude-dir", "exclude-from", "max-count", "context", "after-context", "before-context", "regexp", "file",
+        "include", "exclude", "exclude-dir", "exclude-from", "max-count", "after-context", "before-context", "regexp", "file",
         "directories", "devices", "label", "binary-files", "group-separator",
     };
 

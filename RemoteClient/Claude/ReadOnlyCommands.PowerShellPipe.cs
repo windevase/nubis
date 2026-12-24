@@ -34,7 +34,7 @@ public static partial class ReadOnlyCommands
     /// </summary>
     private static readonly HashSet<string> PsStarUnsafeSources = new(StringComparer.OrdinalIgnoreCase)
     {
-        "Get-Process", "Get-Command", "Get-Website", "Get-IISSite", "Get-WebApplication", "Get-Item",
+        "Get-Process", "Get-Command", "Get-Module", "Get-Website", "Get-IISSite", "Get-WebApplication", "Get-Item",
     };
 
     /// <summary>password · privatekey 가 들어 있어도 비밀이 아닌 속성 이름 (Get-LocalUser 의 메타데이터 · 인증서 HasPrivateKey 는 개인키 존재 여부일 뿐)</summary>
@@ -94,7 +94,7 @@ public static partial class ReadOnlyCommands
         if (cmdlet is "Get-Command" or "Get-Help" && args.Any(PsPathLikeArg))
         { reason = $"{cmdlet} 에 경로 모양의 인자(\\ / : · .ps1 .psm1 .psd1 .bat .cmd)는 자동 승인하지 않음"; return false; }
         if (cmdlet is "Get-CimInstance" or "Get-WmiObject") return PsWmiOk(cmdlet, args, out reason);
-        if (cmdlet is "Get-WinEvent" or "Get-EventLog") return PsEventLogOk(args, out reason);
+        if (cmdlet is "Get-WinEvent" or "Get-EventLog") return PsEventLogOk(cmdlet, args, out reason);
         return true;
     }
 
@@ -232,11 +232,16 @@ public static partial class ReadOnlyCommands
 
     /// <summary>
     /// Get-WinEvent · Get-EventLog: PowerShell 스크립트 블록 로그(Microsoft-Windows-PowerShell/Operational · Windows PowerShell · PowerShellCore/Operational) 는 비밀이 흔해 거부.
-    /// 이름에 powershell 이 있는 값은 어디에 있든 거부, 와일드카드로 그 로그를 고르지 못하게 -FilterXPath 값 밖의 * ? 도 거부, -FilterXml 거부
+    /// 이름에 powershell 이 있는 값은 어디에 있든 거부, 와일드카드로 그 로그를 고르지 못하게 -FilterXPath 값 밖의 * ? 도 거부, -FilterXml 거부.
+    /// 또한 Get-WinEvent 는 명시적인 로그/공급자 선택(-LogName · -ListLog · -ProviderName · -ListProvider 또는 위치 로그 이름)이 있어야 하며,
+    /// Get-EventLog 는 -LogName · 위치 로그 이름 · -List 중 하나가 있어야 한다.
     /// </summary>
-    private static bool PsEventLogOk(List<PsTok> args, out string reason)
+    private static bool PsEventLogOk(string cmdlet, List<PsTok> args, out string reason)
     {
         reason = "";
+        var hasLogSelection = false;
+        var hasList = false;
+        var isWinEvent = cmdlet.Equals("Get-WinEvent", StringComparison.OrdinalIgnoreCase);
         for (var k = 0; k < args.Count; k++)
         {
             var a = args[k];
@@ -245,19 +250,65 @@ public static partial class ReadOnlyCommands
             if (a.Kind == PsKind.Word && PsParamName(a.Text, out var p))
             {
                 if (p.Length >= 7 && "filterxml".StartsWith(p, StringComparison.Ordinal)) { reason = "-FilterXml 은 자동 승인하지 않음"; return false; }
+                var colon = a.Text.IndexOf(':');
+                var hasInlineVal = colon >= 0 && colon < a.Text.Length - 1;
                 if (p.Length >= 7 && "filterxpath".StartsWith(p, StringComparison.Ordinal))
                 {
                     // XPath 의 * 는 질의 문법 — 값은 와일드카드 검사에서 뺀다 (값 안의 powershell 은 위에서 이미 봄)
-                    var colon = a.Text.IndexOf(':');
-                    if (!(colon >= 0 && colon < a.Text.Length - 1) && k + 1 < args.Count && (args[k + 1].Kind is PsKind.Word or PsKind.Str))
+                    if (!hasInlineVal && k + 1 < args.Count && (args[k + 1].Kind is PsKind.Word or PsKind.Str))
                     {
                         if (args[k + 1].Text.Contains("powershell", StringComparison.OrdinalIgnoreCase)) { reason = "PowerShell 이벤트 로그"; return false; }
                         k++;
                     }
                     continue;
                 }
+                if (isWinEvent && (
+                    "logname".StartsWith(p, StringComparison.Ordinal) ||
+                    (p.Length >= 5 && "listlog".StartsWith(p, StringComparison.Ordinal)) ||
+                    "providername".StartsWith(p, StringComparison.Ordinal) ||
+                    (p.Length >= 5 && "listprovider".StartsWith(p, StringComparison.Ordinal))))
+                {
+                    var val = hasInlineVal ? a.Text[(colon + 1)..] : (k + 1 < args.Count && args[k + 1].Kind is PsKind.Word or PsKind.Str ? args[++k].Text : "");
+                    if (val.Contains("powershell", StringComparison.OrdinalIgnoreCase)) { reason = "PowerShell 이벤트 로그(스크립트 블록 로그에 비밀이 흔함)"; return false; }
+                    if (val.IndexOfAny(new[] { '*', '?' }) >= 0) { reason = "이벤트 로그 이름·공급자의 와일드카드"; return false; }
+                    if (!string.IsNullOrWhiteSpace(val)) hasLogSelection = true;
+                    continue;
+                }
+                if (!isWinEvent && "logname".StartsWith(p, StringComparison.Ordinal))
+                {
+                    var val = hasInlineVal ? a.Text[(colon + 1)..] : (k + 1 < args.Count && args[k + 1].Kind is PsKind.Word or PsKind.Str ? args[++k].Text : "");
+                    if (val.Contains("powershell", StringComparison.OrdinalIgnoreCase)) { reason = "PowerShell 이벤트 로그(스크립트 블록 로그에 비밀이 흔함)"; return false; }
+                    if (val.IndexOfAny(new[] { '*', '?' }) >= 0) { reason = "이벤트 로그 이름·공급자의 와일드카드"; return false; }
+                    if (!string.IsNullOrWhiteSpace(val)) hasLogSelection = true;
+                    continue;
+                }
+                if (!isWinEvent && "list".StartsWith(p, StringComparison.Ordinal))
+                {
+                    hasList = true;
+                    continue;
+                }
+                // 다른 값 매개변수의 다음 인자를 위치 로그 이름으로 오인하지 않도록 소비한다
+                if (!hasInlineVal && k + 1 < args.Count && args[k + 1].Kind is PsKind.Word or PsKind.Str &&
+                    !(args[k + 1].Kind == PsKind.Word && PsParamName(args[k + 1].Text, out _)))
+                {
+                    var next = args[++k].Text;
+                    if (next.Contains("powershell", StringComparison.OrdinalIgnoreCase)) { reason = "PowerShell 이벤트 로그(스크립트 블록 로그에 비밀이 흔함)"; return false; }
+                    if (next.IndexOfAny(new[] { '*', '?' }) >= 0) { reason = "이벤트 로그 이름·공급자의 와일드카드"; return false; }
+                }
+                continue;
             }
             if (a.Text.IndexOfAny(new[] { '*', '?' }) >= 0) { reason = "이벤트 로그 이름·공급자의 와일드카드"; return false; }
+            if (!string.IsNullOrWhiteSpace(a.Text)) hasLogSelection = true;
+        }
+        if (isWinEvent && !hasLogSelection)
+        {
+            reason = "Get-WinEvent 는 -LogName · -ListLog · -ProviderName · -ListProvider 등 명시적인 대상 로그 지정이 필요함";
+            return false;
+        }
+        if (!isWinEvent && !hasLogSelection && !hasList)
+        {
+            reason = "Get-EventLog 는 -LogName · 위치 로그 이름 · -List 지정이 필요함";
+            return false;
         }
         return true;
     }

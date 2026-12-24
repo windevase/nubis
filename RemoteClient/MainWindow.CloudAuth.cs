@@ -92,7 +92,12 @@ public partial class MainWindow
     /// </summary>
     private static string StartLogin(CloudProvider provider, CloudProfile? p)
     {
-        var cmd = CloudProviders.Get(provider).LoginCommand(p);
+        string cmd;
+        try { cmd = CloudProviders.Get(provider).LoginCommand(p); }
+        catch (InvalidOperationException ex)
+        {
+            return L.F("로그인 명령을 만들지 못했습니다: {0}", ex.Message);
+        }
         if (!McpCloudHelpers.IsSafeLogin(p?.Name, p?.TenantId, cmd))
             return L.F("프로필 이름 또는 로그인 명령에 명령줄에 넣을 수 없는 문자가 있어 실행하지 않습니다. 터미널에서 직접 로그인하세요: {0}", cmd);
         return LaunchLoginCommand(cmd, out _);

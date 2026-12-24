@@ -36,6 +36,8 @@ public sealed record AdImportOptions(string Domain, string? Server, string? User
 public static partial class ActiveDirectoryImport
 {
     private const int PageSize = 500;
+    private const int MaxPages = 200;
+    private const int MaxHosts = 10_000;
     private const int DnsParallel = 16;
     private static readonly TimeSpan TcpProbeTimeout = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan LdapTimeout = TimeSpan.FromSeconds(30);
@@ -95,7 +97,7 @@ public static partial class ActiveDirectoryImport
         {
             try
             {
-                entries = await Task.Run(() => Search(conn, baseDn, filter, ct), ct).ConfigureAwait(false);
+                entries = await Task.Run(() => Search(conn, baseDn, filter, result.Warnings, ct), ct).ConfigureAwait(false);
             }
             catch (DirectoryOperationException ex) when (ex.Response?.ResultCode == ResultCode.NoSuchObject)
             {
@@ -191,8 +193,14 @@ public static partial class ActiveDirectoryImport
 
             if (IsConnectError(err))
             {
-                // TCP 는 열렸는데 서버 다운 = 대부분 TLS 핸드셰이크(인증서 신뢰 · 이름 불일치) 실패. 비밀번호는 아직 보내지 않았다
-                if (ssl) { tlsFailed = true; tlsFailedEndpoint = host + ":" + port.ToString(CultureInfo.InvariantCulture); }
+                // TCP 는 열렸는데 서버 다운 = 대부분 TLS 핸드셰이크(인증서 신뢰 · 이름 불일치) 실패.
+                // 636 이 응답한 상태에서 389 로 낮추지 않는다 (다운그레이드 방지)
+                if (ssl)
+                {
+                    tlsFailed = true;
+                    tlsFailedEndpoint = host + ":" + port.ToString(CultureInfo.InvariantCulture);
+                    break;
+                }
                 continue;
             }
             if (err.ErrorCode == LdapInvalidCredentials)
@@ -262,23 +270,43 @@ public static partial class ActiveDirectoryImport
         catch (SocketException) { return false; }
     }
 
-    private static List<Dictionary<string, string?>> Search(LdapConnection conn, string baseDn, string filter, CancellationToken ct)
+    private static List<Dictionary<string, string?>> Search(LdapConnection conn, string baseDn, string filter, List<string> warnings, CancellationToken ct)
     {
         var list = new List<Dictionary<string, string?>>();
+        var seenCookies = new HashSet<string>(StringComparer.Ordinal);
         var req = new SearchRequest(baseDn, filter, SearchScope.Subtree, Attributes);
         var page = new PageResultRequestControl(PageSize);
         req.Controls.Add(page);
 
-        while (true)
+        for (var pages = 0; ; pages++)
         {
             ct.ThrowIfCancellationRequested();
+            if (pages >= MaxPages)
+            {
+                warnings.Add(L.F("AD 검색 페이지가 {0}개를 넘어 나머지 결과는 건너뛰었습니다.", MaxPages));
+                break;
+            }
             var resp = (SearchResponse)conn.SendRequest(req, LdapTimeout);
-            foreach (SearchResultEntry e in resp.Entries) list.Add(ReadEntry(e));
+            foreach (SearchResultEntry e in resp.Entries)
+            {
+                if (list.Count >= MaxHosts)
+                {
+                    warnings.Add(L.F("호스트가 {0}개를 넘어 나머지는 가져오지 않았습니다.", MaxHosts));
+                    return list;
+                }
+                list.Add(ReadEntry(e));
+            }
 
             PageResultResponseControl? next = null;
             foreach (var c in resp.Controls)
                 if (c is PageResultResponseControl p) next = p;
             if (next == null || next.Cookie == null || next.Cookie.Length == 0) break;
+            var cookieKey = Convert.ToBase64String(next.Cookie);
+            if (!seenCookies.Add(cookieKey))
+            {
+                warnings.Add(L.T("AD 페이징 쿠키가 반복되어 검색을 중단했습니다."));
+                break;
+            }
             page.Cookie = next.Cookie;
         }
         return list;

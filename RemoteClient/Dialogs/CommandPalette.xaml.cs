@@ -173,9 +173,7 @@ public partial class CommandPalette : Window
     {
         if (e.OriginalSource is not DependencyObject d ||
             ItemsControl.ContainerFromElement(Results, d) is not ListBoxItem { DataContext: PaletteItem item }) return;
-        var mods = Keyboard.Modifiers;
-        Run(item, mods.HasFlag(ModifierKeys.Control) ? PaletteModifier.Edit
-            : mods.HasFlag(ModifierKeys.Shift) ? PaletteModifier.PublicIp : PaletteModifier.None);
+        Run(item, ModifierFor(Keyboard.Modifiers));
         e.Handled = true;
     }
 

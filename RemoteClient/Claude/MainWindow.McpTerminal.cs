@@ -156,7 +156,11 @@ public partial class MainWindow
                     AuditLog.Write("send_to_terminal", new[] { target }, logged, "거부");
                     throw new McpToolException("사용자가 입력을 거부했습니다.");
                 }
-                if (!_tabs.Contains(tab)) throw new McpToolException("승인을 기다리는 동안 탭이 닫혀 입력하지 않았습니다.");
+                if (!_tabs.Contains(tab))
+                {
+                    if (!auto) AuditLog.Write("send_to_terminal", new[] { target }, logged, "승인 후 취소 (대기 중 탭 닫힘)");
+                    throw new McpToolException("승인을 기다리는 동안 탭이 닫혀 입력하지 않았습니다.");
+                }
                 var before = await tab.Session.ReadTerminalAsync(200) ?? "";
                 // 자동 승인은 끝 줄바꿈을 뗀 줄만 판정했다 → 그 줄만 보내고 Enter 는 한 번 (원문 + \r 이면 Enter 두 번)
                 var ok = tab.Session.SendText((auto ? McpHelpers.StripOneTrailingNewline(text) : text) + (enter ? "\r" : ""));

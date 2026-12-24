@@ -112,11 +112,23 @@ public sealed class SshPortForwardSet
             client = _client;
             foreach (var f in _items)
                 if (f.Port == null) f.State = !f.Enabled ? ForwardState.Off : client == null ? ForwardState.Waiting : f.State;
-            if (client != null)
+            if (stop.Count == 0 && client != null)
                 foreach (var f in _items.Where(f => f.Enabled && f.Port == null)) OpenLocked(f, client);
             UpdateClaimsLocked();
         }
-        StopInBackground(stop, client);
+        if (stop.Count > 0)
+        {
+            // 같은 LocalPort 를 쓰는 새 규칙을 열기 전에 기존 리스너 소켓을 먼저 닫는다
+            StopInBackground(stop, client);
+            lock (_lock)
+            {
+                if (_client != null)
+                {
+                    foreach (var f in _items.Where(f => f.Enabled && f.Port == null)) OpenLocked(f, _client);
+                    UpdateClaimsLocked();
+                }
+            }
+        }
         Changed?.Invoke();
     }
 

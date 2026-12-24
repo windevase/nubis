@@ -44,7 +44,8 @@ public static class OpenSshKnownHosts
 
     public static Verdict Check(IEnumerable<string> lines, string host, int port, byte[] keyBlob)
     {
-        var token = port == 22 ? host : $"[{host}]:{port}";
+        var cleanHost = host.StartsWith('[') && host.EndsWith(']') && host.Length >= 2 ? host[1..^1] : host;
+        var token = port == 22 ? cleanHost : $"[{cleanHost}]:{port}";
         var type = BlobType(keyBlob);
         // 순서와 상관없이 전체를 본다 — 같은 키의 일반 줄이 @revoked 줄보다 앞에 있어도 폐기가 우선 (Revoked > Match > Mismatch > Unknown)
         bool sawOther = false, sawMatch = false;
@@ -90,7 +91,7 @@ public static class OpenSshKnownHosts
             if (s.Length != 4) return false;
             try
             {
-                var mac = HMACSHA1.HashData(Convert.FromBase64String(s[2]), Encoding.UTF8.GetBytes(token));
+                var mac = HMACSHA1.HashData(Convert.FromBase64String(s[2]), Encoding.UTF8.GetBytes(token.ToLowerInvariant()));
                 return mac.AsSpan().SequenceEqual(Convert.FromBase64String(s[3]));
             }
             catch (FormatException) { return false; }

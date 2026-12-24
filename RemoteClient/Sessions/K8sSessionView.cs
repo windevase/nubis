@@ -237,8 +237,12 @@ public static class K8sTerminal
     /// <summary>탭 자식 프로세스 환경: KUBECONFIG, 그리고 kubectl 이 PATH 밖에 있으면 그 폴더를 PATH 앞에</summary>
     public static IReadOnlyDictionary<string, string> Environment(string kubeconfigPath)
     {
-        var env = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["KUBECONFIG"] = kubeconfigPath };
-        if (Kubectl.Locate(SettingsStore.Current.KubectlPath) is { } exe && Path.GetDirectoryName(exe) is { } dir)
+        var env = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["KUBECONFIG"] = kubeconfigPath,
+            ["KUBERC"] = "off",
+        };
+        if (Kubectl.LocateCached(SettingsStore.Current.KubectlPath) is { } exe && Path.GetDirectoryName(exe) is { } dir)
         {
             var path = System.Environment.GetEnvironmentVariable("PATH") ?? "";
             if (!path.Split(';').Any(p => string.Equals(p.Trim().TrimEnd('\\'), dir.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase)))
@@ -257,8 +261,9 @@ public static class K8sTerminal
     /// </summary>
     public static string ClusterShellCommand()
     {
+        var ps = Path.Combine(System.Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe");
         var script = $"[Console]::OutputEncoding=[Text.Encoding]::UTF8; Write-Host $env:{BannerVar1} -ForegroundColor Cyan; Write-Host $env:{BannerVar2} -ForegroundColor DarkGray";
-        return "powershell.exe -NoLogo -NoExit -EncodedCommand " + Convert.ToBase64String(Encoding.Unicode.GetBytes(script));
+        return Quote(ps) + " -NoLogo -NoExit -EncodedCommand " + Convert.ToBase64String(Encoding.Unicode.GetBytes(script));
     }
 
     /// <summary>클러스터 탭 터미널의 환경: Environment + 안내 문구 변수</summary>
@@ -354,14 +359,18 @@ public static class K8sTerminal
     /// <summary>파드 셸·로그 탭 (kubectl 을 의사 콘솔로 직접 실행, 닫으면 kubectl 과 하위 프로세스까지 끝내고 임시 kubeconfig 를 지운다)</summary>
     public static LocalTerminalView PodView(K8sCluster c, List<string> args, string exitHint)
     {
-        var exe = Kubectl.Locate(SettingsStore.Current.KubectlPath)
+        var exe = Kubectl.LocateCached(SettingsStore.Current.KubectlPath)
                   ?? throw new FileNotFoundException(L.T("kubectl 을 찾지 못했습니다. 설치하거나(winget install Kubernetes.kubectl) Kubernetes 페이지에서 경로를 지정하세요."));
         var cfg = SecureTempFile.Create(SecureTempFile.K8sDir, Kubectl.EffectiveKubeconfig(c));
         try
         {
             var home = System.Environment.GetFolderPath(System.Environment.SpecialFolder.UserProfile);
+            var isLogs = args.Contains("logs");
+            var desc = isLogs
+                ? L.F("Kubernetes Pod Logs ({0})", c.Name)
+                : L.F("Kubernetes Pod Shell ({0})", c.Name);
             return new LocalTerminalView(() => CommandLine(exe, args), home, exitHint, killTreeOnClose: true,
-                extraEnv: Environment(cfg.Path), onClosed: cfg.Dispose);
+                extraEnv: Environment(cfg.Path), onClosed: cfg.Dispose, description: desc);
         }
         catch
         {

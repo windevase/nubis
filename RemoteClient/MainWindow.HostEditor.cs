@@ -105,7 +105,7 @@ public partial class MainWindow
         (ProtoRdp.IsChecked == true).ToString(), EdAddress.Text, EdPort.Text, EdPublicIp.Text, (EdUsePublic.IsChecked == true).ToString(),
         EdLabel.Text, EdGroup.Text, EdUser.Text, EdPassword.Password, EdKey.Text, EdGateway.Text,
         _edVaultId?.ToString() ?? "", _edClearAnswers.ToString(), _edJumpId?.ToString() ?? "", EdTags.Text, (EdNoNla.IsChecked == true).ToString(),
-        PortForwards.Snapshot(_edForwards),
+        PortForwards.Snapshot(_edForwards), _edForwardForm?.HasInput == true ? "dirty" : "",
     };
 
     /// <summary>편집 칸 값 전체 (닫을 때 바뀐 게 있는지 비교)</summary>
@@ -154,22 +154,18 @@ public partial class MainWindow
     }
 
     /// <summary>
-    /// NLA 끄기 안내: 켰으면 무엇이 달라지는지, 꺼져 있는데 사용자명이 AzureAD\ 형식이면 꺼야 할 수 있다고,
-    /// Default.rdp 에서 이미 껐으면 그 사실을
+    /// NLA 끄기 안내: 켰으면 무엇이 달라지는지, 꺼져 있는데 사용자명이 AzureAD\ 형식이면 꺼야 할 수 있다고 안내
     /// </summary>
-    private void UpdateNlaHint(RdpDefaults? d = null)
+    private void UpdateNlaHint()
     {
         if (NlaHint == null || EdNoNla == null || EdUser == null) return;   // InitializeComponent 중
-        d ??= RdpDefaults.Load();
         var entra = RdpDefaults.IsEntraUser(EdUser.Text) || RdpDefaults.IsEntraUser(VaultStore.Get(_edVaultId)?.Username);
-        var warn = entra && EdNoNla.IsChecked != true && d.CredSsp;
+        var warn = entra && EdNoNla.IsChecked != true;
         NlaHint.Text = EdNoNla.IsChecked == true
             ? L.T("접속 전 인증 없이 원격 PC 의 로그인 화면까지 연결되고, 계정은 그 화면에서 확인됩니다. 이 설정이 필요한 PC 에만 켜세요.")
-            : !d.CredSsp
-                ? L.T("원격 데스크톱 연결(mstsc) 기본 설정(Default.rdp)에서 NLA 를 꺼 두어 모든 RDP 호스트에 NLA 를 쓰지 않습니다.")
-                : warn
-                    ? L.T("사용자명이 AzureAD\\ 형식입니다. 이 PC 가 같은 Entra 테넌트에 가입돼 있지 않으면 NLA 를 꺼야 접속됩니다.")
-                    : L.T("Microsoft Entra ID(Azure AD)에 가입된 PC 에 AzureAD\\사용자@도메인 형식으로 접속할 때만 켭니다.");
+            : warn
+                ? L.T("사용자명이 AzureAD\\ 형식입니다. 이 PC 가 같은 Entra 테넌트에 가입돼 있지 않으면 NLA 를 꺼야 접속됩니다.")
+                : L.T("Microsoft Entra ID(Azure AD)에 가입된 PC 에 AzureAD\\사용자@도메인 형식으로 접속할 때만 켭니다.");
         NlaHint.Foreground = (System.Windows.Media.Brush)FindResource(warn ? "Warning" : "SubText");
     }
 
@@ -188,11 +184,8 @@ public partial class MainWindow
         GatewayPanel.Visibility = ProtoRdp.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
         if (ProtoRdp.IsChecked == true)
         {
-            var d = RdpDefaults.Load();
-            GatewayHint.Text = !string.IsNullOrWhiteSpace(d.GatewayHost) && d.GatewayUsage != 0
-                ? L.F("비워 두면 원격 데스크톱 연결(mstsc) 기본 설정의 게이트웨이 '{0}' 을 씁니다. 게이트웨이에도 같은 계정으로 로그인합니다.", d.GatewayHost)
-                : L.T("회사 밖에서 RD 게이트웨이를 거쳐야 하는 서버만 적으세요. 게이트웨이에도 같은 계정으로 로그인합니다.");
-            UpdateNlaHint(d);
+            GatewayHint.Text = L.T("회사 밖에서 RD 게이트웨이를 거쳐야 하는 서버만 적으세요. 게이트웨이에도 같은 계정으로 로그인합니다.");
+            UpdateNlaHint();
         }
         UpdateAuthUi();
     }
@@ -330,14 +323,14 @@ public partial class MainWindow
         if (!_editorOpen) return null;   // 닫는 중 (저장 두 번 클릭 · Ctrl+S 반복)
         var address = EdAddress.Text.Trim();
         if (address.Length == 0) { EditorError.Text = L.T("주소를 입력하세요."); EdAddress.Focus(); return null; }
-        if (address.Contains(' ') || address.Contains('@'))
+        if (address.Any(c => char.IsWhiteSpace(c) || char.IsControl(c)) || address.Contains('@'))
         {
             EditorError.Text = L.T("주소에는 IP 또는 호스트명만 넣으세요. 사용자명은 아래 '사용자명' 칸에 넣습니다.");
             EdAddress.Focus();
             return null;
         }
         var publicIp = EdPublicIp.Text.Trim();
-        if (publicIp.Contains(' ') || publicIp.Contains('@'))
+        if (publicIp.Any(c => char.IsWhiteSpace(c) || char.IsControl(c)) || publicIp.Contains('@'))
         {
             // 주소 칸과 같은 검사 — 걸러 내지 않으면 "공인 IP로 접속" 이 "user@1.2.3.4" 같은 주소로 연결을 시도했다
             EditorError.Text = L.T("공인 IP 에는 IP 또는 호스트명만 넣으세요.");
@@ -362,7 +355,11 @@ public partial class MainWindow
         if (CheckEditorForwards(ProtoSsh.IsChecked == true) is { } fwdErr) { EditorError.Text = fwdErr; return null; }
         EditorError.Text = "";
         // 지워진 Vault 계정을 가리키고 있으면 저장 전에 고르게 한다 — 원본 호스트를 바꾸기 전에 (취소하면 아무것도 바뀌지 않게)
-        if (_edVaultId != null && VaultStore.Get(_edVaultId) == null) { OnPickVault(this, new RoutedEventArgs()); return null; }
+        if (_edVaultId != null && VaultStore.Get(_edVaultId) == null)
+        {
+            OnPickVault(this, new RoutedEventArgs());
+            if (_edVaultId != null && VaultStore.Get(_edVaultId) == null) return null;
+        }
 
         // 편집하던 호스트가 그사이 목록에서 지워졌으면(클라우드 동기화·Claude delete_host 등) 조용히 버리지 않고 묻는다
         var editing = _editing;

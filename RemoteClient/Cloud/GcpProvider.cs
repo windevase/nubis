@@ -108,13 +108,26 @@ public sealed class GcpProvider : ICloudProvider
         }
     }
 
+    private const int MaxPages = 1000;
+
     public async Task<List<CloudCandidate>> DiscoverAsync(CancellationToken ct)
     {
-        var (token, quota) = await TokenAsync(ct);
+        string token;
+        string? quota;
+        try { (token, quota) = await TokenAsync(ct); }
+        catch (Exception ex) when (ex is not OperationCanceledException &&
+                                   (ex is InvalidOperationException || ex is Google.Apis.Auth.OAuth2.Responses.TokenResponseException))
+        {
+            throw new InvalidOperationException(L.F("GCP 로그인이 필요합니다 ({0}) — {1}", LoginCommand(null), CloudProviders.FirstLine(ex.Message)));
+        }
         var list = new List<CloudCandidate>();
+        var seenPages = new HashSet<string>(StringComparer.Ordinal);
         string? page = null;
+        var pages = 0;
         do
         {
+            if (++pages > MaxPages)
+                throw new InvalidOperationException(L.T("페이지가 너무 많아 조회를 중단했습니다 — 다시 동기화하세요."));
             var url = "https://cloudresourcemanager.googleapis.com/v3/projects:search?query=state:ACTIVE&pageSize=500" +
                       (page != null ? "&pageToken=" + Uri.EscapeDataString(page) : "");
             var r = await CloudProviders.GetJsonAsync(url, token, ct, quota);
@@ -126,6 +139,8 @@ public sealed class GcpProvider : ICloudProvider
             }
             page = r.Str("nextPageToken");
             if (page.Length == 0) page = null;
+            else if (!seenPages.Add(page))
+                throw new InvalidOperationException(L.T("조회 중 목록이 바뀌었습니다 (페이지 사이 중복) — 다시 동기화하세요."));
         } while (page != null);
         return list.OrderBy(c => c.Name).ToList();
     }
@@ -154,9 +169,13 @@ public sealed class GcpProvider : ICloudProvider
         }
         var result = new List<CloudInstance>();
         var errors = new List<string>();
+        var seenPages = new HashSet<string>(StringComparer.Ordinal);
         string? page = null;
+        var pages = 0;
         do
         {
+            if (++pages > MaxPages)
+                throw new InvalidOperationException(L.T("페이지가 너무 많아 조회를 중단했습니다 — 다시 동기화하세요."));
             var url = $"https://compute.googleapis.com/compute/v1/projects/{Uri.EscapeDataString(p.Name)}/aggregated/instances" +
                       "?returnPartialSuccess=true" + (page != null ? "&pageToken=" + Uri.EscapeDataString(page) : "");
             JsonElement r;
@@ -178,6 +197,8 @@ public sealed class GcpProvider : ICloudProvider
             foreach (var u in r.Arr("unreachables")) errors.Add($"{u.GetString()}: unreachable");
             page = r.Str("nextPageToken");
             if (page.Length == 0) page = null;
+            else if (!seenPages.Add(page))
+                throw new InvalidOperationException(L.T("조회 중 목록이 바뀌었습니다 (페이지 사이 중복) — 다시 동기화하세요."));
         } while (page != null);
         return new CloudFetchResult(result, errors);
     }
@@ -198,8 +219,8 @@ public sealed class GcpProvider : ICloudProvider
             var pub = nic.Arr("accessConfigs").Select(a => a.Str("natIP")).FirstOrDefault(x => x.Length > 0) ?? "";
             var boot = inst.Arr("disks").FirstOrDefault(d => d.TryGetProperty("boot", out var b) && b.GetBoolean());
             var licenses = boot.Arr("licenses").Select(l => Last(l.GetString())).ToList();
-            var os = licenses.FirstOrDefault(l => l.Contains("windows")) ?? licenses.FirstOrDefault() ?? "";
-            var win = os.Contains("windows") ||
+            var os = licenses.FirstOrDefault(l => l.Contains("windows", StringComparison.OrdinalIgnoreCase)) ?? licenses.FirstOrDefault() ?? "";
+            var win = os.Contains("windows", StringComparison.OrdinalIgnoreCase) ||
                       boot.Arr("guestOsFeatures").Any(g => g.Str("type") == "WINDOWS");
             var labels = inst.Obj("labels");
             var purpose = labels.Str("purpose");

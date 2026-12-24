@@ -22,6 +22,9 @@ namespace Nubis;
 /// </summary>
 public static class YamlGuard
 {
+    /// <summary>입력 문자열 길이 상한 (8MB) — 거대한 주석 폭탄 등으로 파서가 끝없이 돌지 않게</summary>
+    public const int MaxChars = 8 * 1024 * 1024;
+
     /// <summary>루트 컬렉션 아래 컬렉션 중첩(블록 · 흐름 합계) 상한. 정상 파일은 10단계 안팎</summary>
     public const int MaxDepth = 64;
 
@@ -38,6 +41,7 @@ public static class YamlGuard
     public static void Check(string text)
     {
         if (string.IsNullOrEmpty(text)) return;
+        if (text.Length > MaxChars) throw TooBig();
 
         var stack = new List<byte>();   // 열린 컬렉션 (시퀀스 / 매핑: 키 차례 · 값 차례)
         var anchors = new HashSet<string>(StringComparer.Ordinal);   // 현재 문서에서 정의한 앵커 이름

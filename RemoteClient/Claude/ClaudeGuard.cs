@@ -121,7 +121,9 @@ public static class ClaudeGuard
             // 한 번 편집을 승인받아 hook·allow 규칙을 써 넣으면 이 규칙들을 우회할 수 있으므로 고치지 못하게 한다
             rules.Add($"Edit({b}/claude/.claude/**)");
             rules.Add($"Edit({b}/claude/.mcp.json)");
+            rules.Add($"Edit({b}/claude/CLAUDE.local.md)");
             // 앱 설정은 update_settings(검증·승인)로만 — 파일을 직접 고쳐 자동 승인을 켜는 우회를 막는다
+            rules.Add($"Read({b}/settings.json*)");
             rules.Add($"Edit({b}/settings.json*)");
             // 쿠버네티스 탭·kubectl 실행 동안 복호화해 둔 kubeconfig (토큰·클라이언트 키)
             rules.Add($"Read({b}/k8s-run/**)");
@@ -148,7 +150,7 @@ public static class ClaudeGuard
             rules.Add($"PowerShell({pat})");
         }
         // 저장된 암호 복호화(DPAPI) 시도 — 키워드가 그대로 들어간 명령만 막는다 (2차 안전장치, 우회 가능)
-        foreach (var kw in new[] { "ProtectedData", "CryptUnprotectData", "ProtectedPassword", "ProtectedSecret", "ProtectedKey", "ProtectedPassphrase", "ProtectedKubeconfig", "AutoApproveReadOnly", "OwnerKey", "AllowedAccounts" })
+        foreach (var kw in new[] { "ProtectedData", "CryptUnprotectData", "ProtectedPassword", "ProtectedSecret", "ProtectedClientSecret", "ProtectedKey", "ProtectedPassphrase", "ProtectedKubeconfig", "AutoApproveReadOnly", "OwnerKey", "AllowedAccounts" })
         {
             rules.Add($"Bash(*{kw}*)");
             rules.Add($"PowerShell(*{kw}*)");

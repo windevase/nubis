@@ -84,14 +84,19 @@ public sealed class AwsProvider : ICloudProvider
 
         // SCP·IAM 으로 막힌 리전은 오류와 따로 모은다 — 막힌 리전 때문에 동기화가 매번 "부분 실패" 가 되어
         // 다른 리전의 삭제가 영영 반영되지 않는 것을 피한다 (CloudSync.ApplyResult 가 막힌 리전 호스트만 남김)
+        const int MaxPages = 1000;
         var denied = new ConcurrentDictionary<string, string>(StringComparer.Ordinal);
         var (items, errors) = await CloudProviders.ParallelCollect(regions, 10, async region =>
         {
             using var client = new AmazonEC2Client(creds, RegionEndpoint.GetBySystemName(region));
             var result = new List<CloudInstance>();
+            var seenTokens = new HashSet<string>(StringComparer.Ordinal);
             string? token = null;
+            var pages = 0;
             do
             {
+                if (++pages > MaxPages)
+                    throw new InvalidOperationException(L.T("페이지가 너무 많아 조회를 중단했습니다 — 다시 동기화하세요."));
                 DescribeInstancesResponse page;
                 try { page = await client.DescribeInstancesAsync(new DescribeInstancesRequest { NextToken = token }, ct); }
                 catch (Amazon.Runtime.AmazonServiceException ex) when (token == null && IsAccessDenied(ex.ErrorCode))
@@ -117,6 +122,8 @@ public sealed class AwsProvider : ICloudProvider
                         inst.PrivateIpAddress ?? "", inst.PublicIpAddress ?? "", win, os));
                 }
                 token = page.NextToken;
+                if (!string.IsNullOrEmpty(token) && !seenTokens.Add(token))
+                    throw new InvalidOperationException(L.T("조회 중 목록이 바뀌었습니다 (페이지 사이 중복) — 다시 동기화하세요."));
             } while (!string.IsNullOrEmpty(token));
             return (IEnumerable<CloudInstance>)result;
         }, r => r, ct);
@@ -222,14 +229,21 @@ public sealed class AwsProvider : ICloudProvider
         if (regions.Count == 0)
             throw new InvalidOperationException(L.T("사용 가능한 리전 목록이 비어 있습니다 (DescribeRegions) — 이번 동기화는 건너뜁니다."));
 
+        const int MaxPages = 1000;
         var denied = new ConcurrentDictionary<string, string>(StringComparer.Ordinal);
+        var skipped = new ConcurrentBag<(string id, string error)>();
+        var describeErrors = new ConcurrentBag<string>();
         var (items, errors) = await CloudProviders.ParallelCollect(regions, 10, async region =>
         {
             using var eks = new Amazon.EKS.AmazonEKSClient(creds, RegionEndpoint.GetBySystemName(region));
             var names = new List<string>();
+            var seenTokens = new HashSet<string>(StringComparer.Ordinal);
             string? token = null;
+            var pages = 0;
             do
             {
+                if (++pages > MaxPages)
+                    throw new InvalidOperationException(L.T("페이지가 너무 많아 조회를 중단했습니다 — 다시 동기화하세요."));
                 Amazon.EKS.Model.ListClustersResponse page;
                 try { page = await eks.ListClustersAsync(new Amazon.EKS.Model.ListClustersRequest { NextToken = token }, ct); }
                 catch (Amazon.Runtime.AmazonServiceException ex) when (token == null && IsAccessDenied(ex.ErrorCode))
@@ -239,24 +253,50 @@ public sealed class AwsProvider : ICloudProvider
                 }
                 names.AddRange(page.Clusters ?? new());
                 token = page.NextToken;
+                if (!string.IsNullOrEmpty(token) && !seenTokens.Add(token))
+                    throw new InvalidOperationException(L.T("조회 중 목록이 바뀌었습니다 (페이지 사이 중복) — 다시 동기화하세요."));
             } while (!string.IsNullOrEmpty(token));
             var result = new List<CloudCluster>();
             foreach (var name in names)
             {
-                var c = (await eks.DescribeClusterAsync(new Amazon.EKS.Model.DescribeClusterRequest { Name = name }, ct)).Cluster;
-                if (c == null || string.IsNullOrEmpty(c.Endpoint)) continue;   // 만드는 중이라 아직 주소가 없다
-                result.Add(EksCluster(c.Arn ?? $"{region}/{name}", name, region, c.Endpoint, c.CertificateAuthority?.Data ?? "",
-                    c.Version ?? "", c.Status?.Value ?? "", p.Name));
+                try
+                {
+                    var c = (await eks.DescribeClusterAsync(new Amazon.EKS.Model.DescribeClusterRequest { Name = name }, ct)).Cluster;
+                    if (c == null || string.IsNullOrEmpty(c.Endpoint))
+                    {
+                        if (!string.IsNullOrEmpty(c?.Arn))
+                            skipped.Add(("eks:" + c.Arn, $"{region} · {name}: no endpoint yet"));
+                        else
+                            describeErrors.Add($"{region} · {name}: no endpoint yet");
+                        continue;   // 만드는 중이라 아직 주소가 없다 — 기존 클러스터가 있으면 보호
+                    }
+                    result.Add(EksCluster(c.Arn ?? $"{region}/{name}", name, region, c.Endpoint, c.CertificateAuthority?.Data ?? "",
+                        c.Version ?? "", c.Status?.Value ?? "", p.Name));
+                }
+                catch (Exception ex) when (!(ex is OperationCanceledException && ct.IsCancellationRequested))
+                {
+                    // ARN 을 알 수 없으므로 ProtectedIds 에 가짜 ID 를 넣지 않고 errors 로 넘겨 기존 클러스터 삭제를 막는다
+                    describeErrors.Add($"{region} · {name}: {CloudProviders.FirstLine(ex.Message)}");
+                }
             }
             return (IEnumerable<CloudCluster>)result;
         }, r => r, ct);
 
+        var describeList = describeErrors.OrderBy(e => e, StringComparer.Ordinal).ToList();
+        errors.AddRange(describeList);
+        if (items.Count == 0 && skipped.IsEmpty && errors.Count > 0) throw new InvalidOperationException(errors[0]);
+        var skippedList = skipped.OrderBy(s => s.error, StringComparer.Ordinal).ToList();
+        errors.AddRange(skippedList.Select(s => s.error));
         if (items.Count == 0 && denied.Count == regions.Count)
             throw new InvalidOperationException(L.F("모든 리전에서 EKS 조회 권한이 없습니다 (eks:ListClusters) — {0}", denied.Values.First()));
         var deniedRegions = denied.Keys.OrderBy(r => r, StringComparer.Ordinal).ToList();
         foreach (var r in deniedRegions)
             errors.Add(L.F("{0}: 권한 없음 (SCP·IAM 정책으로 거부 — 이 리전 클러스터는 유지) — {1}", r, denied[r]));
-        return new ClusterFetchResult(items, errors) { DeniedRegions = deniedRegions };
+        return new ClusterFetchResult(items, errors)
+        {
+            DeniedRegions = deniedRegions,
+            ProtectedIds = skippedList.Select(s => s.id).ToList(),
+        };
     }
 
     /// <summary>

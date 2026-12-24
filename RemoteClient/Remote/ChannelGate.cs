@@ -25,7 +25,19 @@ public static class ChannelGate
         var pending = tasks.Where(t => t is { IsCompleted: false }).Select(t => t!).ToArray();
         if (pending.Length == 0) return false;
         // WhenAny 는 던지지 않는다 — 실패한 작업 · 취소된 지연 모두 그냥 끝난 것으로
-        await Task.WhenAny(Task.WhenAll(pending), Task.Delay(limit, ct));
+        using var delayCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var allTask = Task.WhenAll(pending);
+        var delayTask = Task.Delay(limit, delayCts.Token);
+        var done = await Task.WhenAny(allTask, delayTask);
+        if (done == allTask)
+        {
+            delayCts.Cancel();
+            _ = allTask.Exception;
+        }
+        else
+        {
+            _ = allTask.ContinueWith(t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
+        }
         ct.ThrowIfCancellationRequested();
         return true;
     }

@@ -19,6 +19,7 @@ param(
     [string]$Version = '2026.0.1.1-nubis'
 )
 $ErrorActionPreference = 'Stop'
+if ($Version -notmatch '^\d+\.\d+\.\d+(\.\d+)?(-[0-9A-Za-z.-]+)?$') { throw "버전 형식이 올바르지 않습니다: $Version" }
 $root = Split-Path -Parent $PSScriptRoot
 $patch = Join-Path $root 'third_party\SSH.NET\nubis-sftp-exec.patch'
 $outDir = Join-Path $root 'third_party\SSH.NET\packages'
@@ -28,28 +29,32 @@ $dotnet = Join-Path $env:LOCALAPPDATA 'Microsoft\dotnet\dotnet.exe'
 if (-not (Test-Path $dotnet)) { $dotnet = 'dotnet' } else { $env:DOTNET_ROOT = Split-Path $dotnet }
 
 if (Test-Path $work) { Remove-Item $work -Recurse -Force }
-# 테스트 폴더에 긴 경로가 있어 core.longpaths 없이는 체크아웃이 실패한다
-git -c core.longpaths=true clone --quiet --depth 1 --branch $Tag https://github.com/sshnet/SSH.NET.git $work
-if ($LASTEXITCODE) { throw "SSH.NET $Tag 를 받지 못했습니다." }
-$actual = (git -C $work rev-parse 'HEAD^{commit}').Trim()
-if ($actual -ne $ExpectedSha) { throw "SSH.NET $Tag 커밋이 기대와 다릅니다. 기대 $ExpectedSha · 실제 $actual" }
-git -C $work apply --whitespace=nowarn $patch
-if ($LASTEXITCODE) { throw '패치가 맞지 않습니다. 작업 폴더에서 직접 고친 뒤 패치 파일을 다시 뽑으세요.' }
+try {
+    # 테스트 폴더에 긴 경로가 있어 core.longpaths 없이는 체크아웃이 실패한다
+    git -c core.longpaths=true clone --quiet --depth 1 --branch $Tag https://github.com/sshnet/SSH.NET.git $work
+    if ($LASTEXITCODE) { throw "SSH.NET $Tag 를 받지 못했습니다." }
+    $actual = (git -C $work rev-parse 'HEAD^{commit}').Trim()
+    if ($actual -ne $ExpectedSha) { throw "SSH.NET $Tag 커밋이 기대와 다릅니다. 기대 $ExpectedSha · 실제 $actual" }
+    git -C $work apply --whitespace=nowarn $patch
+    if ($LASTEXITCODE) { throw '패치가 맞지 않습니다. 작업 폴더에서 직접 고친 뒤 패치 파일을 다시 뽑으세요.' }
 
-# 버전: version.json 에 포크 버전을 넣고, 얕은 클론이라 NBGV 의 git 높이 계산은 끈다
-$vj = Join-Path $work 'version.json'
-$json = [IO.File]::ReadAllText($vj) -replace '"version":\s*"[^"]+"', ('"version": "' + $Version + '"')
-# 패키지 버전도 네 자리까지 (기본은 세 자리라 2026.0.0.1 의 마지막 자리가 빠진다)
-$json = $json -replace '"semVer":\s*2\.0', '"semVer": 2.0, "precision": "revision"'
-[IO.File]::WriteAllText($vj, $json)
-$env:NBGV_GitEngine = 'Disabled'
+    # 버전: version.json 에 포크 버전을 넣고, 얕은 클론이라 NBGV 의 git 높이 계산은 끈다
+    $vj = Join-Path $work 'version.json'
+    $json = [regex]::Replace([IO.File]::ReadAllText($vj), '"version":\s*"[^"]+"', [System.Text.RegularExpressions.MatchEvaluator]{ param($m) '"version": "' + $Version + '"' })
+    # 패키지 버전도 네 자리까지 (기본은 세 자리라 2026.0.0.1 의 마지막 자리가 빠진다)
+    $json = $json -replace '"semVer":\s*2\.0', '"semVer": 2.0, "precision": "revision"'
+    [IO.File]::WriteAllText($vj, $json)
+    $env:NBGV_GitEngine = 'Disabled'
 
-& $dotnet pack (Join-Path $work 'src\Renci.SshNet\Renci.SshNet.csproj') -c Release -o (Join-Path $work 'out') `
-    -p:TargetFrameworks=net10.0 -p:EnablePackageValidation=false -p:IncludeSymbols=false -p:PublicRelease=true
-if ($LASTEXITCODE) { throw 'SSH.NET 빌드 실패' }
+    & $dotnet pack (Join-Path $work 'src\Renci.SshNet\Renci.SshNet.csproj') -c Release -o (Join-Path $work 'out') `
+        -p:TargetFrameworks=net10.0 -p:EnablePackageValidation=false -p:IncludeSymbols=false -p:PublicRelease=true
+    if ($LASTEXITCODE) { throw 'SSH.NET 빌드 실패' }
 
-New-Item -ItemType Directory -Force $outDir | Out-Null
-Copy-Item (Join-Path $work "out\SSH.NET.$Version.nupkg") $outDir -Force
-Write-Host "만듦: $outDir\SSH.NET.$Version.nupkg"
-# 같은 버전으로 다시 만들었으면 NuGet 캐시의 예전 것을 지워야 반영된다
-Write-Host "같은 버전을 다시 만든 경우: Remove-Item -Recurse `"$env:USERPROFILE\.nuget\packages\ssh.net\$($Version.ToLower())`""
+    New-Item -ItemType Directory -Force $outDir | Out-Null
+    Copy-Item (Join-Path $work "out\SSH.NET.$Version.nupkg") $outDir -Force
+    Write-Host "만듦: $outDir\SSH.NET.$Version.nupkg"
+    # 같은 버전으로 다시 만들었으면 NuGet 캐시의 예전 것을 지워야 반영된다
+    Write-Host "같은 버전을 다시 만든 경우: Remove-Item -Recurse `"$env:USERPROFILE\.nuget\packages\ssh.net\$($Version.ToLower())`""
+} finally {
+    if (Test-Path $work) { Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue }
+}

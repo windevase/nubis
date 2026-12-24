@@ -210,7 +210,11 @@ public partial class MainWindow
                         throw new McpToolException("사용자가 탭 닫기를 거부했습니다.");
                     }
                 }
-                if (!_tabs.Contains(tab)) return $"session {tab.Id} ({title}) 은 이미 닫혀 있습니다.";
+                if (!_tabs.Contains(tab))
+                {
+                    if (ask) AuditLog.Write("close_session", new[] { target }, command, "승인 후 취소 (대기 중 탭 닫힘)");
+                    return $"session {tab.Id} ({title}) 은 이미 닫혀 있습니다.";
+                }
                 // 끊긴 탭으로 승인받았는데 기다리는 동안 다시 연결됐으면 닫지 않는다 (사용자가 본 것과 다름)
                 if (!live && tab.Status != SessionStatus.Disconnected)
                 {
@@ -225,19 +229,25 @@ public partial class MainWindow
         yield return new McpTool("diagnostics",
             "Nubis 자체 상태 진단: 메모리(전체 GC 후 관리 힙), 프로세스 핸들·스레드 수, 열린 세션 수. 성능·누수 점검용.",
             Schema(new { }),
-            _ => OnUi(() =>
+            async _ =>
             {
-                GC.Collect();
-                GC.WaitForPendingFinalizers();
-                GC.Collect();
-                using var p = System.Diagnostics.Process.GetCurrentProcess();
-                p.Refresh();
-                return $"managed_heap_mb={GC.GetTotalMemory(false) / 1048576.0:0.0} private_mb={p.PrivateMemorySize64 / 1048576.0:0.0} " +
-                       $"working_set_mb={p.WorkingSet64 / 1048576.0:0.0} handles={p.HandleCount} threads={p.Threads.Count} " +
-                       $"gdi={GetGuiResources(p.Handle, 0)} user={GetGuiResources(p.Handle, 1)} " +
-                       $"sessions={_tabs.Count} ssh={_tabs.Count(t => t.Protocol == Protocol.Ssh)} rdp={_tabs.Count(t => t.Protocol == Protocol.Rdp)} " +
-                       $"local={_tabs.Count(t => t.Protocol == Protocol.Local)} hosts={_hosts.Count}";
-            }));
+                await Task.Run(() =>
+                {
+                    GC.Collect();
+                    GC.WaitForPendingFinalizers();
+                    GC.Collect();
+                });
+                return await OnUi(() =>
+                {
+                    using var p = System.Diagnostics.Process.GetCurrentProcess();
+                    p.Refresh();
+                    return $"managed_heap_mb={GC.GetTotalMemory(false) / 1048576.0:0.0} private_mb={p.PrivateMemorySize64 / 1048576.0:0.0} " +
+                           $"working_set_mb={p.WorkingSet64 / 1048576.0:0.0} handles={p.HandleCount} threads={p.Threads.Count} " +
+                           $"gdi={GetGuiResources(p.Handle, 0)} user={GetGuiResources(p.Handle, 1)} " +
+                           $"sessions={_tabs.Count} ssh={_tabs.Count(t => t.Protocol == Protocol.Ssh)} rdp={_tabs.Count(t => t.Protocol == Protocol.Rdp)} " +
+                           $"local={_tabs.Count(t => t.Protocol == Protocol.Local)} hosts={_hosts.Count}";
+                });
+            });
 
         foreach (var t in ExtraTools()) yield return t;
         foreach (var t in SetupTools()) yield return t;
@@ -479,7 +489,7 @@ public partial class MainWindow
                 use_public_ip = new { type = "boolean" },
                 favorite = new { type = "boolean", description = "즐겨찾기. 이것만 바꾸면 승인 창 없이 반영된다 (감사 로그는 남음)" },
                 jump_host = new { type = "string", description = "SSH 만: 점프 서버(ProxyJump) 호스트 이름·id. \"none\" = 해제. 자기 자신·다른 점프를 거치는 호스트는 불가 (한 단계만)" },
-                rdp_gateway = new { type = "string", description = "RDP 만: RD 게이트웨이 \"호스트\" 또는 \"호스트:포트\". 빈 문자열 = 지우기 (mstsc 기본 설정을 따름)" },
+                rdp_gateway = new { type = "string", description = "RDP 만: RD 게이트웨이 \"호스트\" 또는 \"호스트:포트\". 빈 문자열 = 지우기 (직접 연결)" },
                 rdp_disable_nla = new { type = "boolean", description = "RDP 만: NLA(CredSSP) 끄기(true)/켜기(false) — Entra ID(Azure AD) 가입 PC 에 AzureAD\\사용자@도메인 으로 접속할 때 필요할 수 있다. 끄면 접속 전 인증 없이 로그인 화면까지 연결된다" },
                 clear_prompt_answers = new { type = "boolean", description = "true = 서버 인증 질문(OTP 방식 선택 등)에 기억해 둔 답을 모두 지운다. 답 내용은 보여주지 않는다" },
                 clear_password = new { type = "boolean", description = "true = 호스트에 직접 저장된 비밀번호를 지운다 (되돌릴 수 없음, 넣기는 불가). 지우면 Vault·기본 계정이 있으면 그것으로, 없으면 접속할 때 묻는다" },

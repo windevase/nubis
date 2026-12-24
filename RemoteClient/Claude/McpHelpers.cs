@@ -387,6 +387,8 @@ public static class McpHelpers
         string full;
         try { full = Path.GetFullPath(trimmed); }
         catch { return "잘못된 경로입니다."; }
+        if (IsLocalOrAdminUnc(full))
+            return "이 PC 를 가리키는 네트워크 경로나 관리 공유($)는 업로드할 수 없습니다. 드라이브 경로(C:\\...)를 쓰세요.";
         // 실제 경로: 8.3 짧은 이름(ABCDEF~1)·심볼릭 링크·정션을 풀어 최종 경로로 비교한다. 파일이 없으면 GetFullPath 값
         var final = FinalPath(full);
         if (IsLocalOrAdminUnc(final))
@@ -408,12 +410,19 @@ public static class McpHelpers
         // 계정별 프로필을 쓰면 dataDir 은 users\<계정> 이고, 공통 폴더(login.json, 다른 계정의 users\**)는 따로 막는다
         if (rootDir != null && UnderAny(full, final, rootDir)) return "Nubis 데이터 폴더(로그인 설정·계정별 프로필)의 파일은 업로드할 수 없습니다.";
         if (UnderAny(full, final, ClaudeGuard.LegacyDataDir)) return "이전 Nubis 데이터 폴더(계정·설정)의 파일은 업로드할 수 없습니다.";
-        var ssh = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".ssh");
+        var userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        var ssh = Path.Combine(userProfile, ".ssh");
         if (UnderAny(full, final, ssh)) return "~/.ssh 폴더(개인키)의 파일은 업로드할 수 없습니다.";
+        var tccli = Path.Combine(userProfile, ".tccli");
+        if (UnderAny(full, final, tccli)) return "~/.tccli 폴더(클라우드 자격 증명)의 파일은 업로드할 수 없습니다.";
+        if (SettingsStore.Current.CloudPaths?.Values is { } cloudPaths)
+            foreach (var cp in cloudPaths)
+                if (!string.IsNullOrWhiteSpace(cp) && UnderAny(full, final, cp.Trim()))
+                    return "클라우드 자격 증명 경로의 파일은 업로드할 수 없습니다.";
         foreach (var p in new[] { full, final })
         {
             var name = Path.GetFileName(p).ToLowerInvariant();
-            if (name is "id_rsa" or "id_ed25519" or "id_ecdsa" or "id_dsa" || name.EndsWith(".ppk") || name.EndsWith(".pem"))
+            if (name is "id_rsa" or "id_ed25519" or "id_ed25519_sk" or "id_ecdsa" or "id_ecdsa_sk" or "id_dsa" || name.EndsWith(".ppk") || name.EndsWith(".pem"))
                 return "개인키로 보이는 파일은 업로드할 수 없습니다.";
         }
         return null;
@@ -425,7 +434,10 @@ public static class McpHelpers
     /// </summary>
     public static bool IsLocalOrAdminUnc(string path)
     {
-        if (!path.StartsWith(@"\\", StringComparison.Ordinal) || path.StartsWith(@"\\?\", StringComparison.Ordinal) || path.StartsWith(@"\\.\", StringComparison.Ordinal))
+        static bool Sep(char c) => c is '\\' or '/';
+        if (path.Length < 2 || !Sep(path[0]) || !Sep(path[1]))
+            return false;
+        if (path.Length >= 4 && Sep(path[3]) && (path[2] is '?' or '.'))
             return false;
         var parts = path[2..].Split(['\\', '/'], StringSplitOptions.RemoveEmptyEntries);
         if (parts.Length == 0) return true;   // "\\" 만 있으면 거부
@@ -615,10 +627,21 @@ public static class McpHelpers
     public static bool IsSensitiveRemotePath(string path)
     {
         var raw = path.Replace('\\', '/').Trim();
-        var p = ReadOnlyCommands.NormalizeSecretPath(raw, windows: false);
+        var rawSegs = raw.Split('/');
+        var strippedSegs = new string[rawSegs.Length];
+        for (var i = 0; i < rawSegs.Length; i++)
+        {
+            var seg = rawSegs[i];
+            if (Regex.IsMatch(seg, @"~\d")) return true;
+            if (seg.Contains(':') && !(i == 0 && seg.Length == 2 && char.IsAsciiLetter(seg[0]) && seg[1] == ':')) return true;
+            strippedSegs[i] = seg is "." or ".." ? seg : seg.TrimEnd('.', ' ');
+        }
+        var stripped = string.Join("/", strippedSegs);
+        var p = ReadOnlyCommands.NormalizeSecretPath(stripped, windows: false);
         var lower = p.ToLowerInvariant();
         var name = RemoteFileName(lower);
-        if (ReadOnlyCommands.MatchesSecretFile(raw, windows: false) || ReadOnlyCommands.MatchesSecretFile(raw, windows: true)) return true;
+        if (ReadOnlyCommands.MatchesSecretFile(raw, windows: false) || ReadOnlyCommands.MatchesSecretFile(raw, windows: true) ||
+            ReadOnlyCommands.MatchesSecretFile(stripped, windows: false) || ReadOnlyCommands.MatchesSecretFile(stripped, windows: true)) return true;
         if (Regex.IsMatch(lower, @"(^|/)\.ssh(/|$)")) return true;   // ~/.ssh 폴더 안 전부 (개인키 이름이 제각각)
         if (Regex.IsMatch(name, @"^(id_[a-z0-9_-]+|identity|ssh_host_.*_key)$")) return true;   // id_rsa · /etc/ssh/ssh_host_*_key 등 (공개키 .pub 는 아래에서도 걸리지 않음)
         if (name is "shadow" or "shadow-" or "gshadow" or "gshadow-" or "master.passwd" or "sudoers" or "secrets" or "credentials"

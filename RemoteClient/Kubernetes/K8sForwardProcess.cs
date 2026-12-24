@@ -134,29 +134,36 @@ public sealed class K8sForward : IPortForwardRow
         }
     }
 
-    /// <summary>멈춘다 (프로세스 트리를 끝내고 임시 kubeconfig 를 지운다). 이미 멈췄으면 아무것도 하지 않는다</summary>
+    /// <summary>멈춘다 (프로세스 트리를 끝내고 임시 kubeconfig 를 지운다). UI 스레드를 막지 않고 백그라운드에서 종료를 기다린다.</summary>
     public void Stop()
     {
         _stopping = true;
         var p = _proc;
-        if (p == null)
+        _proc = null;
+        var cfg = _cfg;
+        _cfg = null;
+        try { cfg?.Dispose(); } catch { }
+        K8sPortForward.Release(LocalPort, this);
+        if (IsRunning || p != null)
         {
-            if (IsRunning) { State = PortForwardState.Stopped; StatusText = L.T("중지됨"); }
-            return;
+            State = PortForwardState.Stopped;
+            StatusText = L.T("중지됨");
+            StateChanged?.Invoke(this);
         }
-        try { if (!p.HasExited) p.Kill(entireProcessTree: true); } catch { }
-        // Exited 이벤트가 상태·임시 파일을 정리한다. 앱 종료 중이라 디스패처가 돌지 않아도 임시 파일은 바로 지운다
-        try
+        if (p == null) return;
+        System.Threading.Tasks.Task.Run(() =>
         {
-            p.WaitForExit(2000);
-        }
-        catch { }
-        finally
-        {
-            // 종료 지연 시에도 복호화 임시 kubeconfig 와 포트 예약을 반드시 정리한다
-            CleanupConfig();
-            K8sPortForward.Release(LocalPort, this);
-        }
+            try
+            {
+                try { if (!p.HasExited) p.Kill(entireProcessTree: true); } catch { }
+                try { p.WaitForExit(2000); } catch { }
+            }
+            finally
+            {
+                try { p.Dispose(); } catch { }
+                try { cfg?.Dispose(); } catch { }
+            }
+        });
     }
 
     public void Restart()

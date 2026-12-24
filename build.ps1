@@ -4,7 +4,7 @@
 #   .\build.ps1 publish  → publish\ 에 폴더형 게시 (자체 포함, .NET 설치 불필요: Nubis.exe + Nubis.dll + 런타임 DLL + wwwroot\)
 #                          + dist\Nubis-<버전>-portable-win-x64.zip (압축 풀고 바로 실행) 과 SHA256SUMS.txt
 #   .\build.ps1 publish -Version 0.2.0   → 버전 지정 (기본: Nubis.csproj 의 <Version>)
-param([string]$Mode = "run", [string]$Version = "")
+param([ValidateSet("run", "test", "publish")][string]$Mode = "run", [string]$Version = "")
 
 $ErrorActionPreference = "Stop"
 $env:DOTNET_CLI_TELEMETRY_OPTOUT = "1"
@@ -21,6 +21,7 @@ if ($Mode -eq "test") {
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 } elseif ($Mode -eq "publish") {
     if (-not $Version) { $Version = ([xml](Get-Content $proj -Raw -Encoding UTF8)).Project.PropertyGroup.Version | Where-Object { $_ } | Select-Object -First 1 }
+    if ($Version -notmatch '^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$') { throw "버전 형식이 올바르지 않습니다: $Version" }
     # 단일 파일(PublishSingleFile)은 쓰지 않는다 — 번들 exe 를 백신·샌드박스가 드로퍼로 오탐하는 일이 잦았다.
     # 일반 .NET 앱과 같은 폴더형(apphost Nubis.exe + Nubis.dll + 런타임 DLL)으로 게시한다.
     $out = Join-Path $PSScriptRoot "publish"
@@ -42,6 +43,7 @@ if ($Mode -eq "test") {
     Copy-Item (Join-Path $out "*") $stage -Recurse
     Copy-Item (Join-Path $PSScriptRoot "LICENSE"), (Join-Path $PSScriptRoot "README.md") $stage
     if (Test-Path $zip) { Remove-Item $zip }
+    if (Test-Path $dist) { Get-ChildItem $dist -Filter "Nubis-*-portable-win-x64.zip" | Remove-Item -Force }
     Compress-Archive -Path $stage -DestinationPath $zip
     Remove-Item $stage -Recurse -Force
 
@@ -56,5 +58,6 @@ if ($Mode -eq "test") {
     $sums | ForEach-Object { Write-Host "  $_" }
 } else {
     & $dotnet build $proj -c Debug
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     Start-Process (Join-Path $PSScriptRoot "RemoteClient\bin\Debug\net10.0-windows\Nubis.exe")
 }

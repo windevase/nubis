@@ -99,6 +99,12 @@ public sealed class LoginConfig
         if (ClientId.Trim().Length == 0) return L.T("Client ID 를 넣으세요.");
         if (Provider == LoginProviderKind.Google && ClientSecret.Length == 0) return L.T("Google 은 Client Secret 도 필요합니다 (\"TV 및 입력 제한 기기\" 유형 클라이언트).");
         if (Provider == LoginProviderKind.Microsoft && Tenant.Trim().Length == 0) return L.T("Microsoft 테넌트를 넣으세요 (회사 계정이면 organizations).");
+        if (Provider == LoginProviderKind.Microsoft && AllowedAccounts.Any(a => a.Trim().StartsWith('@')))
+        {
+            var t = Tenant.Trim();
+            if (t.Length == 0 || t.Equals("organizations", StringComparison.OrdinalIgnoreCase) || t.Equals("common", StringComparison.OrdinalIgnoreCase))
+                return L.T("Microsoft 에서 @도메인 허용 규칙을 쓰려면 organizations·common 대신 해당 조직의 Tenant ID 또는 도메인을 입력하세요.");
+        }
         if (AllowedAccounts.Count == 0 && (Provider != LoginProviderKind.GitHub || GitHubOrg.Trim().Length == 0))
             return Provider == LoginProviderKind.GitHub ? L.T("허용할 계정을 하나 이상 넣으세요 (또는 GitHub Organization).") : L.T("허용할 계정을 하나 이상 넣으세요.");
         if (RememberHours is < 0 or > 24 * 30) return L.T("로그인 유지 시간은 0 ~ 720 시간입니다.");
@@ -173,7 +179,7 @@ public sealed class LoginState
         var org = cfg.Provider == LoginProviderKind.GitHub ? cfg.GitHubOrg.Trim() : "";
         return new LoginState
         {
-            Provider = cfg.Provider, ClientId = cfg.ClientId, Account = who.Account, AccountId = who.Id, LastSuccessUtc = nowUtc,
+            Provider = cfg.Provider, ClientId = cfg.ClientId.Trim(), Account = who.Account, AccountId = who.Id, LastSuccessUtc = nowUtc,
             OrgMember = orgMember && org.Length > 0, Org = orgMember ? org : "",
             Tenant = TenantOf(cfg),
             DomainVerified = who.DomainVerified,
@@ -212,7 +218,7 @@ public sealed class LoginState
     /// 테넌트를 바꾸면 다른 테넌트에서 확인한 기록을 인정하지 않는다 — 테넌트 기록이 없는 예전 기록도 Microsoft 면 다시 로그인.
     /// </summary>
     public bool Within(LoginConfig cfg, TimeSpan span, DateTime nowUtc) =>
-        span > TimeSpan.Zero && Provider == cfg.Provider && ClientId == cfg.ClientId && Account.Length > 0 &&
+        span > TimeSpan.Zero && Provider == cfg.Provider && string.Equals(ClientId.Trim(), cfg.ClientId.Trim(), StringComparison.Ordinal) && Account.Length > 0 &&
         (cfg.Provider != LoginProviderKind.Microsoft ||
          (TenantOf(cfg).Length > 0 && string.Equals((Tenant ?? "").Trim(), TenantOf(cfg), StringComparison.OrdinalIgnoreCase))) &&
         LastSuccessUtc <= nowUtc && nowUtc - LastSuccessUtc <= span;
@@ -228,7 +234,7 @@ public sealed class LoginState
         if (Account.Length == 0) return false;
         var domainVerified = DomainVerified ?? Provider == LoginProviderKind.GitHub;
         if (cfg.IsAllowed(new LoginIdentity(Provider, Account, "", AccountId, domainVerified), orgMember: OrgStillVerified(cfg))) return true;
-        return offline && cfg.OwnerKey.Length > 0 && ProfileKey == cfg.OwnerKey;
+        return offline && cfg.OwnerKey.Length > 0 && string.Equals(ProfileKey, cfg.OwnerKey, StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>마지막 온라인 로그인 때 지금 설정과 같은 GitHub Organization 의 멤버로 확인됐는지</summary>

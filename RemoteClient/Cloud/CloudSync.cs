@@ -86,13 +86,16 @@ public static class CloudSync
         foreach (var id in present) p.MissCounts.Remove(id);
 
         // 빠짐없는 조회에서 안 보인 인스턴스: 연속 미확인 횟수를 올리고, missGrace 에 이르렀을 때만 지워도 된다고 답한다
+        // 같은 Apply() 호출 안에서 중복 ID(HiddenInstances 중복 등)가 두 번 증가하지 않도록 결과를 메모이제이션한다
+        var missDecisions = new Dictionary<string, bool>(StringComparer.Ordinal);
         bool MissedEnough(string id)
         {
-            if (missGrace <= 1) { p.MissCounts.Remove(id); return true; }
+            if (missDecisions.TryGetValue(id, out var decided)) return decided;
+            if (missGrace <= 1) { p.MissCounts.Remove(id); return missDecisions[id] = true; }
             var n = p.MissCounts.GetValueOrDefault(id) + 1;
-            if (n >= missGrace) { p.MissCounts.Remove(id); return true; }
+            if (n >= missGrace) { p.MissCounts.Remove(id); return missDecisions[id] = true; }
             p.MissCounts[id] = n;
-            return false;
+            return missDecisions[id] = false;
         }
 
         var groups = hosts.Where(h => h.CloudProfileId == p.Id && h.CloudInstanceId != null)

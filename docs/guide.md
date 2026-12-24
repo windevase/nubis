@@ -97,11 +97,14 @@ Click **NEW HOST** (`Ctrl+N`) to open the editor panel.
 | Public IP (optional) | An Elastic IP or similar. Turn on "Connect via public IP" to use this address |
 | Name | The name shown on the card (the address if left blank) |
 | Group | The name cards are grouped under (for example, Production). Use the ▾ button next to it to pick an existing group so typos don't split groups (names that differ only in case are shown as one group) |
+| Tags | Free-form `key=value` pairs (for example, `env=prod, role=web`). Cloud sync never overwrites them; tag values appear on cards and full `key=value` pairs appear in tooltips and search |
 | Sign-in account | Pick a [Vault](#7-vault--shared-accounts) account to sign in with its username, password and key. If you don't pick one, the [default account](#73-default-accounts-and-group-assignment) is used (the editor shows which one) |
 | Username · Password | Entered directly. **When you pick a Vault account these fields are hidden and the Vault account takes priority** (the username field shows only if the Vault account has none). Hidden values are not deleted — clear the Vault account and they reappear and are used again |
 | Private key file (SSH) | OpenSSH, PuTTY (.ppk) or PEM key file. The key passphrase is taken from the password field. Without a key, Nubis tries keys in **ssh-agent** (the Windows OpenSSH agent, `SSH_AUTH_SOCK`) and then `id_ed25519` · `id_ecdsa` · `id_rsa` in `~/.ssh`, like OpenSSH (key files with a passphrase are skipped) |
 | Jump host (SSH) | The SSH host to go through when this server can't be reached directly (ssh's ProxyJump). The jump host's own account, Vault and OTP settings are used. One hop only |
-| RD Gateway (RDP) | Only for servers reached through an RD Gateway. Leave blank to follow the gateway in the mstsc defaults (`Default.rdp`). The same account signs in to the gateway |
+| Port forwarding (SSH) | Local forwards (`ssh -L local:target:targetPort`) opened automatically on `127.0.0.1` while the tab is connected ([4.1](#41-port-forwarding-tunnels)) |
+| RD Gateway (RDP) | Only for servers reached through an RD Gateway. Leave blank to connect directly without an RD Gateway (`Default.rdp` gateway is not used). The same account signs in to the gateway |
+| Don't use NLA (RDP) | Disables CredSSP/NLA (`enablecredsspsupport:i:0`) for Entra ID (Azure AD) joined PCs when connecting from a PC outside that tenant. Connects directly to the remote sign-in screen without pre-authentication, so turn it on only when needed |
 
 Click **Save** (`Ctrl+S`) or **Save and connect**. Passwords are encrypted with Windows DPAPI before they are stored. If the address or port is invalid, the reason appears at the bottom of the editor. If you close the editor with unsaved changes (`Esc`, clicking outside, or X), Nubis asks before discarding them. **Duplicate** on the card menu adds the copy only when you click Save.
 
@@ -176,6 +179,8 @@ Multi-line text asks first with a preview (not when the server has bracketed pas
 | Find in output | `Ctrl+Shift+F` (a selected single line is filled in) → type, then `Enter` (next) · `Shift+Enter` (previous) · `Esc` |
 | Font size (this tab only) | `Ctrl+wheel`, `Ctrl+=` / `Ctrl+-`, `Ctrl+0` to reset |
 | Reconnect | Press Enter in a disconnected tab, or right-click the tab → Reconnect / Reconnect all disconnected tabs. Automatic reconnect (2·4·8·16·32 s, 5 tries) can be turned on in Settings — it does not reconnect after a clean `exit` or a rejected host key |
+| Reopen closed tab | `Ctrl+Shift+R` reopens the most recently closed SSH, RDP, or Kubernetes cluster tab |
+| Open link / jump SFTP | `Ctrl+click` an `http(s)` URL to open it in the browser (`Ctrl+Shift+click` copies the URL). Links from OSC 8 escape sequences, URLs with userinfo (`user@host`), IDN/punycode hosts, or loopback addresses ask for confirmation first. `Ctrl+click` a remote path jumps the SFTP panel to that location |
 | Switch tabs | `Ctrl+Tab` / `Ctrl+Shift+Tab` (past either end you land on Hosts), `Ctrl+1~8` (that tab), `Ctrl+9` (last) — works even when the terminal has focus |
 
 - **Host keys** — the key of a server you connect to for the first time is saved and trusted (you can turn on a confirmation prompt in Settings). **If the key differs from the saved one, Nubis always warns you.** Nubis also reads OpenSSH's `~/.ssh/known_hosts` (read-only): servers you already trust in `ssh` are not asked about, and a key that differs from the one `ssh` knows is warned about like a changed key (`@revoked` keys are rejected). If you reinstalled the server and its key changed, delete the old key in [Known Hosts](#132-known-hosts) and connect again.
@@ -206,7 +211,7 @@ The chart button in the toolbar left of the terminal shows a thin bar above the 
 - **Uses the tab's connection** — a fixed read-only command (`head` of `/proc/uptime`, `/proc/stat`, `/proc/meminfo`, `/proc/net/dev`) runs on the tab's SSH connection, so there is no second sign-in (OTP servers included). Nothing else is sent to the server.
 - **Only while visible** — it reads only while the tab is on screen (the current tab or the other side of a side-by-side view) and pauses when the tab is hidden, the window is minimized or the connection drops; it continues when the tab shows again or reconnects.
 - CPU is the average of all cores. Memory excludes cache and buffers (`MemAvailable`). Network is the total of the physical NICs — `lo` and virtual interfaces that would count the same traffic twice (containers `docker*`, `veth*`, `cni*`, `cali*`; bridges `br*`, `vmbr*`; bonds `bond*`; VLANs `eth0.100`; VPNs and tunnels `tun*`, `wg*`, …) are left out. A server with only virtual interfaces shows the total of everything except `lo`. After a reboot or a counter reset the values start again from the next sample.
-- **Linux servers only.** On Windows OpenSSH servers and restricted shells (no `/proc`) the bar shows the reason instead of values and the terminal is not affected.
+- **OpenSSH/Dropbear Linux servers only.** On Windows OpenSSH servers and restricted shells (no `/proc`) the bar shows the reason instead of values and the terminal is not affected. After 3 consecutive failures the monitor stops polling and shows a **Retry** button.
 - Claude can read the values the monitor is showing with `get_server_stats` — it sends no command, so it only has values while you keep the monitor on in that tab.
 
 ---
@@ -242,7 +247,7 @@ When an SSH sign-in succeeds, the SFTP panel attaches on the left automatically.
 When you drag out, the download starts the moment you release the mouse button. Progress and a cancel button appear at the bottom of the panel.
 
 - If files with the same names exist on the server (including inside folders), choose **Overwrite / Skip / Cancel**.
-- An existing file is uploaded under a temporary name, given the original's permissions, then swapped in — so if you cancel or the upload fails, **the original file stays intact**. A new file that stops halfway is removed.
+- An existing file is uploaded under a temporary name, given the original's permissions (including `setuid`, `setgid`, `sticky` bits, and owner/group when permitted), then swapped in — so if you cancel or the upload fails, **the original file stays intact**. SELinux labels, ACLs, and extended attributes (`xattr`) are not preserved across atomic rename. A new file that stops halfway is removed.
   - Symbolic links, folders where you can write the file but not create new files (such as some config files), and servers that cannot rename over a file are overwritten in place instead.
 - Downloads are written to `.part` and renamed when complete. Opening File Explorer afterwards can be turned off in Settings.
 - Dropping files during another transfer tells you a transfer is in progress. Deleting can also be cancelled (items already deleted can't be restored).
@@ -268,9 +273,9 @@ Nubis hosts the Windows built-in Remote Desktop engine (`mstscax`, the same one 
 
 - Usernames in `DOMAIN\user` form are supported.
 - When you resize the window, the remote resolution follows (Windows 8.1 / Server 2012 R2 or later).
-- Connection quality, color depth, visual effects, redirection (clipboard, printers, drives, smart cards), sound, Windows-key passthrough and auto-reconnect all follow **mstsc's default settings file, `Documents\Default.rdp`**. Defaults you change in mstsc also apply to Nubis.
-- **RD Gateway** — set it in the host editor's RD Gateway field; when blank, the gateway settings in `Default.rdp` are used.
-- **Entra ID (Azure AD) joined PCs** — use the username `AzureAD\user@domain` and check **Don't use NLA (CredSSP)** under RD Gateway in the host editor (the same as `enablecredsspsupport:i:0` in an .rdp file). This is needed when this PC is not joined to the same Entra tenant. With NLA off, the connection reaches the remote sign-in screen before the account is checked, so turn it on only for the PCs that need it. If `Default.rdp` has `enablecredsspsupport:i:0`, NLA is off for every RDP host. Claude can set it with `rdp_disable_nla` on `add_host` / `update_host` (approval required).
+- Connection quality, color depth, visual effects, audio, Windows-key passthrough, clipboard redirection, and auto-reconnect follow **mstsc's default settings file, `Documents\Default.rdp`**. Printer, drive, and smart-card redirection are always disabled for security.
+- **RD Gateway** — set it in the host editor's RD Gateway field; when blank, Nubis connects directly without an RD Gateway (`Default.rdp` gateway is not used).
+- **Entra ID (Azure AD) joined PCs** — use the username `AzureAD\user@domain` and check **Don't use NLA (CredSSP)** under RD Gateway in the host editor (the same as `enablecredsspsupport:i:0` in an .rdp file). This is needed when this PC is not joined to the same Entra tenant. With NLA off, the connection reaches the remote sign-in screen before the account is checked, so turn it on only for the PCs that need it. NLA is controlled per host via this checkbox only (`Default.rdp` does not disable NLA). Claude can set it with `rdp_disable_nla` on `add_host` / `update_host` (approval required).
 - Only the server certificate warning follows a Nubis setting ([Settings → RDP](#1213-rdp)).
 - **Full screen** — right-click the tab → **Full screen** (available while connected; there is no keyboard shortcut). The remote resolution matches the monitor, and in full screen the Windows key and Alt+Tab go to the remote computer. Use the connection bar at the top to come back; the session then resizes back to the tab.
 - **Claude can work the remote screen** — it looks with `capture_screen` and clicks or types with the `rdp_*` tools (not while the tab is in full screen). See **RDP screen** in [10.5](#105-mcp-tools).
@@ -369,11 +374,11 @@ You can also ask Claude to find and add them for you ([10.2](#102-what-you-can-a
 | Tab | How to load | What is read |
 |---|---|---|
 | **Paste Excel·CSV** | Copy a table in Excel and paste it (`Ctrl+V`). Pasting into the empty box previews right away; otherwise click **Preview** | Name, address, port, type, group, user, OS, note and jump host. Tab, `;` and `,` separators are detected. The first row is a header when it has known column names (Korean or English, such as `이름`/`name`, `주소`/`IP`/`host`, `포트`/`port`, `그룹`/`group`, `사용자`/`user`). Without a header, columns are guessed by value shape — IP or host name, port number, `ssh`/`rdp`, OS words. A cell like `user@host:port` or `rdp://host` also works. Merged group cells are filled from the row above. Password columns are ignored |
-| **`~/.ssh/config`** | The path is filled in (`%USERPROFILE%\.ssh\config`). **Browse** · **Load** (or Enter) | `HostName` · `Port` · `User` · `ProxyJump` of each `Host`. `Include` is followed. Wildcard (`*`) Hosts are used only as defaults for other Hosts. For multi-hop ProxyJump only the first jump server is used. `IdentityFile` is not imported (its path goes into the note). Hosts go into the `SSH config` group |
+| **`~/.ssh/config`** | The path is filled in (`%USERPROFILE%\.ssh\config`). **Browse** · **Load** (or Enter) | `HostName` · `Port` · `User` · `ProxyJump` of each `Host`. `Include` is followed (UNC paths are blocked). Wildcard (`*`) Hosts are used only as defaults for other Hosts. For multi-hop ProxyJump only the first jump server is used. `IdentityFile` is not imported (its path goes into the note). Hosts go into the `SSH config` group |
 | **mRemoteNG** | `confCons.xml` (default `%APPDATA%\mRemoteNG\confCons.xml`). **Browse** · **Load** | SSH and RDP connections. Folders become groups (`A / B`), and inherited user, port and protocol are resolved. A fully encrypted file must be re-exported without full-file encryption |
 | **Ansible inventory** | An INI or YAML file, or paste the inventory text (pasted text takes priority) | Groups, `children`, ranges such as `web[01:10]`, `ansible_host` · `ansible_port` · `ansible_user`, and the jump host in `ansible_ssh_common_args` (`-J` / ProxyJump). When loaded from a file, `group_vars/` and `host_vars/` next to it are read too. `ansible_connection: winrm` hosts come in as RDP. Password variables, `!vault` and Jinja values are skipped with a warning |
 | **Active Directory** | Domain and options, then **Import** ([9.2](#92-active-directory)) | Computer accounts: name, DNS name, OS, OU path as the group |
-| **.rdp files** | **Choose files** (several at once), or drag `.rdp` files onto this window — or straight onto the host list, which opens this preview | One RDP host per file, named after the file. `full address` (including `host:3390`) and `server port`, `username` as written (`AzureAD\user@example.com`, `DOMAIN\user`; a separate `domain` is prefixed), `enablecredsspsupport:i:0` → **Don't use NLA** on the host, `gatewayhostname` → the host's RD Gateway (skipped when `gatewayusagemethod` is 0 or 4, i.e. not used). Saved passwords (`password 51:b:`) are ignored with a warning. UTF-16 and UTF-8 files are read; files over 1 MB or that aren't text are skipped |
+| **.rdp files** | **Choose files** (several at once), or drag `.rdp` files onto this window — or straight onto the host list, which opens this preview | One RDP host per file, named after the file. `full address` (including `host:3390`) and `server port`, `username` as written (`AzureAD\user@example.com`, `DOMAIN\user`; a separate `domain` is prefixed), `enablecredsspsupport:i:0` → **Don't use NLA** on the host, `gatewayhostname` → the host's RD Gateway (skipped when `gatewayusagemethod` is 0 or 4, i.e. not used). Imports that enable **Don't use NLA** or set an **RD Gateway** show a security confirmation warning. Saved passwords (`password 51:b:`) are ignored with a warning. UTF-16 and UTF-8 files are read; files over 1 MB or that aren't text are skipped |
 
 Sources that can't be read completely (unknown protocols, `Match` blocks, password columns and so on) are listed in the warnings panel of the preview.
 
@@ -468,6 +473,7 @@ While Claude runs commands on servers, a **Running · Cancel** bar appears at th
 | Showing a Vault account's public key (`vault_get_public_key`) or the stored host keys (`list_known_hosts`) | None (written to the audit log) |
 | Screen and tab actions: opening, switching, renaming, reconnecting and reopening tabs (`open_session`, `select_session`, `rename_session`, `reconnect_session`, `reopen_closed_tab`), a new local PowerShell tab, showing the SFTP panel, collapsing groups, opening app screens (`open_app_page`), connecting up to 8 hosts at once (`connect_hosts`), moving a tab (`move_session`), a terminal tab's font size (`set_terminal_zoom`), the main window state (`set_window_state`), Claude giving back RDP screen control (`rdp_release_control`), starring a host, cancelling a cloud sync | None (written to the audit log) |
 | Display and convenience settings (theme, font, copy-on-select, auto reconnect and so on) | None (written to the audit log) |
+| Confirm multi-line paste (`ConfirmMultilinePaste`) | **Approval prompt** when turning it off or changing it |
 | Listing an SSH tab's port forwards (`list_port_forwards`) | None |
 | Closing an SSH tab's port forward (`close_port_forward`) | None (written to the audit log) |
 | Opening a temporary port forward in an SSH tab (`add_port_forward`, opens a 127.0.0.1 port on this PC) | **Always an approval prompt** |
@@ -639,21 +645,21 @@ Claude looks at the screen with `capture_screen` and works it like a person woul
 
 | Item | Behavior |
 |---|---|
-| Address order | Private IP → public IP. SSH: private → public. WinRM: private 5986 → 5985 → public 5986 → 5985 |
+| Address order | Private IP → public IP (when **Use public IP** is enabled on the host, public IP is tried first). SSH: primary → alternate. WinRM: HTTPS 5986 (plus HTTP 5985 fallback on private, loopback, and link-local addresses only; public addresses use HTTPS 5986 only) |
 | Retries | Moves to the next address or port **only when the connection fails**. An authentication failure stops immediately to avoid account lockouts, and errors after the shell is created are not retried so a command never runs twice |
 | OTP / MFA servers | If an SSH tab to that server is open and signed in, the command runs over that tab's connection with no new sign-in. The approval prompt says so, and warns if the tab signed in with a different account than the host's. Without an open tab, Claude stops and asks you to open one (or opens it with `open_session`) so you can enter the OTP |
 | WinRM 5986 | HTTPS + NTLM/Negotiate (self-signed certificates allowed) |
-| WinRM 5985 | HTTP + NTLM message encryption (works with the default server policy `AllowUnencrypted=false`). No TrustedHosts setup is needed on this PC |
+| WinRM 5985 | HTTP + NTLM message encryption (works with the default server policy `AllowUnencrypted=false`). Used as fallback **only for private, loopback, and link-local addresses** — public addresses always require HTTPS 5986. No TrustedHosts setup is needed on this PC |
 | Account | The same host or cloud-profile account as RDP (`DOMAIN\user`, `user@domain`, local accounts) |
 | Server setup (Windows) | A WinRM listener (`winrm quickconfig`, plus a certificate binding for HTTPS) and firewall rules for 5986/5985 |
 
-**What read-only auto-approve covers** — when auto-approve is on in [Settings → Claude](#1212-claude), only read-only commands like the ones below run without an approval prompt. It is an allow list: anything not on it, or anything ambiguous, brings the prompt back.
+**What read-only auto-approve covers** — when auto-approve is on in [Settings → Claude](#1212-claude), only read-only commands like the ones below run without an approval prompt. It is an allow list: commands must contain printable ASCII only, must not include non-terminating/mutating flags, file reads are limited to allowlisted log locations, and anything ambiguous brings the prompt back.
 
 | Kind | Runs without approval (examples) | Asks for approval (examples) |
 |---|---|---|
-| Linux | `ls` `cat` `grep` `df` `ps` `ss` `journalctl` `systemctl status` `docker ps` `kubectl get` | `systemctl restart`, `find -delete`, file redirection `>`, command substitution `$( )` or backticks, reading Secrets (`kubectl get secret -o yaml`), `kubectl config view --raw` |
+| Linux | `ls` `cat` (log locations) `grep` `df` `ps` `ss` `journalctl` `systemctl status` `docker ps` `kubectl get` | `systemctl restart`, `find -delete`, file redirection `>`, command substitution `$( )` or backticks, non-printable/non-ASCII characters, reading Secrets (`kubectl get secret -o yaml`), `kubectl config view --raw` |
 | PowerShell | `Get-*`, `Select-/Where-/Sort-/Format-*`, `Test-*` | `Invoke-*`, method or .NET calls, unknown commands |
-| cmd · common | `ipconfig` `sc query` `reg query` `netstat` `tasklist` | Write options such as `ipconfig /release` |
+| cmd · common | `ipconfig` `sc query` `netstat` `tasklist` | `reg query` (registry reads always require approval), write options such as `ipconfig /release` |
 
 Dangerous commands always ask, whatever the setting, and commands that run automatically are still written to the audit log as "auto-approved (read-only)".
 
@@ -735,15 +741,15 @@ Section name in the app: **Host list · Tabs**.
 
 | Setting | Default | Behavior | Claude |
 |---|---|---|---|
-| Show Recent group | On | Hosts connected in the last 30 days at the top (favorites are always at the top) | No |
-| Confirm before closing a connected tab | On | Prevents accidental closing with X, middle-click or `Ctrl+Shift+W`. Tabs with files still being edited over SFTP always ask | No |
+| Show Recent group | On | Hosts connected in the last 30 days at the top (favorites are always at the top) | Yes |
+| Confirm before closing a connected tab | On | Prevents accidental closing with X, middle-click or `Ctrl+Shift+W`. Tabs with files still being edited over SFTP always ask | Yes |
 
 ### 12.4 Cloud auto sync
 
 | Setting | Default | Behavior | Claude |
 |---|---|---|---|
-| Sync all when the app starts | Off | Syncs every cloud profile at startup | No |
-| Sync periodically (minutes, 0 = off, min 5) | 0 | 5–1440 minutes. If some regions fail, nothing is removed in that run | No |
+| Sync all when the app starts | Off | Syncs every cloud profile at startup | Yes |
+| Sync periodically (minutes, 0 = off, min 5) | 0 | 5–1440 minutes. If some regions fail, nothing is removed in that run | Yes |
 
 ### 12.5 Terminal theme and font
 
@@ -760,9 +766,9 @@ Section name in the app: **Terminal** (the third terminal section). See [4](#4-s
 
 | Setting | Default | Behavior | Claude |
 |---|---|---|---|
-| Ctrl+C to copy · Ctrl+V to paste | On | Ctrl+C copies only when text is selected (otherwise it interrupts the running command). Same as Windows Terminal | No |
-| Copy on select · right-click pastes | Off | Selecting text with the mouse copies it right away, and right-click always pastes. Same as PuTTY · mRemoteNG | No |
-| Confirm multi-line paste | On | Prevents each pasted line from running immediately (right-click paste included) | No |
+| Ctrl+C to copy · Ctrl+V to paste | On | Ctrl+C copies only when text is selected (otherwise it interrupts the running command). Same as Windows Terminal | Yes |
+| Copy on select · right-click pastes | Off | Selecting text with the mouse copies it right away, and right-click always pastes. Same as PuTTY · mRemoteNG | Yes |
+| Confirm multi-line paste | On | Prevents each pasted line from running immediately (right-click paste included) | With approval |
 
 ### 12.7 Syntax highlighting and performance
 
@@ -775,7 +781,7 @@ Section name in the app: **Terminal** (the third terminal section). See [4](#4-s
 
 | Setting | Default | Behavior | Claude |
 |---|---|---|---|
-| Reconnect automatically when disconnected | Off | When the connection drops with an error: up to 5 tries at 2·4·8·16·32 s. Authentication failures, a clean exit such as `exit`, and rejected host keys are not retried | No |
+| Reconnect automatically when disconnected | Off | When the connection drops with an error: up to 5 tries at 2·4·8·16·32 s. Authentication failures, a clean exit such as `exit`, and rejected host keys are not retried | Yes |
 | Confirm host key on first connection | Off | When on, the key of a server you have not seen before is shown in a confirmation prompt. When off, it is saved and you connect. **A changed key always triggers a warning, whatever this setting** | With approval |
 
 ### 12.9 SFTP
@@ -784,7 +790,7 @@ Section name in the app: **Terminal** (the third terminal section). See [4](#4-s
 |---|---|---|---|
 | Open SFTP panel automatically on SSH connect | On | Attaches the SFTP panel on the left after a successful sign-in | Yes |
 | Follow terminal folder | On | Moves the panel to the terminal's current folder (read from the prompt, or OSC 7) | Yes |
-| Open the folder in Explorer after downloading | On | Turn off to stop opening the folder after downloads | No |
+| Open the folder in Explorer after downloading | On | Turn off to stop opening the folder after downloads | Yes |
 | File editor | Windows default program | The program that opens files you double-click. **VS Code** finds Code.exe in one click; **Browse** picks any program | No |
 
 ### 12.10 Default ports
@@ -801,7 +807,7 @@ See [chapter 11](#11-sign-in-screen-and-per-account-profiles). Settings are save
 
 | Setting | Default | Behavior | Claude |
 |---|---|---|---|
-| Run read-only commands without approval | Off | Skips the approval prompt only for read-only requests in `run_command`, `send_to_terminal` (at a shell prompt), `sftp_list` and `sftp_read` (an allow list; anything ambiguous still asks). The audit log is still written | Off only |
+| Run read-only commands without approval | Off | Skips the approval prompt only for read-only requests in `run_command`, `send_to_terminal` (at a shell prompt), `sftp_list`, `sftp_read`, `run_kubectl`, and `test_k8s_cluster` (an allow list; anything ambiguous still asks). The audit log is still written | Off only |
 
 ### 12.13 RDP
 
@@ -978,7 +984,7 @@ If a cluster needs a command that is not on this PC, its row shows a warning bad
 - **File...** — a kubeconfig file you choose
 - **Paste** — kubeconfig YAML pasted into the box
 
-Pick the contexts to import (optionally with a group). Each selected context is saved separately with only that cluster's credentials. Certificates and tokens that the kubeconfig points to by file path are read and stored inline, so the cluster keeps working if those files move; a pasted kubeconfig that points to files must be imported from a file instead. The original file is never changed. Contexts you have already imported are marked **Exists**. A context's namespace becomes the cluster's default namespace.
+Pick the contexts to import (optionally with a group). Each selected context is saved separately with only that cluster's credentials. Certificates and tokens (including `tokenFile`) that the kubeconfig points to by file path are read and stored inline, so the cluster keeps working if those files move; a pasted kubeconfig that points to files must be imported from a file instead. Security-sensitive settings such as `tokenFile`, `proxy-url`, and `insecure-skip-tls-verify` trigger a confirmation prompt during import. The original file is never changed. Contexts you have already imported are marked **Exists**. A context's namespace becomes the cluster's default namespace.
 
 ### 16.3 Finding clusters in the cloud
 

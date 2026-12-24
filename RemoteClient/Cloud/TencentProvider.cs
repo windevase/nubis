@@ -92,6 +92,7 @@ public sealed class TencentProvider : ICloudProvider
         // CAM 정책으로 막힌 리전은 오류와 따로 모은다 (AWS 와 같은 이유 — 막힌 리전 하나 때문에 매번 "부분 실패" 가 되어
         // 다른 리전의 삭제가 영영 반영되지 않는 것을 피한다). 호스트의 CloudRegion 은 가용 영역(ap-seoul-1)이라
         // CloudSync 가 "리전-" 접두어로도 보호한다
+        const int MaxPages = 1000;
         var denied = new ConcurrentDictionary<string, string>(StringComparer.Ordinal);
         var (items, errors) = await CloudProviders.ParallelCollect(regions, 8, async region =>
         {
@@ -101,8 +102,11 @@ public sealed class TencentProvider : ICloudProvider
             var ids = new HashSet<string>();
             int rawCount = 0, firstTotal = -1, lastTotal = 0;
             var inconsistent = false;
+            var pages = 0;
             for (var offset = 0; ; offset += 100)
             {
+                if (++pages > MaxPages)
+                    throw new InvalidOperationException(L.T("페이지가 너무 많아 조회를 중단했습니다 — 다시 동기화하세요."));
                 JsonElement resp;
                 try { resp = await CallAsync(cred, Cvm, "DescribeInstances", region, $"{{\"Offset\":{offset},\"Limit\":100}}", ct); }
                 catch (TencentApiException ex) when (offset == 0 && IsAccessDenied(ex.Code))
@@ -133,7 +137,7 @@ public sealed class TencentProvider : ICloudProvider
                 if (firstTotal < 0) firstTotal = total;
                 else if (total != firstTotal) inconsistent = true;
                 lastTotal = total;
-                if (offset + 100 >= total) break;
+                if (offset >= total || total - offset <= 100) break;
             }
             if (inconsistent || rawCount != lastTotal)
                 throw new InvalidOperationException(L.F("조회 중 인스턴스 목록이 바뀌었습니다 (받은 {0}개 / 전체 {1}개) — 다시 동기화하세요.", rawCount, lastTotal));
@@ -168,6 +172,7 @@ public sealed class TencentProvider : ICloudProvider
         var regions = await RegionsAsync(cred, ct);
 
         // 권한 거부 리전은 VM 조회와 같은 규칙으로 따로 모은다 (그 리전 클러스터는 지우지 않음)
+        const int MaxPages = 1000;
         var denied = new ConcurrentDictionary<string, string>(StringComparer.Ordinal);
         // 목록에는 있지만 kubeconfig 를 못 받은 클러스터 (그 클러스터만 지우지 않음 — 프로필 전체를 부분 실패로 만들지 않는다)
         var skipped = new ConcurrentBag<(string id, string error)>();
@@ -177,8 +182,11 @@ public sealed class TencentProvider : ICloudProvider
             var ids = new HashSet<string>(StringComparer.Ordinal);
             int rawCount = 0, firstTotal = -1, lastTotal = 0;
             var inconsistent = false;
+            var pages = 0;
             for (var offset = 0; ; offset += 100)
             {
+                if (++pages > MaxPages)
+                    throw new InvalidOperationException(L.T("페이지가 너무 많아 조회를 중단했습니다 — 다시 동기화하세요."));
                 JsonElement resp;
                 try { resp = await CallAsync(cred, Tke, "DescribeClusters", region, $"{{\"Offset\":{offset},\"Limit\":100}}", ct); }
                 catch (TencentApiException ex) when (offset == 0 && IsAccessDenied(ex.Code))
@@ -201,7 +209,7 @@ public sealed class TencentProvider : ICloudProvider
                 if (firstTotal < 0) firstTotal = total;
                 else if (total != firstTotal) inconsistent = true;
                 lastTotal = total;
-                if (offset + 100 >= total) break;
+                if (offset >= total || total - offset <= 100) break;
             }
             if (inconsistent || rawCount != lastTotal)
                 throw new InvalidOperationException(L.F("조회 중 클러스터 목록이 바뀌었습니다 (받은 {0}개 / 전체 {1}개) — 다시 동기화하세요.", rawCount, lastTotal));
@@ -331,7 +339,7 @@ public sealed class TencentProvider : ICloudProvider
         using var req = new HttpRequestMessage(HttpMethod.Post, $"https://{api.Host}/");
         req.Headers.TryAddWithoutValidation("Authorization", Authorization(api, c.Id, c.Key, action, payload, ts));
         req.Headers.Add("X-TC-Action", action);
-        req.Headers.Add("X-TC-Timestamp", ts.ToString());
+        req.Headers.Add("X-TC-Timestamp", ts.ToString(System.Globalization.CultureInfo.InvariantCulture));
         req.Headers.Add("X-TC-Version", api.Version);
         req.Headers.Add("X-TC-Region", region);
         if (!string.IsNullOrEmpty(c.Token)) req.Headers.Add("X-TC-Token", c.Token);

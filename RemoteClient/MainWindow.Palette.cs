@@ -49,7 +49,7 @@ public partial class MainWindow
             if (h.IsCloud && h.IsStopped && profile is { IncludeStopped: false }) continue;
             var group = profile?.GroupName ?? h.Group;
             var addr = h.UsePublicIp && h.HasPublicIp ? h.PublicIp! : h.PrimaryAddress;
-            var user = VaultStore.Get(h.VaultId) is { } v && !string.IsNullOrWhiteSpace(v.Username) ? v.Username : h.Username;
+            var user = h.EffectiveUsername(profile);
             items.Add(new PaletteItem
             {
                 Kind = PaletteKind.Host,

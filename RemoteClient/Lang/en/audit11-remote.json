@@ -1,0 +1,5 @@
+{
+  "폴더 깊이가 최대 한도({0})를 넘어 중단했습니다: {1}": "Stopped because folder depth exceeded the maximum limit ({0}): {1}",
+  "sudo 비밀번호에 줄바꿈 문자를 사용할 수 없습니다.": "The sudo password cannot contain newline characters.",
+  "임시 폴더가 심볼릭 링크/정션으로 바뀌어 있어 중단했습니다.": "Stopped because the temp folder was replaced with a symbolic link or junction."
+}

@@ -15,6 +15,7 @@ public sealed class LocalTerminalView : UserControl, ISessionView
     private readonly bool _killTreeOnClose;
     private readonly IReadOnlyDictionary<string, string>? _extraEnv;
     private readonly Action? _onClosed;
+    private readonly string? _description;
     private PseudoConsoleProcess? _pty;
     private bool _closed;
     private SessionStatus _status = SessionStatus.Connecting;
@@ -27,12 +28,14 @@ public sealed class LocalTerminalView : UserControl, ISessionView
     /// <param name="killTreeOnClose">닫을 때 하위 프로세스 트리까지 끝낸다 (Claude 패널·쿠버네티스 파드 탭 — PowerShell 탭에서 띄운 GUI 앱은 남긴다)</param>
     /// <param name="extraEnv">자식 프로세스에 더할 환경변수 (쿠버네티스 탭의 KUBECONFIG)</param>
     /// <param name="onClosed">탭을 닫은 뒤 한 번 (임시 kubeconfig 지우기 등)</param>
+    /// <param name="description">PowerShell 이 아닌 세션(파드 셸·로그 등)의 설명 (null 이면 로컬 PowerShell)</param>
     public LocalTerminalView(Func<string> commandLine, string workingDir, string? exitHint = null, bool killTreeOnClose = false,
-        IReadOnlyDictionary<string, string>? extraEnv = null, Action? onClosed = null)
+        IReadOnlyDictionary<string, string>? extraEnv = null, Action? onClosed = null, string? description = null)
     {
         _killTreeOnClose = killTreeOnClose;
         _extraEnv = extraEnv;
         _onClosed = onClosed;
+        _description = description;
         _commandLine = commandLine;
         _workingDir = workingDir;
         _exitHint = exitHint ?? L.T("프로세스가 종료되었습니다.");
@@ -93,6 +96,8 @@ public sealed class LocalTerminalView : UserControl, ISessionView
     /// <summary>Claude 의 get_terminal_info: PowerShell 프롬프트("PS C:\path>")에서 현재 폴더를 읽는다 (명령을 보내지 않음)</summary>
     public async Task<string?> GetTerminalInfoAsync()
     {
+        if (_description != null)
+            return $"{_description} · 연결: {MainWindow.StatusText(_status)}";
         if (_status != SessionStatus.Connected) return $"로컬 PowerShell · 연결: {MainWindow.StatusText(_status)}";
         var cwd = TerminalCwd.PowerShellCwd(await _term.ReadBufferAsync(4));
         return "로컬 PowerShell (이 PC)\n" + (cwd != null
@@ -102,7 +107,7 @@ public sealed class LocalTerminalView : UserControl, ISessionView
 
     /// <summary>화면에 PowerShell 프롬프트가 보이는가 (send_to_terminal 의 읽기 전용 자동 승인 조건)</summary>
     public async Task<bool> IsAtPromptAsync() =>
-        _status == SessionStatus.Connected && TerminalCwd.PowerShellCwd(await _term.ReadBufferAsync(4)) != null;
+        _description == null && _status == SessionStatus.Connected && TerminalCwd.PowerShellCwd(await _term.ReadBufferAsync(4)) != null;
 
     public bool SendText(string text)
     {

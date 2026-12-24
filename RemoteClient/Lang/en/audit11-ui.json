@@ -1,0 +1,9 @@
+{
+  "... 외 {0}건 생략": "... {0} more omitted",
+  "로그인 명령을 만들지 못했습니다: {0}": "Could not build the login command: {0}",
+  "이 창이 열려 있는 동안 다른 곳에서 이 계정이 변경되거나 삭제되어 저장하지 않았습니다.": "This account was modified or deleted elsewhere while this dialog was open, so changes were not saved.",
+  "Claude 가 네트워크 경로(UNC) 접근을 요청합니다": "Claude requests access to a network path (UNC)",
+  "파일 정보를 확인하기 위해 아래 네트워크 경로에 접속합니다. 이 PC 의 Windows 자격 증명(NTLM)이 해당 서버로 전송됩니다. 믿을 수 있는 서버인지 확인하세요.": "To check file information, Nubis will connect to the network path below. This PC's Windows credentials (NTLM) will be sent to that server. Make sure you trust this server.",
+  "Kubernetes Pod Logs ({0})": "Kubernetes Pod Logs ({0})",
+  "Kubernetes Pod Shell ({0})": "Kubernetes Pod Shell ({0})"
+}

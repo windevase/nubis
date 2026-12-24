@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.IO.Pipes;
+using System.Security.Principal;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -129,21 +130,31 @@ public static class SshAgent
     private static byte[] Request(byte[] body, int timeoutMs)
     {
         using var cts = new CancellationTokenSource(timeoutMs);
-        using var pipe = new NamedPipeClientStream(".", PipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
+        using var delayCts = new CancellationTokenSource();
+        using var pipe = new NamedPipeClientStream(".", PipeName, PipeDirection.InOut, PipeOptions.Asynchronous, TokenImpersonationLevel.Impersonation);
         var task = RequestAsync(pipe, body, cts.Token);
-        // 취소가 파이프 입출력에 전달되지 않는 경우에도 기다림을 끝낸다 (pipe 는 using 으로 닫혀 남은 입출력이 끝남)
-        if (Task.WhenAny(task, Task.Delay(timeoutMs + 500)).GetAwaiter().GetResult() != task)
+        var delay = Task.Delay(timeoutMs + 500, delayCts.Token);
+        try
         {
-            _ = task.ContinueWith(t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
-            throw new TimeoutException("ssh-agent 가 응답하지 않습니다.");
+            // 취소가 파이프 입출력에 전달되지 않는 경우에도 기다림을 끝낸다 (pipe 는 using 으로 닫혀 남은 입출력이 끝남)
+            if (Task.WhenAny(task, delay).GetAwaiter().GetResult() != task)
+            {
+                _ = task.ContinueWith(t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
+                throw new TimeoutException("ssh-agent 가 응답하지 않습니다.");
+            }
+            try { return task.GetAwaiter().GetResult(); }
+            catch (OperationCanceledException) { throw new TimeoutException("ssh-agent 가 응답하지 않습니다."); }
         }
-        try { return task.GetAwaiter().GetResult(); }
-        catch (OperationCanceledException) { throw new TimeoutException("ssh-agent 가 응답하지 않습니다."); }
+        finally
+        {
+            delayCts.Cancel();
+        }
     }
 
     private static async Task<byte[]> RequestAsync(NamedPipeClientStream pipe, byte[] body, CancellationToken ct)
     {
         await pipe.ConnectAsync(ct).ConfigureAwait(false);
+        VerifyPipeOwner(pipe);
         var frame = new MemoryStream();
         WriteUInt32(frame, (uint)body.Length);
         frame.Write(body);
@@ -156,6 +167,18 @@ public static class SshAgent
         var buf = new byte[len];
         await pipe.ReadExactlyAsync(buf, ct).ConfigureAwait(false);
         return buf;
+    }
+
+    private static void VerifyPipeOwner(NamedPipeClientStream pipe)
+    {
+        var owner = pipe.GetAccessControl().GetOwner(typeof(SecurityIdentifier)) as SecurityIdentifier;
+        using var identity = WindowsIdentity.GetCurrent();
+        var currentUser = identity.User;
+        var localSystem = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
+        var admins = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
+        var isCurrentUser = currentUser != null && owner != null && owner.Equals(currentUser);
+        if (owner == null || (!isCurrentUser && !owner.Equals(localSystem) && !owner.Equals(admins)))
+            throw new UnauthorizedAccessException("ssh-agent pipe owner is not trusted.");
     }
 
     private static void WriteUInt32(Stream s, uint v) => s.Write([(byte)(v >> 24), (byte)(v >> 16), (byte)(v >> 8), (byte)v]);
