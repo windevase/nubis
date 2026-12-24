@@ -111,8 +111,7 @@ public sealed class SecureTempFile : IDisposable
 
     public void Dispose()
     {
-        var hold = _hold;
-        _hold = null;
+        var hold = System.Threading.Interlocked.Exchange(ref _hold, null);
         if (hold == null) return;
         hold.Dispose();
         TryDelete(Path);

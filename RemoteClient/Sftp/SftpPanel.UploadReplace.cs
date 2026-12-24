@@ -43,8 +43,28 @@ public partial class SftpPanel
             throw new McpToolException(McpSftpRules.LinkChangedMessage(remote));
         if (old == null)
         {
-            try { await UploadToAsync(c, open, remote, progress, ct); }
-            catch { await Task.Run(() => { RemoveQuietly(c, remote); }); throw; }
+            // 로컬 스트림을 먼저 열어 열기 실패 시 존재하던 원격 파일을 지우지 않게 하고,
+            // rawReplace 모드에서는 FileMode.CreateNew(O_CREAT|O_EXCL) 로 심볼릭 링크/동시 생성 TOCTOU 를 막는다
+            using var local = open();
+            var remoteCreated = false;
+            try
+            {
+                if (rawReplace)
+                {
+                    await Task.Run(() => { using var _ = c.Open(remote, FileMode.CreateNew, FileAccess.Write); }, ct);
+                    remoteCreated = true;
+                }
+                else
+                {
+                    remoteCreated = true;
+                }
+                await UploadStreamAsync(c, local, remote, progress, ct);
+            }
+            catch
+            {
+                if (remoteCreated) await Task.Run(() => { RemoveQuietly(c, remote); });
+                throw;
+            }
             return;
         }
         // GetAttributes 는 경로를 REALPATH 로 풀어 링크 대상의 속성을 돌려주므로, 여기서 링크로 보이는 것은 대상이 없는(끊긴) 링크뿐이다.

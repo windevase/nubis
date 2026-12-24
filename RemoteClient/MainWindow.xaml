@@ -94,7 +94,7 @@
         </DataTemplate>
 
         <!-- 카드 우클릭 메뉴 (모든 카드가 하나를 공유) -->
-        <ContextMenu x:Key="HostCardMenu" Opened="OnHostMenuOpened">
+        <ContextMenu x:Key="HostCardMenu" Opened="OnHostMenuOpened" Closed="OnSharedMenuClosed">
             <MenuItem Header="{l:Tr '연결'}" Click="OnMenuConnect"/>
             <MenuItem Header="{l:Tr '공인 IP로 연결'}" Tag="public" Click="OnMenuConnectPublic"/>
             <MenuItem Header="{l:Tr '사설 IP로 연결'}" Tag="private" Click="OnMenuConnectPrivate"/>
@@ -105,7 +105,7 @@
         </ContextMenu>
 
         <!-- 그룹 헤더 우클릭 메뉴 (항목은 열 때 그룹에 맞게 만듦) -->
-        <ContextMenu x:Key="GroupMenu" Opened="OnGroupMenuOpened"/>
+        <ContextMenu x:Key="GroupMenu" Opened="OnGroupMenuOpened" Closed="OnGroupMenuClosed"/>
 
 
         <!-- 호스트 카드 아이콘 타일의 옅은 채움 (프로토콜 색 약 16% — 진한 색 덩어리 대신, 글리프는 IconBrush 원색) -->

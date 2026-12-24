@@ -324,7 +324,7 @@ public static class WinRm
         "xmlns:p=\"http://schemas.microsoft.com/wbem/wsman/1/wsman.xsd\" " +
         "xmlns:rsp=\"http://schemas.microsoft.com/wbem/wsman/1/windows/shell\">" +
         "<s:Header>" +
-        $"<a:To>{url}</a:To>" +
+        $"<a:To>{Xml(url)}</a:To>" +
         "<a:ReplyTo><a:Address s:mustUnderstand=\"true\">http://schemas.xmlsoap.org/ws/2004/08/addressing/role/anonymous</a:Address></a:ReplyTo>" +
         $"<w:ResourceURI s:mustUnderstand=\"true\">{ShellUri}</w:ResourceURI>" +
         $"<a:Action s:mustUnderstand=\"true\">{action}</a:Action>" +
@@ -333,7 +333,7 @@ public static class WinRm
         "<w:Locale xml:lang=\"en-US\" s:mustUnderstand=\"false\"/>" +
         "<p:DataLocale xml:lang=\"en-US\" s:mustUnderstand=\"false\"/>" +
         $"<w:OperationTimeout>PT{operationTimeoutSec}S</w:OperationTimeout>" +
-        (shellId != null ? $"<w:SelectorSet><w:Selector Name=\"ShellId\">{shellId}</w:Selector></w:SelectorSet>" : "") +
+        (shellId != null ? $"<w:SelectorSet><w:Selector Name=\"ShellId\">{Xml(shellId)}</w:Selector></w:SelectorSet>" : "") +
         (options ?? "") +
         "</s:Header>" +
         $"<s:Body>{body}</s:Body></s:Envelope>";
@@ -407,12 +407,12 @@ public static class WinRm
                 PreAuthenticate = true,
                 MaxConnectionsPerServer = 1,
                 AllowAutoRedirect = false,   // WinRM 은 리디렉션을 쓰지 않는다
-                // WinRM HTTPS 리스너는 자체 서명 인증서가 일반적이라 CA 검증 대신 SSH 처럼 지문을 고정한다:
-                // 처음 본 인증서는 저장(accept-new), 이후 바뀌면 거부 (중간자의 NTLM 릴레이 방지)
+                // WinRM HTTPS 리스너는 자체 서명뿐 아니라 CA 서명 인증서도 지문을 고정한다:
+                // 그래야 known_hosts 의 거부 항목과 5986 → 5985 다운그레이드 차단(HttpsPinned)이 CA 서명 서버에도 똑같이 동작한다
                 SslOptions = new SslClientAuthenticationOptions
                 {
                     RemoteCertificateValidationCallback = (_, cert, _, errors) =>
-                        errors == SslPolicyErrors.None || (cert != null && PinCertificate(host, cert)),
+                        cert != null && PinCertificate(host, cert),
                 },
             };
             _http = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(60), MaxResponseContentBufferSize = MaxResponseBytes };
@@ -613,6 +613,11 @@ public static class WinRm
             if (end < 0) end = raw.Length;
             var payload = raw.AsSpan(start, end - start);
             // [서명 길이(4)][서명][암호문] → NTLM Unwrap 입력은 서명+암호문
+            if (payload.Length < 4)
+                throw new WinRmFatalException("응답 복호화 실패 (손상된 응답)");
+            var sigLen = System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(payload[..4]);
+            if (sigLen < 0 || sigLen > payload.Length - 4)
+                throw new WinRmFatalException("응답 복호화 실패 (손상된 응답)");
             var token = payload[4..];
             var plain = new ArrayBufferWriter<byte>();
             if (_auth.Unwrap(token, plain, out _) != NegotiateAuthenticationStatusCode.Completed)

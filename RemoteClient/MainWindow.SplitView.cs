@@ -121,13 +121,18 @@ public partial class MainWindow
         }
     }
 
+    private IntPtr _splitMainHwnd;
+
     private void OnSplitWinFocus(IntPtr hook, uint evt, IntPtr hwnd, int idObject, int idChild, uint thread, uint time)
     {
         if (hwnd == IntPtr.Zero || _split == null || !_splitShown) return;
         // 훅은 시스템 전체의 포커스 이벤트를 받는다 — 이 창 안(WebView2 · RDP 자식 창 포함)이 아니면 시각 트리를 뒤지지 않는다
-        if (GetAncestor(hwnd, GaRoot) != new System.Windows.Interop.WindowInteropHelper(this).Handle) return;
-        foreach (var t in new[] { _split.Left, _split.Right })
-            if (!t.IsSelected && t.IsBeside && ContainsWindow(t.View, hwnd)) { FocusBesideTab(t); return; }
+        if (_splitMainHwnd == IntPtr.Zero) _splitMainHwnd = new System.Windows.Interop.WindowInteropHelper(this).Handle;
+        if (GetAncestor(hwnd, GaRoot) != _splitMainHwnd) return;
+        var left = _split.Left;
+        if (!left.IsSelected && left.IsBeside && ContainsWindow(left.View, hwnd)) { FocusBesideTab(left); return; }
+        var right = _split.Right;
+        if (!right.IsSelected && right.IsBeside && ContainsWindow(right.View, hwnd)) FocusBesideTab(right);
     }
 
     /// <summary>hwnd 가 view 안의 HwndHost(WebView2 · WindowsFormsHost) 창이거나 그 자식인지</summary>

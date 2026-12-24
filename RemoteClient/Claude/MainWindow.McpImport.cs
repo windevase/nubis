@@ -128,23 +128,26 @@ public partial class MainWindow
 
                 if (args.Source == McpImportSource.Rdp)
                 {
-                    var rdp = ReadRdpImportFile(args.Path!);
-                    var rdpText = RdpFileImport.ReadText(rdp);
-                    // 확장자만 .rdp 로 바꾼 개인키 파일 (다른 출처와 같은 내용 검사)
-                    if (McpImport.LooksLikePrivateKey(rdpText)) throw new McpToolException("개인키가 들어 있는 파일은 읽을 수 없습니다.");
+                    var (rdp, rdpText) = ReadImportFile(args.Path!, McpImportSource.Rdp, RdpFileImport.MaxFileBytes);
                     return (RdpFileImport.Parse(rdpText, RdpFileImport.NameFromPath(rdp)), $"{label} ({rdp})", $"{name} ({rdp})");
                 }
 
                 var path = args.Path ?? (args.Source == McpImportSource.SshConfig ? SshConfigImport.DefaultPath : MRemoteNgImport.DefaultPath);
-                var (full, text) = ReadImportFile(path, args.Source);
+                if (args.Source == McpImportSource.MRemoteNg)
+                {
+                    var (mFull, mBytes) = ReadImportBytes(path, McpImportSource.MRemoteNg, McpImport.MaxFileBytes);
+                    var sampleText = DecodeImportText(mBytes);
+                    if (McpImport.LooksLikePrivateKey(sampleText)) throw new McpToolException("개인키가 들어 있는 파일은 읽을 수 없습니다.");
+                    using var ms = new MemoryStream(mBytes, writable: false);
+                    return (MRemoteNgImport.ParseStream(ms), $"{label} ({mFull})", $"{name} ({mFull})");
+                }
+                var (full, text) = ReadImportFile(path, args.Source, McpImport.MaxFileBytes);
                 var dir = Path.GetDirectoryName(full);
                 var result = args.Source switch
                 {
                     McpImportSource.Table => TableImport.Parse(text),
                     // Include 의 상대 경로는 이 파일이 있는 폴더 기준 (ParseFile 과 같음)
                     McpImportSource.SshConfig => SshConfigImport.Parse(text, dir, includeGuard),
-                    // XML 선언의 인코딩을 따르도록 파일 스트림으로 연다
-                    McpImportSource.MRemoteNg => MRemoteNgImport.ParseFile(full),
                     // 인벤토리 옆의 group_vars · host_vars 도 (화면의 파일 불러오기와 같음)
                     _ => AnsibleInventoryImport.Parse(text, dir, includeGuard),
                 };
@@ -157,40 +160,62 @@ public partial class MainWindow
         }
     }
 
-    /// <summary>경로 검사 후 파일을 텍스트로 읽는다 (데이터 폴더·개인키·너무 큰 파일 거부)</summary>
-    private static (string Full, string Text) ReadImportFile(string path, McpImportSource source)
+    /// <summary>경로 검사 + 열린 핸들 기준 하드링크·최종 경로 재검증 후 바이트를 읽는다 (TOCTOU 방지)</summary>
+    private static (string Full, byte[] Bytes) ReadImportBytes(string path, McpImportSource source, long maxBytes)
     {
         var sshDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".ssh");
-        if (McpImport.BlockedPathReason(path, AppPaths.DataDir, AppPaths.RootDir, sshDir, source == McpImportSource.SshConfig) is { } why)
+        var allowSsh = source == McpImportSource.SshConfig;
+        if (McpImport.BlockedPathReason(path, AppPaths.DataDir, AppPaths.RootDir, sshDir, allowSsh) is { } why)
             throw new McpToolException(why);
         var full = Path.GetFullPath(path.Trim());
         if (!File.Exists(full))
             throw new McpToolException(Directory.Exists(full) ? $"폴더가 아니라 파일 경로를 지정하세요: {full}" : $"파일을 찾을 수 없습니다: {full}");
-        var info = new FileInfo(full);
-        if (info.Length > McpImport.MaxFileBytes) throw new McpToolException($"파일이 너무 큽니다 ({info.Length:N0} 바이트, 최대 {McpImport.MaxFileBytes:N0}).");
-        string text;
-        // BOM · UTF-8 · 시스템 ANSI(한국어 엑셀 CSV 는 CP949) 순으로 판별
-        try { text = ImportText.ReadFile(full); }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        try
+        {
+            using var fs = McpHelpers.OpenReadNoHardLinks(full);
+            var final = McpHelpers.FinalPathOfHandle(fs.SafeFileHandle);
+            if (final != null && McpImport.BlockedPathReason(final, AppPaths.DataDir, AppPaths.RootDir, sshDir, allowSsh) is { } finalWhy)
+                throw new McpToolException(finalWhy);
+            if (fs.Length > maxBytes)
+                throw new McpToolException($"파일이 너무 큽니다 ({fs.Length:N0} 바이트, 최대 {maxBytes:N0}).");
+            using var ms = new MemoryStream((int)Math.Min(fs.Length, maxBytes));
+            var buf = new byte[16 * 1024];
+            int n;
+            while ((n = fs.Read(buf, 0, buf.Length)) > 0)
+            {
+                if (ms.Length + n > maxBytes)
+                    throw new McpToolException($"파일이 너무 큽니다 (최대 {maxBytes:N0} 바이트).");
+                ms.Write(buf, 0, n);
+            }
+            return (full, ms.ToArray());
+        }
+        catch (McpToolException) { throw; }
+        catch (McpHelpers.HardLinkedFileException)
+        {
+            throw new McpToolException("하드 링크가 여러 개인 파일은 읽을 수 없습니다.");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
         {
             throw new McpToolException($"파일을 읽을 수 없습니다: {full} ({ex.Message})");
         }
-        if (McpImport.LooksLikePrivateKey(text)) throw new McpToolException("개인키가 들어 있는 파일은 읽을 수 없습니다.");
-        return (full, text);
     }
 
-    /// <summary>.rdp 경로 검사 (다른 출처와 같은 차단 규칙 + .rdp 크기 한도). 문제 없으면 전체 경로</summary>
-    private static string ReadRdpImportFile(string path)
+    private static string DecodeImportText(byte[] bytes)
     {
-        var sshDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".ssh");
-        if (McpImport.BlockedPathReason(path, AppPaths.DataDir, AppPaths.RootDir, sshDir, false) is { } why)
-            throw new McpToolException(why);
-        var full = Path.GetFullPath(path.Trim());
-        if (!File.Exists(full))
-            throw new McpToolException(Directory.Exists(full) ? $"폴더가 아니라 파일 경로를 지정하세요: {full}" : $"파일을 찾을 수 없습니다: {full}");
-        var size = new FileInfo(full).Length;
-        if (size > RdpFileImport.MaxFileBytes) throw new McpToolException($"파일이 너무 큽니다 ({size:N0} 바이트, .rdp 최대 {RdpFileImport.MaxFileBytes:N0}).");
-        return full;
+        if (bytes.Length >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE) return Encoding.Unicode.GetString(bytes, 2, bytes.Length - 2);
+        if (bytes.Length >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF) return Encoding.BigEndianUnicode.GetString(bytes, 2, bytes.Length - 2);
+        if (bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF) return Encoding.UTF8.GetString(bytes, 3, bytes.Length - 3);
+        try { return new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true).GetString(bytes); }
+        catch (DecoderFallbackException) { return Encoding.Default.GetString(bytes); }
+    }
+
+    /// <summary>경로 검사 후 파일을 텍스트로 읽는다 (데이터 폴더·개인키·하드링크·너무 큰 파일 거부)</summary>
+    private static (string Full, string Text) ReadImportFile(string path, McpImportSource source, long maxBytes)
+    {
+        var (full, bytes) = ReadImportBytes(path, source, maxBytes);
+        var text = DecodeImportText(bytes);
+        if (McpImport.LooksLikePrivateKey(text)) throw new McpToolException("개인키가 들어 있는 파일은 읽을 수 없습니다.");
+        return (full, text);
     }
 
     /// <summary>

@@ -35,8 +35,13 @@ public sealed class AzureProvider : ICloudProvider
 
     public CloudProvider Kind => CloudProvider.Azure;
     public string AuthHint => L.T("az CLI 로그인 · az login");
-    public string LoginCommand(CloudProfile? p) =>
-        string.IsNullOrEmpty(p?.TenantId) ? "az login" : $"az login --tenant {p.TenantId}";
+    public string LoginCommand(CloudProfile? p)
+    {
+        var tid = p?.TenantId?.Trim();
+        if (string.IsNullOrEmpty(tid)) return "az login";
+        if (!IsTenantIdLike(tid)) throw new InvalidOperationException($"Invalid Azure tenant ID: {tid}");
+        return $"az login --tenant {tid}";
+    }
 
     // az CLI 로 토큰을 받는 데 수 초가 걸리므로 테넌트별로 만료 5분 전까지 재사용
     private static readonly ConcurrentDictionary<string, AccessToken> TokenCache = new();
@@ -108,12 +113,26 @@ public sealed class AzureProvider : ICloudProvider
             ? v.EnumerateArray()
             : throw new InvalidOperationException("Azure list: unexpected response (no value array)");
 
+    private const int MaxPages = 1000;
+
+    internal static bool IsTrustedArmUrl(string url) =>
+        Uri.TryCreate(url, UriKind.Absolute, out var u)
+        && u.Scheme.Equals(Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)
+        && u.Host.Equals("management.azure.com", StringComparison.OrdinalIgnoreCase)
+        && u.IsDefaultPort;
+
     private static async Task<List<JsonElement>> ListAsync(string url, string token, CancellationToken ct)
     {
         var all = new List<JsonElement>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
         string? next = url;
+        var pages = 0;
         while (!string.IsNullOrEmpty(next))
         {
+            if (!IsTrustedArmUrl(next))
+                throw new InvalidOperationException("Azure list: untrusted nextLink URL");
+            if (!seen.Add(next) || ++pages > MaxPages)
+                throw new InvalidOperationException("Azure list: pagination loop or page limit exceeded");
             var r = await CloudProviders.GetJsonAsync(next, token, ct);
             all.AddRange(RequireValue(r));
             next = r.Str("nextLink");
@@ -328,6 +347,7 @@ public sealed class AzureProvider : ICloudProvider
             }
             catch (Exception ex) when (!(ex is OperationCanceledException && ct.IsCancellationRequested))
             {
+                ForgetTokenOn401(p.TenantId, ex);
                 skipped.Add((AksClusterId(a.Id), $"{a.Name}: {CloudProviders.FirstLine(ex.Message)}"));
                 return Enumerable.Empty<CloudCluster>();
             }

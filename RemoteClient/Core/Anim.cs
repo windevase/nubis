@@ -117,11 +117,35 @@ public static class Anim
         if (d is not UIElement el) return;
         el.MouseEnter -= OnLiftEnter;
         el.MouseLeave -= OnLiftLeave;
+        el.IsVisibleChanged -= OnLiftVisibleChanged;
+        if (el is FrameworkElement fe) fe.Unloaded -= OnLiftUnloaded;
         if ((bool)e.NewValue)
         {
             el.MouseEnter += OnLiftEnter;
             el.MouseLeave += OnLiftLeave;
+            el.IsVisibleChanged += OnLiftVisibleChanged;
+            if (el is FrameworkElement fe2) fe2.Unloaded += OnLiftUnloaded;
         }
+    }
+
+    private static void OnLiftVisibleChanged(object sender, DependencyPropertyChangedEventArgs e)
+    {
+        if (sender is UIElement el && !(bool)e.NewValue) ResetLift(el);
+    }
+
+    private static void OnLiftUnloaded(object sender, RoutedEventArgs e)
+    {
+        if (sender is UIElement el) ResetLift(el);
+    }
+
+    private static void ResetLift(UIElement el)
+    {
+        if (el.Effect == LiftShadow)
+        {
+            el.Effect = (Effect?)el.GetValue(SavedEffectProperty);
+            el.ClearValue(SavedEffectProperty);
+        }
+        MoveY(el, 0);
     }
 
     private static void OnLiftEnter(object sender, MouseEventArgs e)
@@ -137,13 +161,7 @@ public static class Anim
 
     private static void OnLiftLeave(object sender, MouseEventArgs e)
     {
-        if (sender is not UIElement el) return;
-        if (el.Effect == LiftShadow)
-        {
-            el.Effect = (Effect?)el.GetValue(SavedEffectProperty);
-            el.ClearValue(SavedEffectProperty);
-        }
-        MoveY(el, 0);
+        if (sender is UIElement el) ResetLift(el);
     }
 
     private static void MoveY(UIElement el, double to)

@@ -31,7 +31,7 @@ public sealed class AwsProvider : ICloudProvider
 {
     public CloudProvider Kind => CloudProvider.Aws;
     public string AuthHint => L.T("~/.aws/config 프로필 · SSO 는 aws sso login 필요");
-    public string LoginCommand(CloudProfile? p) => $"aws sso login --profile {p?.Name ?? "default"}";
+    public string LoginCommand(CloudProfile? p) => $"aws sso login --profile {CloudProviders.SafeCliProfileName(p?.Name, allowSlash: true)}";
 
     public Task<List<CloudCandidate>> DiscoverAsync(CancellationToken ct)
     {

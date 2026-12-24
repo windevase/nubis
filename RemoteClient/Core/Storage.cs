@@ -195,18 +195,26 @@ public static class SafeFile
             fs.Write(bytes, 0, bytes.Length);
             fs.Flush(flushToDisk: true);
         }
-        if (keepBackup && File.Exists(path))
+        try
         {
-            try
+            if (keepBackup && File.Exists(path))
             {
-                File.Replace(tmp, path, BackupPath(path), ignoreMetadataErrors: true);
-                return;
+                try
+                {
+                    File.Replace(tmp, path, BackupPath(path), ignoreMetadataErrors: true);
+                    return;
+                }
+                catch (IOException) { /* 아래 Move 로 (Replace 가 실패해도 tmp 는 남아 있다) */ }
+                catch (UnauthorizedAccessException) { }
+                catch (PlatformNotSupportedException) { }
             }
-            catch (IOException) { /* 아래 Move 로 (Replace 가 실패해도 tmp 는 남아 있다) */ }
-            catch (UnauthorizedAccessException) { }
-            catch (PlatformNotSupportedException) { }
+            File.Move(tmp, path, overwrite: true);
         }
-        File.Move(tmp, path, overwrite: true);
+        catch
+        {
+            try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+            throw;
+        }
     }
 
     // ----- 파일 전체 암호화 (DPAPI CurrentUser) -----
@@ -246,7 +254,8 @@ public static class SafeFile
     /// (예: 최근에 추가한 Vault 계정이 없을 수 있다) 호출하는 쪽은 "목록이 온전하지 않을 수 있음" 으로 다룬다
     /// </param>
     /// <param name="restoreBackup">false = 읽지 못해도 .bak 으로 되돌리지 않는다 (login.json 처럼 예전 기록이 되살아나면 안 되는 파일)</param>
-    public static T LoadProtected<T>(string path, Func<string, T?> parse, Func<T> fallback, out bool failed, out bool restoredFromBackup, bool restoreBackup = true) where T : class
+    /// <param name="requireProtected">true = DPAPI 표식이 없는 평문 파일을 자동 암호화하지 않고 거부한다 (login.json 등)</param>
+    public static T LoadProtected<T>(string path, Func<string, T?> parse, Func<T> fallback, out bool failed, out bool restoredFromBackup, bool restoreBackup = true, bool requireProtected = false) where T : class
     {
         failed = false;
         restoredFromBackup = false;
@@ -257,6 +266,11 @@ public static class SafeFile
         catch (Exception ex) when (IsTransientReadError(ex)) { return Unreadable(path, ex, fallback, out failed); }
         catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException) { return LoadMissing(path, parseBytes, fallback, restoreBackup, out failed, out restoredFromBackup); }
         catch (Exception ex) { return Recover(path, parseBytes, fallback, ex.Message.Split('\n')[0], out failed, out restoredFromBackup, restoreBackup); }
+        if (requireProtected && !IsProtected(bytes))
+        {
+            failed = true;
+            return fallback();
+        }
         try
         {
             var value = parse(UnprotectBytes(bytes)) ?? fallback();
@@ -348,6 +362,7 @@ public static class SafeFile
         // 다음 저장이 .bak 을 새 내용으로 바꾸므로, 읽지 못한 .bak(다른 PC 의 DPAPI 파일일 수도 있다)도 사본을 남겨 둔다
         string? bakCopy = null;
         try { bakCopy = KeepCorruptCopy(bak); } catch { }
+        lock (CorruptCopied) CorruptCopied[key] = bakCopy != null;
         if (first)
             lock (LoadWarnings)
                 LoadWarnings.Add(bakCopy != null
@@ -677,15 +692,20 @@ public static class HostStore
         return hosts;
     }
 
+    private static readonly object WriteGate = new();
+
     public static void Save(IEnumerable<HostEntry> hosts)
     {
-        // 읽지 못한 원본의 사본(.corrupt)도 만들지 못했으면 덮어쓰지 않는다 — 덮어쓰면 원래 호스트 목록을 되찾을 길이 없다
-        // (사본을 다시 만들어 보고, 파일이 없어졌으면 저장한다 — 잠깐의 잠금으로 이번 실행 내내 저장이 막히지 않게)
-        if (!SafeFile.EnsureOriginalPreserved(AppPaths.HostsFile))
-            throw new IOException(SafeFile.BlockedSaveMessage(AppPaths.HostsFile, L.T("hosts.json 을 읽지 못했고 원본 사본도 만들지 못해, 덮어쓰지 않도록 저장하지 않았습니다. 파일을 복구하거나 다른 곳으로 옮긴 뒤 Nubis 를 다시 시작하세요.")));
-        SafeFile.WriteProtected(AppPaths.HostsFile, JsonSerializer.Serialize(hosts, Options));
-        // 저장했으면 지금 목록이 원본이다 (읽지 못한 원본은 .corrupt 사본에 있다) — 자동 동기화를 더 막을 이유가 없다
-        LoadFailed = false;
+        lock (WriteGate)
+        {
+            // 읽지 못한 원본의 사본(.corrupt)도 만들지 못했으면 덮어쓰지 않는다 — 덮어쓰면 원래 호스트 목록을 되찾을 길이 없다
+            // (사본을 다시 만들어 보고, 파일이 없어졌으면 저장한다 — 잠깐의 잠금으로 이번 실행 내내 저장이 막히지 않게)
+            if (!SafeFile.EnsureOriginalPreserved(AppPaths.HostsFile))
+                throw new IOException(SafeFile.BlockedSaveMessage(AppPaths.HostsFile, L.T("hosts.json 을 읽지 못했고 원본 사본도 만들지 못해, 덮어쓰지 않도록 저장하지 않았습니다. 파일을 복구하거나 다른 곳으로 옮긴 뒤 Nubis 를 다시 시작하세요.")));
+            SafeFile.WriteProtected(AppPaths.HostsFile, JsonSerializer.Serialize(hosts, Options));
+            // 저장했으면 지금 목록이 원본이다 (읽지 못한 원본은 .corrupt 사본에 있다) — 자동 동기화를 더 막을 이유가 없다
+            LoadFailed = false;
+        }
     }
 }
 

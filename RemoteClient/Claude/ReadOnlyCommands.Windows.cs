@@ -138,7 +138,7 @@ public static partial class ReadOnlyCommands
             // wmic 은 허용 목록에서 뺐다 (Win32_Product 열거 등 부작용 있는 클래스를 이름 필터로 가려낼 수 없음 — Get-CimInstance 는 클래스 이름을 검사한다)
             case "route": return A(0) == "print" && !HasRx(@"^[-/][fp]$");
             case "arp": return A(0) is "-a" or "-g" or "/a" && !HasRx(@"^[-/][ds]$");
-            case "w32tm": return (A(0).StartsWith("/query") || A(0) == "/tz" || A(0) == "/stripchart") && !HasRx(@"^/(config|resync|register|unregister|debug)(:|$)");   // /query /configuration 은 조회
+            case "w32tm": return (A(0).StartsWith("/query") || A(0) == "/tz") && !HasRx(@"^/(config|resync|register|unregister|debug)(:|$)");   // /query /configuration 은 조회 (/stripchart 는 /samples 없이 끝나지 않아 제외)
             case "bcdedit": return a.All(x => !(x.StartsWith('/') || x.StartsWith('-')) || x.Equals("/enum", StringComparison.OrdinalIgnoreCase) || x.Equals("/v", StringComparison.OrdinalIgnoreCase));
             case "cmdkey": return a.Count > 0 && a.All(x => x.StartsWith("/list", StringComparison.OrdinalIgnoreCase));
             case "klist": return a.Count == 0 || (a.Count == 1 && A(0) is "tickets" or "tgt" or "sessions");   // get · purge 등은 티켓을 요청·삭제 (get 은 KDC 로 네트워크 요청)

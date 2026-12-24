@@ -141,11 +141,25 @@ public static class KubectlArgs
     {
         if (args.Count == 0) return L.T("kubectl 인자가 없습니다.");
         if (args.Count > 200) return L.T("kubectl 인자가 너무 많습니다.");
-        // 플러그인: kubectl 은 앞쪽의 옵션 아닌 인자들로 kubectl-<이름> 을 PATH 에서 찾아 실행한다 (krew 등 포함)
-        if (!args[0].StartsWith('-') && !Builtins.Contains(args[0]))
+        // 플러그인: kubectl 은 앞쪽의 전역 옵션을 건너뛴 첫 비옵션 인자로 kubectl-<이름> 을 PATH 에서 찾아 실행한다 (krew 등 포함).
+        // -n default myplugin · create -n default myplugin 처럼 선행 전역 옵션으로 우회하지 못하게 SubcommandIndex 로 찾는다
+        var pluginSubIdx = SubcommandIndex(args);
+        if (pluginSubIdx >= 0)
+        {
+            if (!Builtins.Contains(args[pluginSubIdx]))
+                return L.F("kubectl 플러그인({0})은 실행할 수 없습니다 — 기본 kubectl 명령만 쓸 수 있습니다.", args[pluginSubIdx]);
+            if (args[pluginSubIdx] == "create")
+            {
+                // create 뒤에도 전역 옵션(-n default 등)이 올 수 있으므로 실제 하위 명령을 찾아 검사
+                var rest = new string[args.Count - pluginSubIdx - 1];
+                for (var k = 0; k < rest.Length; k++) rest[k] = args[pluginSubIdx + 1 + k];
+                var createSub = SubcommandIndex(rest);
+                if (createSub >= 0 && !CreateSubs.Contains(rest[createSub]))
+                    return L.F("kubectl 플러그인({0})은 실행할 수 없습니다 — 기본 kubectl 명령만 쓸 수 있습니다.", "create " + rest[createSub]);
+            }
+        }
+        else if (!args[0].StartsWith('-') && !Builtins.Contains(args[0]))
             return L.F("kubectl 플러그인({0})은 실행할 수 없습니다 — 기본 kubectl 명령만 쓸 수 있습니다.", args[0]);
-        if (args[0] == "create" && args.Count > 1 && !args[1].StartsWith('-') && !CreateSubs.Contains(args[1]))
-            return L.F("kubectl 플러그인({0})은 실행할 수 없습니다 — 기본 kubectl 명령만 쓸 수 있습니다.", "create " + args[1]);
         var allowed = fixedCluster ? Array.Empty<string>() : ClusterSelect;
         var end = TerminatorIndex(args);
         if (end < args.Count)

@@ -407,6 +407,7 @@ public static class McpHelpers
         if (UnderAny(full, final, dataDir)) return "Nubis 데이터 폴더(계정·Vault·설정)의 파일은 업로드할 수 없습니다.";
         // 계정별 프로필을 쓰면 dataDir 은 users\<계정> 이고, 공통 폴더(login.json, 다른 계정의 users\**)는 따로 막는다
         if (rootDir != null && UnderAny(full, final, rootDir)) return "Nubis 데이터 폴더(로그인 설정·계정별 프로필)의 파일은 업로드할 수 없습니다.";
+        if (UnderAny(full, final, ClaudeGuard.LegacyDataDir)) return "이전 Nubis 데이터 폴더(계정·설정)의 파일은 업로드할 수 없습니다.";
         var ssh = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".ssh");
         if (UnderAny(full, final, ssh)) return "~/.ssh 폴더(개인키)의 파일은 업로드할 수 없습니다.";
         foreach (var p in new[] { full, final })
@@ -462,7 +463,7 @@ public static class McpHelpers
     }
 
     /// <summary>열린 핸들의 최종 경로 (\\?\ 접두어 제거). 실패하면 null</summary>
-    private static string? FinalPathOfHandle(Microsoft.Win32.SafeHandles.SafeFileHandle h)
+    internal static string? FinalPathOfHandle(Microsoft.Win32.SafeHandles.SafeFileHandle h)
     {
         var sb = new System.Text.StringBuilder(1024);
         var n = GetFinalPathNameByHandleW(h, sb, (uint)sb.Capacity, 0);
@@ -613,9 +614,11 @@ public static class McpHelpers
     /// </summary>
     public static bool IsSensitiveRemotePath(string path)
     {
-        var p = path.Replace('\\', '/').Trim();
+        var raw = path.Replace('\\', '/').Trim();
+        var p = ReadOnlyCommands.NormalizeSecretPath(raw, windows: false);
         var lower = p.ToLowerInvariant();
         var name = RemoteFileName(lower);
+        if (ReadOnlyCommands.MatchesSecretFile(raw, windows: false) || ReadOnlyCommands.MatchesSecretFile(raw, windows: true)) return true;
         if (Regex.IsMatch(lower, @"(^|/)\.ssh(/|$)")) return true;   // ~/.ssh 폴더 안 전부 (개인키 이름이 제각각)
         if (Regex.IsMatch(name, @"^(id_[a-z0-9_-]+|identity|ssh_host_.*_key)$")) return true;   // id_rsa · /etc/ssh/ssh_host_*_key 등 (공개키 .pub 는 아래에서도 걸리지 않음)
         if (name is "shadow" or "shadow-" or "gshadow" or "gshadow-" or "master.passwd" or "sudoers" or "secrets" or "credentials"

@@ -103,9 +103,13 @@ public static class UpdateCheck
         catch (JsonException) { return null; }
     }
 
-    /// <summary>브라우저로 열어도 되는 주소인지 (절대 http/https 만)</summary>
+    /// <summary>브라우저로 열어도 되는 공식 릴리스 주소인지 (HTTPS + github.com/windevase/nubis/ 만 허용)</summary>
     public static bool IsWebUrl(string? url) =>
-        Uri.TryCreate(url?.Trim(), UriKind.Absolute, out var u) && (u.Scheme == Uri.UriSchemeHttps || u.Scheme == Uri.UriSchemeHttp);
+        Uri.TryCreate(url?.Trim(), UriKind.Absolute, out var u)
+        && u.Scheme == Uri.UriSchemeHttps
+        && u.IsDefaultPort
+        && u.Host.Equals("github.com", StringComparison.OrdinalIgnoreCase)
+        && u.AbsolutePath.StartsWith("/windevase/nubis/", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>최신 정식 릴리스 조회. 실패(오프라인 · 레이트리밋 · 형식 오류)는 null — 부르는 쪽은 조용히 넘어간다</summary>
     public static async Task<ReleaseInfo?> FetchLatestAsync(CancellationToken ct = default)

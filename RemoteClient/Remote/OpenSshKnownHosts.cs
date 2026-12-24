@@ -97,7 +97,8 @@ public static class OpenSshKnownHosts
         }
         if (pattern.IndexOfAny(['*', '?']) < 0) return string.Equals(pattern, token, StringComparison.OrdinalIgnoreCase);
         var rx = "^" + Regex.Escape(pattern).Replace(@"\*", ".*").Replace(@"\?", ".") + "$";
-        return Regex.IsMatch(token, rx, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        try { return Regex.IsMatch(token, rx, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100)); }
+        catch (RegexMatchTimeoutException) { return false; }
     }
 
     /// <summary>공개키 blob 의 첫 필드(키 형식 이름)</summary>

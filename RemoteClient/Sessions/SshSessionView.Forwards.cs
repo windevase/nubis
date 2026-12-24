@@ -56,6 +56,7 @@ public sealed partial class SshSessionView
 
     private void OnForwardsChanged()
     {
+        if (_closed) return;
         var items = _forwards.Items;
         var open = items.Count(f => f.State == ForwardState.Open);
         var failed = items.Count(f => f.State == ForwardState.Failed);

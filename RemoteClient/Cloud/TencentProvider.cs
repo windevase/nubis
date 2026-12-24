@@ -37,7 +37,7 @@ public sealed class TencentProvider : ICloudProvider
 
     public CloudProvider Kind => CloudProvider.Tencent;
     public string AuthHint => L.T("~/.tccli/<프로필>.credential (tccli configure)");
-    public string LoginCommand(CloudProfile? p) => $"tccli configure --profile {p?.Name ?? "default"}";
+    public string LoginCommand(CloudProfile? p) => $"tccli configure --profile {CloudProviders.SafeCliProfileName(p?.Name)}";
 
     private static string TccliDir => CloudPaths.Effective(CloudProvider.Tencent);
 
@@ -58,8 +58,13 @@ public sealed class TencentProvider : ICloudProvider
 
     private static async Task<Credential> ReadCredentialAsync(CloudProfile p, CancellationToken ct)
     {
-        var file = Path.Combine(TccliDir, p.Name + ".credential");
-        if (!File.Exists(file)) throw new InvalidOperationException(L.F("{0} 이 없습니다 (tccli configure --profile {1}).", file, p.Name));
+        var safeName = CloudProviders.SafeCliProfileName(p.Name);
+        var baseDir = Path.GetFullPath(TccliDir);
+        var file = Path.GetFullPath(Path.Combine(baseDir, safeName + ".credential"));
+        var prefix = baseDir.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+        if (!file.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException($"Invalid Tencent profile path: {p.Name}");
+        if (!File.Exists(file)) throw new InvalidOperationException(L.F("{0} 이 없습니다 (tccli configure --profile {1}).", file, safeName));
         JsonElement cred;
         // Clone: 문서를 바로 Dispose 해 풀 버퍼를 돌려준다
         try { using var credDoc = JsonDocument.Parse(await File.ReadAllTextAsync(file, ct)); cred = credDoc.RootElement.Clone(); }

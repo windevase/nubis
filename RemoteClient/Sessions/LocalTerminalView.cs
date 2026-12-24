@@ -115,12 +115,12 @@ public sealed class LocalTerminalView : UserControl, ISessionView
     {
         if (_closed) return;
         _closed = true;
-        // 한 단계가 예외를 던져도 다음 단계(터미널 닫기·닫힘 알림)는 반드시 실행한다
-        try { _pty?.Dispose(); }
+        // _term.Close() 를 먼저 호출해 출력 흐름 제어 게이트(_room)를 깨운 뒤 _pty.Dispose() 를 실행한다 (ClosePseudoConsole 교착 방지)
+        try { _term.Close(); }
         catch { }
         finally
         {
-            try { _term.Close(); }
+            try { _pty?.Dispose(); }
             catch { }
             finally { try { _onClosed?.Invoke(); } catch { } }
         }

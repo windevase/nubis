@@ -148,13 +148,15 @@ public sealed class K8sForward : IPortForwardRow
         // Exited 이벤트가 상태·임시 파일을 정리한다. 앱 종료 중이라 디스패처가 돌지 않아도 임시 파일은 바로 지운다
         try
         {
-            if (p.WaitForExit(2000))
-            {
-                CleanupConfig();
-                K8sPortForward.Release(LocalPort, this);
-            }
+            p.WaitForExit(2000);
         }
         catch { }
+        finally
+        {
+            // 종료 지연 시에도 복호화 임시 kubeconfig 와 포트 예약을 반드시 정리한다
+            CleanupConfig();
+            K8sPortForward.Release(LocalPort, this);
+        }
     }
 
     public void Restart()

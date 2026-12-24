@@ -231,7 +231,7 @@ public sealed partial class SshSessionView
                         continue;
                     }
                     _monProbeAt = Stopwatch.GetTimestamp();
-                    var probe = Task.Run(() => ProbeServer(client), CancellationToken.None);
+                    var probe = ProbeServerAsync(client);
                     _monProbe = probe;
                     var (sample, error) = await probe;
                     if (run != _monRun || ct.IsCancellationRequested || !ReferenceEquals(client, _monClient)) return;
@@ -285,7 +285,7 @@ public sealed partial class SshSessionView
     /// 탭의 SSH 연결에서 상태 명령을 한 번 실행 (백그라운드). 실패는 화면에 보일 짧은 사유로 돌려준다.
     /// 출력은 흘려 읽으며 합계가 <see cref="ServerStats.MaxOutputChars"/> 를 넘으면 명령을 바로 취소한다 (다 받은 뒤 검사하면 메모리가 이미 찼다)
     /// </summary>
-    private static (ServerSample? Sample, string? Error) ProbeServer(SshClient client)
+    private static async Task<(ServerSample? Sample, string? Error)> ProbeServerAsync(SshClient client)
     {
         try
         {
@@ -294,25 +294,23 @@ public sealed partial class SshSessionView
             var cap = new CappedProbeOutput(ServerStats.MaxOutputChars);
             void Cancel() { try { cmd.CancelAsync(); } catch { } }
             var exec = cmd.ExecuteAsync();
-            var outTask = Task.Factory.StartNew(() => cap.Drain(cmd.OutputStream, ServerStats.MaxOutputChars, Cancel),
-                CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
-            var errTask = Task.Factory.StartNew(() => cap.Drain(cmd.ExtendedOutputStream, 4096, Cancel),
-                CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+            var outTask = Task.Run(() => cap.Drain(cmd.OutputStream, ServerStats.MaxOutputChars, Cancel));
+            var errTask = Task.Run(() => cap.Drain(cmd.ExtendedOutputStream, 4096, Cancel));
             try
             {
-                exec.GetAwaiter().GetResult();
+                await exec.ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (cap.Exceeded) { }
             finally
             {
-                // 명령이 끝나면(어떤 경로든) SSH.NET 이 출력 스트림을 닫아 읽기가 끝난다. 혹시 닫히지 않은 경로가 있어도 읽기 스레드가 남지 않게 여기서도 닫는다
+                // 명령이 끝나면(어떤 경로든) SSH.NET 이 출력 스트림을 닫아 읽기가 끝난다. 혹시 닫히지 않은 경로가 있어도 읽기 작업이 남지 않게 여기서도 닫는다
                 try { cmd.OutputStream.Dispose(); cmd.ExtendedOutputStream.Dispose(); } catch { }
-                try { Task.WaitAll([outTask, errTask], TimeSpan.FromSeconds(5)); } catch { }
+                try { await Task.WhenAll(outTask, errTask).WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false); } catch { }
             }
             if (cap.Exceeded) return (null, L.T("서버 응답이 너무 커서 무시했습니다"));
-            var output = Encoding.UTF8.GetString(outTask.IsCompletedSuccessfully ? outTask.Result : []);
+            var output = Encoding.UTF8.GetString(outTask.IsCompletedSuccessfully ? await outTask.ConfigureAwait(false) : []);
             if (ServerStats.Parse(output) is { } sample) return (sample, null);
-            var err = FirstLine(Encoding.UTF8.GetString(errTask.IsCompletedSuccessfully ? errTask.Result : []));
+            var err = FirstLine(Encoding.UTF8.GetString(errTask.IsCompletedSuccessfully ? await errTask.ConfigureAwait(false) : []));
             return (null, err != null ? L.F("서버 상태를 읽지 못했습니다: {0}", err) : L.T("이 서버에서 /proc 을 읽지 못했습니다 (Linux 서버만 지원)"));
         }
         catch (Exception ex)

@@ -286,7 +286,10 @@ public partial class MainWindow
     {
         // 나란히 보는 짝이면 두 탭을 함께 보인다 (MainWindow.SplitView.cs). 현재 화면 정보도 여기서 쓴다
         ShowSessionLayout(tab);
-        Dispatcher.BeginInvoke(() => tab.Session.FocusSession(), DispatcherPriority.Input);
+        Dispatcher.BeginInvoke(() =>
+        {
+            if (tab.IsSelected && SessionsHost.Visibility == Visibility.Visible) tab.Session.FocusSession();
+        }, DispatcherPriority.Input);
         // 넘친 탭도 고르면 화면 안으로
         Dispatcher.BeginInvoke(() => (TabsList.ItemContainerGenerator.ContainerFromItem(tab) as FrameworkElement)?.BringIntoView(),
             DispatcherPriority.Loaded);

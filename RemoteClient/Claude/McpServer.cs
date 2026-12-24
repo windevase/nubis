@@ -51,6 +51,9 @@ public sealed class McpServer : IDisposable
     private readonly ConcurrentDictionary<string, CancellationTokenSource> _inflight = new();
     // 등록 전에 도착한 취소 알림의 요청 id → 받은 시각(UTC). 요청이 등록될 때 확인하고, EarlyCancelTtl 이 지나면 버린다
     private readonly ConcurrentDictionary<string, DateTime> _earlyCancels = new();
+    private readonly CancellationTokenSource _disposeCts = new();
+    private readonly SemaphoreSlim _concurrency = new(32, 32);
+    private static readonly TimeSpan BodyReadTimeout = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan EarlyCancelTtl = TimeSpan.FromSeconds(30);
     // 선취소 기록의 최대 개수 — 새 요청이 오지 않아 시간 기준 정리가 돌지 않아도 이 이상 쌓이지 않는다
     // (끝난 요청에 대한 늦은 취소 알림이 몰려와도 메모리가 일정)
@@ -152,8 +155,23 @@ public sealed class McpServer : IDisposable
                 await Task.Delay(100);
                 continue;
             }
-            _ = Task.Run(() => Handle(ctx));
+            try { await _concurrency.WaitAsync(_disposeCts.Token); }
+            catch (OperationCanceledException) { try { ctx.Response.Close(); } catch { } break; }
+            _ = Task.Run(async () =>
+            {
+                try { await Handle(ctx); }
+                finally { _concurrency.Release(); }
+            });
         }
+    }
+
+    internal static bool IsAllowedHost(string? host, int port)
+    {
+        if (string.IsNullOrWhiteSpace(host)) return false;
+        var h = host.Trim();
+        return h.Equals($"127.0.0.1:{port}", StringComparison.OrdinalIgnoreCase)
+            || h.Equals($"localhost:{port}", StringComparison.OrdinalIgnoreCase)
+            || h.Equals($"[::1]:{port}", StringComparison.OrdinalIgnoreCase);
     }
 
     private async Task Handle(HttpListenerContext ctx)
@@ -161,6 +179,17 @@ public sealed class McpServer : IDisposable
         var res = ctx.Response;
         try
         {
+            // DNS 리바인딩·브라우저 CSRF 방어 (MCP Streamable HTTP 규약): 브라우저 Origin 이 있거나 로컬 Host 가 아니면 거부
+            if (!string.IsNullOrEmpty(ctx.Request.Headers["Origin"]) || !IsAllowedHost(ctx.Request.Headers["Host"], Port))
+            {
+                res.StatusCode = 403;
+                return;
+            }
+            if (ctx.Request.Url?.AbsolutePath is not ("/mcp" or "/mcp/"))
+            {
+                res.StatusCode = 404;
+                return;
+            }
             if (!TokenMatches(ctx.Request.Headers["Authorization"]))
             {
                 res.StatusCode = 401;
@@ -179,7 +208,17 @@ public sealed class McpServer : IDisposable
                 res.StatusCode = 413;
                 return;
             }
-            var body = await ReadBodyAsync(ctx.Request.InputStream, MaxRequestBytes);
+            string? body;
+            using (var readCts = CancellationTokenSource.CreateLinkedTokenSource(_disposeCts.Token))
+            {
+                readCts.CancelAfter(BodyReadTimeout);
+                try { body = await ReadBodyAsync(ctx.Request.InputStream, MaxRequestBytes, readCts.Token); }
+                catch (OperationCanceledException) when (!_disposeCts.IsCancellationRequested)
+                {
+                    res.StatusCode = 408;
+                    return;
+                }
+            }
             if (body == null)
             {
                 res.StatusCode = 413;
@@ -273,12 +312,12 @@ public sealed class McpServer : IDisposable
     internal const int MaxRequestBytes = 16 * 1024 * 1024;
 
     /// <summary>본문을 UTF-8 문자열로 읽는다 (BOM 은 버림). maxBytes 를 넘으면 더 읽지 않고 null</summary>
-    internal static async Task<string?> ReadBodyAsync(Stream input, int maxBytes)
+    internal static async Task<string?> ReadBodyAsync(Stream input, int maxBytes, CancellationToken ct = default)
     {
         using var ms = new MemoryStream();
         var buf = new byte[16 * 1024];
         int n;
-        while ((n = await input.ReadAsync(buf)) > 0)
+        while ((n = await input.ReadAsync(buf, ct)) > 0)
         {
             if (ms.Length + n > maxBytes) return null;
             ms.Write(buf, 0, n);
@@ -438,9 +477,11 @@ public sealed class McpServer : IDisposable
     public void Dispose()
     {
         _disposed = true;
+        try { _disposeCts.Cancel(); } catch { }
         // 처리 중인 도구(승인 대기·명령 실행 포함)를 멈추고 기록을 비운다 — 서버를 닫은 뒤 핸들러·토큰이 남아 돌지 않게
         CancelAll();
         _earlyCancels.Clear();
         try { _listener.Stop(); _listener.Close(); } catch { }
+        try { _disposeCts.Dispose(); } catch { }
     }
 }

@@ -440,10 +440,17 @@ public sealed class XtermView : UserControl
                         : "";
                     if (_pending.Length > 0 || notice.Length > 0)
                     {
+                        // 최대 2MB 누적 출력을 한 번에 PostOut 하지 않고 _outBuf 앞에 넣어 ChunkMax·HighWater 흐름 제어로 나눠 보낸다
+                        // (단일 공유 WebView2 렌더러가 2MB 일괄 쓰기로 멈추는 것 방지)
                         var first = notice + _pending.ToString();
                         _pending.Clear();
-                        lock (_outLock) { _unacked += first.Length; UpdateRoomLocked(); }
-                        if (!PostOut(first)) lock (_outLock) { _unacked = Math.Max(0, _unacked - first.Length); UpdateRoomLocked(); }
+                        lock (_outLock)
+                        {
+                            _outBuf.Insert(0, first);
+                            _flushQueued = true;
+                            UpdateRoomLocked();
+                        }
+                        FlushOutput();
                     }
                     // 다시 불러온 페이지에도 "다시 연결" 막대를 되살린다
                     if (_reconnectLabel != null) Post(new { t = "offline", label = _reconnectLabel });
@@ -725,6 +732,17 @@ public sealed class XtermView : UserControl
     /// 터미널에 출력 (어느 스레드에서 불러도 됨).
     /// 출력이 쏟아질 때 조각마다 화면으로 보내지 않도록, UI 스레드가 처리할 때까지 들어온 출력을 묶어서 한 번에 보낸다.
     /// </summary>
+    /// <summary>StringBuilder 에서 앞쪽을 잘라 keep 글자만 남길 위치 (LOH 문자열 복사 없이 직접 인덱싱)</summary>
+    internal static int PendingCut(System.Text.StringBuilder sb, int keep)
+    {
+        var cut = sb.Length - keep;
+        if (cut <= 0) return 0;
+        var limit = Math.Min(sb.Length, cut + 4096);
+        for (var i = cut; i < limit; i++)
+            if (sb[i] == '\n') return i + 1;
+        return cut;
+    }
+
     public void Write(string text)
     {
         if (text.Length == 0 || _closed) return;
@@ -734,7 +752,7 @@ public sealed class XtermView : UserControl
             if (_outBuf.Length > HeldMax)
             {
                 // 화면이 한참 뒤처짐 — 앞부분은 어차피 스크롤백(1만 줄) 밖으로 밀려날 분량이라 버린다 (메모리 상한)
-                var cut = PendingCut(_outBuf.ToString(), HeldMax / 4 * 3);
+                var cut = PendingCut(_outBuf, HeldMax / 4 * 3);
                 _outBuf.Remove(0, cut).Insert(0, "\x1b[0m");
             }
             UpdateRoomLocked();
@@ -768,7 +786,7 @@ public sealed class XtermView : UserControl
             if (_pending.Length > PendingMax)
             {
                 // 한도의 3/4 까지 줄여 출력이 계속 쏟아질 때 조각마다 2MB 를 복사하지 않게
-                var cut = PendingCut(_pending.ToString(), PendingMax / 4 * 3);
+                var cut = PendingCut(_pending, PendingMax / 4 * 3);
                 // 잘린 앞부분이 켜 둔 색·속성이 남지 않게 초기화부터
                 _pending.Remove(0, cut).Insert(0, "\x1b[0m");
             }
@@ -934,5 +952,6 @@ public sealed class XtermView : UserControl
         CwdChanged = null;
         PromptScreen = null;
         ReconnectRequested = null;
+        PathClicked = null;
     }
 }

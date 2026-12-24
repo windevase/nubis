@@ -16,6 +16,25 @@ public partial class MainWindow
     private CloudProfile? ProfileOf(HostEntry h) =>
         h.CloudProfileId is { } id ? _profiles.FirstOrDefault(p => p.Id == id) : null;
 
+    /// <summary>공유 컨텍스트 메뉴(HostCardMenu)가 닫힌 뒤 분리된 가상화 시각 요소 참조를 놓는다</summary>
+    private void OnSharedMenuClosed(object sender, RoutedEventArgs e)
+    {
+        if (sender is not ContextMenu menu) return;
+        Dispatcher.BeginInvoke(() => { if (!menu.IsOpen) menu.PlacementTarget = null; }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+    }
+
+    /// <summary>그룹 메뉴가 닫힌 뒤 동적 항목(HostGroup 람다 캡처)과 PlacementTarget 을 놓는다</summary>
+    private void OnGroupMenuClosed(object sender, RoutedEventArgs e)
+    {
+        if (sender is not ContextMenu menu) return;
+        Dispatcher.BeginInvoke(() =>
+        {
+            if (menu.IsOpen) return;
+            menu.Items.Clear();
+            menu.PlacementTarget = null;
+        }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+    }
+
     /// <summary>메뉴를 열 때마다 그룹에 맞게 항목을 만든다 (SSH/RDP 호스트 수, 공인 IP 유무, 클라우드 여부)</summary>
     private void OnGroupMenuOpened(object sender, RoutedEventArgs e)
     {

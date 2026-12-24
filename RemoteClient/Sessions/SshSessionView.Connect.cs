@@ -73,6 +73,7 @@ public sealed partial class SshSessionView
         if (_askCredentials || string.IsNullOrWhiteSpace(user) || (string.IsNullOrEmpty(password) && !_host.HasKey && !SshAuth.HasDefaultKeyFiles()))
         {
             var cred = CredentialDialog.Ask(Window.GetWindow(this), $"{_host.DisplayName} ({_host.Address})", user, _saveCredentials != null);
+            if (_closed) { _connecting = false; return; }
             if (cred == null)
             {
                 _term.Info(L.T("인증 정보 입력이 취소되었습니다. Enter 키를 누르면 다시 시도합니다."), "33");
@@ -92,7 +93,7 @@ public sealed partial class SshSessionView
         var target = $"{user}@{_host.DisplayName} ({_host.Address})";
         // 서버의 인증 질문(OTP·비밀번호 변경 등)은 사용자에게 묻고, 로그인 전 안내문(배너)·질문 진행은 터미널에 보여준다
         var prompter = new AuthPrompter(
-            req => Dispatcher.Invoke(() => AuthPromptDialog.Ask(Window.GetWindow(this), target, req)),
+            req => Dispatcher.Invoke(() => _closed ? null : AuthPromptDialog.Ask(Window.GetWindow(this), target, req)),
             banner => _term.Info(banner.TrimEnd().Replace("\r\n", "\n").Replace("\n", "\r\n"), "36"),
             _source?.PromptAnswers?.Invoke(),
             _source?.RememberAnswer is { } rememberAnswer ? (q, a) => Dispatcher.Invoke(() => rememberAnswer(q, a)) : null)
@@ -122,7 +123,7 @@ public sealed partial class SshSessionView
                     _term.Info(L.F("점프 서버 {0} ({1}) 를 거쳐 연결합니다.", jump.DisplayName, jump.Address));
                     var jumpTarget = L.F("점프 서버 · {0}@{1} ({2})", jump.Username, jump.DisplayName, jump.Address);
                     jumpPrompter = new AuthPrompter(
-                        req => Dispatcher.Invoke(() => AuthPromptDialog.Ask(Window.GetWindow(this), jumpTarget, req)),
+                        req => Dispatcher.Invoke(() => _closed ? null : AuthPromptDialog.Ask(Window.GetWindow(this), jumpTarget, req)),
                         banner => _term.Info(banner.TrimEnd().Replace("\r\n", "\n").Replace("\n", "\r\n"), "36"));
                     // 점프 서버 호스트키도 대상 서버와 같은 정책으로 (설정 "처음 보는 서버 확인"·바뀐 키 경고)
                     tunnel = JumpTunnel.Open(jump, _host.Address, _host.Port, jumpPrompter, VerifyJumpHostKey, jumpBuildInfo);

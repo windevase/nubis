@@ -38,7 +38,7 @@ public static class MRemoteNgImport
         try
         {
             using var stream = File.OpenRead(path);
-            return Load(() => XmlReader.Create(stream, SecureSettings()));
+            return ParseStream(stream);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
         {
@@ -48,13 +48,18 @@ public static class MRemoteNgImport
         }
     }
 
-    /// <summary>외부 엔터티·DTD 를 막은 설정 (XXE 방지)</summary>
+    /// <summary>이미 열어 검증한 스트림에서 mRemoteNG XML 을 읽는다 (MCP TOCTOU 방지)</summary>
+    public static ImportResult ParseStream(Stream stream) =>
+        Load(() => XmlReader.Create(stream, SecureSettings()));
+
+    /// <summary>외부 엔터티·DTD 를 막은 설정 (XXE 방지 + 문서 크기 한도)</summary>
     private static XmlReaderSettings SecureSettings() => new()
     {
         DtdProcessing = DtdProcessing.Prohibit,
         XmlResolver = null,
         IgnoreComments = true,
         IgnoreProcessingInstructions = true,
+        MaxCharactersInDocument = 16 * 1024 * 1024,
     };
 
     /// <summary>XML 요소 중첩 한도 — 폴더(Container)를 이보다 깊게 겹친 파일은 읽지 않는다 (실제 mRemoteNG 폴더는 몇 단계)</summary>

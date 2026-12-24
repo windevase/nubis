@@ -73,6 +73,13 @@ public static partial class ReadOnlyCommands
     private static readonly Regex SecretFileRx = new(string.Join("|", SecretFileParts.Select(p => "(?:" + p + ")")), SecOpts | RegexOptions.Compiled);
     private static readonly Regex SecretRegRx = new(string.Join("|", SecretRegParts.Select(p => "(?:" + p + ")")), SecOpts | RegexOptions.Compiled);
 
+    /// <summary>정규화한 원격/로컬 경로가 비밀 파일 규칙(SecretFileRx)에 걸리는지 (McpHelpers.IsSensitiveRemotePath 와 공유)</summary>
+    internal static bool MatchesSecretFile(string raw, bool windows = false)
+    {
+        var norm = NormalizeSecretPath(raw, windows);
+        return SecretFileRx.IsMatch(norm);
+    }
+
     /// <summary>와일드카드 경로가 비밀 파일과 겹치는지 보기 위한 구체 경로 표본 (집 폴더 · 루트 · Windows 사용자 폴더 아래 포함)</summary>
     private static readonly string[] SecretSamples = BuildSecretSamples();
 

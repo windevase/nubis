@@ -19,7 +19,15 @@ public static class LogFiles
         {
             var fi = new FileInfo(path);
             if (!fi.Exists || fi.Length < MaxBytes) return;
-            File.Move(path, path + ".1", overwrite: true);
+            try
+            {
+                File.Move(path, path + ".1", overwrite: true);
+            }
+            catch (IOException)
+            {
+                // .1 이 뷰어 등에 잠겨 있으면 타임스탬프 회전으로 로그 무한 증가 방지
+                File.Move(path, $"{path}.{DateTime.UtcNow:yyyyMMddHHmmss}.bak", overwrite: false);
+            }
         }
         catch { }
     }

@@ -314,6 +314,8 @@ public sealed partial class SshSessionView : UserControl, ISessionView
         // (Close 의 Task 는 최대 2분 안에 끝난다. DisposeSsh 는 잠금 + 백그라운드 해제라 어느 스레드에서 불러도 된다)
         var sftpClosed = _sftp?.Close() ?? Task.CompletedTask;
         _term.Close();
+        StatusChanged = null;
+        ForwardsChanged = null;
         _ = sftpClosed.ContinueWith(_ => DisposeSsh(), TaskScheduler.Default);
         return sftpClosed;
     }

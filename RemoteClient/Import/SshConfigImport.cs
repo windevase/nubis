@@ -86,10 +86,21 @@ public static class SshConfigImport
     private static Func<string, string?> WithNetworkBlock(Func<string, string?>? extra, string baseDir) => path =>
     {
         var t = path.Trim();
-        if (t.Length >= 2 && t[0] is '\\' or '/' && t[1] is '\\' or '/'
-            && !(baseDir.Length >= 2 && baseDir[0] is '\\' or '/' && baseDir[1] is '\\' or '/'
-                 && t.StartsWith(baseDir.TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase)))
-            return L.T("네트워크·장치 경로는 따라 읽지 않습니다.");
+        if (t.Length >= 2 && t[0] is '\\' or '/' && t[1] is '\\' or '/')
+        {
+            var allowed = false;
+            if (baseDir.Length >= 2 && baseDir[0] is '\\' or '/' && baseDir[1] is '\\' or '/')
+            {
+                try
+                {
+                    var bFull = Path.GetFullPath(baseDir).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+                    var tFull = Path.GetFullPath(t);
+                    allowed = tFull.StartsWith(bFull, StringComparison.OrdinalIgnoreCase);
+                }
+                catch { allowed = false; }
+            }
+            if (!allowed) return L.T("네트워크·장치 경로는 따라 읽지 않습니다.");
+        }
         return extra?.Invoke(path);
     };
 

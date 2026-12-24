@@ -271,12 +271,27 @@ public static class CloudProviders
     }
 
     // 앱 수명 동안 하나를 재사용한다. 오래 켜 두는 앱이라 연결을 주기적으로 새로 맺어 DNS 변경(엔드포인트 교체)을 따라가고,
-    // 큰 목록 응답(GCP aggregated · Azure · OCI)은 gzip 으로 받아 전송량을 줄인다 (서명 대상 헤더가 아니라 서명과 무관)
+    // 큰 목록 응답(GCP aggregated · Azure · OCI)은 gzip 으로 받아 전송량을 줄인다 (서명 대상 헤더가 아니라 서명과 무관).
+    // AllowAutoRedirect=false 로 외부 호스트 리다이렉트 시 Bearer 토큰·인증 헤더 유출을 막는다
     internal static readonly HttpClient Http = new(new SocketsHttpHandler
     {
         PooledConnectionLifetime = TimeSpan.FromMinutes(5),
+        AllowAutoRedirect = false,
         AutomaticDecompression = System.Net.DecompressionMethods.GZip | System.Net.DecompressionMethods.Deflate,
     }) { Timeout = TimeSpan.FromSeconds(60) };
+
+    /// <summary>CLI 명령(--profile 등)에 안전하게 넣을 수 있는 프로필 이름인지 확인 (영숫자 · _ · . · @ · - 와 선택적으로 / 만 허용)</summary>
+    internal static string SafeCliProfileName(string? name, string fallback = "default", bool allowSlash = false)
+    {
+        var n = (name ?? "").Trim();
+        if (n.Length == 0) return fallback;
+        foreach (var ch in n)
+            if (!((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch is '_' or '.' or '@' or '-' || (allowSlash && ch == '/')))
+                throw new InvalidOperationException($"Invalid cloud profile name: {n}");
+        if (n == "." || n == ".." || n.Contains("..", StringComparison.Ordinal))
+            throw new InvalidOperationException($"Invalid cloud profile name: {n}");
+        return n;
+    }
 
     /// <summary>
     /// 여러 항목을 동시성 제한을 두고 병렬 처리하며, 실패는 모아서 반환 (오류는 표시가 매번 같도록 정렬).

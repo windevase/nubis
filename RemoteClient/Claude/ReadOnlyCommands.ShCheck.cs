@@ -57,7 +57,12 @@ public static partial class ReadOnlyCommands
                 while (t.Count > 0)
                 {
                     if (t[0] == "sudo") { wrapped = true; t.RemoveAt(0); while (t.Count > 0 && t[0] is "-n" or "-E" or "-H") t.RemoveAt(0); continue; }
-                    if (t[0] == "timeout" && t.Count > 1) { wrapped = true; t.RemoveRange(0, 2); continue; }
+                    if (t[0] == "timeout" && t.Count > 1 && Regex.IsMatch(t[1], @"^\d+(?:\.\d+)?[smhd]?$", RegexOptions.CultureInvariant))
+                    {
+                        wrapped = true;
+                        t.RemoveRange(0, 2);
+                        continue;
+                    }
                     if (t[0] == "nice") { wrapped = true; t.RemoveAt(0); continue; }
                     break;
                 }

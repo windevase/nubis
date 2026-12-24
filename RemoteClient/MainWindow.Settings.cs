@@ -388,11 +388,11 @@ public partial class MainWindow
 
     // ----- 시작 화면 로그인 -----
 
-    /// <summary>지금 쓰는 프로필 이름 (로그인을 쓰지 않아 공통 폴더면 null)</summary>
-    private static string? CurrentProfileKey => AppPaths.UsingProfile ? Path.GetFileName(AppPaths.DataDir) : null;
+    /// <summary>지금 쓰는 프로필 이름 (로그인을 쓰지 않아 공통 폴더면 null). ClaimOwner 실패로 이전 폴더를 써도 인증된 키를 유지</summary>
+    private static string? CurrentProfileKey => Profiles.ActiveKey ?? (AppPaths.UsingProfile ? Path.GetFileName(AppPaths.DataDir) : null);
 
     /// <summary>로그인 설정은 소유자만 바꿀 수 있다 (다른 계정이 로그인을 꺼서 소유자 데이터를 보는 우회 방지)</summary>
-    private static bool CanEditLogin => CurrentProfileKey == null || CurrentProfileKey == SettingsStore.Global.Login.OwnerKey;
+    private static bool CanEditLogin => CurrentProfileKey == null || string.Equals(CurrentProfileKey, SettingsStore.Global.Login.OwnerKey, StringComparison.OrdinalIgnoreCase);
 
     private void LoadLoginSettings()
     {

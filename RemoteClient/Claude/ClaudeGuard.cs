@@ -113,6 +113,7 @@ public static class ClaudeGuard
         foreach (var b in bases)
         {
             rules.Add($"Edit({b}/claude_audit.log*)");
+            rules.Add($"Read({b}/claude/mcp-config.json)");
             rules.Add($"Edit({b}/claude/mcp-config.json)");
             rules.Add($"Edit({b}/claude/{FileName})");
             rules.Add($"Edit({b}/claude/{ActiveContextFile})");
@@ -126,9 +127,11 @@ public static class ClaudeGuard
             rules.Add($"Read({b}/k8s-run/**)");
             rules.Add($"Edit({b}/k8s-run/**)");
         }
-        // 감사 로그(claude_audit.log · 회전 파일 .1)를 셸로 지우거나 덮어쓰는 것도 막는다 — 파일 이름이 그대로 들어간 명령만 (2차 안전장치, 읽기는 Read 도구로 가능)
+        // 감사 로그(claude_audit.log · 회전 파일 .1)와 MCP 토큰 설정을 셸로 읽거나 덮어쓰는 것도 막는다 (2차 안전장치)
         rules.Add("Bash(*claude_audit*)");
         rules.Add("PowerShell(*claude_audit*)");
+        rules.Add("Bash(*mcp-config.json*)");
+        rules.Add("PowerShell(*mcp-config.json*)");
         rules.Add("Bash(*k8s-run*)");
         rules.Add("PowerShell(*k8s-run*)");
         // 사용자 전역 Claude Code 설정도 고치지 못하게 한다 — 작업 폴더의 .claude\ 를 막아도 ~/.claude/settings*.json 에 hook·allow 규칙을,

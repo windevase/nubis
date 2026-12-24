@@ -35,7 +35,32 @@ public static class Profiles
         return $"{provider.ToString().ToLowerInvariant()}_{safe}";
     }
 
-    public static string Dir(string key) => Path.Combine(AppPaths.UsersDir, key);
+    /// <summary>이번 실행에서 인증된(또는 선택된) 프로필 키 (ClaimOwner 실패로 이전 폴더를 써도 소유자 판별이 어긋나지 않게 별도 기록)</summary>
+    public static string? ActiveKey { get; set; }
+
+    /// <summary>평문 settings.json 에서 읽은 프로필 키가 users 폴더 안의 단일 폴더 이름인지 검증 (경로 탈출 방지)</summary>
+    public static bool IsValidKey(string? key)
+    {
+        if (string.IsNullOrWhiteSpace(key) || key.Length > 120) return false;
+        if (key != key.Trim() || key is "." or ".." || key.Contains("..", StringComparison.Ordinal)) return false;
+        if (key.IndexOfAny(new[] { '\\', '/', ':' }) >= 0) return false;
+        return key.IndexOfAny(Path.GetInvalidFileNameChars()) < 0;
+    }
+
+    private static string? SafeChildDir(string usersDir, string? key)
+    {
+        if (!IsValidKey(key)) return null;
+        try
+        {
+            var root = Path.GetFullPath(usersDir).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+            var child = Path.GetFullPath(Path.Combine(usersDir, key!));
+            return child.StartsWith(root, StringComparison.OrdinalIgnoreCase) ? child : null;
+        }
+        catch { return null; }
+    }
+
+    public static string Dir(string key) =>
+        SafeChildDir(AppPaths.UsersDir, key) ?? throw new ArgumentException($"Invalid profile key: {key}", nameof(key));
 
     /// <summary>
     /// 시작할 때 쓸 프로필: 로그인을 쓰면 로그인한 계정의 프로필, 로그인을 껐어도 소유자 프로필이 있으면 그것,
@@ -43,8 +68,8 @@ public static class Profiles
     /// </summary>
     public static string? Choose(LoginConfig cfg, string? signedInKey, Func<string, bool> profileExists)
     {
-        if (cfg.Enabled) return signedInKey;
-        return cfg.OwnerKey.Length > 0 && profileExists(cfg.OwnerKey) ? cfg.OwnerKey : null;
+        if (cfg.Enabled) return IsValidKey(signedInKey) ? signedInKey : null;
+        return IsValidKey(cfg.OwnerKey) && profileExists(cfg.OwnerKey) ? cfg.OwnerKey : null;
     }
 
     /// <summary>
@@ -131,7 +156,7 @@ public static class Profiles
 
     private static bool ClaimOwnerCore(LoginConfig cfg, string dir, string rootDir, string usersDir, Action<string>? warn)
     {
-        var prev = cfg.PreviousOwnerKey.Length > 0 ? Path.Combine(usersDir, cfg.PreviousOwnerKey) : null;
+        var prev = SafeChildDir(usersDir, cfg.PreviousOwnerKey);
         if (prev != null && Directory.Exists(prev) && !SamePath(prev, dir) && !(HasUserData(dir) && !HasUserData(prev)))
         {
             if (HasUserData(dir))
@@ -176,8 +201,8 @@ public static class Profiles
     public static string DirForRun(LoginConfig cfg, string dir, string usersDir, bool claimed)
     {
         if (claimed || HasUserData(dir) || cfg.PreviousOwnerKey.Length == 0) return dir;
-        var prev = Path.Combine(usersDir, cfg.PreviousOwnerKey);
-        return Directory.Exists(prev) && !SamePath(prev, dir) ? prev : dir;
+        var prev = SafeChildDir(usersDir, cfg.PreviousOwnerKey);
+        return prev != null && Directory.Exists(prev) && !SamePath(prev, dir) ? prev : dir;
     }
 
     /// <summary>호스트·Vault·클라우드 프로필 중 하나라도 있는지 (빈 폴더·설정 파일만 있는 폴더는 데이터 없음으로 본다)</summary>

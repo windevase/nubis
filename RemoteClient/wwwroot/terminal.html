@@ -458,14 +458,27 @@
     for (let y = 0; y < total; y++) {
       const line = b.getLine(y); if (!line) continue;
       // 글자마다 셀을 읽는 칸 매핑은 찾는 말이 들어 있는 줄에서만 — 입력할 때마다 스크롤백(1만 줄) 전체의 셀을 훑지 않게 (CPU)
-      if (line.translateToString(true).toLowerCase().indexOf(q) < 0) continue;
-      const c = lineCells(line);
-      const s = c.s.toLowerCase();
-      let i = s.indexOf(q);
-      while (i >= 0) {
-        const last = i + q.length - 1;
-        hits.push({ y, x: c.col[i], len: c.col[last] + c.wid[last] - c.col[i] });
-        i = s.indexOf(q, i + 1);
+      const raw = line.translateToString(true);
+      const low = raw.toLowerCase();
+      if (low.indexOf(q) < 0) continue;
+      // 순수 ASCII 줄은 1글자 = 1셀이므로 비싼 getCell 반복(lineCells)을 건너뛴다
+      let isAscii = true;
+      for (let k = 0; k < raw.length; k++) { if (raw.charCodeAt(k) > 0x7F) { isAscii = false; break; } }
+      if (isAscii) {
+        let i = low.indexOf(q);
+        while (i >= 0) {
+          hits.push({ y, x: i, len: q.length });
+          i = low.indexOf(q, i + 1);
+        }
+      } else {
+        const c = lineCells(line);
+        const s = c.s.toLowerCase();
+        let i = s.indexOf(q);
+        while (i >= 0) {
+          const last = i + q.length - 1;
+          hits.push({ y, x: c.col[i], len: c.col[last] + c.wid[last] - c.col[i] });
+          i = s.indexOf(q, i + 1);
+        }
       }
     }
     // 찾은 게 없으면 입력란 테두리·개수를 빨갛게 (있으면 원래대로)
@@ -486,12 +499,17 @@
     term.scrollToLine(Math.max(0, h.y - Math.floor(term.rows / 2)));
     findCount.textContent = (idx + 1) + '/' + hits.length;
   }
+  let findTimer = 0;
   findText.addEventListener('keydown', e => {
-    if (e.key === 'Enter') { find(e.shiftKey ? -1 : 1); e.preventDefault(); }
-    else if (e.key === 'Escape') { closeFind(); e.preventDefault(); }
+    if (e.key === 'Enter') { clearTimeout(findTimer); find(e.shiftKey ? -1 : 1); e.preventDefault(); }
+    else if (e.key === 'Escape') { clearTimeout(findTimer); closeFind(); e.preventDefault(); }
     else if (e.key === 'F' && e.ctrlKey && e.shiftKey) { e.preventDefault(); }
   });
-  findText.addEventListener('input', () => { findPos = null; find(-1); });
+  findText.addEventListener('input', () => {
+    clearTimeout(findTimer);
+    findPos = null;
+    findTimer = setTimeout(() => find(-1), 130);
+  });
   document.getElementById('findNext').onclick = () => find(1);
   document.getElementById('findPrev').onclick = () => find(-1);
   document.getElementById('findClose').onclick = closeFind;

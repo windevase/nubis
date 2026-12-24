@@ -105,7 +105,7 @@ public sealed partial class SshSessionView
                L.F("{0}\n저장된 값: {1}\n현재 값:   {2}", knownFrom, known, fp), MessageBoxImage.Warning);
 
         var ok = Dispatcher.Invoke(() =>
-            Dialog.Show(Window.GetWindow(this), msg, title, MessageBoxButton.YesNo, icon, detail) == MessageBoxResult.Yes);
+            !_closed && Dialog.Show(Window.GetWindow(this), msg, title, MessageBoxButton.YesNo, icon, detail) == MessageBoxResult.Yes);
         if (ok)
         {
             KnownHostStore.Set(key, fp);

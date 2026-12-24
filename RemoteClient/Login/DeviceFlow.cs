@@ -141,7 +141,7 @@ public sealed class DeviceFlow
             {
                 var u = await GetJsonAsync("https://openidconnect.googleapis.com/v1/userinfo", access, ct);
                 var email = Str(u, "email") ?? throw new LoginException(L.T("Google 계정 이메일을 읽지 못했습니다."));
-                if (u.TryGetProperty("email_verified", out var ev) && ev.ValueKind == JsonValueKind.False)
+                if (!u.TryGetProperty("email_verified", out var ev) || ev.ValueKind != JsonValueKind.True)
                     throw new LoginException(L.T("이메일이 확인되지 않은 Google 계정입니다."));
                 return new LoginIdentity(LoginProviderKind.Google, email, Str(u, "name") ?? email, Str(u, "sub") ?? "",
                     GoogleDomainVerified(email, Str(u, "hd")));
@@ -150,10 +150,20 @@ public sealed class DeviceFlow
             {
                 // id_token 은 TLS 로 토큰 엔드포인트에서 직접 받은 것이라 내용만 읽는다
                 var claims = JwtPayload(Str(token, "id_token") ?? throw new LoginException(L.T("Microsoft 로그인 정보(id_token)를 받지 못했습니다.")));
+                var aud = Str(claims, "aud");
+                if (!string.Equals(aud, _cfg.ClientId.Trim(), StringComparison.OrdinalIgnoreCase))
+                    throw new LoginException(L.T("로그인 정보 형식이 올바르지 않습니다."));
+                if (claims.TryGetProperty("exp", out var expEl) && expEl.TryGetInt64(out var exp) &&
+                    DateTimeOffset.FromUnixTimeSeconds(exp) <= DateTimeOffset.UtcNow.AddMinutes(-5))
+                    throw new LoginException(L.T("로그인 정보 형식이 올바르지 않습니다."));
+                var tid = Str(claims, "tid");
+                var cfgTenant = _cfg.Tenant.Trim();
+                if (Guid.TryParse(cfgTenant, out _) && !string.Equals(tid, cfgTenant, StringComparison.OrdinalIgnoreCase))
+                    throw new LoginException(L.T("로그인 정보 형식이 올바르지 않습니다."));
                 // email 클레임은 사용자가 바꿀 수 있고 확인되지 않은 값일 수 있어 허용 판단에 쓰지 않는다 (preferred_username 만)
                 var account = Str(claims, "preferred_username") ?? throw new LoginException(L.T("Microsoft 계정 이름을 읽지 못했습니다."));
                 return new LoginIdentity(LoginProviderKind.Microsoft, account, Str(claims, "name") ?? account, Str(claims, "oid") ?? "",
-                    MicrosoftDomainVerified(Str(claims, "tid")));
+                    MicrosoftDomainVerified(tid));
             }
         }
         throw new LoginException(L.T("로그인 제공자가 설정되지 않았습니다."));
@@ -217,7 +227,11 @@ public sealed class DeviceFlow
         if (parts.Length < 2) throw new LoginException(L.T("로그인 정보 형식이 올바르지 않습니다."));
         var b64 = parts[1].Replace('-', '+').Replace('_', '/');
         b64 = b64.PadRight(b64.Length + (4 - b64.Length % 4) % 4, '=');
-        return ParseClone(Encoding.UTF8.GetString(Convert.FromBase64String(b64)));
+        try { return ParseClone(Encoding.UTF8.GetString(Convert.FromBase64String(b64))); }
+        catch (Exception ex) when (ex is FormatException or JsonException)
+        {
+            throw new LoginException(L.T("로그인 정보 형식이 올바르지 않습니다."));
+        }
     }
 
     /// <summary>OAuth 오류 코드를 한국어 안내로</summary>

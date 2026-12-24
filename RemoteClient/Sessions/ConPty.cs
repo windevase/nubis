@@ -307,7 +307,8 @@ public sealed class PseudoConsoleProcess : IDisposable
         // Job 을 닫으면 남은 하위 프로세스(Kill 이 놓친 손자 포함)가 모두 끝난다
         var job = Interlocked.Exchange(ref _job, IntPtr.Zero);
         if (job != IntPtr.Zero) CloseHandle(job);
-        ClosePc();
+        // ClosePseudoConsole 은 남은 출력이 다 읽힐 때까지 대기할 수 있어 UI 스레드를 막지 않게 백그라운드에서 닫는다
+        _ = Task.Run(ClosePc);
         try { _input?.Dispose(); } catch { }
         // Start 가 FileStream 을 만들기 전에 실패했으면 _input 이 없어 입력 파이프 핸들을 직접 닫는다
         try { _inputWrite?.Dispose(); } catch { }

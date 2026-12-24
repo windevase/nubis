@@ -268,8 +268,9 @@ public static class VaultStore
         if (!SafeFile.EnsureOriginalPreserved(FilePath))
             throw new IOException(SafeFile.BlockedSaveMessage(FilePath, L.T("vault.json 을 읽지 못했고 원본 사본도 만들지 못해, 덮어쓰지 않도록 저장하지 않았습니다. 파일을 복구하거나 다른 곳으로 옮긴 뒤 Nubis 를 다시 시작하세요.")));
         SafeFile.WriteProtected(FilePath, JsonSerializer.Serialize(Entries, Options));
-        LoadFailed = false;   // 저장했으면 지금 목록이 원본이다 (읽지 못한 원본은 .corrupt 사본에 있다)
-        // LoadRecovered 는 풀지 않는다: 복구된 .bak 에서 빠진 최근 계정을 호스트가 계속 가리킬 수 있다
+        // LoadFailed · LoadRecovered 는 이번 실행 동안 풀지 않는다:
+        // 새 계정을 하나 저장했더라도 읽지 못한 원본(.corrupt)이나 오래된 .bak 에 있던 계정을 호스트가 계속 가리킬 수 있으므로
+        // 누락된 VaultId 는 계속 VaultUnavailableException 을 유지한다 (다른 계정으로 조용히 폴백 방지)
     }
 
     /// <summary>
