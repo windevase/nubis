@@ -66,6 +66,8 @@ public static partial class ReadOnlyCommands
         reason = "";
         var bare = StripQuoted(command, cmd: true);   // cmd 는 큰따옴표만 따옴표
         if (HasUnbalancedQuotes(command, cmd: true)) { reason = "따옴표 짝이 맞지 않음"; return false; }
+        if (command.Contains("\\\"", StringComparison.Ordinal)) { reason = "따옴표 앞 백슬래시(\\\")"; return false; }
+        if (!HasValidCmdQuotes(command)) { reason = "인자 경계가 아닌 따옴표(\")"; return false; }
         if (bare.Contains('^')) { reason = "이스케이프(^)"; return false; }   // ^" ^& 로 따옴표·구분자 해석이 어긋남
         // cmd 에서 ; , = 는 명령 구분자가 아니라 인자 구분자(공백과 같은 취급)다 — 이 판별기가 ; 로 구간을 나누면 `net user admin ;ECHO.exe` 의 ;ECHO.exe 가
         // 새 명령으로 보이지만 실제로는 net.exe 의 인자(= 비밀번호)다. 따옴표 밖의 ; , = 는 거부한다 (nslookup -type=mx 도 cmd 에서는 승인 창 — PowerShell 에서는 허용)
@@ -123,6 +125,40 @@ public static partial class ReadOnlyCommands
             if (WinNative.Contains(first) && WinArgsOk(first, args)) continue;
             reason = $"허용 목록에 없는 명령/옵션: {seg}";
             return false;
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// cmd 큰따옴표가 인자 경계(또는 옵션 접두어의 콜론 뒤)에만 놓였는지 검사한다.
+    /// 중간 따옴표(a"b" · "file"extra · ".""*)를 거부하고, findstr /ic:"error" 같은 옵션 접두어는 허용한다.
+    /// </summary>
+    internal static bool HasValidCmdQuotes(string command)
+    {
+        for (var i = 0; i < command.Length; i++)
+        {
+            if (command[i] != '"') continue;
+            var open = i;
+            var openOk = open == 0 || command[open - 1] is ' ' or '\t' or '&' or '|';
+            if (!openOk && command[open - 1] == ':')
+            {
+                var start = open - 1;
+                while (start > 0 && command[start - 1] is not (' ' or '\t' or '&' or '|'))
+                    start--;
+                if (start < open && command[start] is '/' or '-')
+                {
+                    openOk = true;
+                    for (var k = start; k < open; k++)
+                        if (command[k] == '"') { openOk = false; break; }
+                }
+            }
+            if (!openOk) return false;
+
+            var close = command.IndexOf('"', open + 1);
+            if (close < 0) return false;
+            var closeOk = close + 1 == command.Length || command[close + 1] is ' ' or '\t' or '&' or '|';
+            if (!closeOk) return false;
+            i = close;
         }
         return true;
     }

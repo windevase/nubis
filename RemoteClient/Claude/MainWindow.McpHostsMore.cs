@@ -290,6 +290,24 @@ public partial class MainWindow
                "\n대상:\n" + string.Join("\n", present.Take(50).Select(HostTarget)) + (present.Count > 50 ? $"\n... 외 {present.Count - 50}개" : "");
     }
 
+    /// <summary>
+    /// duplicate_host 에서 대상·경로 필드(주소·포트·프로토콜·점프 서버·공인 IP) 중 하나라도 원본과 달라졌으면
+    /// 원본 서버의 OS·SSH 배너·배포판 판별값을 지운다 (클라우드 원본이면 Purpose 도 지움).
+    /// </summary>
+    internal static void ClearStaleOsOnDuplicate(HostEntry src, HostEntry copy)
+    {
+        var changed = !string.Equals(copy.Address, src.Address, StringComparison.OrdinalIgnoreCase)
+                      || copy.Port != src.Port
+                      || copy.Protocol != src.Protocol
+                      || copy.JumpHostId != src.JumpHostId
+                      || !string.Equals(copy.PublicIp, src.PublicIp, StringComparison.OrdinalIgnoreCase);
+        if (!changed) return;
+        copy.SshBannerOs = null;
+        copy.OsDistro = null;
+        copy.Os = null;
+        if (src.IsCloud) copy.Purpose = null;
+    }
+
     // =================== duplicate_host ===================
 
     private async Task<string> DuplicateHostFromClaude(JsonElement a)
@@ -308,16 +326,14 @@ public partial class MainWindow
         // 요청 때 이미 없던 Vault 지정(원본의 끊긴 지정)은 예전처럼 복제
         var vaultShown = copy.VaultId != null && VaultStore.Get(copy.VaultId) != null;
         // 주소를 바꾼 복사본은 다른 서버 — update_host·편집 창과 같게 사설 IP 를 새 주소로 맞추고(접속은 PrimaryAddress = 사설 IP 우선),
-        // 원본 서버의 SSH 배너·OS 판별은 지운다 (새 서버를 sh 로 잘못 보고 읽기 전용 자동 승인하지 않게)
+        // 원본 서버의 공인 IP 도 새 서버에는 맞지 않으므로 공인 IP 를 따로 주지 않았으면 지워 바꾼 주소로 접속하게
         if (!string.Equals(copy.Address, src.Address, StringComparison.OrdinalIgnoreCase))
         {
             if (copy.PrivateIp != null) copy.PrivateIp = copy.Address;
-            copy.SshBannerOs = null;
-            copy.OsDistro = null;
-            // 원본 서버의 공인 IP 도 새 서버에는 맞지 않는다 — 공인 IP 를 따로 주지 않았으면 지워 바꾼 주소로 접속하게
             if (!Has(a, "public_ip")) { copy.PublicIp = null; copy.UsePublicIp = false; }
-            if (src.IsCloud) { copy.Os = null; copy.Purpose = null; }
         }
+        // 대상·경로 필드 중 하나라도 달라지면 원본 서버의 SSH 배너·OS 판별은 지운다 (새 서버를 sh 로 잘못 보고 읽기 전용 자동 승인하지 않게)
+        ClearStaleOsOnDuplicate(src, copy);
 
         // 비밀번호는 있음/없음만 (값·암호문은 결과·로그·승인 창에 넣지 않는다)
         var hasPw = !string.IsNullOrEmpty(copy.ProtectedPassword);

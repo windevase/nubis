@@ -1,0 +1,4 @@
+{
+  "설정 전체 크기가 한도({0}자)를 넘어 나머지는 건너뛰었습니다.": "Total config size exceeded the limit ({0} characters); the rest was skipped.",
+  "Host 패턴 비교가 {0}회를 넘어 나머지 호스트 해석을 중단했습니다.": "Host pattern comparisons exceeded {0}; stopped resolving the remaining hosts."
+}

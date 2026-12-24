@@ -42,6 +42,9 @@ public static class SudoSftp
     public static string ServerCommand(string server, string user, bool withPassword) =>
         withPassword ? $"sudo -k -S -p '' -u {Quote(user)} {Quote(server)}" : $"sudo -n -u {Quote(user)} {Quote(server)}";
 
+    /// <summary>sudo 오류 메시지를 영문(C 로캘)으로 고정해 서버 로캘과 무관하게 판별한다</summary>
+    internal static string WithNeutralLocale(string command) => "env LC_ALL=C " + command;
+
     /// <summary>비밀번호에 줄바꿈(\r/\n)이 포함됐는가 — sudo -S 에 한 줄로 보낼 수 없음</summary>
     public static bool HasNewline(string? password) =>
         password != null && (password.Contains('\r') || password.Contains('\n'));
@@ -58,7 +61,15 @@ public static class SudoSftp
         stderr.Contains("incorrect password", StringComparison.OrdinalIgnoreCase) ||
         stderr.Contains("authentication failed", StringComparison.OrdinalIgnoreCase) ||
         stderr.Contains("try again", StringComparison.OrdinalIgnoreCase) ||
-        stderr.Contains("no password was provided", StringComparison.OrdinalIgnoreCase);
+        stderr.Contains("no password was provided", StringComparison.OrdinalIgnoreCase) ||
+        stderr.Contains("다시 시도", StringComparison.Ordinal) ||
+        stderr.Contains("잘못된 암호", StringComparison.Ordinal) ||
+        stderr.Contains("잘못된 비밀번호", StringComparison.Ordinal) ||
+        stderr.Contains("인증 실패", StringComparison.Ordinal) ||
+        stderr.Contains("암호가 맞지", StringComparison.Ordinal) ||
+        stderr.Contains("비밀번호가 맞지", StringComparison.Ordinal) ||
+        stderr.Contains("암호가 제공되지", StringComparison.Ordinal) ||
+        stderr.Contains("비밀번호가 제공되지", StringComparison.Ordinal);
 
     /// <summary>sudo 오류(stderr)를 사용자에게 보일 원인으로</summary>
     public static string Explain(string stderr)
@@ -101,8 +112,8 @@ public static class SudoSftp
         if (!home.StartsWith('/')) home = user == "root" ? "/root" : "/home/" + user;
 
         // 1) 비밀번호 없이
-        var probe = Run(shell, ProbeCommand(user, server));
-        if (probe.Exit == 0) return (OpenServer(shell, ServerCommand(server, user, false), null), home, null);
+        var probe = Run(shell, WithNeutralLocale(ProbeCommand(user, server)));
+        if (probe.Exit == 0) return (OpenServer(shell, WithNeutralLocale(ServerCommand(server, user, false)), null), home, null);
         if (!NeedsPassword(probe.Error)) throw new SudoException(Explain(probe.Error));
 
         // 2) 비밀번호 확인: 저장해 둔 것 → 로그인 비밀번호 → 사용자 입력 (각각 한 번씩만)
@@ -128,7 +139,7 @@ public static class SudoSftp
 
         // 3) 확인한 비밀번호를 앞에 보내고 sftp-server 실행
         var preamble = Encoding.UTF8.GetBytes(password + "\n");
-        return (OpenServer(shell, ServerCommand(server, user, true), preamble), home, password);
+        return (OpenServer(shell, WithNeutralLocale(ServerCommand(server, user, true)), preamble), home, password);
     }
 
     private static SftpClient OpenServer(SshClient shell, string command, byte[]? preamble)
@@ -156,7 +167,7 @@ public static class SudoSftp
     private static (int Exit, string Output, string Error) CheckPassword(SshClient shell, string user, string server, string password)
     {
         if (HasNewline(password)) throw new SudoException(L.T("sudo 비밀번호에 줄바꿈 문자를 사용할 수 없습니다."));
-        using var cmd = shell.CreateCommand(CheckPasswordCommand(user, server));
+        using var cmd = shell.CreateCommand(WithNeutralLocale(CheckPasswordCommand(user, server)));
         cmd.CommandTimeout = TimeSpan.FromSeconds(30);
         var ar = cmd.BeginExecute();
         var bytes = Encoding.UTF8.GetBytes(password + "\n");

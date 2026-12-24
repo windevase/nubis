@@ -318,6 +318,8 @@ public partial class SftpPanel : UserControl
             {
                 if (seq != _navSeq) return;   // 기다리는 동안 더 나중 이동이 들어옴
                 var c = await ClientCoreAsync();
+                path = NormalizeNavigateTarget(path, _cwd, _home);
+                _navTarget = path;
                 files = await Task.Run(() => c.ListDirectory(path).Where(f => f.Name is not "." and not "..").ToList());
                 if (seq != _navSeq) return;
                 // 심볼릭 링크가 폴더인지는 링크마다 서버에 물어야 한다 — 차례로 물으면 /etc·/usr/lib 처럼 링크가 많은 폴더가 느려 병렬로
@@ -384,6 +386,16 @@ public partial class SftpPanel : UserControl
         (f.GroupCanRead ? "r" : "-") + (f.GroupCanWrite ? "w" : "-") + (f.GroupCanExecute ? "x" : "-") +
         (f.OthersCanRead ? "r" : "-") + (f.OthersCanWrite ? "w" : "-") + (f.OthersCanExecute ? "x" : "-");
 
+    /// <summary>이동 대상 경로를 절대 경로로 정규화한다 (빈 값·상대 경로는 _cwd/_home 기준으로 보정, 항상 '/' 로 시작)</summary>
+    internal static string NormalizeNavigateTarget(string path, string cwd, string home)
+    {
+        var safeHome = string.IsNullOrWhiteSpace(home) ? "/" : (home.StartsWith('/') ? home : ResolvePathInput(home, "", "/"));
+        var trimmed = (path ?? "").Trim();
+        if (trimmed.Length == 0) return safeHome;
+        var resolved = ResolvePathInput(trimmed, cwd, safeHome);
+        return resolved.StartsWith('/') ? resolved : safeHome;
+    }
+
     public static string Combine(string dir, string name) => dir.EndsWith('/') ? dir + name : dir + "/" + name;
 
     public static string ParentPath(string path)
@@ -407,7 +419,7 @@ public partial class SftpPanel : UserControl
 
     private async void OnUp(object sender, RoutedEventArgs e) => await NavigateAsync(ParentPath(_cwd));
     private async void OnHome(object sender, RoutedEventArgs e) => await NavigateAsync(_home);
-    private async void OnRefresh(object sender, RoutedEventArgs e) => await NavigateAsync(_cwd.Length > 0 ? _cwd : _home);
+    private async void OnRefresh(object sender, RoutedEventArgs e) => await RefreshAsync();
     private void OnClose(object sender, RoutedEventArgs e) => CloseRequested?.Invoke();
 
     private async void OnPathKeyDown(object sender, KeyEventArgs e)
@@ -441,8 +453,11 @@ public partial class SftpPanel : UserControl
             case Key.Enter when FileList.SelectedItem is SftpItem item:
                 if (item.IsDir) await NavigateAsync(item.FullName); else await EditFileAsync(item);
                 break;
-            case Key.Back: await NavigateAsync(ParentPath(_cwd)); break;
-            case Key.F5: await NavigateAsync(_cwd); break;
+            case Key.Back:
+                if (_cwd.Length == 0) await RefreshAsync();
+                else await NavigateAsync(ParentPath(_cwd));
+                break;
+            case Key.F5: await RefreshAsync(); break;
             case Key.Delete: OnDelete(sender, e); break;
             case Key.F2: OnRename(sender, e); break;
             case Key.H when Keyboard.Modifiers == ModifierKeys.Control: ToggleHidden(); break;

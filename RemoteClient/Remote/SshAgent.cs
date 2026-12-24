@@ -188,7 +188,7 @@ public static class SshAgent
     {
         public uint UInt32()
         {
-            if (pos + 4 > buf.Length) throw new InvalidDataException();
+            if (pos < 0 || buf.Length - pos < 4) throw new InvalidDataException();
             var v = (uint)(buf[pos] << 24 | buf[pos + 1] << 16 | buf[pos + 2] << 8 | buf[pos + 3]);
             pos += 4;
             return v;
@@ -196,8 +196,9 @@ public static class SshAgent
 
         public byte[] Bytes()
         {
-            var n = (int)UInt32();
-            if (n < 0 || pos + n > buf.Length) throw new InvalidDataException();
+            var len = UInt32();
+            if (len > (uint)(buf.Length - pos)) throw new InvalidDataException();
+            var n = (int)len;
             var b = buf.AsSpan(pos, n).ToArray();
             pos += n;
             return b;

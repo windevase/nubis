@@ -31,6 +31,7 @@ public static partial class AnsibleInventoryImport
     private const string UngroupedGroup = "ungrouped";
     /// <summary>YAML 그룹 중첩 깊이 한도 (앵커 · 별칭 순환 방지)</summary>
     private const int MaxDepth = 64;
+    private static readonly IReadOnlyDictionary<string, VarValue> EmptyVars = new Dictionary<string, VarValue>(StringComparer.Ordinal);
 
     /// <summary>우리가 쓰는 변수만 저장한다 (나머지 변수는 의미가 없으므로 무시)</summary>
     private static readonly HashSet<string> RelevantVars = new(StringComparer.Ordinal)
@@ -251,6 +252,7 @@ public static partial class AnsibleInventoryImport
         var group = inv.GetGroup(name);
         if (depth > MaxDepth || node is not YamlMappingNode map) return;
         if (!group.YamlVisited.Add(node)) return; // 같은 노드(별칭)를 두 번 걷지 않는다
+        inv.Charge(1 + map.Children.Count);
 
         foreach (var kv in map.Children)
         {
@@ -262,22 +264,37 @@ public static partial class AnsibleInventoryImport
                     break;
                 case "hosts":
                     if (kv.Value is YamlMappingNode hosts)
+                    {
+                        inv.Charge(hosts.Children.Count);
                         foreach (var h in hosts.Children)
                         {
                             if (h.Key is not YamlScalarNode { Value: { Length: > 0 } pattern }) continue;
-                            var hv = new Dictionary<string, VarValue>(StringComparer.Ordinal);
-                            if (h.Value is YamlMappingNode hm) ReadYamlVars(inv, hm, hv);
+                            IReadOnlyDictionary<string, VarValue> hv;
+                            if (h.Value is YamlMappingNode hm)
+                            {
+                                var dict = new Dictionary<string, VarValue>(StringComparer.Ordinal);
+                                ReadYamlVars(inv, hm, dict);
+                                hv = dict;
+                            }
+                            else
+                            {
+                                hv = EmptyVars;
+                            }
                             inv.AddHostPattern(name, pattern, hv);
                         }
+                    }
                     break;
                 case "children":
                     if (kv.Value is YamlMappingNode children)
+                    {
+                        inv.Charge(children.Children.Count);
                         foreach (var c in children.Children)
                         {
                             if (c.Key is not YamlScalarNode { Value: { Length: > 0 } child }) continue;
                             inv.AddChild(name, child);
                             WalkYamlGroup(inv, child, c.Value, depth + 1);
                         }
+                    }
                     break;
             }
         }

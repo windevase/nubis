@@ -23,6 +23,7 @@ public static partial class AnsibleInventoryImport
         public required int Order { get; init; }
         public Dictionary<string, VarValue> Vars { get; } = new(StringComparer.Ordinal);
         public List<string> Parents { get; } = new();
+        public HashSet<string> ParentSet { get; } = new(StringComparer.Ordinal);
         public HashSet<YamlNode> YamlVisited { get; } = new(ReferenceEqualityComparer.Instance);
     }
 
@@ -32,6 +33,7 @@ public static partial class AnsibleInventoryImport
         public Dictionary<string, VarValue> Vars { get; } = new(StringComparer.Ordinal);
         /// <summary>직접 속한 그룹 (선언 순서)</summary>
         public List<string> Groups { get; } = new();
+        public HashSet<string> GroupSet { get; } = new(StringComparer.Ordinal);
     }
 
     private sealed class Inventory
@@ -82,7 +84,7 @@ public static partial class AnsibleInventoryImport
             GetGroup(parent);
             var c = GetGroup(child);
             if (child == AllGroup || child == parent) return;
-            if (!c.Parents.Contains(parent)) c.Parents.Add(parent);
+            if (c.ParentSet.Add(parent)) c.Parents.Add(parent);
         }
 
         /// <summary>비밀번호는 버리고, 우리가 쓰는 변수만 저장. 템플릿 · 암호화 값은 "해석 안 됨"으로 표시해 둔다</summary>
@@ -101,7 +103,7 @@ public static partial class AnsibleInventoryImport
             AddHostPattern(group, pattern, dict);
         }
 
-        public void AddHostPattern(string group, string pattern, Dictionary<string, VarValue> vars)
+        public void AddHostPattern(string group, string pattern, IReadOnlyDictionary<string, VarValue> vars)
         {
             GetGroup(group);
             // 한 패턴은 최대 MaxHosts 개까지만 펼치고, 새 호스트는 전체 한도 안에서만 받는다 (이미 있는 호스트는 다시 세지 않음)
@@ -126,7 +128,7 @@ public static partial class AnsibleInventoryImport
                     _hosts[name] = h = new HostInfo { Name = name };
                     _hostOrder.Add(h);
                 }
-                if (!h.Groups.Contains(group)) h.Groups.Add(group);
+                if (h.GroupSet.Add(group)) h.Groups.Add(group);
                 // name:port 축약은 호스트 변수 ansible_port 로 (같은 줄의 ansible_port 가 있으면 그것이 이김)
                 if (port is int p) h.Vars["ansible_port"] = new VarValue(p.ToString(CultureInfo.InvariantCulture), false);
                 foreach (var kv in vars) h.Vars[kv.Key] = kv.Value;
@@ -138,26 +140,28 @@ public static partial class AnsibleInventoryImport
 
         // ── 결과 만들기 ──
 
-        private void Ancestors(string name, HashSet<string> acc)
+        private bool Ancestors(string name, HashSet<string> acc, ref int budget)
         {
             var stack = new Stack<string>();
             stack.Push(name);
             while (stack.Count > 0)
             {
+                if (--budget < 0) return false;
                 var cur = stack.Pop();
                 if (!acc.Add(cur) || !_groups.TryGetValue(cur, out var g)) continue;
                 for (int i = g.Parents.Count - 1; i >= 0; i--)
                     stack.Push(g.Parents[i]);
             }
+            return true;
         }
 
-        /// <summary>"prod / web" 처럼 첫 번째 상위 그룹을 따라 올라간 경로 (all 제외)</summary>
+        /// <summary>"prod / web" 처럼 첫 번째 상위 그룹을 따라 올라간 경로 (all 제외, 최대 MaxDepth 단계)</summary>
         private string GroupPath(string name)
         {
             var parts = new List<string> { name };
             var seen = new HashSet<string>(StringComparer.Ordinal) { name };
             var cur = name;
-            while (_groups.TryGetValue(cur, out var g))
+            while (parts.Count < MaxDepth && _groups.TryGetValue(cur, out var g))
             {
                 var parent = g.Parents.FirstOrDefault(p => p != AllGroup && p != UngroupedGroup && !seen.Contains(p));
                 if (parent == null) break;
@@ -219,17 +223,143 @@ public static partial class AnsibleInventoryImport
                 return depthCache[start];
             }
 
+            var allVars = _groups.TryGetValue(AllGroup, out var allGroup) ? allGroup.Vars : EmptyVars;
+            var groupPathCache = new Dictionary<string, string>(StringComparer.Ordinal);
+            var groupVarsCache = new Dictionary<string, Dictionary<string, VarValue>>(StringComparer.Ordinal);
+            var groupAncestorsCache = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+            int evalBudget = MaxReadItems;
+            bool evalLimitHit = false;
+
+            string GetGroupPath(string g)
+            {
+                if (!groupPathCache.TryGetValue(g, out var path))
+                    groupPathCache[g] = path = GroupPath(g);
+                return path;
+            }
+
+            Dictionary<string, VarValue>? MergeGroupList(IEnumerable<string> groupNames)
+            {
+                var withVars = new List<string>();
+                foreach (var g in groupNames)
+                {
+                    if (g != AllGroup && _groups.TryGetValue(g, out var gi) && gi.Vars.Count > 0)
+                        withVars.Add(g);
+                }
+                var dict = new Dictionary<string, VarValue>(StringComparer.Ordinal);
+                foreach (var kv in allVars) dict[kv.Key] = kv.Value;
+                if (withVars.Count > 0)
+                {
+                    foreach (var g in withVars.OrderBy(DepthOf).ThenBy(x => x, StringComparer.Ordinal))
+                        foreach (var kv in _groups[g].Vars) dict[kv.Key] = kv.Value;
+                }
+                return dict;
+            }
+
+            // 단일 그룹 병합 변수 계산: 단일 부모 사슬은 반복적으로 내려가며 한 번씩만 계산해
+            // 25,000단계 사슬에 호스트가 여러 그룹에 흩어져 있어도 O(N) 시간·메모리로 끝낸다.
+            Dictionary<string, VarValue>? GetGroupMergedVars(string start)
+            {
+                if (groupVarsCache.TryGetValue(start, out var cached)) return cached;
+
+                var chain = new List<string>();
+                var seenInChain = new HashSet<string>(StringComparer.Ordinal);
+                var cur = start;
+                while (!groupVarsCache.ContainsKey(cur))
+                {
+                    if (--evalBudget < 0) { evalLimitHit = true; return null; }
+                    if (!seenInChain.Add(cur)) break;
+                    if (cur == AllGroup || !_groups.TryGetValue(cur, out var gi))
+                    {
+                        var baseDict = new Dictionary<string, VarValue>(StringComparer.Ordinal);
+                        foreach (var kv in allVars) baseDict[kv.Key] = kv.Value;
+                        groupVarsCache[cur] = baseDict;
+                        break;
+                    }
+                    if (gi.Parents.Count <= 1)
+                    {
+                        chain.Add(cur);
+                        if (gi.Parents.Count == 0) break;
+                        cur = gi.Parents[0];
+                        continue;
+                    }
+                    // 다중 부모(다이아몬드 등): 전체 조상 중 변수가 있는 그룹만 깊이·이름순으로 병합
+                    var anc = new HashSet<string>(StringComparer.Ordinal);
+                    if (!Ancestors(cur, anc, ref evalBudget)) { evalLimitHit = true; return null; }
+                    anc.Remove(AllGroup);
+                    groupAncestorsCache[cur] = anc;
+                    var mergedMulti = MergeGroupList(anc);
+                    if (mergedMulti == null) return null;
+                    groupVarsCache[cur] = mergedMulti;
+                    break;
+                }
+
+                Dictionary<string, VarValue>? curVars = groupVarsCache.TryGetValue(cur, out var cv) ? cv : null;
+                if (curVars == null)
+                {
+                    curVars = new Dictionary<string, VarValue>(StringComparer.Ordinal);
+                    foreach (var kv in allVars) curVars[kv.Key] = kv.Value;
+                }
+
+                for (int i = chain.Count - 1; i >= 0; i--)
+                {
+                    var name = chain[i];
+                    var gi = _groups[name];
+                    if (gi.Vars.Count == 0)
+                    {
+                        groupVarsCache[name] = curVars;
+                    }
+                    else
+                    {
+                        var next = new Dictionary<string, VarValue>(curVars, StringComparer.Ordinal);
+                        foreach (var kv in gi.Vars) next[kv.Key] = kv.Value;
+                        groupVarsCache[name] = next;
+                        curVars = next;
+                    }
+                }
+                return groupVarsCache[start];
+            }
+
             foreach (var h in _hostOrder)
             {
+                if (evalLimitHit) break;
+
                 // 변수 합치기: all → 그룹(얕은 것부터, 같은 깊이는 이름순 — Ansible 과 같음) → 호스트
-                var groups = new HashSet<string>(StringComparer.Ordinal);
-                foreach (var g in h.Groups) Ancestors(g, groups);
-                groups.Remove(AllGroup);
-                var merged = new Dictionary<string, VarValue>(StringComparer.Ordinal);
-                if (_groups.TryGetValue(AllGroup, out var all)) foreach (var kv in all.Vars) merged[kv.Key] = kv.Value;
-                foreach (var g in groups.OrderBy(DepthOf).ThenBy(x => x, StringComparer.Ordinal))
-                    foreach (var kv in _groups[g].Vars) merged[kv.Key] = kv.Value;
-                foreach (var kv in h.Vars) merged[kv.Key] = kv.Value;
+                Dictionary<string, VarValue>? baseMerged;
+                if (h.Groups.Count == 0)
+                {
+                    baseMerged = null;
+                }
+                else if (h.Groups.Count == 1)
+                {
+                    baseMerged = GetGroupMergedVars(h.Groups[0]);
+                    if (evalLimitHit) break;
+                }
+                else
+                {
+                    var groups = new HashSet<string>(StringComparer.Ordinal);
+                    foreach (var g in h.Groups)
+                    {
+                        if (!Ancestors(g, groups, ref evalBudget)) { evalLimitHit = true; break; }
+                    }
+                    if (evalLimitHit) break;
+                    groups.Remove(AllGroup);
+                    baseMerged = MergeGroupList(groups);
+                }
+
+                Dictionary<string, VarValue> merged;
+                if (h.Vars.Count == 0 && baseMerged != null)
+                {
+                    merged = baseMerged;
+                }
+                else
+                {
+                    merged = baseMerged != null
+                        ? new Dictionary<string, VarValue>(baseMerged, StringComparer.Ordinal)
+                        : new Dictionary<string, VarValue>(allVars.Count + h.Vars.Count, StringComparer.Ordinal);
+                    if (baseMerged == null)
+                        foreach (var kv in allVars) merged[kv.Key] = kv.Value;
+                    foreach (var kv in h.Vars) merged[kv.Key] = kv.Value;
+                }
 
                 string? Get(string key)
                 {
@@ -262,13 +392,23 @@ public static partial class AnsibleInventoryImport
                     int d = DepthOf(g);
                     if (d > best) { best = d; chosen = g; }
                 }
-                var chosenAncestors = new HashSet<string>(StringComparer.Ordinal);
-                Ancestors(chosen, chosenAncestors);
-                var others = direct.Where(g => !chosenAncestors.Contains(g)).ToList();
+
+                List<string>? others = null;
+                if (direct.Count > 1)
+                {
+                    if (!groupAncestorsCache.TryGetValue(chosen, out var chosenAncestors))
+                    {
+                        chosenAncestors = new HashSet<string>(StringComparer.Ordinal);
+                        if (!Ancestors(chosen, chosenAncestors, ref evalBudget)) { evalLimitHit = true; break; }
+                        chosenAncestors.Remove(AllGroup);
+                        groupAncestorsCache[chosen] = chosenAncestors;
+                    }
+                    others = direct.Where(g => !chosenAncestors.Contains(g)).ToList();
+                }
 
                 var notes = new List<string>();
                 if (winrm) notes.Add(port is int wp ? "WinRM :" + wp.ToString(CultureInfo.InvariantCulture) : "WinRM");
-                if (others.Count > 0) notes.Add(L.F("다른 그룹: {0}", string.Join(", ", others)));
+                if (others is { Count: > 0 }) notes.Add(L.F("다른 그룹: {0}", string.Join(", ", others)));
 
                 string? jump = null;
                 if (!winrm)
@@ -286,7 +426,7 @@ public static partial class AnsibleInventoryImport
                     // WinRM 포트(5985/5986)는 RDP 포트가 아니므로 넣지 않는다
                     Port = winrm ? null : port,
                     Protocol = winrm ? Protocol.Rdp : Protocol.Ssh,
-                    Group = GroupPath(chosen),
+                    Group = GetGroupPath(chosen),
                     Username = Get("ansible_user") ?? Get("ansible_ssh_user"),
                     JumpHost = jump,
                     Os = winrm ? "Windows" : null,
@@ -318,6 +458,7 @@ public static partial class AnsibleInventoryImport
             if (multiHop) warnings.Add(L.T("다단계 ProxyJump 는 첫 번째 점프 서버만 가져왔습니다."));
             if (_expansionLimitHit) warnings.Add(L.F("호스트 범위 패턴을 펼친 횟수가 {0}개를 넘어 나머지 범위는 건너뛰었습니다.", MaxExpansions));
             if (_limitHit) warnings.Add(L.F("호스트가 {0}개를 넘어 나머지는 가져오지 않았습니다.", MaxHosts));
+            if (evalLimitHit) warnings.Add(L.T("YAML 인벤토리가 너무 복잡해 읽기를 중단했습니다 (별칭·병합 키 과다)"));
             warnings.AddRange(_warnings);
             result.Warnings.AddRange(warnings);
             return result;

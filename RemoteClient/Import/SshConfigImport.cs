@@ -25,6 +25,12 @@ public static class SshConfigImport
     public const int MaxGlobMilliseconds = 5000;
     /// <summary>설정 파일 한 개의 최대 크기 (2MB)</summary>
     public const long MaxConfigFileBytes = 2 * 1024 * 1024;
+    /// <summary>파싱 전체에서 읽을 수 있는 설정 텍스트 누적 길이 한도 (8M자)</summary>
+    public const int MaxTotalChars = 8 * 1024 * 1024;
+    /// <summary>가져올 최대 호스트(별칭) 수</summary>
+    public const int MaxHosts = 10_000;
+    /// <summary>Host 패턴 매칭 전체 시도 횟수 한도 (별칭 × 와일드카드·부정 블록 폭주 방지)</summary>
+    public const int MaxPatternChecks = 5_000_000;
 
     /// <summary>테스트용: 이 스레드에서 glob 항목 수 한도를 낮춘다 (파일 2만 개를 만들지 않고 한도 동작을 확인)</summary>
     [ThreadStatic] internal static int? TestGlobEntryLimit;
@@ -50,7 +56,15 @@ public static class SshConfigImport
             BlockPath = WithNetworkBlock(blockPath, baseDir ?? SshDir),
             ReadFile = readFile,
         };
-        ParseText(content ?? "", "config", 0, st);
+        var text = content ?? "";
+        if (text.Length > MaxTotalChars)
+        {
+            st.TotalCharLimitWarned = true;
+            st.Warnings.Add(L.F("설정 전체 크기가 한도({0}자)를 넘어 나머지는 건너뛰었습니다.", MaxTotalChars));
+            return Build(st);
+        }
+        st.TotalChars = text.Length;
+        ParseText(text, "config", 0, st);
         return Build(st);
     }
 
@@ -88,6 +102,7 @@ public static class SshConfigImport
             st.Warnings.Add(L.F("파일을 읽을 수 없습니다: {0} ({1})", full, ex.Message));
             return Build(st);
         }
+        st.TotalChars = text.Length;
         st.Reading.Add(full);
         ParseText(text, Path.GetFileName(full), 0, st);
         return Build(st);
@@ -175,6 +190,10 @@ public static class SshConfigImport
         public int GlobVisited;
         public System.Diagnostics.Stopwatch? GlobWatch;
         public bool GlobLimitWarned;
+        /// <summary>파싱 전체에서 읽은 문자 수 누적 (MaxTotalChars 한도)</summary>
+        public long TotalChars;
+        public bool TotalCharLimitWarned;
+        public bool PatternLimitWarned;
     }
 
     private static void ParseText(string text, string source, int depth, State st)
@@ -302,6 +321,17 @@ public static class SshConfigImport
                 st.Warnings.Add(L.F("파일을 읽을 수 없습니다: {0} ({1})", file, ex.Message));
                 continue;
             }
+            if (st.TotalChars + text.Length > MaxTotalChars)
+            {
+                st.IncludeLimitWarned = true;
+                if (!st.TotalCharLimitWarned)
+                {
+                    st.TotalCharLimitWarned = true;
+                    st.Warnings.Add(L.F("설정 전체 크기가 한도({0}자)를 넘어 나머지는 건너뛰었습니다.", MaxTotalChars));
+                }
+                return;
+            }
+            st.TotalChars += text.Length;
             var outer = st.Current;
             st.Reading.Add(key);
             try { ParseText(text, Path.GetFileName(file), depth + 1, st); }
@@ -458,19 +488,29 @@ public static class SshConfigImport
         // 구체적인 별칭 (와일드카드·부정 패턴 제외), 처음 나온 순서, 대소문자 무시 중복 제거
         var aliases = new List<string>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        bool hostLimitHit = false;
         foreach (var b in st.Blocks)
         {
             if (b.Ignored || b.Patterns == null) continue;
             foreach (var p in b.Patterns)
             {
                 if (p.Length == 0 || HasWildcard(p) || p.IndexOf('!') >= 0) continue;
-                if (seen.Add(p)) aliases.Add(p);
+                if (!seen.Add(p)) continue;
+                if (aliases.Count >= MaxHosts) { hostLimitHit = true; continue; }
+                aliases.Add(p);
             }
         }
+        if (hostLimitHit)
+            st.Warnings.Add(L.F("호스트가 {0}개를 넘어 나머지는 가져오지 않았습니다.", MaxHosts));
 
+        long patternBudget = MaxPatternChecks;
         var index = new BlockIndex(st.Blocks);
         foreach (var alias in aliases)
-            result.Hosts.Add(Resolve(alias, st, index));
+        {
+            if (patternBudget < 0) break;
+            var host = Resolve(alias, st, index, ref patternBudget);
+            if (host != null) result.Hosts.Add(host);
+        }
         return result;
     }
 
@@ -520,7 +560,7 @@ public static class SshConfigImport
     }
 
     /// <summary>별칭에 적용되는 블록을 파일 순서대로 돌며 키마다 처음 얻은 값을 쓴다 (IdentityFile 은 모두 모은다)</summary>
-    private static ImportedHost Resolve(string alias, State st, BlockIndex index)
+    private static ImportedHost? Resolve(string alias, State st, BlockIndex index, ref long patternBudget)
     {
         var first = new Dictionary<string, List<string>>(StringComparer.Ordinal);
         var identities = new List<string>();
@@ -530,7 +570,19 @@ public static class SshConfigImport
         foreach (var b in index.Candidates(alias))
         {
             if (b.Ignored) continue;
-            if (b.Patterns != null && !HostMatches(alias, b.Patterns)) continue;
+            if (b.Patterns != null && !HostMatches(alias, b.Patterns, ref patternBudget))
+            {
+                if (patternBudget < 0)
+                {
+                    if (!st.PatternLimitWarned)
+                    {
+                        st.PatternLimitWarned = true;
+                        st.Warnings.Add(L.F("Host 패턴 비교가 {0}회를 넘어 나머지 호스트 해석을 중단했습니다.", MaxPatternChecks));
+                    }
+                    return null;
+                }
+                continue;
+            }
             foreach (var opt in b.Options)
             {
                 if (opt.Value.Count == 0) continue;
@@ -625,13 +677,21 @@ public static class SshConfigImport
     /// <summary>Host 패턴 목록 일치: 긍정 패턴 하나 이상 일치 + 부정(!) 패턴은 하나도 일치하지 않아야 한다</summary>
     internal static bool HostMatches(string host, IEnumerable<string> patterns)
     {
+        long budget = long.MaxValue;
+        return HostMatches(host, patterns, ref budget);
+    }
+
+    internal static bool HostMatches(string host, IEnumerable<string> patterns, ref long patternBudget)
+    {
         bool matched = false;
+        var hostSpan = host.AsSpan();
         foreach (var raw in patterns)
         {
             if (raw.Length == 0) continue;
+            if (--patternBudget < 0) return false;
             bool negate = raw[0] == '!';
-            var pat = negate ? raw.Substring(1) : raw;
-            if (!WildcardMatch(pat, host)) continue;
+            var pat = negate ? raw.AsSpan(1) : raw.AsSpan();
+            if (!WildcardMatch(pat, hostSpan)) continue;
             if (negate) return false;
             matched = true;
         }
@@ -639,7 +699,10 @@ public static class SshConfigImport
     }
 
     /// <summary>* (0자 이상) · ? (한 글자) 와일드카드, 대소문자 무시</summary>
-    internal static bool WildcardMatch(string pattern, string text)
+    internal static bool WildcardMatch(string pattern, string text) =>
+        WildcardMatch(pattern.AsSpan(), text.AsSpan());
+
+    internal static bool WildcardMatch(ReadOnlySpan<char> pattern, ReadOnlySpan<char> text)
     {
         int p = 0, t = 0, star = -1, mark = 0;
         while (t < text.Length)

@@ -198,7 +198,7 @@ public partial class SftpPanel
     /// 업로드 계획: 올릴 파일(로컬, 원격 경로, 크기)과 만들 폴더. 폴더는 하위까지 훑는다 (백그라운드 스레드에서).
     /// 폴더 안에서 읽을 수 없는 하위 폴더·파일과 링크(정션·심볼릭 링크) 폴더는 건너뛰고 개수를 Skipped 로 — 하나 때문에 전체가 실패하지 않게
     /// </summary>
-    private static (List<(string Local, string Remote, long Size)> Files, List<string> Dirs, int Skipped) PlanUpload(string[] localPaths, string target, CancellationToken ct)
+    internal static (List<(string Local, string Remote, long Size)> Files, List<string> Dirs, int Skipped) PlanUpload(string[] localPaths, string target, CancellationToken ct)
     {
         var files = new List<(string Local, string Remote, long Size)>();
         var dirs = new List<string>();
@@ -206,20 +206,28 @@ public partial class SftpPanel
         foreach (var p in localPaths)
         {
             ct.ThrowIfCancellationRequested();
-            var name = Path.GetFileName(p.TrimEnd('\\', '/'));
+            var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(p));
+            var name = Path.GetFileName(full);
             // 드라이브 루트(C:\)는 이름이 비어 대상 폴더에 드라이브 전체가 풀려 올라간다 — 받지 않는다
             if (string.IsNullOrEmpty(name))
                 throw new InvalidOperationException(L.F("드라이브 전체는 업로드할 수 없습니다: {0}", p));
-            if (Directory.Exists(p))
+            if (ValidateRemoteName(name) is { } bad)
+                throw new InvalidOperationException(bad);
+            if (IsLocalLink(new DirectoryInfo(full)) || IsLocalLink(new FileInfo(full)))
+            {
+                skipped++;
+                continue;
+            }
+            if (Directory.Exists(full))
             {
                 var root = Combine(target, name);
                 dirs.Add(root);
-                var scan = ScanLocalFolder(p, ct);
+                var scan = ScanLocalFolder(full, ct);
                 dirs.AddRange(scan.Dirs.Select(d => Combine(root, d)));
                 files.AddRange(scan.Files.Select(f => (f.Local, Combine(root, f.Rel), f.Size)));
                 skipped += scan.Skipped;
             }
-            else if (File.Exists(p)) files.Add((p, Combine(target, name), new FileInfo(p).Length));
+            else if (File.Exists(full)) files.Add((full, Combine(target, name), new FileInfo(full).Length));
         }
         return (files, dirs, skipped);
     }

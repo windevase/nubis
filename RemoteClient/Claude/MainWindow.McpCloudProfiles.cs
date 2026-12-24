@@ -409,8 +409,22 @@ internal static class CloudProfileEdit
             }
         foreach (var h in mine)
         {
-            if (h.Protocol == Protocol.Ssh && h.Port == before.SshPort && h.Port != p.EffectiveSshPort) { h.Port = p.EffectiveSshPort; port++; }
-            if (h.Protocol == Protocol.Rdp && h.Port == before.RdpPort && h.Port != p.EffectiveRdpPort) { h.Port = p.EffectiveRdpPort; port++; }
+            if (h.Protocol == Protocol.Ssh && h.Port == before.SshPort && h.Port != p.EffectiveSshPort)
+            {
+                h.Port = p.EffectiveSshPort;
+                h.SshBannerOs = null;
+                h.OsDistro = null;
+                SshServerOs.ForgetProbes(h.Id);
+                port++;
+            }
+            if (h.Protocol == Protocol.Rdp && h.Port == before.RdpPort && h.Port != p.EffectiveRdpPort)
+            {
+                h.Port = p.EffectiveRdpPort;
+                h.SshBannerOs = null;
+                h.OsDistro = null;
+                SshServerOs.ForgetProbes(h.Id);
+                port++;
+            }
         }
         return (address, port);
     }
