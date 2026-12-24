@@ -42,11 +42,11 @@
     <PackageReference Include="AWSSDK.EC2" Version="4.1.102" />
     <!-- EKS 클러스터 목록 (Kubernetes 페이지 · 클라우드에서 찾기). AWSSDK.Core 는 EC2 와 같은 4.0.102.19 -->
     <PackageReference Include="AWSSDK.EKS" Version="4.1.100.1" />
-    <PackageReference Include="AWSSDK.SSO" Version="4.0.100.26" />
+    <PackageReference Include="AWSSDK.SSO" Version="4.1.100.1" />
     <PackageReference Include="AWSSDK.SSOOIDC" Version="4.1.100.1" />
     <PackageReference Include="Azure.Identity" Version="1.21.0" />
     <PackageReference Include="Google.Apis.Auth" Version="1.80.0" />
-    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4314.35" />
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4402.50" />
     <PackageReference Include="SSH.NET" Version="2026.0.1.1-nubis" />
     <PackageReference Include="System.DirectoryServices.Protocols" Version="11.0.1" />
     <PackageReference Include="YamlDotNet" Version="18.1.2" />
