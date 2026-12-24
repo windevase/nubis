@@ -16,3 +16,9 @@ public sealed record SessionSource(
     Func<IReadOnlyDictionary<string, string>?>? PromptAnswers = null,
     Action<string, string>? RememberAnswer = null,
     Action<string, string>? SaveJumpCredentials = null);
+
+/// <summary>동시에 여러 SSH·RDP 탭이 연결할 때 모달 인증·호스트키 창이 겹쳐 뜨지 않도록 직렬화한다</summary>
+internal static class SessionPromptGate
+{
+    public static readonly System.Threading.SemaphoreSlim Gate = new(1, 1);
+}

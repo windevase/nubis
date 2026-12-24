@@ -111,21 +111,24 @@ public partial class MainWindow
         {
             (sessionId, forward) = await OnUiAsync(async () =>
             {
+                var cur = K8sStore.Get(cluster.Id);
+                if (McpK8sRules.ClusterStaleReason(cluster, cur, checkDefaultNamespace: false) is { } staleWhy)
+                    throw new McpToolException($"승인을 기다리는 동안 클러스터 상태가 바뀌어 시작하지 않았습니다 ({staleWhy}).");
                 SessionTab? FindTab()
                 {
                     if (IntArg(a, "session_id") is { } sid)
                     {
                         var found = _tabs.FirstOrDefault(t => t.Id == sid);
-                        if (found?.View is not K8sSessionView v0 || v0.ClusterId != cluster.Id)
-                            throw new McpToolException($"session_id={sid} 은(는) 클러스터 '{cluster.Name}' 의 클러스터 탭이 아닙니다.");
+                        if (found?.View is not K8sSessionView v0 || v0.ClusterId != cur!.Id)
+                            throw new McpToolException($"session_id={sid} 은(는) 클러스터 '{cur!.Name}' 의 클러스터 탭이 아닙니다.");
                         return found;
                     }
-                    return K8sClusterTabs().Where(x => x.View.ClusterId == cluster.Id).Select(x => x.Tab).FirstOrDefault();
+                    return K8sClusterTabs().Where(x => x.View.ClusterId == cur!.Id).Select(x => x.Tab).FirstOrDefault();
                 }
                 // 탭이 없어 새로 열 때만 RDP 입력 구간 잠금 안에서 (새 탭이 선택되며 진행 중인 RDP 입력을 끊지 않게 — open_k8s_session 과 같음).
                 // 잠금을 기다리는 사이 탭이 생겼을 수 있어 안에서 다시 찾는다
                 var tab = FindTab() ?? await UnderRdpInputSectionAsync(() =>
-                    FindTab() ?? OpenK8sTab(cluster) ?? throw new McpToolException("클러스터 탭을 열지 못했습니다 (앱에 안내 창이 떴습니다)."));
+                    FindTab() ?? OpenK8sTab(cur!) ?? throw new McpToolException("클러스터 탭을 열지 못했습니다 (앱에 안내 창이 떴습니다)."));
                 // 잠금을 기다리는 사이 탭이 닫혔을 수 있다
                 if (!_tabs.Contains(tab) || tab.View is not K8sSessionView)
                     throw new McpToolException("기다리는 사이 클러스터 탭이 닫혔습니다. 다시 요청하세요.");

@@ -10,14 +10,11 @@ namespace Nubis;
 /// <summary>SSH 탭: 연결·인증·실패 처리·자동 재연결</summary>
 public sealed partial class SshSessionView
 {
-    /// <summary>동시에 여러 SSH 탭이 연결할 때 모달 인증·호스트키 창이 겹쳐 뜨지 않도록 직렬화한다</summary>
-    private static readonly System.Threading.SemaphoreSlim PromptGate = new(1, 1);
-
     private T AskSerialized<T>(Func<T> action)
     {
-        PromptGate.Wait();
+        SessionPromptGate.Gate.Wait();
         try { return Dispatcher.Invoke(action); }
-        finally { PromptGate.Release(); }
+        finally { SessionPromptGate.Gate.Release(); }
     }
 
     // ---------- SSH ----------
@@ -83,13 +80,13 @@ public sealed partial class SshSessionView
         if (_askCredentials || string.IsNullOrWhiteSpace(user) || (string.IsNullOrEmpty(password) && !_host.HasKey && !SshAuth.HasDefaultKeyFiles()))
         {
             (string User, string Password, bool Save)? cred;
-            await PromptGate.WaitAsync();
+            await SessionPromptGate.Gate.WaitAsync();
             try
             {
                 if (_closed) { _connecting = false; return; }
                 cred = CredentialDialog.Ask(Window.GetWindow(this), $"{_host.DisplayName} ({_host.Address})", user, _saveCredentials != null);
             }
-            finally { PromptGate.Release(); }
+            finally { SessionPromptGate.Gate.Release(); }
             if (_closed) { _connecting = false; return; }
             if (cred == null)
             {

@@ -44,69 +44,100 @@ public partial class SftpPanel
         if (old == null)
         {
             // 로컬 스트림을 먼저 열어 열기 실패 시 존재하던 원격 파일을 지우지 않게 하고,
-            // OpenCreateNewWrite(SSH_FXF_CREAT|EXCL, REALPATH 없음)로 심볼릭 링크/동시 생성 TOCTOU 를 막는다
-            using var local = open();
+            // UploadCreateNewAsync / OpenCreateNewWrite(SSH_FXF_CREAT|EXCL, REALPATH 없음)로 심볼릭 링크/동시 생성 TOCTOU 를 막는다
             var remoteCreated = false;
             var alreadyExists = false;
-            try
+            SftpException? existsEx = null;
+            using (var local = open())
             {
-                ct.ThrowIfCancellationRequested();
-                if (SftpRaw.OpenCreateNewSupported && remote.StartsWith('/'))
+                try
                 {
-                    Stream? remoteStream = null;
-                    try
+                    ct.ThrowIfCancellationRequested();
+                    if (SftpRaw.UploadCreateNewSupported && remote.StartsWith('/'))
                     {
-                        remoteStream = await Task.Run(() => SftpRaw.OpenCreateNewWrite(c, remote), ct);
-                        remoteCreated = true;
-                    }
-                    catch (SftpException) when (!rawReplace)
-                    {
-                        // knownMissing 이후 동시 생성된 경우 — 지우지 않고 아래 덮어쓰기 경로로 넘긴다
-                        alreadyExists = true;
-                    }
-                    if (remoteStream != null)
-                    {
-                        await using (remoteStream)
+                        try
                         {
-                            var buf = new byte[32 * 1024];
-                            ulong uploaded = 0;
-                            int n;
-                            while ((n = await local.ReadAsync(buf, ct)) > 0)
-                            {
-                                ct.ThrowIfCancellationRequested();
-                                await remoteStream.WriteAsync(buf.AsMemory(0, n), ct);
-                                uploaded += (ulong)n;
-                                ReportUploadProgress(progress, uploaded);
-                            }
-                            await remoteStream.FlushAsync(ct);
+                            await SftpRaw.UploadCreateNewAsync(
+                                c, local, remote,
+                                uploaded => ReportUploadProgress(progress, uploaded),
+                                ct,
+                                onCreated: () => remoteCreated = true);
+                            return;
                         }
+                        catch (SftpException ex) when (!remoteCreated && !rawReplace && ex is not SftpPermissionDeniedException and not SftpPathNotFoundException && ex.StatusCode == Renci.SshNet.Sftp.StatusCode.Failure)
+                        {
+                            // knownMissing 이후 동시 생성된 경우 — 지우지 않고 아래에서 재확인 후 원자적 교체 경로로 넘긴다
+                            alreadyExists = true;
+                            existsEx = ex;
+                        }
+                    }
+                    else if (SftpRaw.OpenCreateNewSupported && remote.StartsWith('/'))
+                    {
+                        Stream? remoteStream = null;
+                        try
+                        {
+                            remoteStream = await Task.Run(() => SftpRaw.OpenCreateNewWrite(c, remote), ct);
+                            remoteCreated = true;
+                        }
+                        catch (SftpException ex) when (!rawReplace && ex is not SftpPermissionDeniedException and not SftpPathNotFoundException && ex.StatusCode == Renci.SshNet.Sftp.StatusCode.Failure)
+                        {
+                            // knownMissing 이후 동시 생성된 경우 — 지우지 않고 아래에서 재확인 후 원자적 교체 경로로 넘긴다
+                            alreadyExists = true;
+                            existsEx = ex;
+                        }
+                        if (remoteStream != null)
+                        {
+                            await using (remoteStream)
+                            {
+                                var buf = new byte[32 * 1024];
+                                ulong uploaded = 0;
+                                int n;
+                                while ((n = await local.ReadAsync(buf, ct)) > 0)
+                                {
+                                    ct.ThrowIfCancellationRequested();
+                                    await remoteStream.WriteAsync(buf.AsMemory(0, n), ct);
+                                    uploaded += (ulong)n;
+                                    ReportUploadProgress(progress, uploaded);
+                                }
+                                await remoteStream.FlushAsync(ct);
+                            }
+                            return;
+                        }
+                    }
+                    else if (rawReplace)
+                    {
+                        await Task.Run(() => { using var _ = c.Open(remote, FileMode.CreateNew, FileAccess.Write); }, ct);
+                        remoteCreated = true;
+                        await UploadStreamAsync(c, local, remote, progress, ct);
+                        return;
+                    }
+                    else
+                    {
+                        remoteCreated = true;
+                        await UploadStreamAsync(c, local, remote, progress, ct);
                         return;
                     }
                 }
-                else if (rawReplace)
+                catch
                 {
-                    await Task.Run(() => { using var _ = c.Open(remote, FileMode.CreateNew, FileAccess.Write); }, ct);
-                    remoteCreated = true;
-                    await UploadStreamAsync(c, local, remote, progress, ct);
-                    return;
+                    if (remoteCreated) await Task.Run(() => { RemoveQuietly(c, remote); });
+                    throw;
                 }
-                else
-                {
-                    remoteCreated = true;
-                    await UploadStreamAsync(c, local, remote, progress, ct);
-                    return;
-                }
-            }
-            catch
-            {
-                if (remoteCreated) await Task.Run(() => { RemoveQuietly(c, remote); });
-                throw;
             }
             if (alreadyExists)
             {
-                await UploadStreamAsync(c, local, remote, progress, ct);
+                // 동시 생성된 파일을 바로 덮어쓰지 않고 LSTAT/STAT 으로 다시 확인 — 심볼릭 링크로 바뀌었으면 거부하고,
+                // 일반 파일이면 아래의 원자적 임시 파일 교체 경로로 내려간다
+                old = await Task.Run(() => SftpRaw.LStatSupported && remote.StartsWith('/') ? TryLStatAttributes(c, remote) : TryGetAttributes(c, remote), ct);
+                if (old is { IsSymbolicLink: true })
+                    throw new IOException(L.F("업로드 대상이 심볼릭 링크로 바뀌어 중단했습니다: {0}", remote));
+                if (old == null)
+                    throw (Exception?)existsEx ?? new IOException(remote);
             }
-            return;
+            else
+            {
+                return;
+            }
         }
         // GetAttributes 는 경로를 REALPATH 로 풀어 링크 대상의 속성을 돌려주므로, 여기서 링크로 보이는 것은 대상이 없는(끊긴) 링크뿐이다.
         // 살아 있는 링크는 아래 바꿔치기에서 RenameFile 도 경로를 풀어 대상 파일을 교체하므로 링크는 그대로 남는다
@@ -238,6 +269,7 @@ public partial class SftpPanel
     {
         NotSupportedException => true,
         SftpPermissionDeniedException or SftpPathNotFoundException or SshConnectionException or SshOperationTimeoutException => false,
+        SftpException { StatusCode: Renci.SshNet.Sftp.StatusCode.OperationUnsupported } => true,
         SshException e => e.Message.Contains("unsupported", StringComparison.OrdinalIgnoreCase) || e.Message.Contains("not supported", StringComparison.OrdinalIgnoreCase),
         _ => false,
     };
@@ -270,7 +302,10 @@ public partial class SftpPanel
     /// 서버가 SSH_FX_FAILURE 로만 알리는 오류 — 권한·경로 없음·끊김·시간 초과·미지원 표시가 아닌 일반 실패 (SSH.NET 은 이를 SshException 그대로 던진다).
     /// 교체(posix-rename)를 일반 실패로만 거절하는 서버가 있어 연달아 나오면 미지원으로 본다
     /// </summary>
-    internal static bool IsGenericSwapFailure(Exception ex) => ex.GetType() == typeof(SshException) && !IsSwapUnsupportedError(ex);
+    internal static bool IsGenericSwapFailure(Exception ex) =>
+        ((ex is SftpException { StatusCode: Renci.SshNet.Sftp.StatusCode.Failure } && ex.GetType() == typeof(SftpException)) ||
+         ex.GetType() == typeof(SshException)) &&
+        !IsSwapUnsupportedError(ex);
 
     /// <summary>
     /// 교체 실패를 기록한다: 미지원 오류면 바로, 일반 실패면 연달아 <see cref="SwapGenericFailureLimit"/> 번째에 이 연결을 "교체 불가"로 기억한다.

@@ -241,13 +241,21 @@ public partial class MainWindow
                 throw new McpToolException("사용자가 실행을 거부했습니다.");
             }
         }
+        var hasExplicitNamespace = args.Take(KubectlArgs.TerminatorIndex(args)).Any(x =>
+            KubectlArgs.ShortHas(x, "nA") || x.StartsWith("--namespace", StringComparison.Ordinal) || x.StartsWith("--all-namespaces", StringComparison.Ordinal));
+        var cur = await OnUi(() => K8sStore.Get(cluster.Id));
+        if (McpK8sRules.ClusterStaleReason(cluster, cur, checkDefaultNamespace: !hasExplicitNamespace) is { } staleWhy)
+        {
+            AuditLog.Write("run_kubectl", new[] { label }, line, $"승인 후 취소 ({staleWhy})");
+            throw new McpToolException($"승인을 기다리는 동안 클러스터 상태가 바뀌어 실행하지 않았습니다 ({staleWhy}).");
+        }
         AuditLog.Write("run_kubectl", new[] { label }, line, $"{(autoApproved ? "자동 승인(읽기 전용)" : "승인")}·실행 시작 (제한 {timeout}초)");
 
         using var cts = new CancellationTokenSource();
         using var reqCancel = McpRequest.Token.Register(() => { try { cts.Cancel(); } catch (ObjectDisposedException) { } });
-        await OnUi(() => { BeginRunStatus(cts, L.F("클러스터 '{0}' 에서 kubectl 실행 중: {1}", McpHelpers.VisibleControlChars(cluster.Name), FirstLine(line))); return 0; });
+        await OnUi(() => { BeginRunStatus(cts, L.F("클러스터 '{0}' 에서 kubectl 실행 중: {1}", McpHelpers.VisibleControlChars(cur!.Name), FirstLine(line))); return 0; });
         Kubectl.Result r;
-        try { r = await Kubectl.RunAsync(cluster, args, TimeSpan.FromSeconds(timeout), cts.Token); }
+        try { r = await Kubectl.RunAsync(cur!, args, TimeSpan.FromSeconds(timeout), cts.Token); }
         catch (OperationCanceledException)
         {
             AuditLog.Write("run_kubectl", new[] { label }, line, "실행 후 사용자가 취소");
@@ -265,7 +273,7 @@ public partial class MainWindow
         AuditLog.Write("run_kubectl", new[] { label }, line,
             $"{(autoApproved ? "자동 승인(읽기 전용)" : "승인")}·실행 ({(r.TimedOut ? "시간 초과" : $"exit {r.ExitCode}")})");
 
-        var sb = new StringBuilder($"{line}\n클러스터: {cluster.Name} ({cluster.Endpoint}) — {(r.TimedOut ? $"시간 초과({timeout}초)로 중단" : $"exit {r.ExitCode}")}\n");
+        var sb = new StringBuilder($"{line}\n클러스터: {cur!.Name} ({cur!.Endpoint}) — {(r.TimedOut ? $"시간 초과({timeout}초)로 중단" : $"exit {r.ExitCode}")}\n");
         if (r.Output.Length > 0) sb.AppendLine().AppendLine(r.Output.TrimEnd());
         if (r.Error.Length > 0) sb.AppendLine().AppendLine("[stderr]").AppendLine(r.Error.TrimEnd());
         return sb.ToString();
@@ -303,14 +311,14 @@ public partial class MainWindow
         }
         // 승인을 기다리는 동안 지워졌거나 인증이 바뀌었을 수 있다 — 최신 저장본으로
         var cur = await OnUi(() => K8sStore.Get(c.Id));
-        if (cur == null)
+        if (McpK8sRules.ClusterStaleReason(c, cur, checkDefaultNamespace: Arg(a, "namespace").Trim().Length == 0) is { } staleWhy)
         {
-            AuditLog.Write("open_k8s_session", new[] { McpHelpers.VisibleControlChars(c.Name) }, line, "승인 후 취소 (대기 중 클러스터가 지워짐)");
-            throw new McpToolException("승인을 기다리는 동안 클러스터가 목록에서 지워졌습니다.");
+            AuditLog.Write("open_k8s_session", new[] { McpHelpers.VisibleControlChars(c.Name) }, line, $"승인 후 취소 ({staleWhy})");
+            throw new McpToolException($"승인을 기다리는 동안 클러스터 상태가 바뀌어 열지 않았습니다 ({staleWhy}).");
         }
         AuditLog.Write("open_k8s_session", new[] { McpHelpers.VisibleControlChars(c.Name) }, $"({(logs ? "로그" : "셸")} 탭: {target})",
             autoApproved ? "자동 승인(읽기 전용)·열기" : "승인·열기");
-        var opened = await OnUiAsync<SessionTab?>(() => UnderRdpInputSectionAsync<SessionTab?>(() => OpenK8sPodTab(cur, pod, container, logs, previous)))
+        var opened = await OnUiAsync<SessionTab?>(() => UnderRdpInputSectionAsync<SessionTab?>(() => OpenK8sPodTab(cur!, pod, container, logs, previous)))
                      ?? throw new McpToolException("탭을 열지 못했습니다 (kubectl 이 없거나 인증을 풀 수 없음 — 앱에 안내 창이 떴습니다).");
         return $"{(logs ? "로그" : "파드 셸")} 탭을 열었습니다: session_id={opened.Id}. 출력은 read_terminal, 입력은 send_to_terminal (승인 필요, 파드 안 셸이라 PowerShell 이 아님).";
     }

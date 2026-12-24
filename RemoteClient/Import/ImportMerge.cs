@@ -460,7 +460,7 @@ public static partial class ImportMerge
 
     /// <summary>IP · 호스트명에 쓸 수 있는 글자만 (공백·@·/ 등이 있으면 잘못 읽은 값)</summary>
     public static bool IsValidAddress(string address) =>
-        address.Length is > 0 and <= 253 && address.All(c => char.IsLetterOrDigit(c) || c is '.' or '-' or '_' or ':' or '%' or '[' or ']');
+        address.Length is > 0 and <= 253 && address.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '-' or '_' or ':' or '%' or '[' or ']');
 
     /// <summary>
     /// 점프 서버 표기 → (주소, 포트). "user@host:port" · "[v6]:port" · "host". 여러 단계("a,b")면 대상 바로 앞(마지막) 단계.

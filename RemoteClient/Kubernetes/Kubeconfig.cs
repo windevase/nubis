@@ -139,11 +139,13 @@ public static partial class Kubeconfig
     {
         var root = doc.Root;
         var list = new List<KubeContext>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
         foreach (var item in Items(root, "contexts"))
         {
             var name = Str(item, "name");
+            if (string.IsNullOrEmpty(name) || !seen.Add(name)) continue;
             var ctx = Map(item, "context");
-            if (string.IsNullOrEmpty(name) || ctx == null) continue;
+            if (ctx == null) continue;
             var cluster = Str(ctx, "cluster") ?? "";
             var server = Named(root, "clusters", cluster) is { } c && Map(c, "cluster") is { } cm ? Str(cm, "server") : null;
             list.Add(new KubeContext(name, cluster, Str(ctx, "user") ?? "", Str(ctx, "namespace"), server));
@@ -246,6 +248,9 @@ public static partial class Kubeconfig
         return Save(doc);
     }
 
+    private static bool IsYamlTruthy(string value) =>
+        value.Trim().ToLowerInvariant() is "true" or "yes" or "y" or "on";
+
     /// <summary>
     /// context 의 클러스터 항목에 전송 보안/라우팅 위험 옵션(proxy-url · insecure-skip-tls-verify: true · tls-server-name)이 있는지 돌려준다.
     /// </summary>
@@ -257,7 +262,7 @@ public static partial class Kubeconfig
         if (Named(root, "clusters", clusterName) is not { } cl || Map(cl, "cluster") is not { } cm) return risks;
         if (Str(cm, "proxy-url") is { Length: > 0 } proxy)
             risks.Add($"proxy-url={proxy}");
-        if (Str(cm, "insecure-skip-tls-verify") is { } insec && insec.Equals("true", StringComparison.OrdinalIgnoreCase))
+        if (Str(cm, "insecure-skip-tls-verify") is { } insec && IsYamlTruthy(insec))
             risks.Add("insecure-skip-tls-verify=true");
         if (Str(cm, "tls-server-name") is { Length: > 0 } sni)
             risks.Add($"tls-server-name={sni}");

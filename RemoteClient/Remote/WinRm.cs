@@ -45,20 +45,37 @@ public static class WinRm
     private const string ShellUri = "http://schemas.microsoft.com/wbem/wsman/1/windows/shell/cmd";
     private const string DoneState = "http://schemas.microsoft.com/wbem/wsman/1/windows/shell/CommandState/Done";
 
-    /// <summary>여러 Windows 서버에 병렬 실행</summary>
+    /// <summary>여러 Windows 서버에 병렬 실행 (같은 계정 묶음은 1대 먼저 확인해 AD 계정 잠금 방지)</summary>
     public static async Task<List<ExecResult>> RunAsync(IEnumerable<HostEntry> hosts, string command, bool powershell, int timeoutSec, CancellationToken ct)
     {
         using var gate = new SemaphoreSlim(10);
-        var tasks = hosts.Select(async h =>
+        var list = hosts.ToList();
+        var results = await SshExec.RunGroupsAsync(list, CredentialKey, async h =>
         {
             await gate.WaitAsync(ct);
-            try { return await RunOneAsync(h, command, powershell, timeoutSec, ct); }
+            try
+            {
+                var outcome = new SshExec.AuthOutcome();
+                var r = await RunOneAsync(h, command, powershell, timeoutSec, ct, outcome);
+                return (r, outcome.Value);
+            }
             finally { gate.Release(); }
         });
-        return (await Task.WhenAll(tasks)).ToList();
+        return results.ToList();
     }
 
-    public static async Task<ExecResult> RunOneAsync(HostEntry h, string command, bool powershell, int timeoutSec, CancellationToken ct)
+    /// <summary>같은 WinRM 계정(대소문자 무시 사용자명 + 비밀번호)을 묶는 SHA-256 키. 자격이 없으면 null</summary>
+    internal static string? CredentialKey(HostEntry h)
+    {
+        if (string.IsNullOrWhiteSpace(h.Username) || string.IsNullOrEmpty(h.Password)) return null;
+        var payload = h.Username.Trim().ToLowerInvariant() + "\0" + h.Password;
+        return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(payload)));
+    }
+
+    public static Task<ExecResult> RunOneAsync(HostEntry h, string command, bool powershell, int timeoutSec, CancellationToken ct) =>
+        RunOneAsync(h, command, powershell, timeoutSec, ct, null);
+
+    internal static async Task<ExecResult> RunOneAsync(HostEntry h, string command, bool powershell, int timeoutSec, CancellationToken ct, SshExec.AuthOutcome? outcome)
     {
         var sw = Stopwatch.StartNew();
         if (string.IsNullOrWhiteSpace(h.Username) || string.IsNullOrEmpty(h.Password))
@@ -67,13 +84,14 @@ public static class WinRm
         var cred = ToCredential(h.Username, h.Password);
         var errors = new List<string>();
         // 시도 순서: 주소마다 5986 → 5985. 주소는 SshExec.AddressOrder (기본 사설 → 공인, UsePublicIp 면 공인 먼저)
+        var anyHttpsPinned = AnyHttpsPinned(h);
         foreach (var addr in SshExec.AddressOrder(h))
         foreach (var https in new[] { true, false })
         {
             var where = $"{addr}:{(https ? HttpsPort : HttpPort)}";
-            // 이 주소의 HTTPS 인증서를 이미 고정(저장)했으면 HTTP(5985)로 내려가지 않는다 —
+            // 이 호스트의 어느 주소든 HTTPS 인증서를 이미 고정(저장)했으면 HTTP(5985)로 내려가지 않는다 —
             // 중간자가 5986 만 막아 HTTP+NTLM 으로 유도해 NTLM 교환을 가로채는 것(다운그레이드) 방지
-            if (!https && HttpsPinned(addr))
+            if (!https && anyHttpsPinned)
             {
                 errors.Add($"{where} 건너뜀 (이 주소는 HTTPS 인증서가 저장돼 있어 HTTP 로 내려가지 않음)");
                 continue;
@@ -93,14 +111,20 @@ public static class WinRm
             string CleanupNote() => cleanupFailed ? "\n" + ShellCleanupFailedNote : "";
             try
             {
-                t = https ? new HttpsTransport(addr, cred) : new HttpEncryptedTransport(addr, cred, fallback == HttpFallback.CheckEndpoint);
+                t = https ? new HttpsTransport(h, addr, cred) : new HttpEncryptedTransport(addr, cred, fallback == HttpFallback.CheckEndpoint);
                 await t.ConnectAsync(ct);
-                var (code, stdout, stderr) = await ExecuteAsync(t, command, powershell, timeoutSec, () => shellCreated = true, () => cleanupFailed = true, ct);
+                var (code, stdout, stderr) = await ExecuteAsync(t, command, powershell, timeoutSec, () =>
+                {
+                    shellCreated = true;
+                    if (outcome != null) outcome.Value = SshExec.AuthVerdict.Accepted;
+                }, () => cleanupFailed = true, ct);
+                if (outcome != null) outcome.Value = SshExec.AuthVerdict.Accepted;
                 var note = errors.Count > 0 ? $"[{where} 로 실행 — 앞선 시도 실패: {string.Join(" / ", errors)}]\n" : "";
                 return new ExecResult(h, code == 0, code, Trim(stdout), Trim(note + stderr + CleanupNote()).Trim(), sw.ElapsedMilliseconds);
             }
             catch (Exception ex) when (StopRetrying(ex, shellCreated, ct))
             {
+                if (ex is WinRmAuthException && outcome != null) outcome.Value = SshExec.AuthVerdict.Rejected;
                 // 다른 포트·주소로 넘어가지 않는 오류:
                 // - 인증서 지문 불일치: 5985(HTTP+NTLM)로 넘어가면 중간자가 NTLM 교환을 받게 된다
                 // - 인증 실패: 로그온 실패가 쌓여 계정 잠금 정책에 걸리는 것 방지
@@ -135,6 +159,44 @@ public static class WinRm
 
     /// <summary>이 주소의 WinRM HTTPS 인증서 지문이 저장돼 있다 (거부 표시 포함)</summary>
     internal static bool HttpsPinned(string addr) => KnownHostStore.Get($"winrm:{addr}:{HttpsPort}") != null;
+
+    /// <summary>호스트의 모든 주소 후보 중 하나라도 WinRM HTTPS 인증서가 고정(또는 거부 표시)되어 있는가</summary>
+    internal static bool AnyHttpsPinned(HostEntry h)
+    {
+        foreach (var a in new[] { h.OriginalAddress, h.Address, h.PrivateIp, h.PublicIp })
+            if (!string.IsNullOrWhiteSpace(a) && HttpsPinned(a))
+                return true;
+        return false;
+    }
+
+    /// <summary>
+    /// 접속 주소 또는 같은 호스트의 형제 주소에 저장된 WinRM HTTPS 인증서와 지문을 비교한다.
+    /// 허용되면 null, 불일치·거부·저장소 확인 불가면 (저장값, 받은값, 충돌한 known_hosts id) 를 돌려준다.
+    /// </summary>
+    internal static (string Known, string Got, string Id)? CheckPinOrSibling(HostEntry h, string host, string fp)
+    {
+        var id = $"winrm:{host}:{HttpsPort}";
+        var known = KnownHostStore.Get(id);
+        if (known != null)
+            return known == fp ? null : (known, fp, id);
+
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { host };
+        foreach (var sib in new[] { h.OriginalAddress, h.Address, h.PrivateIp, h.PublicIp })
+        {
+            if (string.IsNullOrWhiteSpace(sib) || !seen.Add(sib)) continue;
+            var sibId = $"winrm:{sib}:{HttpsPort}";
+            var sibKnown = KnownHostStore.Get(sibId);
+            if (sibKnown == null) continue;
+            if (sibKnown == KnownHostStore.UnavailableMark) return (sibKnown, fp, sibId);
+            if (KnownHostStore.IsRejected(sibKnown))
+            {
+                if (sibKnown == KnownHostStore.RejectedMark(fp)) return (sibKnown, fp, sibId);
+                continue;
+            }
+            if (sibKnown != fp) return (sibKnown, fp, sibId);
+        }
+        return null;
+    }
 
     /// <summary>WinRM 응답으로 확인된 인증서 지문을 저장한다. 그 사이 다른 곳에서 저장했으면 덮어쓰지 않는다</summary>
     internal static void CommitPin(string id, string fingerprint)
@@ -214,7 +276,7 @@ public static class WinRm
             int? exitCode = null;
             var deadline = DateTime.UtcNow.AddSeconds(timeoutSec);
             string Out() => stdout.Text(MaxOutput);
-            string Err() => CleanClixml(stderr.Text(MaxOutput));
+            string Err() => SshExec.ClipOutput(CleanClixml(stderr.Text(MaxOutput * 4)), MaxOutput);
             while (exitCode == null)
             {
                 // 멈추면 아래 finally 의 셸 삭제가 실행 중인 명령을 끝낸다
@@ -338,15 +400,62 @@ public static class WinRm
         "</s:Header>" +
         $"<s:Body>{body}</s:Body></s:Envelope>";
 
+    private static readonly Regex ClixmlHeader = new(@"^#< CLIXML\r?\n?", RegexOptions.Multiline | RegexOptions.CultureInvariant);
+    private static readonly Regex ClixmlObjs = new(@"<Objs\b[^>]*>(?:.*?</Objs>|.*\z)", RegexOptions.Singleline | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    private static readonly Regex ClixmlLeadingTail = new(@"\A(?:(?!<Objs\b).)*?</Objs>", RegexOptions.Singleline | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    private static readonly Regex ClixmlTruncationMarker = new(@"\r?\n(\.\.\. \(출력이 길어 가운데 [^\r\n]*\) \.\.\.)\r?\n", RegexOptions.CultureInvariant);
+    private static readonly Regex ClixmlString = new(@"<S\s+S=""([^""]*)"">(.*?)</S>", RegexOptions.Singleline | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
     /// <summary>PowerShell 이 stderr 로 내보내는 CLIXML 을 사람이 읽을 수 있는 텍스트로</summary>
     internal static string CleanClixml(string s)
     {
-        if (!s.StartsWith("#< CLIXML")) return s;
-        var lines = Regex.Matches(s, "<S S=\"Error\">(.*?)</S>", RegexOptions.Singleline)
-            .Select(m => m.Groups[1].Value.Replace("_x000D__x000A_", "\n").Replace("_x000A_", "\n"))
-            .Select(WebUtility.HtmlDecode);
-        var text = string.Concat(lines).Trim();
-        return text.Length > 0 ? text : "";
+        if (string.IsNullOrEmpty(s)) return s;
+        if (!s.Contains("#< CLIXML", StringComparison.Ordinal) &&
+            !s.Contains("<Objs", StringComparison.OrdinalIgnoreCase) &&
+            !s.Contains("</Objs>", StringComparison.OrdinalIgnoreCase))
+            return s;
+
+        var markerMatch = ClixmlTruncationMarker.Match(s);
+        if (markerMatch.Success)
+        {
+            var head = CleanClixmlPart(s[..markerMatch.Index], isTruncatedTail: false);
+            var tail = CleanClixmlPart(s[(markerMatch.Index + markerMatch.Length)..], isTruncatedTail: true);
+            return $"{head}\n{markerMatch.Groups[1].Value}\n{tail}".Trim();
+        }
+        return CleanClixmlPart(s, isTruncatedTail: false);
+    }
+
+    private static string CleanClixmlPart(string s, bool isTruncatedTail)
+    {
+        var text = ClixmlHeader.Replace(s, "");
+        if (isTruncatedTail)
+            text = ClixmlLeadingTail.Replace(text, ExtractClixmlStrings);
+        text = ClixmlObjs.Replace(text, ExtractClixmlStrings);
+        return text.Trim();
+    }
+
+    private static string ExtractClixmlStrings(Match m)
+    {
+        var sb = new StringBuilder();
+        foreach (Match sm in ClixmlString.Matches(m.Value))
+        {
+            var stream = sm.Groups[1].Value;
+            var decoded = WebUtility.HtmlDecode(
+                sm.Groups[2].Value
+                    .Replace("_x000D__x000A_", "\n", StringComparison.Ordinal)
+                    .Replace("_x000A_", "\n", StringComparison.Ordinal));
+            if (string.Equals(stream, "Error", StringComparison.OrdinalIgnoreCase))
+            {
+                sb.Append(decoded);
+            }
+            else if (!string.IsNullOrEmpty(decoded))
+            {
+                if (sb.Length > 0 && sb[^1] != '\n') sb.Append('\n');
+                sb.Append(decoded);
+                if (!decoded.EndsWith('\n')) sb.Append('\n');
+            }
+        }
+        return sb.ToString();
     }
 
     // ------------------------------------------------------------------
@@ -388,15 +497,17 @@ public static class WinRm
     private sealed class HttpsTransport : Transport
     {
         private readonly HttpClient _http;
+        private readonly HostEntry _entry;
         private readonly string _host;
         /// <summary>처음 본 인증서 지문 — WinRM 응답으로 확인된 뒤에야 저장한다 (WinRM 이 아닌 TLS 리스너가 5985 폴백을 영구 차단하지 않게)</summary>
         private volatile string? _pendingFingerprint;
-        /// <summary>저장된 지문과 다른 인증서를 받았으면 (저장된 지문, 받은 지문)</summary>
-        private (string Known, string Got)? _certMismatch;
+        /// <summary>저장된 지문과 다른 인증서를 받았으면 (저장된 지문, 받은 지문, 충돌 id)</summary>
+        private (string Known, string Got, string Id)? _certMismatch;
         public override string Url { get; }
 
-        public HttpsTransport(string host, NetworkCredential cred)
+        public HttpsTransport(HostEntry entry, string host, NetworkCredential cred)
         {
+            _entry = entry;
             _host = host;
             Url = $"https://{UrlHost(host)}:{HttpsPort}/wsman";
             var handler = new SocketsHttpHandler
@@ -420,14 +531,17 @@ public static class WinRm
 
         private bool PinCertificate(string host, System.Security.Cryptography.X509Certificates.X509Certificate cert)
         {
-            var id = $"winrm:{host}:{HttpsPort}";
             var fp = "x509 SHA256:" + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(cert.GetRawCertData()));
-            var known = KnownHostStore.Get(id);
-            if (known == null) { _pendingFingerprint = fp; return true; }   // 저장은 WinRM 응답 확인 후 (OnWsManVerified)
-            if (known == fp) return true;
-            // 바뀌었으면(또는 사용자가 거부한 키면) 거부 → PostAsync 에서 WinRmCertException 으로 바꿔 5985 로 넘어가지 않게 한다
-            _certMismatch = (known, fp);
-            return false;
+            var mismatch = CheckPinOrSibling(_entry, host, fp);
+            if (mismatch is { } m)
+            {
+                // 바뀌었거나(또는 사용자가 거부한 키이거나 형제 주소와 충돌하면) 거부 → PostAsync 에서 WinRmCertException 으로 바꿔 5985 로 넘어가지 않게 한다
+                _certMismatch = m;
+                return false;
+            }
+            if (KnownHostStore.Get($"winrm:{host}:{HttpsPort}") == null)
+                _pendingFingerprint = fp;   // 저장은 WinRM 응답 확인 후 (OnWsManVerified)
+            return true;
         }
 
         protected override void OnWsManVerified()
@@ -457,7 +571,7 @@ public static class WinRm
             {
                 throw new WinRmCertException(
                     $"WinRM HTTPS 인증서가 저장된 것과 다릅니다 — 중간자 공격일 수 있어 연결을 중단했습니다 (HTTP 5985 로도 넘어가지 않음). " +
-                    $"저장됨 {m.Known} / 받은 값 {m.Got}. 서버 인증서를 새로 만든 것이 확실하면 설정의 known_hosts 에서 'winrm:{_host}:{HttpsPort}' 항목을 지운 뒤 다시 시도하세요.");
+                    $"저장됨 {m.Known} / 받은 값 {m.Got}. 서버 인증서를 새로 만든 것이 확실하면 설정의 known_hosts 에서 '{m.Id}' 항목을 지운 뒤 다시 시도하세요.");
             }
             using (resp)
                 return (resp.StatusCode, await resp.Content.ReadAsStringAsync(ct));

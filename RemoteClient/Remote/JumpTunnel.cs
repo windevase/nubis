@@ -48,7 +48,9 @@ public sealed class JumpTunnel : IDisposable
             // 점프 서버의 키를 읽지 못함 (키 암호 틀림 등) 또는 비대화형 인증 정보 없음 — 설정 문제라 다시 시도하지 않는다
             throw new JumpTunnelException(L.F("점프 서버 '{0}' — {1}", jump.DisplayName, ex.Message), JumpFailure.Config, ex);
         }
-        var client = new SshClient(connInfo) { KeepAliveInterval = TimeSpan.FromSeconds(30) };
+        SshClient client;
+        try { client = new SshClient(connInfo) { KeepAliveInterval = TimeSpan.FromSeconds(30) }; }
+        catch { (connInfo as IDisposable)?.Dispose(); throw; }
         string? keyError = null;
         var keyReceived = false;
         client.HostKeyReceived += (_, e) =>
@@ -62,7 +64,7 @@ public sealed class JumpTunnel : IDisposable
         {
             // Detach 는 Dispose 전에 — 닫힌 클라이언트의 ConnectionInfo 에 접근하면 ObjectDisposedException 이 나서 진짜 사유를 덮는다
             prompter?.Detach(client);
-            client.Dispose();
+            SshAuth.DisposeClient(client);
             // 사용자가 입력 창을 취소함 — 실패가 아니다 (호출하는 쪽이 "취소" 로 처리)
             if (ex is AuthPromptCancelledException || prompter?.Cancelled == true)
                 throw ex as AuthPromptCancelledException ?? new AuthPromptCancelledException(ex.Message);
@@ -95,7 +97,7 @@ public sealed class JumpTunnel : IDisposable
         }
         catch
         {
-            client.Dispose();
+            SshAuth.DisposeClient(client);
             throw;
         }
     }
@@ -189,7 +191,7 @@ public sealed class JumpTunnel : IDisposable
     public void Dispose()
     {
         try { _forward.Stop(); } catch { }
-        try { _client.Dispose(); } catch { }
+        SshAuth.DisposeClient(_client);
     }
 }
 

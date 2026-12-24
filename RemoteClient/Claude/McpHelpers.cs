@@ -366,7 +366,106 @@ public static class McpHelpers
     }
 
     /// <summary>
-    /// 업로드 금지 로컬 파일: Nubis 데이터 폴더(계정·Vault·설정·감사 로그)와 SSH 개인키 폴더.
+    /// .NET·Win32 는 \ 와 / 를 같이 구분자로 보므로 \\?\, \\.\, \??\ 및 \/?\, /\.\, /??/ 같은 섞어 쓴 장치 경로 접두어도 거부한다.
+    /// </summary>
+    internal static bool IsDevicePathPrefix(string trimmed)
+    {
+        static bool Sep(char c) => c is '\\' or '/';
+        return trimmed.Length >= 4 && Sep(trimmed[3]) &&
+               (Sep(trimmed[0]) && Sep(trimmed[1]) && trimmed[2] is '?' or '.' || Sep(trimmed[0]) && trimmed[1] == '?' && trimmed[2] == '?')
+               || trimmed.StartsWith("//", StringComparison.Ordinal);
+    }
+
+    private static bool PathIsUnder(string path, string dir)
+    {
+        var d = dir.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+        return path.StartsWith(d, StringComparison.OrdinalIgnoreCase) || path.Equals(d.TrimEnd(Path.DirectorySeparatorChar), StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool PathIsUnderAny(string full, string final, string dir)
+    {
+        if (string.IsNullOrWhiteSpace(dir)) return false;
+        string d;
+        try { d = Path.GetFullPath(dir); }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { return false; }
+        var dFinal = FinalPath(d);
+        return PathIsUnder(full, d) || PathIsUnder(final, d) || PathIsUnder(full, dFinal) || PathIsUnder(final, dFinal);
+    }
+
+    /// <summary>
+    /// 업로드·가져오기 공통 로컬 자격 증명 경로 차단: 클라우드·도구 설정 폴더, ~/.ssh (허용 시 제외), ~/.kube (허용 시 제외),
+    /// CloudPaths 설정 경로, AWS shared credentials 파일, 개인키·자격 증명 파일명/확장자.
+    /// </summary>
+    internal static string? BlockedLocalCredentialReason(string full, string final, string? sshDir = null,
+        bool allowSshDir = false, bool allowKubeDir = false, string verb = "읽을")
+    {
+        var userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        var appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+        var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+
+        if (!allowSshDir)
+        {
+            var effectiveSsh = !string.IsNullOrWhiteSpace(sshDir) ? sshDir : Path.Combine(userProfile, ".ssh");
+            if (PathIsUnderAny(full, final, effectiveSsh)) return $"~/.ssh 폴더(개인키)의 파일은 {verb} 수 없습니다.";
+        }
+        if (!allowKubeDir && PathIsUnderAny(full, final, Path.Combine(userProfile, ".kube")))
+            return $"~/.kube 폴더(자격 증명)의 파일은 {verb} 수 없습니다.";
+
+        var credentialDirs = new[]
+        {
+            (Path.Combine(userProfile, ".aws"), "~/.aws"),
+            (Path.Combine(userProfile, ".azure"), "~/.azure"),
+            (Path.Combine(userProfile, ".oci"), "~/.oci"),
+            (Path.Combine(userProfile, ".tccli"), "~/.tccli"),
+            (Path.Combine(userProfile, ".docker"), "~/.docker"),
+            (Path.Combine(userProfile, ".gnupg"), "~/.gnupg"),
+            (Path.Combine(userProfile, ".config", "gcloud"), "~/.config/gcloud"),
+            (Path.Combine(userProfile, ".config", "gh"), "~/.config/gh"),
+            (Path.Combine(appData, "gcloud"), @"%APPDATA%\gcloud"),
+            (Path.Combine(appData, "Microsoft", "Credentials"), @"%APPDATA%\Microsoft\Credentials"),
+            (Path.Combine(appData, "Microsoft", "Protect"), @"%APPDATA%\Microsoft\Protect"),
+            (Path.Combine(localAppData, "Microsoft", "Credentials"), @"%LOCALAPPDATA%\Microsoft\Credentials"),
+            (Path.Combine(localAppData, "Microsoft", "Protect"), @"%LOCALAPPDATA%\Microsoft\Protect"),
+        };
+        foreach (var (dir, label) in credentialDirs)
+            if (PathIsUnderAny(full, final, dir))
+                return $"{label} 폴더(자격 증명)의 파일은 {verb} 수 없습니다.";
+
+        foreach (var kind in Enum.GetValues<CloudProvider>())
+        {
+            var eff = CloudPaths.Effective(kind);
+            if (!string.IsNullOrWhiteSpace(eff) && PathIsUnderAny(full, final, eff))
+                return $"클라우드 자격 증명 경로의 파일은 {verb} 수 없습니다.";
+        }
+        var awsDir = Path.GetDirectoryName(CloudPaths.Effective(CloudProvider.Aws)) ?? "";
+        if (!string.IsNullOrWhiteSpace(awsDir) && PathIsUnderAny(full, final, Path.Combine(awsDir, "credentials")))
+            return $"클라우드 자격 증명 경로의 파일은 {verb} 수 없습니다.";
+        var awsSharedCreds = Environment.GetEnvironmentVariable("AWS_SHARED_CREDENTIALS_FILE");
+        if (!string.IsNullOrWhiteSpace(awsSharedCreds) && PathIsUnderAny(full, final, awsSharedCreds))
+            return $"클라우드 자격 증명 경로의 파일은 {verb} 수 없습니다.";
+        if (SettingsStore.Current.CloudPaths?.Values is { } cloudPaths)
+            foreach (var cp in cloudPaths)
+                if (!string.IsNullOrWhiteSpace(cp) && PathIsUnderAny(full, final, cp.Trim()))
+                    return $"클라우드 자격 증명 경로의 파일은 {verb} 수 없습니다.";
+
+        foreach (var p in new[] { full, final })
+        {
+            var name = Path.GetFileName(p).TrimEnd('.', ' ').ToLowerInvariant();
+            if ((name.StartsWith("id_", StringComparison.Ordinal) && !name.EndsWith(".pub", StringComparison.Ordinal)) ||
+                name is ".git-credentials" or ".netrc" or "_netrc" or ".vault-token" or ".npmrc" or ".pypirc" or ".pgpass" or ".my.cnf" or "credentials.tfrc.json" ||
+                name.EndsWith(".ppk", StringComparison.Ordinal) || name.EndsWith(".pem", StringComparison.Ordinal) ||
+                name.EndsWith(".key", StringComparison.Ordinal) || name.EndsWith(".pfx", StringComparison.Ordinal) ||
+                name.EndsWith(".p12", StringComparison.Ordinal) || name.EndsWith(".kdbx", StringComparison.Ordinal) ||
+                name.EndsWith(".jks", StringComparison.Ordinal) || name.EndsWith(".keystore", StringComparison.Ordinal) ||
+                name.EndsWith(".keytab", StringComparison.Ordinal) || name.EndsWith(".tfvars", StringComparison.Ordinal) ||
+                name.EndsWith(".tfstate", StringComparison.Ordinal))
+                return $"개인키·자격 증명으로 보이는 파일은 {verb} 수 없습니다.";
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// 업로드 금지 로컬 파일: Nubis 데이터 폴더(계정·Vault·설정·감사 로그)와 SSH 개인키·자격 증명 경로.
     /// Claude 가 프롬프트 주입 등으로 계정 파일을 서버로 내보내지 못하게 한다 (승인 창 이전에 거부).
     /// </summary>
     public static string? BlockedUploadReason(string localPath, string dataDir, string? rootDir = null)
@@ -374,11 +473,7 @@ public static class McpHelpers
         // 장치 경로(\\?\, \\.\, \??\)와 이 PC 를 가리키는 UNC(\\localhost\c$ 등)는 받지 않는다 — 문자열 비교를 돌아가는 우회로가 된다.
         // 다른 서버의 일반 공유(네트워크 드라이브)는 허용
         var trimmed = localPath.Trim();
-        // .NET·Win32 는 \ 와 / 를 같이 구분자로 본다 — \/?\ · /\.\ · /??/ 처럼 섞어 쓴 장치 경로도 같이 거부
-        static bool Sep(char c) => c is '\\' or '/';
-        if (trimmed.Length >= 4 && Sep(trimmed[3]) &&
-            (Sep(trimmed[0]) && Sep(trimmed[1]) && trimmed[2] is '?' or '.' || Sep(trimmed[0]) && trimmed[1] == '?' && trimmed[2] == '?') ||
-            trimmed.StartsWith("//", StringComparison.Ordinal))
+        if (IsDevicePathPrefix(trimmed))
             return "장치 경로는 업로드할 수 없습니다. 드라이브 경로(C:\\...)나 일반 네트워크 공유 경로를 쓰세요.";
         if (IsLocalOrAdminUnc(trimmed))
             return "이 PC 를 가리키는 네트워크 경로나 관리 공유($)는 업로드할 수 없습니다. 드라이브 경로(C:\\...)를 쓰세요.";
@@ -393,39 +488,11 @@ public static class McpHelpers
         var final = FinalPath(full);
         if (IsLocalOrAdminUnc(final))
             return "이 PC 를 가리키는 네트워크 경로나 관리 공유($)로 이어지는 링크는 업로드할 수 없습니다.";
-        static bool Under(string path, string dir)
-        {
-            var d = dir.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
-            return path.StartsWith(d, StringComparison.OrdinalIgnoreCase) || path.Equals(d.TrimEnd(Path.DirectorySeparatorChar), StringComparison.OrdinalIgnoreCase);
-        }
-        // 비교 대상 폴더도 짧은 이름·링크를 풀어 두 형태 모두와 비교한다
-        static bool UnderAny(string full, string final, string dir)
-        {
-            string d;
-            try { d = Path.GetFullPath(dir); } catch { return false; }
-            var dFinal = FinalPath(d);
-            return Under(full, d) || Under(final, d) || Under(full, dFinal) || Under(final, dFinal);
-        }
-        if (UnderAny(full, final, dataDir)) return "Nubis 데이터 폴더(계정·Vault·설정)의 파일은 업로드할 수 없습니다.";
+        if (PathIsUnderAny(full, final, dataDir)) return "Nubis 데이터 폴더(계정·Vault·설정)의 파일은 업로드할 수 없습니다.";
         // 계정별 프로필을 쓰면 dataDir 은 users\<계정> 이고, 공통 폴더(login.json, 다른 계정의 users\**)는 따로 막는다
-        if (rootDir != null && UnderAny(full, final, rootDir)) return "Nubis 데이터 폴더(로그인 설정·계정별 프로필)의 파일은 업로드할 수 없습니다.";
-        if (UnderAny(full, final, ClaudeGuard.LegacyDataDir)) return "이전 Nubis 데이터 폴더(계정·설정)의 파일은 업로드할 수 없습니다.";
-        var userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        var ssh = Path.Combine(userProfile, ".ssh");
-        if (UnderAny(full, final, ssh)) return "~/.ssh 폴더(개인키)의 파일은 업로드할 수 없습니다.";
-        var tccli = Path.Combine(userProfile, ".tccli");
-        if (UnderAny(full, final, tccli)) return "~/.tccli 폴더(클라우드 자격 증명)의 파일은 업로드할 수 없습니다.";
-        if (SettingsStore.Current.CloudPaths?.Values is { } cloudPaths)
-            foreach (var cp in cloudPaths)
-                if (!string.IsNullOrWhiteSpace(cp) && UnderAny(full, final, cp.Trim()))
-                    return "클라우드 자격 증명 경로의 파일은 업로드할 수 없습니다.";
-        foreach (var p in new[] { full, final })
-        {
-            var name = Path.GetFileName(p).ToLowerInvariant();
-            if (name is "id_rsa" or "id_ed25519" or "id_ed25519_sk" or "id_ecdsa" or "id_ecdsa_sk" or "id_dsa" || name.EndsWith(".ppk") || name.EndsWith(".pem"))
-                return "개인키로 보이는 파일은 업로드할 수 없습니다.";
-        }
-        return null;
+        if (rootDir != null && PathIsUnderAny(full, final, rootDir)) return "Nubis 데이터 폴더(로그인 설정·계정별 프로필)의 파일은 업로드할 수 없습니다.";
+        if (PathIsUnderAny(full, final, ClaudeGuard.LegacyDataDir)) return "이전 Nubis 데이터 폴더(계정·설정)의 파일은 업로드할 수 없습니다.";
+        return BlockedLocalCredentialReason(full, final, sshDir: null, allowSshDir: false, allowKubeDir: false, verb: "업로드할");
     }
 
     /// <summary>

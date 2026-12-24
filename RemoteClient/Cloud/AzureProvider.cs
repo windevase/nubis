@@ -438,12 +438,18 @@ public sealed class AzureProvider : ICloudProvider
         else
         {
             // context 이름은 kubeconfig 에 든 그대로 (AKS 는 보통 클러스터 이름) — kubectl --context 와 맞아야 한다
-            var contexts = Kubeconfig.ReadContexts(kubeconfig);
+            var doc = Kubeconfig.Load(kubeconfig);
+            var contexts = Kubeconfig.ReadContexts(doc);
             if (contexts.Count == 0) throw new InvalidOperationException("kubeconfig has no context");
             context = contexts[0].Name;
             if (endpoint.Length == 0) endpoint = contexts[0].Server ?? "";
+            // 원격 AKS kubeconfig(로컬 계정)는 로컬 파일 참조 · exec · auth-provider 를 허용하지 않는다
+            if (Kubeconfig.FileReferences(doc, context, null).Count > 0)
+                throw new FormatException("AKS kubeconfig contains disallowed file references");
+            if (Kubeconfig.ContextAuth(doc, context, null).Command != null || Kubeconfig.AuthProviderOf(doc, context) != null)
+                throw new FormatException("AKS kubeconfig contains disallowed exec or auth-provider authentication");
             // context 수와 관계없이 Extract 를 거친다 (파일 참조 · 경로 검사가 같은 규칙으로 — 하나뿐이라고 원문을 그대로 저장하지 않는다)
-            yaml = Kubeconfig.Extract(kubeconfig, context, null);
+            yaml = Kubeconfig.Extract(doc, context, null);
             auth = Kubeconfig.DetectAuth(yaml);
         }
         return new CloudCluster(AksClusterId(a.Id), a.Name, a.Location, endpoint, a.Version, a.State,

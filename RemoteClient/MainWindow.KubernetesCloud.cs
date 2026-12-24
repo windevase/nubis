@@ -76,6 +76,8 @@ public partial class MainWindow
         try { K8sStore.ReplaceAll(K8sStore.All().Where(c => !gone.Contains(c.Id)).Select(c => c.Clone()).ToList()); }
         catch (Exception ex) { return ex.Message; }
         foreach (var id in gone) { _k8sHealth.Remove(id); _k8sAuthCache.Remove(id); }
+        var openTabs = TabsForClusters(_tabs, gone);
+        if (openTabs.Count > 0) CloseTabsNow(openTabs);
         return null;
     }
 

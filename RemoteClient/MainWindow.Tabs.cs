@@ -74,6 +74,7 @@ public partial class MainWindow
             ? new SessionSource(() => AttachJump(saved, saved.ForConnection(Profile(), usePublic)), () => saved.CredentialSourceText(Profile()),
                 () => saved.PromptAnswers, (question, answer) =>
                 {
+                    if (!_hosts.Contains(saved)) return;
                     // "Choose [1] Push, or [2] TOTP" 같은 고정 선택을 이 호스트에 기억 (호스트 편집에서 지울 수 있음)
                     (saved.PromptAnswers ??= [])[question] = answer;
                     SaveHosts();
@@ -110,6 +111,7 @@ public partial class MainWindow
     /// </summary>
     private void SaveEnteredCredentials(HostEntry saved, string user, string password)
     {
+        if (!_hosts.Contains(saved)) return;
         var profile = _profiles.FirstOrDefault(p => p.Id == saved.CloudProfileId);
         if (CredentialSaveTarget(saved, profile, user) is { } entry)
         {
@@ -249,11 +251,15 @@ public partial class MainWindow
         return tab;
     }
 
+    /// <summary>로컬 PowerShell 실행 명령 (System32 아래 절대 경로로 하이재킹 방지)</summary>
+    internal static string LocalPowerShellCommand() =>
+        K8sTerminal.Quote(Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe")) + " -NoLogo";
+
     /// <summary>로컬 PowerShell 탭 (Ctrl+Shift+T)</summary>
     private void OpenLocalTerminal()
     {
         var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        var view = new LocalTerminalView(() => "powershell.exe -NoLogo", home, L.T("PowerShell 이 종료되었습니다."));
+        var view = new LocalTerminalView(LocalPowerShellCommand, home, L.T("PowerShell 이 종료되었습니다."));
         AddTab(new SessionTab { Id = _nextSessionId++, Title = "PowerShell", Protocol = Protocol.Local, View = view });
     }
 

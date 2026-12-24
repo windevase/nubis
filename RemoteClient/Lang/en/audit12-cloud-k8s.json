@@ -1,0 +1,4 @@
+{
+  "TKE kubeconfig 에 허용되지 않는 파일 참조가 포함되어 있습니다.": "TKE kubeconfig contains disallowed file references.",
+  "TKE kubeconfig 에 허용되지 않는 exec 또는 auth-provider 인증이 포함되어 있습니다.": "TKE kubeconfig contains disallowed exec or auth-provider authentication."
+}

@@ -98,7 +98,8 @@ public partial class SftpPanel
     internal bool DownloadForDrag(List<SftpItem> items, List<string> targets, string dir)
     {
         if (_busy) return false;
-        Directory.CreateDirectory(dir);
+        try { EnsureProtectedTempRoot(dir); }
+        catch (Exception ex) { ShowStatus(L.F("다운로드 실패: {0}", ex.Message), kind: ToastKind.Error); return false; }
         TrackTempDir(dir);
         var task = DownloadCoreAsync(items.Zip(targets, (i, t) => (i, t)).ToList(), dir, L.T("끌어다 놓은 위치"));
         var frame = new DispatcherFrame();

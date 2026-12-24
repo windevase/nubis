@@ -1,0 +1,4 @@
+{
+  "업로드 대상이 심볼릭 링크로 바뀌어 중단했습니다: {0}": "Stopped because the upload target was replaced with a symbolic link: {0}",
+  "임시 폴더 권한을 보호하지 못했습니다: {0}": "Failed to protect temporary folder permissions: {0}"
+}

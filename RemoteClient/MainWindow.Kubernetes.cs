@@ -315,6 +315,11 @@ public partial class MainWindow
 
     private void ExportK8s(K8sCluster c)
     {
+        if (!Secret.TryUnprotect(c.ProtectedKubeconfig, out var initialYaml) || string.IsNullOrWhiteSpace(initialYaml))
+        {
+            Dialog.Show(this, L.F("'{0}' 의 인증을 풀 수 없습니다. 다시 가져오세요.", c.Name), "Kubernetes", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
         if (Dialog.Show(this, L.T("내보낸 파일에는 이 클러스터의 인증(토큰 · 클라이언트 키)이 암호화되지 않은 채 들어갑니다. 안전한 곳에 저장하세요."),
                 L.T("kubeconfig 내보내기"), MessageBoxButton.OKCancel, MessageBoxImage.Warning) != MessageBoxResult.OK) return;
         var safe = string.Concat(c.Name.Select(ch => Path.GetInvalidFileNameChars().Contains(ch) ? '_' : ch));
@@ -323,13 +328,50 @@ public partial class MainWindow
         // 창이 열려 있는 동안 동기화가 kubeconfig 를 바꿨을 수 있다 — 최신 저장본으로 (지워졌으면 중단)
         if (K8sStore.Get(c.Id) is not { } cur) { FlashHostStatus(L.T("그사이 목록에서 지워진 클러스터입니다."), ToastKind.Info); RefreshK8s(); return; }
         c = cur;
+        if (!Secret.TryUnprotect(c.ProtectedKubeconfig, out var yaml) || string.IsNullOrWhiteSpace(yaml))
+        {
+            Dialog.Show(this, L.F("'{0}' 의 인증을 풀 수 없습니다. 다시 가져오세요.", c.Name), "Kubernetes", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
         try
         {
-            File.WriteAllText(dlg.FileName, c.Kubeconfig, new System.Text.UTF8Encoding(false));
+            WriteRestrictedKubeconfig(dlg.FileName, yaml);
             FlashHostStatus(L.T("내보냈습니다"), ToastKind.Success);
         }
         catch (Exception ex) { Dialog.Show(this, ex.Message, L.T("kubeconfig 내보내기"), MessageBoxButton.OK, MessageBoxImage.Error); }
     }
+
+    /// <summary>평문 kubeconfig 를 UTF-8(BOM 없음)로 쓰되 상속을 끊고 현재 사용자 FullControl ACL 만 남긴다</summary>
+    internal static void WriteRestrictedKubeconfig(string path, string yaml)
+    {
+        var security = new System.Security.AccessControl.FileSecurity();
+        security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+        using var id = System.Security.Principal.WindowsIdentity.GetCurrent();
+        var user = id.User ?? throw new InvalidOperationException("current user SID");
+        security.AddAccessRule(new System.Security.AccessControl.FileSystemAccessRule(
+            user,
+            System.Security.AccessControl.FileSystemRights.FullControl,
+            System.Security.AccessControl.AccessControlType.Allow));
+        var bytes = new System.Text.UTF8Encoding(false).GetBytes(yaml);
+        var info = new FileInfo(path);
+        if (info.Exists)
+        {
+            info.SetAccessControl(security);
+            using (var fs = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None))
+                fs.Write(bytes, 0, bytes.Length);
+            info.SetAccessControl(security);
+        }
+        else
+        {
+            using var fs = info.Create(FileMode.CreateNew, System.Security.AccessControl.FileSystemRights.FullControl,
+                FileShare.None, 4096, FileOptions.None, security);
+            fs.Write(bytes, 0, bytes.Length);
+        }
+    }
+
+    /// <summary>주어진 클러스터 ID 집합에 속하는 열린 탭 목록</summary>
+    internal static List<SessionTab> TabsForClusters(IEnumerable<SessionTab> tabs, IReadOnlySet<Guid> clusterIds) =>
+        tabs.Where(t => t.K8sClusterId is { } cid && clusterIds.Contains(cid)).ToList();
 
     private void DeleteK8s(K8sCluster c)
     {
@@ -359,7 +401,7 @@ public partial class MainWindow
         {
             _k8sHealth.Remove(id);
             _k8sAuthCache.Remove(id);
-            var openTabs = _tabs.Where(t => t.K8sClusterId == id).ToList();
+            var openTabs = TabsForClusters(_tabs, new HashSet<Guid> { id });
             if (openTabs.Count > 0) CloseTabsNow(openTabs);
         }
         RefreshK8sIfVisible();

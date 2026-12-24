@@ -276,16 +276,16 @@ public partial class SftpPanel : UserControl
             try { await Task.Run(client.Connect); }
             finally { try { prompter.Detach(client); } catch { } }
         }
-        catch when (keyError != null) { client.Dispose(); throw new InvalidOperationException(keyError); }
+        catch when (keyError != null) { SshAuth.DisposeClient(client); throw new InvalidOperationException(keyError); }
         // 인증 실패·취소, 그리고 비밀번호·OTP 답을 보낸 뒤의 끊김·시간 초과·시도 횟수 초과 — 다시 시도하면 비밀번호와 새 Push·OTP 가 또 나간다
         catch (Exception ex) when (ex is Renci.SshNet.Common.SshAuthenticationException || prompter.Cancelled || SshFailure.IsPermanent(ex, prompter.AuthStarted))
         {
-            client.Dispose();
+            SshAuth.DisposeClient(client);
             _separateAuthFailed = ex.Message;
             var notice = buildInfo.PasswordUsedAsKeyPassphrase ? "\n" + SshAuth.PasswordUsedAsKeyPassphraseNotice() : "";
             throw new InvalidOperationException(L.F("별도 SFTP 연결의 인증에 실패했습니다: {0}\n터미널이 다시 연결될 때까지 다시 시도하지 않습니다.", ex.Message) + notice, ex);
         }
-        catch { client.Dispose(); throw; }
+        catch { SshAuth.DisposeClient(client); throw; }
         _home = client.WorkingDirectory;
         return client;
     }
@@ -294,7 +294,7 @@ public partial class SftpPanel : UserControl
     private static void DisposeLater(SftpClient? c)
     {
         if (c == null) return;
-        Task.Run(() => { try { c.Dispose(); } catch { } });
+        Task.Run(() => SshAuth.DisposeClient(c));
     }
 
     // 이동 요청 번호 — 빠르게 연달아 이동하면(터미널에서 cd 를 이어서 친 경우) 마지막 요청의 목록만 화면에 반영
@@ -599,7 +599,7 @@ public partial class SftpPanel : UserControl
             catch (Exception ex) { Debug.WriteLine($"SFTP 패널 닫기 중 편집 업로드 실패: {ex.Message}"); }
             finally
             {
-                try { c?.Dispose(); } catch { }
+                SshAuth.DisposeClient(c);
                 if (locked) try { _clientLock.Release(); } catch { }
             }
             try { DeleteTempDirs(temps); } catch { }

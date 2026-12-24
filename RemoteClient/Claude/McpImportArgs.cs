@@ -378,11 +378,10 @@ internal static class McpImport
     /// Nubis 데이터 폴더(계정 · Vault · MCP 토큰)와 개인키는 읽지 않는다. ~/.ssh 는 ssh_config 출처만 허용.
     /// 장치 경로 · 이 PC 를 가리키는 UNC · 대체 데이터 스트림도 거부. 문제 없으면 null.
     /// </summary>
-    public static string? BlockedPathReason(string path, string dataDir, string? rootDir, string sshDir, bool allowSshDir)
+    public static string? BlockedPathReason(string path, string dataDir, string? rootDir, string sshDir, bool allowSshDir, bool allowKubeDir = false)
     {
         var trimmed = path.Trim();
-        if (trimmed.StartsWith(@"\\?\", StringComparison.Ordinal) || trimmed.StartsWith(@"\\.\", StringComparison.Ordinal) ||
-            trimmed.StartsWith(@"\??\", StringComparison.Ordinal) || trimmed.StartsWith("//", StringComparison.Ordinal))
+        if (McpHelpers.IsDevicePathPrefix(trimmed))
             return "장치 경로는 쓸 수 없습니다. 드라이브 경로(C:\\...)를 쓰세요.";
         if (McpHelpers.IsLocalOrAdminUnc(trimmed)) return "이 PC 를 가리키는 네트워크 경로나 관리 공유($)는 쓸 수 없습니다.";
         if (trimmed.Length > 2 && trimmed.IndexOf(':', 2) >= 0) return "잘못된 경로입니다.";
@@ -415,24 +414,7 @@ internal static class McpImport
 
         if (UnderAny(full, final, dataDir) || (rootDir != null && UnderAny(full, final, rootDir)) || UnderAny(full, final, ClaudeGuard.LegacyDataDir))
             return "Nubis 데이터 폴더(계정·Vault·설정)의 파일은 읽을 수 없습니다.";
-        var tccliDir = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".tccli");
-        if (UnderAny(full, final, tccliDir)) return "~/.tccli 폴더(클라우드 자격 증명)의 파일은 읽을 수 없습니다.";
-        if (SettingsStore.Current.CloudPaths?.Values is { } cloudPaths)
-            foreach (var cp in cloudPaths)
-                if (!string.IsNullOrWhiteSpace(cp) && UnderAny(full, final, cp.Trim()))
-                    return "클라우드 자격 증명 경로의 파일은 읽을 수 없습니다.";
-        foreach (var p in new[] { full, final })
-        {
-            var name = System.IO.Path.GetFileName(p).ToLowerInvariant();
-            if ((name.StartsWith("id_", StringComparison.Ordinal) && !name.EndsWith(".pub", StringComparison.Ordinal)) ||
-                name is "id_ed25519_sk" or "id_ecdsa_sk" ||
-                name.EndsWith(".ppk", StringComparison.Ordinal) || name.EndsWith(".pem", StringComparison.Ordinal) ||
-                name.EndsWith(".key", StringComparison.Ordinal) || name.EndsWith(".pfx", StringComparison.Ordinal) ||
-                name.EndsWith(".p12", StringComparison.Ordinal))
-                return "개인키로 보이는 파일은 읽을 수 없습니다.";
-        }
-        if (!allowSshDir && UnderAny(full, final, sshDir)) return "~/.ssh 폴더의 파일은 source=ssh_config 로만 읽을 수 있습니다.";
-        return null;
+        return McpHelpers.BlockedLocalCredentialReason(full, final, sshDir, allowSshDir, allowKubeDir, verb: "읽을");
     }
 
     /// <summary>

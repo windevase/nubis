@@ -70,8 +70,12 @@ public sealed class XtermView : UserControl
         if (slash < 0) return null;
         try
         {
+            var rawHost = rest[..slash];
             var path = Uri.UnescapeDataString(rest[slash..]);
-            host = rest[..slash];
+            if (!path.StartsWith('/') || path.Any(char.IsControl) || rawHost.Any(char.IsControl)
+                || McpHelpers.HasInvisibleChars(path) || McpHelpers.HasInvisibleChars(rawHost))
+                return null;
+            host = rawHost;
             return path;
         }
         catch { return null; }
@@ -913,18 +917,79 @@ public sealed class XtermView : UserControl
         Post(new { t = "focus" });
     }
 
+    private static readonly System.Text.RegularExpressions.Regex AnsiStripRegex = new(
+        @"\x1b\[[0-9;?<=>]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[()][0-9A-Za-z]|\x1b[=>78]|\r",
+        System.Text.RegularExpressions.RegexOptions.Compiled);
+
+    /// <summary>
+    /// 화면 준비 전 대기 버퍼(pending + outBuf)에서 마지막 N 줄만 뒤에서부터 찾아 잘라 낸 뒤 ANSI 제어문자를 제거한다.
+    /// 전체 2MB 버퍼에 정규식·Split 을 돌리지 않도록 이스케이프 접두 여유분(256자)만 포함해 추출한다
+    /// </summary>
+    internal static string ReadPendingLines(System.Text.StringBuilder pending, System.Text.StringBuilder outBuf, int lines)
+    {
+        lines = Math.Clamp(lines, 1, 5000);
+        var pLen = pending.Length;
+        var oLen = outBuf.Length;
+        var total = pLen + oLen;
+        if (total == 0) return "";
+
+        var newlines = 0;
+        var lineStart = 0;
+        for (var i = oLen - 1; i >= 0; i--)
+        {
+            if (outBuf[i] == '\n' && ++newlines > lines)
+            {
+                lineStart = pLen + i + 1;
+                break;
+            }
+        }
+        if (newlines <= lines)
+        {
+            for (var i = pLen - 1; i >= 0; i--)
+            {
+                if (pending[i] == '\n' && ++newlines > lines)
+                {
+                    lineStart = i + 1;
+                    break;
+                }
+            }
+        }
+
+        // 잘린 경계 앞의 ANSI 시퀀스 잔여를 온전히 제거하기 위한 여유분
+        var extractStart = Math.Max(0, lineStart - 256);
+        string slice;
+        if (extractStart < pLen && oLen > 0)
+        {
+            var tail = new System.Text.StringBuilder(total - extractStart);
+            tail.Append(pending, extractStart, pLen - extractStart);
+            tail.Append(outBuf);
+            slice = tail.ToString();
+        }
+        else if (extractStart < pLen)
+        {
+            slice = pending.ToString(extractStart, pLen - extractStart);
+        }
+        else
+        {
+            slice = outBuf.ToString(extractStart - pLen, total - extractStart);
+        }
+
+        var plain = AnsiStripRegex.Replace(slice, "");
+        var all = plain.Split('\n');
+        return string.Join("\n", all[Math.Max(0, all.Length - lines)..]).TrimEnd();
+    }
+
     /// <summary>현재 화면 버퍼의 마지막 N 줄 (UI 스레드에서 호출)</summary>
     public async Task<string> ReadBufferAsync(int lines)
     {
         if (_closed) return "";
+        lines = Math.Clamp(lines, 1, 5000);
         if (!IsReady || _web.CoreWebView2 == null)
         {
-            // 화면 준비 전: 모아 둔 출력에서 ANSI 제어문자를 빼고 마지막 N 줄
-            var plain = System.Text.RegularExpressions.Regex.Replace(_pending.ToString(), @"\x1b\[[0-9;?<=>]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[()][0-9A-Za-z]|\x1b[=>78]|\r", "");
-            var all = plain.Split('\n');
-            return string.Join("\n", all[Math.Max(0, all.Length - lines)..]).TrimEnd();
+            // 화면 준비 전: 모아 둔 출력(_pending + _outBuf)에서 마지막 N 줄만 추출
+            lock (_outLock) return ReadPendingLines(_pending, _outBuf, lines);
         }
-        var json = await _web.CoreWebView2.ExecuteScriptAsync($"readBuffer({Math.Clamp(lines, 1, 5000)})");
+        var json = await _web.CoreWebView2.ExecuteScriptAsync($"readBuffer({lines})");
         return JsonSerializer.Deserialize<string>(json) ?? "";
     }
 

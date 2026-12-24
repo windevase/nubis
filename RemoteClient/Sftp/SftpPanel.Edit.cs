@@ -147,9 +147,8 @@ public partial class SftpPanel
                 throw new InvalidOperationException(L.F("장치·FIFO·소켓 같은 특수 파일은 열 수 없습니다: {0}", item.Name));
             await Task.Run(CleanupEditTemp);   // 임시 폴더가 많으면 디스크를 오래 훑는다 — UI 스레드에서 돌리지 않는다
             var host = SafeLocalName(_getAuth()?.Host.DisplayName ?? "sftp");
-            EnsureProtectedTempRoot(Path.Combine(Path.GetTempPath(), "Nubis"));
             dir = Path.Combine(EditTempRoot, host, Guid.NewGuid().ToString("N")[..8]);
-            Directory.CreateDirectory(dir);
+            EnsureProtectedTempRoot(dir);
             var local = Path.Combine(dir, SafeLocalName(item.Name));
 
             // 받는 중에는 .part 로 — 취소·실패 때 반쯤 받은 파일이 편집 파일로 남지 않게
@@ -462,19 +461,19 @@ public partial class SftpPanel
         ".udl", ".printerexport", ".iqy", ".dqy", ".oqy", ".rqy", ".xla", ".xlam", ".ppa", ".ppam", ".slk", ".cdxml", ".mjs", ".cjs", ".ahk", ".au3",
     };
 
-    /// <summary>%TEMP%\Nubis 폴더를 재분석 지점이 아닌지 확인하고 현재 사용자 + SYSTEM 전용 DACL 로 만든다</summary>
-    internal static void EnsureProtectedTempRoot(string root)
+    /// <summary>%TEMP%\Nubis 폴더를 현재 사용자 + SYSTEM 전용 DACL 로 보호하고, 루트부터 leafDir 까지 모든 경로 구간이 재분석 지점이 아닌지 확인하며 생성한다</summary>
+    internal static void EnsureProtectedTempRoot(string leafDir) =>
+        EnsureProtectedTempRoot(Path.Combine(Path.GetTempPath(), "Nubis"), leafDir);
+
+    internal static void EnsureProtectedTempRoot(string root, string leafDir)
     {
-        if (Directory.Exists(root))
-        {
-            var attrs = File.GetAttributes(root);
-            if ((attrs & FileAttributes.ReparsePoint) != 0)
-                throw new IOException(L.T("임시 폴더가 심볼릭 링크/정션으로 바뀌어 있어 중단했습니다."));
-        }
-        else
-        {
-            Directory.CreateDirectory(root);
-        }
+        var fullRoot = Path.GetFullPath(root);
+        var fullLeaf = Path.GetFullPath(leafDir);
+        EnsureNotReparsePoint(fullRoot);
+        if (!Directory.Exists(fullRoot))
+            Directory.CreateDirectory(fullRoot);
+        EnsureNotReparsePoint(fullRoot);
+
         try
         {
             var sec = new System.Security.AccessControl.DirectorySecurity();
@@ -489,9 +488,57 @@ public partial class SftpPanel
                 new System.Security.Principal.SecurityIdentifier(System.Security.Principal.WellKnownSidType.LocalSystemSid, null),
                 System.Security.AccessControl.FileSystemRights.FullControl, flags,
                 System.Security.AccessControl.PropagationFlags.None, System.Security.AccessControl.AccessControlType.Allow));
-            new DirectoryInfo(root).SetAccessControl(sec);
+            new DirectoryInfo(fullRoot).SetAccessControl(sec);
+        }
+        catch (PlatformNotSupportedException) { }
+        catch (Exception ex) when (IsNtfsDrive(fullRoot))
+        {
+            throw new IOException(L.F("임시 폴더 권한을 보호하지 못했습니다: {0}", ex.Message), ex);
         }
         catch { }
+
+        if (string.Equals(fullLeaf, fullRoot, StringComparison.OrdinalIgnoreCase))
+            return;
+
+        if (!IsUnder(fullLeaf, fullRoot))
+        {
+            EnsureNotReparsePoint(fullLeaf);
+            if (!Directory.Exists(fullLeaf))
+                Directory.CreateDirectory(fullLeaf);
+            EnsureNotReparsePoint(fullLeaf);
+            return;
+        }
+
+        var rel = Path.GetRelativePath(fullRoot, fullLeaf);
+        var cur = fullRoot;
+        foreach (var part in rel.Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries))
+        {
+            cur = Path.Combine(cur, part);
+            EnsureNotReparsePoint(cur);
+            if (!Directory.Exists(cur))
+                Directory.CreateDirectory(cur);
+            EnsureNotReparsePoint(cur);
+        }
+    }
+
+    private static void EnsureNotReparsePoint(string path)
+    {
+        if (Directory.Exists(path) || File.Exists(path))
+        {
+            if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+                throw new IOException(L.T("임시 폴더가 심볼릭 링크/정션으로 바뀌어 있어 중단했습니다."));
+        }
+    }
+
+    private static bool IsNtfsDrive(string path)
+    {
+        try
+        {
+            var root = Path.GetPathRoot(path);
+            if (string.IsNullOrEmpty(root)) return false;
+            return string.Equals(new DriveInfo(root).DriveFormat, "NTFS", StringComparison.OrdinalIgnoreCase);
+        }
+        catch { return false; }
     }
 
     /// <summary>받은 파일에 "인터넷에서 받음" 표시(Zone.Identifier, ZoneId=3) — Office 보호된 보기·SmartScreen 이 적용되게. 실패해도 무시</summary>

@@ -283,12 +283,18 @@ public sealed class TencentProvider : ICloudProvider
     /// </summary>
     internal static CloudCluster MapTkeCluster(JsonElement cluster, string region, string kubeconfig)
     {
-        var contexts = Kubeconfig.ReadContexts(kubeconfig);
+        var doc = Kubeconfig.Load(kubeconfig);
+        var contexts = Kubeconfig.ReadContexts(doc);
         if (contexts.Count == 0) throw new FormatException(L.T("kubeconfig 에 context 가 없습니다."));
-        var current = Kubeconfig.CurrentContext(kubeconfig);
+        var current = Kubeconfig.CurrentContext(doc);
         var ctx = contexts.FirstOrDefault(c => c.Name == current) ?? contexts[0];
+        // 원격 TKE kubeconfig 는 로컬 파일 참조 · exec · auth-provider 를 허용하지 않는다
+        if (Kubeconfig.FileReferences(doc, ctx.Name, null).Count > 0)
+            throw new FormatException(L.T("TKE kubeconfig 에 허용되지 않는 파일 참조가 포함되어 있습니다."));
+        if (Kubeconfig.ContextAuth(doc, ctx.Name, null).Command != null || Kubeconfig.AuthProviderOf(doc, ctx.Name) != null)
+            throw new FormatException(L.T("TKE kubeconfig 에 허용되지 않는 exec 또는 auth-provider 인증이 포함되어 있습니다."));
         // context 수와 관계없이 Extract 를 거친다 (파일 참조 · 경로 검사가 같은 규칙으로 — 하나뿐이라고 원문을 그대로 저장하지 않는다)
-        var single = Kubeconfig.Extract(kubeconfig, ctx.Name, null);
+        var single = Kubeconfig.Extract(doc, ctx.Name, null);
         var id = cluster.Str("ClusterId");
         var name = cluster.Str("ClusterName");
         return new CloudCluster("tke:" + id, name.Length > 0 ? name : id, region, ctx.Server ?? "", cluster.Str("ClusterVersion"),

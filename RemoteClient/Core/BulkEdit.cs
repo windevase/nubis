@@ -52,6 +52,7 @@ public sealed class BulkEdit
             {
                 h.Port = Port.Value;
                 h.OsDistro = null;
+                h.SshBannerOs = null;
                 SshServerOs.ForgetProbes(h.Id);
             }
             if (UsePublicIp != null && h.HasPublicIp) h.UsePublicIp = UsePublicIp.Value;

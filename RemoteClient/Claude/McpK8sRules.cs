@@ -67,6 +67,19 @@ internal static class McpK8sRules
         (e.Namespace != null && now.DefaultNamespace != before.DefaultNamespace) ||
         (e.Group != null && (now.Group != before.Group || now.IsCloud));
 
+    /// <summary>
+    /// 승인 후 실행 전 클러스터 TOCTOU 검사: 삭제됐거나 엔드포인트·컨텍스트·(선택)기본 네임스페이스가 바뀌었으면 사유 문자열, 같으면 null
+    /// </summary>
+    public static string? ClusterStaleReason(K8sCluster approved, K8sCluster? current, bool checkDefaultNamespace = true)
+    {
+        if (current == null) return "대기 중 클러스터가 삭제됨";
+        if (current.Endpoint != approved.Endpoint || current.ContextName != approved.ContextName)
+            return "대기 중 클러스터 주소·컨텍스트가 변경됨";
+        if (checkDefaultNamespace && current.NamespaceOrDefault != approved.NamespaceOrDefault)
+            return "대기 중 클러스터 기본 네임스페이스가 변경됨";
+        return null;
+    }
+
     // ───────────── find_k8s_clusters ─────────────
 
     /// <summary>
@@ -143,7 +156,7 @@ internal static class McpK8sRules
     /// 이 도구는 파일 내용(토큰·인증서)을 Claude 에게 돌려주지 않고 앱 안에서 DPAPI 로 저장만 한다 (미리보기는 context 이름·주소·인증 방식뿐)
     /// </summary>
     public static string? BlockedSourcePath(string path, string dataDir, string? rootDir, string sshDir) =>
-        McpImport.BlockedPathReason(path, dataDir, rootDir, sshDir, allowSshDir: false);
+        McpImport.BlockedPathReason(path, dataDir, rootDir, sshDir, allowSshDir: false, allowKubeDir: true);
 
     /// <summary>
     /// kubeconfig 가 가리키는 인증 파일(certificate-authority · client-certificate · client-key · tokenFile) 검사.

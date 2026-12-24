@@ -241,7 +241,7 @@ public partial class MainWindow
             Dialog.Show(this, L.F("쿠버네티스 클러스터 목록을 저장하지 못했습니다: {0}", ex.Message), L.T("프로필 제거"), MessageBoxButton.OK, MessageBoxImage.Error);
             return;
         }
-        var openTabs = _tabs.Where(t => t.K8sClusterId is { } cid && removingIds.Contains(cid)).ToList();
+        var openTabs = TabsForClusters(_tabs, removingIds);
         if (openTabs.Count > 0) CloseTabsNow(openTabs);
         // 지운 클러스터의 연결 상태·인증 캐시는 RefreshK8s 에서 정리된다 (페이지를 열 때도 다시 그린다)
         if (K8sPage.Visibility == Visibility.Visible) RefreshK8s();

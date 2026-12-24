@@ -79,13 +79,17 @@ public sealed partial class SshSessionView
     /// 프롬프트의 사용자가 바뀌었으면(sudo su - → root, exit → 로그인 계정) SFTP 도 그 사용자 권한으로 바꾼다.
     /// 바꾸는 중이면 true — 폴더 따라가기는 전환이 끝난 뒤 새 홈 기준으로 한다.
     /// </summary>
+    /// <summary>로그인 계정의 프롬프트일 때만 그 호스트 이름을 돌려준다</summary>
+    internal static string? MatchingLoginPromptHost(string screen, string? authUser) =>
+        !string.IsNullOrEmpty(authUser) && TerminalCwd.PromptUser(screen) == authUser ? TerminalCwd.PromptHost(screen) : null;
+
     private bool FollowPromptUser(string screen)
     {
         if (_sftp == null || _authUser == null || TerminalCwd.PromptUser(screen) is not { } user) return false;
         // 로그인한 서버의 프롬프트일 때만 — 터미널에서 ssh 로 다른 서버에, docker exec 로 컨테이너에 들어간 프롬프트(root@abc123)를
         // 이 서버의 사용자 전환으로 보고 sudo -u 를 시도하지 않게. 로그인 직후 프롬프트의 호스트를 아직 모르면 따라가지 않는다
         var host = TerminalCwd.PromptHost(screen);
-        if (_loginPromptHost == null && user == _authUser && host != null) _loginPromptHost = host;
+        if (_loginPromptHost == null && MatchingLoginPromptHost(screen, _authUser) is { } matched) _loginPromptHost = matched;
         if (_loginPromptHost == null || !string.Equals(host, _loginPromptHost, StringComparison.OrdinalIgnoreCase)) return false;
         var want = user == _authUser ? null : user;
         if (want == _sftp.RunAs || _sftp.RunAsFailed(want) || _switchingUser) return false;
@@ -108,7 +112,7 @@ public sealed partial class SshSessionView
             string screen;
             try { screen = await _term.ReadBufferAsync(4); }
             catch { return; }
-            if (_loginPromptHost == null && TerminalCwd.PromptHost(screen) is { } host) _loginPromptHost = host;
+            if (_loginPromptHost == null && MatchingLoginPromptHost(screen, _authUser) is { } host) _loginPromptHost = host;
         }
     }
 

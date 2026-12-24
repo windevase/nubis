@@ -293,7 +293,7 @@ public static class SshExec
                 {
                     // 배너는 인증 전에 받으므로 인증(OTP 요구 등)에서 실패해도 서버 OS 는 기억한다
                     if (reachedAuth) SshServerOs.Report(h, c);
-                    c.Dispose();
+                    SshAuth.DisposeClient(c);
                     if (hostKeyError != null) return new ExecResult(h, false, null, "", $"{addr}: {hostKeyError}", sw.ElapsedMilliseconds);
                     if (ex is SshAuthenticationException)
                     {
@@ -312,16 +312,22 @@ public static class SshExec
                 }
             }
             if (client == null) return new ExecResult(h, false, null, "", "SSH 연결 실패 — " + string.Join(" / ", errors), sw.ElapsedMilliseconds);
-            using var _ = client;
-            var note = errors.Count > 0 ? $"[{usedAddress} 로 실행 — 앞선 시도 실패: {string.Join(" / ", errors)}]\n" : "";
-            // 접속하는 동안 취소됐으면 명령을 보내지 않는다
-            if (ct.IsCancellationRequested) return new ExecResult(h, false, null, "", "취소되어 실행하지 않았습니다.", sw.ElapsedMilliseconds);
+            try
+            {
+                var note = errors.Count > 0 ? $"[{usedAddress} 로 실행 — 앞선 시도 실패: {string.Join(" / ", errors)}]\n" : "";
+                // 접속하는 동안 취소됐으면 명령을 보내지 않는다
+                if (ct.IsCancellationRequested) return new ExecResult(h, false, null, "", "취소되어 실행하지 않았습니다.", sw.ElapsedMilliseconds);
 
-            using var cmd = client.CreateCommand(command);
-            var r = ExecCapped(cmd, timeoutSec, ct);
-            try { client.Disconnect(); } catch { }
-            return new ExecResult(h, r.Failure == null && r.Exit == 0, r.Failure == null ? r.Exit : null, r.Output,
-                Trim(note + JoinError(r.Failure, r.Error)).Trim(), sw.ElapsedMilliseconds);
+                using var cmd = client.CreateCommand(command);
+                var r = ExecCapped(cmd, timeoutSec, ct);
+                try { client.Disconnect(); } catch { }
+                return new ExecResult(h, r.Failure == null && r.Exit == 0, r.Failure == null ? r.Exit : null, r.Output,
+                    Trim(note + JoinError(r.Failure, r.Error)).Trim(), sw.ElapsedMilliseconds);
+            }
+            finally
+            {
+                SshAuth.DisposeClient(client);
+            }
         }
         catch (Exception ex)
         {
@@ -418,10 +424,20 @@ public static class SshExec
             target.Address = addr;
             TunneledSftpClient c;
             var info = new AuthBuildInfo();
+            ConnectionInfo? connInfo = null;
             // 계정 정보(키 읽기 등)에서 실패해도 점프 터널을 남기지 않는다
             // OperationTimeout 은 연결(서브시스템 열기·초기화) 전에 — 기본값 무제한이면 응답 없는 서버에서 스레드가 영원히 멈춘다
-            try { c = new TunneledSftpClient(SshAuth.Build(target, h.Username, h.Password, timeoutSec, tunnel: tunnel, info: info), tunnel) { OperationTimeout = SharedSftpClient.RequestTimeout }; }
-            catch { tunnel?.Dispose(); throw; }
+            try
+            {
+                connInfo = SshAuth.Build(target, h.Username, h.Password, timeoutSec, tunnel: tunnel, info: info);
+                c = new TunneledSftpClient(connInfo, tunnel) { OperationTimeout = SharedSftpClient.RequestTimeout };
+            }
+            catch
+            {
+                (connInfo as IDisposable)?.Dispose();
+                tunnel?.Dispose();
+                throw;
+            }
             string? hostKeyError = null;
             var reachedAuth = false;
             // 사본의 주소를 바꿨으므로 원래 호스트의 주소들도 같은 서버의 다른 주소로 비교한다
@@ -433,7 +449,7 @@ public static class SshExec
             }
             catch (Exception ex)
             {
-                c.Dispose();
+                SshAuth.DisposeClient(c);
                 if (hostKeyError != null) throw new InvalidOperationException($"{addr}: {hostKeyError}");
                 if (ex is SshAuthenticationException) throw new InvalidOperationException($"{addr}: 인증 실패 — {ex.Message}{KeyPassphraseNote(info)}");
                 // 인증 단계의 시간 초과·끊김은 다른 주소로 다시 시도하지 않는다 (같은 계정으로 인증이 한 번 더 나감)
@@ -445,13 +461,26 @@ public static class SshExec
         throw new InvalidOperationException("SFTP 연결 실패 — " + string.Join(" / ", errors));
     }
 
-    /// <summary>점프 서버 터널을 쓰는 SFTP 연결 — 닫을 때 터널도 닫는다</summary>
-    private sealed class TunneledSftpClient(ConnectionInfo info, JumpTunnel? tunnel) : SftpClient(info)
+    /// <summary>점프 서버 터널을 쓰는 SFTP 연결 — 닫을 때 터널과 소유한 ConnectionInfo 도 닫는다</summary>
+    private sealed class TunneledSftpClient : SftpClient
     {
+        private readonly IDisposable? _ownedInfo;
+        private readonly JumpTunnel? _tunnel;
+
+        public TunneledSftpClient(ConnectionInfo info, JumpTunnel? tunnel) : base(info)
+        {
+            _ownedInfo = info as IDisposable;
+            _tunnel = tunnel;
+        }
+
         protected override void Dispose(bool disposing)
         {
             base.Dispose(disposing);
-            if (disposing) tunnel?.Dispose();
+            if (disposing)
+            {
+                try { _ownedInfo?.Dispose(); } catch { }
+                try { _tunnel?.Dispose(); } catch { }
+            }
         }
     }
 

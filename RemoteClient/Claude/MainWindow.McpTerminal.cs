@@ -11,6 +11,28 @@ namespace Nubis;
 /// </summary>
 public partial class MainWindow
 {
+    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<SessionTab, System.Threading.SemaphoreSlim> _terminalInputLocks = new();
+
+    internal static async Task<IDisposable> AcquirePerKeyGateAsync<TKey>(
+        System.Runtime.CompilerServices.ConditionalWeakTable<TKey, System.Threading.SemaphoreSlim> table,
+        TKey key,
+        System.Threading.CancellationToken ct) where TKey : class
+    {
+        var sem = table.GetValue(key, _ => new System.Threading.SemaphoreSlim(1, 1));
+        await sem.WaitAsync(ct);
+        return new SemaphoreReleaser(sem);
+    }
+
+    private sealed class SemaphoreReleaser(System.Threading.SemaphoreSlim sem) : IDisposable
+    {
+        private int _disposed;
+        public void Dispose()
+        {
+            if (System.Threading.Interlocked.Exchange(ref _disposed, 1) == 0)
+                sem.Release();
+        }
+    }
+
     /// <summary>터미널 읽기 도구 (read_terminal, get_terminal_info, get_server_stats, get_selection) — BuildTools 에서 open_session 다음에 yield</summary>
     private IEnumerable<McpTool> TerminalReadTools()
     {
@@ -123,79 +145,96 @@ public partial class MainWindow
                 var lines = Math.Clamp(IntArg(a, "lines") ?? 60, 1, 2000);
                 var tab = FindSession(a) ?? throw new McpToolException("세션을 찾을 수 없습니다.");
                 if (tab.Protocol == Protocol.Rdp) throw new McpToolException("RDP 세션에는 입력할 수 없습니다.");
-                // 연결 중인 탭에 승인 창부터 띄우면 승인 뒤 입력이 실패한다 — 먼저 거른다
-                if (tab.Status == SessionStatus.Connecting)
-                    throw new McpToolException($"session {tab.Id} 은 아직 연결 중입니다. open_session 의 wait_connected_sec 로 기다리거나 list_sessions 로 Connected 를 확인한 뒤 보내세요.");
-                if (tab.Status != SessionStatus.Connected)
-                    throw new McpToolException($"session {tab.Id} 은 연결이 끊겨 있어 입력할 수 없습니다.");
-                // 탭 이름의 보이지 않는 제어·양방향 문자는 승인 창에서 드러낸다 (다른 서버처럼 보이게 꾸민 이름)
-                var target = McpHelpers.VisibleControlChars($"session {tab.Id}: {tab.Title}" + (tab.Host != null ? $" ({tab.Host.Address})" : ""));
-                var shell = tab.Protocol == Protocol.Local ? CommandShell.PowerShell : CommandShell.Sh;
-                // 감사 로그에는 제어 문자를 \xNN 으로 드러낸 형태로 남긴다 (승인 창 표시와 같은 형태)
-                // 탭도 \t 로 드러낸다 — 대화형 셸에서 탭은 자동 완성이라 보이는 글자와 실제 실행이 달라질 수 있다
-                var logged = McpHelpers.VisibleControlChars(text, showTabs: true);
-                var atPromptBefore = await tab.Session.IsAtPromptAsync();
-                // 읽기 전용 자동 승인: 설정을 켰고 + 원격(SSH) 탭이고 + 셸 프롬프트가 보이고(비밀번호 질문·vim 등에 들어가지 않게) + 한 줄 읽기 전용 명령 + Enter
-                // + 제어 문자 없음(Ctrl-U 등으로 줄을 지우고 바꾸지 못하게).
-                // 로컬 탭은 gc ~\.ssh\id_rsa 같은 '읽기 전용' 명령으로 이 PC 의 비밀 파일을 화면에 띄워 read_terminal 로 읽을 수 있어 제외
-                // OS 가 Windows 로 보이거나 OS 를 모르는(직접 추가한 호스트 등) SSH 대상은 Windows OpenSSH(기본 셸 cmd/PowerShell)일 수 있어
-                // sh 기준 판정이 맞지 않으므로 항상 승인
-                var auto = McpHelpers.CanAutoApproveTerminalInput(SettingsStore.Current.AutoApproveReadOnly, text, enter,
-                    atPromptBefore, t => ReadOnlyCommands.IsReadOnly(t, shell), localTerminal: tab.Protocol == Protocol.Local,
-                    windowsHost: McpHelpers.ShellNotKnownSh(tab.Host?.Os,
-                        // 탭의 호스트는 연결 전에 만든 사본이라, 접속 뒤 배너 판별은 저장된 호스트에서 읽는다.
-                        // 목록에 있는 호스트면 저장값만 — 저장값이 지워졌는데(null) 탭 사본의 옛 값으로 되돌아가면 안 된다. 목록에 없을 때만 사본
-                        _hosts.FirstOrDefault(x => x.Id == tab.Host?.Id) is { } stored ? stored.SshBannerOs : tab.Host?.SshBannerOs));
-                // 승인 창은 제어 문자를 \xNN 으로 보여 준다 (ApprovalDialog). 탭은 창에서 공백처럼 보이므로 설명에 따로 알린다
-                var description = L.T("아래 세션의 터미널에 텍스트를 입력합니다.");
-                if (text.Contains('\t'))
-                    description += "\n" + L.T("⚠ 입력에 탭 문자가 있습니다 — 대화형 셸에서는 자동 완성이 되어 보이는 것과 다른 명령이 실행될 수 있습니다.");
-                if (!auto && !await AskApprovalAsync("send_to_terminal", L.T("Claude 가 터미널 입력을 요청합니다"),
-                        description, new[] { target }, text))
+                IDisposable gate;
+                try { gate = await AcquirePerKeyGateAsync(_terminalInputLocks, tab, ct); }
+                catch (OperationCanceledException) { throw new McpToolException("입력을 기다리는 동안 요청이 취소되었습니다 (입력하지 않음)."); }
+                try
                 {
-                    AuditLog.Write("send_to_terminal", new[] { target }, logged, "거부");
-                    throw new McpToolException("사용자가 입력을 거부했습니다.");
-                }
-                if (!_tabs.Contains(tab))
-                {
-                    if (!auto) AuditLog.Write("send_to_terminal", new[] { target }, logged, "승인 후 취소 (대기 중 탭 닫힘)");
-                    throw new McpToolException("승인을 기다리는 동안 탭이 닫혀 입력하지 않았습니다.");
-                }
-                var before = await tab.Session.ReadTerminalAsync(200) ?? "";
-                // 자동 승인은 끝 줄바꿈을 뗀 줄만 판정했다 → 그 줄만 보내고 Enter 는 한 번 (원문 + \r 이면 Enter 두 번)
-                var ok = tab.Session.SendText((auto ? McpHelpers.StripOneTrailingNewline(text) : text) + (enter ? "\r" : ""));
-                AuditLog.Write("send_to_terminal", new[] { target }, logged,
-                    ok ? (auto ? "자동 승인(읽기 전용)·입력" : "승인·입력") : "실패(세션 끊김)");
-                if (!ok) throw new McpToolException("세션이 연결되어 있지 않아 입력하지 못했습니다.");
-                var head = auto ? "읽기 전용 명령이라 승인 없이 입력했습니다." : "입력했습니다.";
-                // 탭 표시는 진행 중인 RDP 입력이 끝난 뒤 (입력 중 탭을 바꿔 끊지 않게). 여기서 취소돼도 명령은 이미 입력됐다
-                try { await UnderRdpInputSectionAsync(() => { if (_tabs.Contains(tab)) SelectTab(tab); }); }
-                catch (McpToolException) { throw new McpToolException($"{head} 결과 기다리기는 요청 취소로 중단했습니다 (명령은 이미 입력됨 — 다시 보내지 말 것)."); }
+                    if (!_tabs.Contains(tab))
+                        throw new McpToolException($"session {tab.Id} 탭이 닫혀 입력하지 않았습니다.");
+                    // 연결 중인 탭에 승인 창부터 띄우면 승인 뒤 입력이 실패한다 — 먼저 거른다
+                    if (tab.Status == SessionStatus.Connecting)
+                        throw new McpToolException($"session {tab.Id} 은 아직 연결 중입니다. open_session 의 wait_connected_sec 로 기다리거나 list_sessions 로 Connected 를 확인한 뒤 보내세요.");
+                    if (tab.Status != SessionStatus.Connected)
+                        throw new McpToolException($"session {tab.Id} 은 연결이 끊겨 있어 입력할 수 없습니다.");
+                    // 탭 이름의 보이지 않는 제어·양방향 문자는 승인 창에서 드러낸다 (다른 서버처럼 보이게 꾸민 이름)
+                    var target = McpHelpers.VisibleControlChars($"session {tab.Id}: {tab.Title}" + (tab.Host != null ? $" ({tab.Host.Address})" : ""));
+                    var shell = tab.Protocol == Protocol.Local ? CommandShell.PowerShell : CommandShell.Sh;
+                    // 감사 로그에는 제어 문자를 \xNN 으로 드러낸 형태로 남긴다 (승인 창 표시와 같은 형태)
+                    // 탭도 \t 로 드러낸다 — 대화형 셸에서 탭은 자동 완성이라 보이는 글자와 실제 실행이 달라질 수 있다
+                    var logged = McpHelpers.VisibleControlChars(text, showTabs: true);
+                    var atPromptBefore = await tab.Session.IsAtPromptAsync();
+                    // 읽기 전용 자동 승인: 설정을 켰고 + 원격(SSH) 탭이고 + 셸 프롬프트가 보이고(비밀번호 질문·vim 등에 들어가지 않게) + 한 줄 읽기 전용 명령 + Enter
+                    // + 제어 문자 없음(Ctrl-U 등으로 줄을 지우고 바꾸지 못하게).
+                    // 로컬 탭은 gc ~\.ssh\id_rsa 같은 '읽기 전용' 명령으로 이 PC 의 비밀 파일을 화면에 띄워 read_terminal 로 읽을 수 있어 제외
+                    // OS 가 Windows 로 보이거나 OS 를 모르는(직접 추가한 호스트 등) SSH 대상은 Windows OpenSSH(기본 셸 cmd/PowerShell)일 수 있어
+                    // sh 기준 판정이 맞지 않으므로 항상 승인
+                    var auto = McpHelpers.CanAutoApproveTerminalInput(SettingsStore.Current.AutoApproveReadOnly, text, enter,
+                        atPromptBefore, t => ReadOnlyCommands.IsReadOnly(t, shell), localTerminal: tab.Protocol == Protocol.Local,
+                        windowsHost: McpHelpers.ShellNotKnownSh(tab.Host?.Os,
+                            // 탭의 호스트는 연결 전에 만든 사본이라, 접속 뒤 배너 판별은 저장된 호스트에서 읽는다.
+                            // 목록에 있는 호스트면 저장값만 — 저장값이 지워졌는데(null) 탭 사본의 옛 값으로 되돌아가면 안 된다. 목록에 없을 때만 사본
+                            _hosts.FirstOrDefault(x => x.Id == tab.Host?.Id) is { } stored ? stored.SshBannerOs : tab.Host?.SshBannerOs));
+                    // 승인 창은 제어 문자를 \xNN 으로 보여 준다 (ApprovalDialog). 탭은 창에서 공백처럼 보이므로 설명에 따로 알린다
+                    var description = L.T("아래 세션의 터미널에 텍스트를 입력합니다.");
+                    if (text.Contains('\t'))
+                        description += "\n" + L.T("⚠ 입력에 탭 문자가 있습니다 — 대화형 셸에서는 자동 완성이 되어 보이는 것과 다른 명령이 실행될 수 있습니다.");
+                    if (!auto && !await AskApprovalAsync("send_to_terminal", L.T("Claude 가 터미널 입력을 요청합니다"),
+                            description, new[] { target }, text))
+                    {
+                        AuditLog.Write("send_to_terminal", new[] { target }, logged, "거부");
+                        throw new McpToolException("사용자가 입력을 거부했습니다.");
+                    }
+                    if (!_tabs.Contains(tab))
+                    {
+                        if (!auto) AuditLog.Write("send_to_terminal", new[] { target }, logged, "승인 후 취소 (대기 중 탭 닫힘)");
+                        throw new McpToolException("승인을 기다리는 동안 탭이 닫혀 입력하지 않았습니다.");
+                    }
+                    if (tab.Status != SessionStatus.Connected)
+                    {
+                        if (!auto) AuditLog.Write("send_to_terminal", new[] { target }, logged, "승인 후 취소 (대기 중 연결 끊김)");
+                        throw new McpToolException("승인을 기다리는 동안 연결이 끊겨 입력하지 않았습니다.");
+                    }
+                    var before = await tab.Session.ReadTerminalAsync(200) ?? "";
+                    // 자동 승인은 끝 줄바꿈을 뗀 줄만 판정했다 → 그 줄만 보내고 Enter 는 한 번 (원문 + \r 이면 Enter 두 번)
+                    var ok = tab.Session.SendText((auto ? McpHelpers.StripOneTrailingNewline(text) : text) + (enter ? "\r" : ""));
+                    AuditLog.Write("send_to_terminal", new[] { target }, logged,
+                        ok ? (auto ? "자동 승인(읽기 전용)·입력" : "승인·입력") : "실패(세션 끊김)");
+                    if (!ok) throw new McpToolException("세션이 연결되어 있지 않아 입력하지 못했습니다.");
+                    var head = auto ? "읽기 전용 명령이라 승인 없이 입력했습니다." : "입력했습니다.";
+                    // 탭 표시는 진행 중인 RDP 입력이 끝난 뒤 (입력 중 탭을 바꿔 끊지 않게). 여기서 취소돼도 명령은 이미 입력됐다
+                    try { await UnderRdpInputSectionAsync(() => { if (_tabs.Contains(tab)) SelectTab(tab); }); }
+                    catch (McpToolException) { throw new McpToolException($"{head} 결과 기다리기는 요청 취소로 중단했습니다 (명령은 이미 입력됨 — 다시 보내지 말 것)."); }
 
-                // 결과까지 기다려 함께 돌려준다 (Claude 가 wait_for_output 을 따로 부르는 왕복을 줄임):
-                // 화면이 바뀌고, 0.3초 동안 그대로이고, 셸 프롬프트로 돌아오면 끝.
-                // 여기부터 예외·취소가 나도 입력은 이미 됐다 — 메시지에 그 사실을 밝혀 다시 보내지 않게 한다
-                if (!enter || waitSec <= 0) return head + " 결과는 wait_for_output 으로 확인하세요.";
-                var sw = System.Diagnostics.Stopwatch.StartNew();
-                string last = before;
-                var lastChange = sw.Elapsed;
-                string Screen(string s) => $"\n[session {tab.Id}: {tab.Title}]\n" + string.Join("\n", s.Split('\n').TakeLast(lines));
-                while (sw.Elapsed.TotalSeconds < waitSec)
-                {
-                    try { await Task.Delay(150, ct); }
-                    catch (OperationCanceledException) { throw new McpToolException($"{head} 결과 기다리기는 요청 취소로 중단했습니다 (명령은 이미 입력됨 — 다시 보내지 말 것)."); }
-                    if (!_tabs.Contains(tab)) throw new McpToolException($"{head} 기다리는 동안 탭이 닫혔습니다.");
-                    var now = await tab.Session.ReadTerminalAsync(200) ?? "";
-                    if (tab.Status == SessionStatus.Disconnected) return $"{head} 기다리는 동안 연결이 끊겼습니다 ({sw.Elapsed.TotalSeconds:0.0}초)." + Screen(now);
-                    if (now != last) { last = now; lastChange = sw.Elapsed; continue; }
-                    if (now != before && sw.Elapsed - lastChange >= TimeSpan.FromMilliseconds(300) && await tab.Session.IsAtPromptAsync())
-                        return $"{head} 끝났습니다 ({sw.Elapsed.TotalSeconds:0.0}초)." + Screen(now);
-                    // 입력 전에 프롬프트를 알아보지 못했으면(zsh 테마 등) 출력이 1.5초 멈출 때 돌려준다.
-                    // 알아본 프롬프트였으면 프롬프트가 돌아오는 것만 끝으로 본다 (apt·docker pull·curl 처럼 중간에 조용한 명령을 끝난 것으로 오인하지 않게)
-                    if (!atPromptBefore && now != before && sw.Elapsed - lastChange >= TimeSpan.FromSeconds(1.5))
-                        return $"{head} 출력이 1.5초 동안 멈췄습니다 ({sw.Elapsed.TotalSeconds:0.0}초, 끝났는지는 화면으로 판단)." + Screen(now);
+                    // 결과까지 기다려 함께 돌려준다 (Claude 가 wait_for_output 을 따로 부르는 왕복을 줄임):
+                    // 화면이 바뀌고, 0.3초 동안 그대로이고, 셸 프롬프트로 돌아오면 끝.
+                    // 여기부터 예외·취소가 나도 입력은 이미 됐다 — 메시지에 그 사실을 밝혀 다시 보내지 않게 한다
+                    if (!enter || waitSec <= 0) return head + " 결과는 wait_for_output 으로 확인하세요.";
+                    var sw = System.Diagnostics.Stopwatch.StartNew();
+                    string last = before;
+                    var lastChange = sw.Elapsed;
+                    string Screen(string s) => $"\n[session {tab.Id}: {tab.Title}]\n" + string.Join("\n", s.Split('\n').TakeLast(lines));
+                    while (sw.Elapsed.TotalSeconds < waitSec)
+                    {
+                        try { await Task.Delay(150, ct); }
+                        catch (OperationCanceledException) { throw new McpToolException($"{head} 결과 기다리기는 요청 취소로 중단했습니다 (명령은 이미 입력됨 — 다시 보내지 말 것)."); }
+                        if (!_tabs.Contains(tab)) throw new McpToolException($"{head} 기다리는 동안 탭이 닫혔습니다.");
+                        var now = await tab.Session.ReadTerminalAsync(200) ?? "";
+                        if (tab.Status == SessionStatus.Disconnected) return $"{head} 기다리는 동안 연결이 끊겼습니다 ({sw.Elapsed.TotalSeconds:0.0}초)." + Screen(now);
+                        if (now != last) { last = now; lastChange = sw.Elapsed; continue; }
+                        if (now != before && sw.Elapsed - lastChange >= TimeSpan.FromMilliseconds(300) && await tab.Session.IsAtPromptAsync())
+                            return $"{head} 끝났습니다 ({sw.Elapsed.TotalSeconds:0.0}초)." + Screen(now);
+                        // 입력 전에 프롬프트를 알아보지 못했으면(zsh 테마 등) 출력이 1.5초 멈출 때 돌려준다.
+                        // 알아본 프롬프트였으면 프롬프트가 돌아오는 것만 끝으로 본다 (apt·docker pull·curl 처럼 중간에 조용한 명령을 끝난 것으로 오인하지 않게)
+                        if (!atPromptBefore && now != before && sw.Elapsed - lastChange >= TimeSpan.FromSeconds(1.5))
+                            return $"{head} 출력이 1.5초 동안 멈췄습니다 ({sw.Elapsed.TotalSeconds:0.0}초, 끝났는지는 화면으로 판단)." + Screen(now);
+                    }
+                    return $"{head} {waitSec:0.#}초 안에 셸 프롬프트로 돌아오지 않았습니다 (아직 실행 중이거나 입력을 기다리는 중). " +
+                           "wait_for_output 으로 이어서 기다리세요 (같은 명령을 다시 보내지 말 것)." + Screen(last);
                 }
-                return $"{head} {waitSec:0.#}초 안에 셸 프롬프트로 돌아오지 않았습니다 (아직 실행 중이거나 입력을 기다리는 중). " +
-                       "wait_for_output 으로 이어서 기다리세요 (같은 명령을 다시 보내지 말 것)." + Screen(last);
+                finally
+                {
+                    gate.Dispose();
+                }
             }));
 }

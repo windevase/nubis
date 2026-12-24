@@ -247,11 +247,57 @@ public static class SshAuth
             methods.Add(new PasswordUnlessSent(pw, state, prompter, info));
         }
         if (methods.Count == 0) throw new InvalidOperationException("인증 정보(비밀번호 또는 키)가 없습니다.");
-        var ci = new ConnectionInfo(tunnel?.LocalHost ?? host.Address, tunnel?.LocalPort ?? host.Port, user, methods.ToArray()) { Timeout = TimeSpan.FromSeconds(timeoutSec) };
+        var ci = new OwnedConnectionInfo(tunnel?.LocalHost ?? host.Address, tunnel?.LocalPort ?? host.Port, user, methods.ToArray()) { Timeout = TimeSpan.FromSeconds(timeoutSec) };
         ciRef = ci;
         if (prompter?.Banner is { } banner)
             ci.AuthenticationBanner += (_, e) => { if (!string.IsNullOrWhiteSpace(e.BannerMessage)) banner(e.BannerMessage); };
         return ci;
+    }
+
+    /// <summary>
+    /// 인증 수단과 개인키 리소스를 소유하고 Dispose 시 함께 해제하는 ConnectionInfo.
+    /// (SharedSftpClient 는 터미널의 ConnectionInfo 를 빌려 쓰므로 절대 해제하지 않는다)
+    /// </summary>
+    internal sealed class OwnedConnectionInfo : ConnectionInfo, IDisposable
+    {
+        private readonly IReadOnlyList<AuthenticationMethod> _ownedMethods;
+        private int _disposed;
+
+        public OwnedConnectionInfo(string host, int port, string username, AuthenticationMethod[] authenticationMethods)
+            : base(host, port, username, authenticationMethods)
+        {
+            _ownedMethods = authenticationMethods;
+        }
+
+        public void Dispose()
+        {
+            if (System.Threading.Interlocked.Exchange(ref _disposed, 1) != 0) return;
+            foreach (var m in _ownedMethods)
+            {
+                if (m is PrivateKeyAuthenticationMethod pk)
+                {
+                    foreach (var ks in pk.KeyFiles)
+                        if (ks is IDisposable kd)
+                            try { kd.Dispose(); } catch { }
+                }
+                if (m is IDisposable md)
+                    try { md.Dispose(); } catch { }
+            }
+        }
+    }
+
+    /// <summary>
+    /// 클라이언트를 닫고, 소유한 ConnectionInfo 가 있으면 함께 해제한다.
+    /// SharedSftpClient 는 터미널의 ConnectionInfo 를 빌려 쓰므로 절대 해제하지 않는다.
+    /// </summary>
+    internal static void DisposeClient(BaseClient? client)
+    {
+        if (client == null) return;
+        IDisposable? ownedInfo = null;
+        if (client is not SharedSftpClient)
+            try { ownedInfo = client.ConnectionInfo as IDisposable; } catch { }
+        try { client.Dispose(); } catch { }
+        try { ownedInfo?.Dispose(); } catch { }
     }
 
     /// <summary>
@@ -523,14 +569,29 @@ public static class SshAuth
         if (!string.IsNullOrEmpty(host.KeyMaterial))
         {
             var bytes = System.Text.Encoding.UTF8.GetBytes(host.KeyMaterial);
-            var ownPassphrase = !string.IsNullOrEmpty(host.KeyPassphrase);
-            var key = OpenKey(bytes, ownPassphrase ? host.KeyPassphrase : password, out var usedPass);
-            return (key, usedPass && !ownPassphrase);
+            try
+            {
+                var ownPassphrase = !string.IsNullOrEmpty(host.KeyPassphrase);
+                var key = OpenKey(bytes, ownPassphrase ? host.KeyPassphrase : password, out var usedPass);
+                return (key, usedPass && !ownPassphrase);
+            }
+            finally
+            {
+                System.Security.Cryptography.CryptographicOperations.ZeroMemory(bytes);
+            }
         }
         if (string.IsNullOrWhiteSpace(host.KeyPath)) return (null, false);
-        var ownFilePass = !string.IsNullOrEmpty(host.KeyPassphrase);
-        var fileKey = OpenKey(System.IO.File.ReadAllBytes(host.KeyPath), ownFilePass ? host.KeyPassphrase : password, out var filePass);
-        return (fileKey, filePass && !ownFilePass);
+        var fileBytes = System.IO.File.ReadAllBytes(host.KeyPath);
+        try
+        {
+            var ownFilePass = !string.IsNullOrEmpty(host.KeyPassphrase);
+            var fileKey = OpenKey(fileBytes, ownFilePass ? host.KeyPassphrase : password, out var filePass);
+            return (fileKey, filePass && !ownFilePass);
+        }
+        finally
+        {
+            System.Security.Cryptography.CryptographicOperations.ZeroMemory(fileBytes);
+        }
     }
 
     /// <summary>
@@ -589,9 +650,10 @@ public static class SshAuth
         {
             var path = System.IO.Path.Combine(dir, name);
             if (!System.IO.File.Exists(path)) continue;
+            byte[]? bytes = null;
             try
             {
-                var bytes = System.IO.File.ReadAllBytes(path);
+                bytes = System.IO.File.ReadAllBytes(path);
                 // 암호 걸린 PKCS#8 은 SSH.NET 이 "암호 필요" 예외를 내지 않으므로 먼저 본다 (OpenKey 와 같은 판단)
                 if (System.Text.Encoding.ASCII.GetString(bytes).Contains("-----BEGIN ENCRYPTED PRIVATE KEY-----", StringComparison.Ordinal))
                 {
@@ -602,6 +664,10 @@ public static class SshAuth
             }
             catch (SshPassPhraseNullOrEmptyException) { encrypted?.Add(name); }
             catch { /* 읽을 수 없거나 지원하지 않는 형식 */ }
+            finally
+            {
+                if (bytes != null) System.Security.Cryptography.CryptographicOperations.ZeroMemory(bytes);
+            }
         }
         return keys.ToArray();
     }

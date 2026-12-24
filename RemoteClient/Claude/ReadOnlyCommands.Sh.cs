@@ -188,17 +188,21 @@ public static partial class ReadOnlyCommands
                 // %(…) 셸 실행 · lua: · %{expand:…} 등 매크로 내장 함수 · URL 인자 거부. -p 는 패키지 파일·URL 을 읽는다(-qp http://…)
                 if (a.Any(x => x.Contains("%(") || x.Contains("lua:") || x.Contains("://") || RpmMacroRx.IsMatch(x))) return false;
                 bool IsQueryOpt(string x) => (IsShortOpt(x) && x[1] == 'q' && x.Skip(2).All(c => "ailcdfRsv".IndexOf(c) >= 0))
-                                             || x.StartsWith("--query", StringComparison.Ordinal);
+                                             || x == "--query";
                 if (!a.Any(IsQueryOpt)) return false;   // -q 없이 -i 는 설치
                 return a.All(x => !x.StartsWith('-') || IsQueryOpt(x) || x is "-a" or "-i" or "-l" or "-c" or "-d" or "-f" or "-R"
-                    or "--qf" or "--last" or "--changelog" or "--provides" or "--requires" or "--scripts" or "--whatprovides" or "--whatrequires"
-                    or "--info" or "--list" or "--all");
+                    or "--qf" or "--queryformat" or "--last" or "--changelog" or "--provides" or "--requires" or "--scripts" or "--whatprovides" or "--whatrequires"
+                    or "--info" or "--list" or "--all"
+                    || x.StartsWith("--qf=", StringComparison.Ordinal)
+                    || x.StartsWith("--queryformat=", StringComparison.Ordinal));
             }
             case "dpkg":
                 return a.Count > 0 && a[0] is "-l" or "-s" or "-L" or "-S" or "--list" or "--status" or "--listfiles" or "--search" or "-p" or "--print-avail"
                        && a.Skip(1).All(x => !x.StartsWith('-'));
             case "dpkg-query":
-                return true;
+                return a.Count > 0
+                       && a[0] is "-l" or "-W" or "-s" or "-L" or "-S" or "-p" or "--list" or "--show" or "--status" or "--listfiles" or "--search" or "--print-avail"
+                       && !a.Any(x => LongPrefix(x, "load-avail", "admindir", "root"));
             case "apt":
             case "apt-cache":
             {

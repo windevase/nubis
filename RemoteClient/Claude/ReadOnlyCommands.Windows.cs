@@ -48,10 +48,10 @@ public static partial class ReadOnlyCommands
         var noNul = Regex.Replace(bare, @"(\d)?>\s*nul(?![^\s&|)])|2>&1", " ", RegexOptions.IgnoreCase);
         if (noNul.Contains('>')) { reason = "파일로 출력(>)"; return false; }
         if (bare.Contains('%') && Regex.IsMatch(bare, @"%[^%\s]+%.*\(")) { reason = "변수 확장 실행"; return false; }
-        var segments = SplitSegments(command, DoubleQuoteOnly, singleAmpIsSeparator: true);
+        var segments = SplitCmdSegments(command);
         for (var si = 0; si < segments.Count; si++)
         {
-            var seg = segments[si];
+            var (seg, sep) = segments[si];
             var t = Tokens(seg, DoubleQuoteOnly);
             if (t.Any(x => x.Length == 0)) { reason = "빈 인자"; return false; }
             if (t.Count == 0) continue;
@@ -62,8 +62,8 @@ public static partial class ReadOnlyCommands
             { reason = $"내장 명령 이름의 .exe: {t[0]}"; return false; }
             var first = t[0].EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? t[0][..^4] : t[0];
             var args = t.Skip(1).ToList();
-            // 표준 입력을 기다리는 형태: 첫 구간(앞에 파이프가 없다)의 findstr · find · sort 에 파일 인자가 없으면 입력 대기로 끝나지 않는다
-            if (si == 0 && first.ToLowerInvariant() is "findstr" or "find" or "sort" && !WinHasFileOperand(first, args))
+            // 표준 입력을 기다리는 형태: 앞에 파이프(|)가 없는 구간의 findstr · find · sort 에 파일 인자가 없으면 입력 대기로 끝나지 않는다
+            if (sep != "|" && first.ToLowerInvariant() is "findstr" or "find" or "sort" && !WinHasFileOperand(first, args))
             { reason = $"표준 입력을 기다림(파일 인자 없음): {first}"; return false; }
             // date /t · time /t 는 현재 날짜·시각 출력 (/t 없이 쓰면 시스템 시각을 입력받아 바꾼다)
             if (first.ToLowerInvariant() is "date" or "time")
@@ -89,6 +89,38 @@ public static partial class ReadOnlyCommands
             return false;
         }
         return true;
+    }
+
+    /// <summary>cmd 명령을 따옴표 밖 구분자(; | &amp; &amp;&amp; || \n)로 나누며 각 구간 앞의 구분자를 기록한다.</summary>
+    private static List<(string Text, string Sep)> SplitCmdSegments(string s)
+    {
+        var parts = new List<(string Text, string Sep)>();
+        var sb = new System.Text.StringBuilder();
+        var sep = "";
+        char quote = '\0';
+        void Flush()
+        {
+            var text = sb.ToString().Trim();
+            sb.Clear();
+            if (text.Length > 0) parts.Add((text, sep));
+        }
+        for (var i = 0; i < s.Length; i++)
+        {
+            var c = s[i];
+            if (quote != '\0')
+            {
+                sb.Append(c);
+                if (c == quote) quote = '\0';
+                continue;
+            }
+            if (c == '"') { quote = c; sb.Append(c); continue; }
+            var two = i + 1 < s.Length ? s.Substring(i, 2) : "";
+            if (two is "&&" or "||") { Flush(); sep = two; i++; continue; }
+            if (c is ';' or '|' or '\n' or '&') { Flush(); sep = c.ToString(); continue; }
+            sb.Append(c);
+        }
+        Flush();
+        return parts;
     }
 
     /// <summary>구간 원문의 첫 낱말(공백 전까지)에 큰따옴표가 있다</summary>

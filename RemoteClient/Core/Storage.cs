@@ -810,6 +810,31 @@ public sealed class AppSettings
     public int CloudSyncIntervalMinutes { get; set; }
     /// <summary>SFTP 다운로드가 끝나면 탐색기 열기</summary>
     public bool SftpOpenFolderAfterDownload { get; set; } = true;
+
+    /// <summary>JSON null 로 덮어써진 참조형 속성·컬렉션 null 항목을 기본값으로 되돌린다</summary>
+    internal AppSettings Normalize()
+    {
+        TerminalTheme ??= TerminalThemes.DefaultId;
+        FontFamily ??= "Cascadia Mono";
+        SftpEditor ??= "";
+        KubectlPath ??= "";
+        Login ??= new();
+        Login.ClientId ??= "";
+        Login.Tenant ??= "organizations";
+        Login.AllowedAccounts ??= new();
+        Login.AllowedAccounts.RemoveAll(a => a == null);
+        Login.GitHubOrg ??= "";
+        Login.OwnerKey ??= "";
+        Login.PreviousOwnerKey ??= "";
+        CloudPaths = CloudPaths == null
+            ? new()
+            : CloudPaths.Where(kv => kv.Key != null && kv.Value != null).ToDictionary(kv => kv.Key, kv => kv.Value);
+        CollapsedGroups ??= new();
+        CollapsedGroups.RemoveAll(g => g == null);
+        ExpandedCloudGroups ??= new();
+        ExpandedCloudGroups.RemoveAll(g => g == null);
+        return this;
+    }
 }
 
 /// <summary>
@@ -830,9 +855,9 @@ public static class SettingsStore
 
     private static AppSettings Load(string path) => Load(path, out _);
 
-    private static AppSettings Load(string path, out bool failed) =>
+    internal static AppSettings Load(string path, out bool failed) =>
         // .bak 자동 복구 안 함: 사용자가 settings.json 을 직접 고치다 틀려도 예전(로그인이 켜진) 설정으로 되돌아가지 않고 기본값으로
-        SafeFile.Load(path, s => JsonSerializer.Deserialize<AppSettings>(s), () => new AppSettings(), out failed, restoreBackup: false);
+        SafeFile.Load(path, s => (JsonSerializer.Deserialize<AppSettings>(s) ?? throw new JsonException("settings root is null")).Normalize(), () => new AppSettings(), out failed, restoreBackup: false);
 
     /// <summary>
     /// 공통 settings.json 읽기. 읽지 못해 기본값으로 시작하면 로그인은 꺼지지만(갇히지 않게), 소유자 프로필 이름(OwnerKey)까지
@@ -851,7 +876,7 @@ public static class SettingsStore
         try
         {
             if (!File.Exists(bakPath)) return;
-            var bak = JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(bakPath).TrimStart('﻿'));
+            var bak = JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(bakPath).TrimStart('﻿'))?.Normalize();
             if (bak?.Login == null) return;
             if (target.Login.OwnerKey.Length == 0) target.Login.OwnerKey = bak.Login.OwnerKey ?? "";
             if (target.Login.PreviousOwnerKey.Length == 0) target.Login.PreviousOwnerKey = bak.Login.PreviousOwnerKey ?? "";
@@ -868,7 +893,7 @@ public static class SettingsStore
         if (!AppPaths.UsingProfile) { Current = Global; return; }
         if (File.Exists(FilePath)) { Current = Load(FilePath); StripGlobalOnly(Current); return; }   // 예전에 복사된 로그인 사본은 다음 저장 때 빠진다
         Current = inheritGlobal
-            ? JsonSerializer.Deserialize<AppSettings>(JsonSerializer.Serialize(Global)) ?? new AppSettings()
+            ? (JsonSerializer.Deserialize<AppSettings>(JsonSerializer.Serialize(Global)) ?? new AppSettings()).Normalize()
             : new AppSettings();
         // 로그인 설정은 공통 settings.json 에만 둔다 — 프로필 사본에 남으면 아무도 읽지 않는 Client Secret 사본이 생기고,
         // "로그인을 끄려면 settings.json 의 Login → Provider" 안내를 따라 프로필 쪽 파일을 고쳐도 효과가 없어 헷갈린다

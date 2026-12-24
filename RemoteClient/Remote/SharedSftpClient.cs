@@ -19,10 +19,20 @@ public sealed class SharedSftpClient : SftpClient
     private static readonly PropertyInfo? SessionProperty =
         typeof(BaseClient).GetProperty("Session", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
 
+    private static readonly PropertyInfo? IsConnectedProperty =
+        SessionProperty?.PropertyType.GetProperty("IsConnected", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+
     /// <summary>세션 공유가 가능한 SSH.NET 버전인가 (업데이트로 내부 구조가 바뀌었는지 테스트가 확인)</summary>
     public static bool Supported => SessionProperty is { GetMethod: not null, SetMethod: not null };
 
-    private SharedSftpClient(ConnectionInfo info) : base(info) { }
+    private readonly object _borrowedSession;
+
+    private SharedSftpClient(ConnectionInfo info, object borrowedSession) : base(info)
+    {
+        _borrowedSession = borrowedSession;
+        // 공유 SFTP 클라이언트가 새 세션으로 폴백해 임의 호스트키를 신뢰하는 일을 원천 차단한다
+        HostKeyReceived += (_, e) => e.CanTrust = false;
+    }
 
     /// <summary>SFTP 요청 하나의 응답 대기 상한 (목록 한 묶음 · 파일 한 조각)</summary>
     public static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(60);
@@ -47,7 +57,7 @@ public sealed class SharedSftpClient : SftpClient
         // ConnectionInfo 는 터미널 것을 그대로 쓴다 (공개 생성자는 소유하지 않으므로 닫을 때 해제하지 않음)
         // OperationTimeout: SSH.NET 기본값은 무제한이라, 목록 조회 중에 탭이 닫혀 터미널 세션이 끊기면 요청이 응답을 영원히 기다리며
         // 백그라운드 스레드와 탭 화면 전체를 붙잡았다 (2026-11-15 테스트베드 dotnet-dump gcroot 로 확인). 요청 하나 기준이라 큰 전송엔 영향 없음
-        var client = new SharedSftpClient(shell.ConnectionInfo)
+        var client = new SharedSftpClient(shell.ConnectionInfo, session)
         {
             SftpServerCommand = serverCommand, SftpServerPreamble = preamble, OperationTimeout = RequestTimeout,
         };
@@ -72,6 +82,24 @@ public sealed class SharedSftpClient : SftpClient
         }
     }
 
+    protected override void OnConnecting()
+    {
+        var current = SessionProperty?.GetValue(this);
+        if (!ReferenceEquals(current, _borrowedSession) || !IsSessionConnected(_borrowedSession))
+        {
+            Release();
+            throw new Renci.SshNet.Common.SshConnectionException("Shared terminal session disconnected.");
+        }
+        base.OnConnecting();
+    }
+
+    private static bool IsSessionConnected(object session)
+    {
+        var prop = session.GetType().GetProperty("IsConnected", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)
+                   ?? IsConnectedProperty;
+        return prop?.GetValue(session) is true;
+    }
+
     protected override void OnConnected()
     {
         try { base.OnConnected(); }
@@ -90,5 +118,9 @@ public sealed class SharedSftpClient : SftpClient
         base.OnDisconnecting();
     }
 
-    private void Release() => SessionProperty?.SetValue(this, null);
+    private void Release()
+    {
+        if (SessionProperty != null && ReferenceEquals(SessionProperty.GetValue(this), _borrowedSession))
+            SessionProperty.SetValue(this, null);
+    }
 }

@@ -1,8 +1,11 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Runtime.ExceptionServices;
+using System.Threading;
+using System.Threading.Tasks;
 using Renci.SshNet;
 using Renci.SshNet.Common;
 
@@ -43,6 +46,221 @@ public static class SftpRaw
                 new[] { SessionType, typeof(string), typeof(FileMode), typeof(FileAccess), typeof(int), typeof(bool) },
                 null)
             : null;
+
+    private static readonly Type? FlagsType = typeof(SftpClient).Assembly.GetType("Renci.SshNet.Sftp.Flags");
+    private static readonly MethodInfo? OpenAsyncMethod =
+        SessionType != null && FlagsType != null
+            ? SessionType.GetMethod("RequestOpenAsync", new[] { typeof(string), FlagsType, typeof(CancellationToken) })
+            : null;
+    private static readonly MethodInfo? WriteAsyncMethod =
+        SessionType?.GetMethod("RequestWriteAsync", new[] { typeof(byte[]), typeof(ulong), typeof(byte[]), typeof(int), typeof(int), typeof(CancellationToken) });
+    private static readonly MethodInfo? CloseAsyncMethod =
+        SessionType?.GetMethod("RequestCloseAsync", new[] { typeof(byte[]), typeof(CancellationToken) });
+    private static readonly MethodInfo? OptimalWriteLengthMethod =
+        SessionType?.GetMethod("CalculateOptimalWriteLength", new[] { typeof(uint), typeof(byte[]) });
+    private static readonly object? WriteCreateNewFlags =
+        FlagsType != null && Enum.IsDefined(FlagsType, "Write") && Enum.IsDefined(FlagsType, "CreateNew")
+            ? Enum.ToObject(FlagsType, Convert.ToUInt32(Enum.Parse(FlagsType, "Write")) | Convert.ToUInt32(Enum.Parse(FlagsType, "CreateNew")))
+            : null;
+
+    /// <summary>동시 파이프라인 쓰기 요청 최대 개수</summary>
+    internal const int MaxConcurrentWrites = 32;
+
+    /// <summary>REALPATH 없이 SSH_FXP_OPEN(CREAT|EXCL|WRITE) 으로 새 파일을 열고 파이프라인 쓰기를 할 수 있는가</summary>
+    public static bool UploadCreateNewSupported =>
+        (SessionProperty?.GetMethod != null || SessionField != null) &&
+        OpenAsyncMethod != null && WriteAsyncMethod != null && CloseAsyncMethod != null &&
+        OptimalWriteLengthMethod != null && WriteCreateNewFlags != null;
+
+    /// <summary>
+    /// 경로를 REALPATH 로 풀지 않고 SSH_FXP_OPEN(CREAT|EXCL|WRITE) 으로 새 파일을 연 뒤,
+    /// 최대 <see cref="MaxConcurrentWrites"/>개의 동시 RequestWriteAsync 요청을 파이프라인으로 보낸다.
+    /// 파일이 생성되기 전(RequestOpenAsync 실패)에는 <paramref name="onCreated"/> 가 호출되지 않는다.
+    /// </summary>
+    internal static async Task UploadCreateNewAsync(
+        SftpClient client,
+        Stream input,
+        string path,
+        Action<ulong>? onProgress,
+        CancellationToken ct,
+        Action? onCreated = null)
+    {
+        RequireAbsolute(path);
+        ArgumentNullException.ThrowIfNull(client);
+        ArgumentNullException.ThrowIfNull(input);
+        if (!UploadCreateNewSupported)
+            throw new NotSupportedException("ISftpSession async pipelined write methods are not available in this SSH.NET version.");
+        var session = (SessionProperty?.GetMethod != null ? SessionProperty.GetValue(client) : SessionField!.GetValue(client))
+                      ?? throw new SshConnectionException("Client not connected.");
+
+        byte[]? handle = null;
+        try
+        {
+            Task<byte[]> openTask;
+            try
+            {
+                openTask = (Task<byte[]>)OpenAsyncMethod!.Invoke(session, new object[] { path, WriteCreateNewFlags!, ct })!;
+            }
+            catch (TargetInvocationException ex) when (ex.InnerException != null)
+            {
+                ExceptionDispatchInfo.Capture(ex.InnerException).Throw();
+                throw;
+            }
+            handle = await openTask.ConfigureAwait(false);
+            onCreated?.Invoke();
+
+            uint optimal;
+            try
+            {
+                optimal = (uint)OptimalWriteLengthMethod!.Invoke(session, new object[] { client.BufferSize, handle })!;
+            }
+            catch (TargetInvocationException ex) when (ex.InnerException != null)
+            {
+                ExceptionDispatchInfo.Capture(ex.InnerException).Throw();
+                throw;
+            }
+            var chunkSize = (int)Math.Max(1u, Math.Min(optimal == 0 ? 32768u : optimal, 1024u * 1024u));
+
+            var capturedHandle = handle;
+            await PipelineWriteAsync(
+                input,
+                chunkSize,
+                MaxConcurrentWrites,
+                (serverOffset, buffer, count, token) =>
+                {
+                    try
+                    {
+                        return (Task)WriteAsyncMethod!.Invoke(session, new object[] { capturedHandle, serverOffset, buffer, 0, count, token })!;
+                    }
+                    catch (TargetInvocationException ex) when (ex.InnerException != null)
+                    {
+                        ExceptionDispatchInfo.Capture(ex.InnerException).Throw();
+                        throw;
+                    }
+                },
+                onProgress,
+                ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            if (handle != null)
+            {
+                try
+                {
+                    await ((Task)CloseAsyncMethod!.Invoke(session, new object[] { handle, CancellationToken.None })!).ConfigureAwait(false);
+                }
+                catch { }
+            }
+        }
+    }
+
+    /// <summary>
+    /// 입력 스트림을 최대 <paramref name="maxInFlight"/>개의 동시 비동기 쓰기 작업으로 파이프라인 전송한다.
+    /// 각 청크 버퍼는 해당 쓰기 작업이 완료된 뒤에만 재사용된다.
+    /// </summary>
+    internal static async Task PipelineWriteAsync(
+        Stream input,
+        int chunkSize,
+        int maxInFlight,
+        Func<ulong, byte[], int, CancellationToken, Task> writeAsync,
+        Action<ulong>? onProgress,
+        CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(input);
+        ArgumentNullException.ThrowIfNull(writeAsync);
+        if (chunkSize <= 0) throw new ArgumentOutOfRangeException(nameof(chunkSize));
+        if (maxInFlight <= 0) throw new ArgumentOutOfRangeException(nameof(maxInFlight));
+
+        var capacity = Math.Min(maxInFlight, MaxConcurrentWrites);
+        var freeBuffers = new Queue<byte[]>(capacity);
+        var active = new List<(Task Task, byte[] Buffer, int Length)>(capacity);
+        ulong offset = 0;
+        ulong completed = 0;
+        Exception? firstError = null;
+
+        byte[] RentBuffer() => freeBuffers.Count > 0 ? freeBuffers.Dequeue() : new byte[chunkSize];
+
+        async Task DrainOneAsync()
+        {
+            var finished = await Task.WhenAny(active.Select(a => a.Task)).ConfigureAwait(false);
+            for (var i = active.Count - 1; i >= 0; i--)
+            {
+                if (active[i].Task != finished) continue;
+                var item = active[i];
+                active.RemoveAt(i);
+                try
+                {
+                    await item.Task.ConfigureAwait(false);
+                    completed += (ulong)item.Length;
+                    onProgress?.Invoke(completed);
+                }
+                catch (Exception ex)
+                {
+                    firstError ??= ex;
+                }
+                finally
+                {
+                    freeBuffers.Enqueue(item.Buffer);
+                }
+                break;
+            }
+        }
+
+        try
+        {
+            while (true)
+            {
+                ct.ThrowIfCancellationRequested();
+                if (firstError != null) ExceptionDispatchInfo.Capture(firstError).Throw();
+
+                var buf = RentBuffer();
+                int n;
+                try
+                {
+                    n = await input.ReadAsync(buf.AsMemory(0, chunkSize), ct).ConfigureAwait(false);
+                }
+                catch
+                {
+                    freeBuffers.Enqueue(buf);
+                    throw;
+                }
+                if (n <= 0)
+                {
+                    freeBuffers.Enqueue(buf);
+                    break;
+                }
+
+                Task writeTask;
+                try
+                {
+                    writeTask = writeAsync(offset, buf, n, ct);
+                }
+                catch
+                {
+                    freeBuffers.Enqueue(buf);
+                    throw;
+                }
+                offset += (ulong)n;
+                active.Add((writeTask, buf, n));
+
+                if (active.Count >= maxInFlight)
+                    await DrainOneAsync().ConfigureAwait(false);
+            }
+
+            while (active.Count > 0)
+                await DrainOneAsync().ConfigureAwait(false);
+
+            if (firstError != null) ExceptionDispatchInfo.Capture(firstError).Throw();
+        }
+        finally
+        {
+            if (active.Count > 0)
+            {
+                try { await Task.WhenAll(active.Select(a => a.Task)).ConfigureAwait(false); }
+                catch { }
+            }
+        }
+    }
 
     /// <summary>REALPATH 없이 SSH_FXP_OPEN(CREAT|EXCL|WRITE) 으로 새 파일 스트림을 열 수 있는가</summary>
     public static bool OpenCreateNewSupported =>

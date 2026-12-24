@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Windows;
 using System.Windows.Threading;
 
@@ -10,101 +12,135 @@ public partial class App : Application
     /// <summary>App.Restart 로 띄운 새 프로세스: 이전 프로세스가 끝날 때까지 기다린 뒤 시작</summary>
     private const string WaitPreviousArg = "--wait-previous";
 
+    /// <summary>CloudPaths.Apply 가 덮어쓰는 클라우드 인증 환경변수 목록</summary>
+    internal static readonly string[] CloudEnvKeys =
+    {
+        "AWS_CONFIG_FILE",
+        "AWS_SHARED_CREDENTIALS_FILE",
+        "GOOGLE_APPLICATION_CREDENTIALS",
+        "AZURE_CONFIG_DIR",
+        "OCI_CLI_CONFIG_FILE",
+    };
+
+    /// <summary>앱 시작 시점(CloudPaths.Apply 전)의 클라우드 인증 환경변수 원본</summary>
+    private static Dictionary<string, string?>? _initialCloudEnv;
+
+    /// <summary>자식 프로세스 환경변수를 앱 시작 전 클라우드 인증 환경변수 상태로 복원한다</summary>
+    internal static void RestoreInitialCloudEnv(IDictionary<string, string?> env, IReadOnlyDictionary<string, string?>? initial)
+    {
+        if (initial == null) return;
+        foreach (var (k, v) in initial)
+        {
+            if (v == null) env.Remove(k);
+            else env[k] = v;
+        }
+    }
+
     protected override void OnStartup(StartupEventArgs e)
     {
+        _initialCloudEnv ??= CloudEnvKeys.ToDictionary(k => k, Environment.GetEnvironmentVariable);
         base.OnStartup(e);
         DispatcherUnhandledException += OnUnhandled;
 
-        // 같은 데이터 폴더에는 한 인스턴스만 — 두 개가 각자 들고 있는 목록으로 저장하면 서로의 변경을 덮어쓴다.
-        // 이미 실행 중이면 명령줄(--connect · --claude)을 그쪽에 넘기고(창을 앞으로) 종료
-        var restarted = Array.Exists(e.Args, a => a.Equals(WaitPreviousArg, StringComparison.OrdinalIgnoreCase));
-        if (!SingleInstance.TryAcquire(AppPaths.RootDir, restarted ? RestartWaitMs : 0))
+        try
         {
-            L.Init(SettingsStore.Global.Language);
-            if (restarted)
+            // 같은 데이터 폴더에는 한 인스턴스만 — 두 개가 각자 들고 있는 목록으로 저장하면 서로의 변경을 덮어쓴다.
+            // 이미 실행 중이면 명령줄(--connect · --claude)을 그쪽에 넘기고(창을 앞으로) 종료
+            var restarted = Array.Exists(e.Args, a => a.Equals(WaitPreviousArg, StringComparison.OrdinalIgnoreCase));
+            if (!SingleInstance.TryAcquire(AppPaths.RootDir, restarted ? RestartWaitMs : 0))
             {
-                // 다시 시작: 끝나 가는 이전 프로세스에 명령줄을 넘기면 "넘김 성공" 으로 이쪽이 끝나고 곧 이전 것도 끝나 앱이 사라진다.
-                // 그래서 넘기지 않고, 이전 프로세스가 끝나지 않으면 알리고 끝낸다
-                Dialog.Show(L.T("이전 Nubis 가 끝나지 않아 다시 시작하지 못했습니다.\n작업 관리자에서 남아 있는 Nubis.exe 가 끝났는지 확인한 뒤 직접 실행하세요."),
-                    "Nubis", MessageBoxButton.OK, MessageBoxImage.Warning);
-            }
-            else
-            {
-                switch (SingleInstance.Forward(AppPaths.RootDir, Environment.GetCommandLineArgs()))
+                L.Init(SettingsStore.Global.Language);
+                if (restarted)
                 {
-                    case ForwardResult.Delivered: break;
-                    case ForwardResult.NoResponse:
-                        Dialog.Show(L.T("Nubis 가 응답하지 않습니다 (이미 실행 중인 프로세스가 멈췄거나 창 없이 남아 있습니다).\n작업 관리자에서 남아 있는 Nubis.exe 를 끝낸 뒤 다시 실행하세요."),
-                            "Nubis", MessageBoxButton.OK, MessageBoxImage.Warning);
-                        break;
-                    default:
-                        Dialog.Show(L.T("Nubis 가 이미 실행 중입니다. 실행 중인 창을 사용하세요."), "Nubis", MessageBoxButton.OK, MessageBoxImage.Information);
-                        break;
+                    // 다시 시작: 끝나 가는 이전 프로세스에 명령줄을 넘기면 "넘김 성공" 으로 이쪽이 끝나고 곧 이전 것도 끝나 앱이 사라진다.
+                    // 그래서 넘기지 않고, 이전 프로세스가 끝나지 않으면 알리고 끝낸다
+                    Dialog.Show(L.T("이전 Nubis 가 끝나지 않아 다시 시작하지 못했습니다.\n작업 관리자에서 남아 있는 Nubis.exe 가 끝났는지 확인한 뒤 직접 실행하세요."),
+                        "Nubis", MessageBoxButton.OK, MessageBoxImage.Warning);
                 }
+                else
+                {
+                    switch (SingleInstance.Forward(AppPaths.RootDir, Environment.GetCommandLineArgs()))
+                    {
+                        case ForwardResult.Delivered: break;
+                        case ForwardResult.NoResponse:
+                            Dialog.Show(L.T("Nubis 가 응답하지 않습니다 (이미 실행 중인 프로세스가 멈췄거나 창 없이 남아 있습니다).\n작업 관리자에서 남아 있는 Nubis.exe 를 끝낸 뒤 다시 실행하세요."),
+                                "Nubis", MessageBoxButton.OK, MessageBoxImage.Warning);
+                            break;
+                        default:
+                            Dialog.Show(L.T("Nubis 가 이미 실행 중입니다. 실행 중인 창을 사용하세요."), "Nubis", MessageBoxButton.OK, MessageBoxImage.Information);
+                            break;
+                    }
+                }
+                Shutdown();
+                return;
             }
+            SingleInstance.StartServer(AppPaths.RootDir, AcceptForwardedArgs);
+
+            CloudPaths.Apply();   // 사용자가 지정한 클라우드 인증 경로를 환경변수로 적용
+
+            // 화면 언어: 처음 실행이면 고르게 하고(한국어 기본), 앱 전체 문구에 적용 (바꾸면 다시 시작해야 적용)
+            LanguageWindow.EnsureChosen();
+            L.Init(SettingsStore.Global.Language);
+            AppPaths.ReportLegacyLeftovers();   // 예전 폴더에 지우지 못하고 남은 평문 서버·계정 파일 (시작 경고로)
+
+            // 시작 화면 로그인 (설정한 경우). 로그인에 실패·취소하면 메인 창을 열지 않고 종료
+            if (!LoginWindow.EnsureAtStartup(out var signedIn, out var pendingLoginAudit))
+            {
+                Shutdown();
+                return;
+            }
+
+            // 계정별 프로필: 로그인한 계정(또는 로그인을 껐을 때 소유자)의 폴더로 데이터 위치를 바꾼다.
+            // 소유자가 처음 로그인하면 로그인을 켜기 전 공통 폴더의 데이터를 넘겨받는다.
+            var cfg = SettingsStore.Global.Login;
+            // 소유자 기능이 생기기 전에 로그인을 설정한 경우: 업그레이드 후 처음 로그인한 계정을 소유자로 (기존 데이터를 넘겨받음)
+            if (cfg.Enabled && cfg.OwnerKey.Length == 0 && signedIn != null)
+            {
+                SettingsStore.UpdateGlobal(s => s.Login.OwnerKey = signedIn);
+                cfg = SettingsStore.Global.Login;
+            }
+            if (Profiles.Choose(cfg, signedIn, Profiles.Exists) is { } key)
+            {
+                Profiles.ActiveKey = key;
+                var dir = Profiles.Dir(key);
+                var owner = string.Equals(key, cfg.OwnerKey, StringComparison.OrdinalIgnoreCase);
+                // 예전 소유자 프로필을 옮기지 못했으면 이번 실행은 예전 폴더를 그대로 쓴다 (빈 새 폴더로 시작해 데이터가 가려지지 않게).
+                // PreviousOwnerKey 가 남아 있어 다음 실행 때 다시 옮긴다
+                if (owner && !Profiles.ClaimOwner(cfg, dir, AppPaths.RootDir, AppPaths.UsersDir))
+                    dir = Profiles.DirForRun(cfg, dir, AppPaths.UsersDir, claimed: false);
+                AppPaths.UseDataDir(dir);
+                SettingsStore.UseProfile(inheritGlobal: owner);
+                // 클라우드 인증 경로는 계정별 설정(CloudPaths)이다 — 위 처음 적용은 공통 설정 기준이라 프로필 설정으로 다시 적용
+                // (AWS 자격 체인 · OCI_CLI_CONFIG_FILE 등 환경변수가 다른 프로필 값으로 남지 않게)
+                CloudPaths.Apply();
+            }
+            if (pendingLoginAudit is { } audit)
+                AuditLog.Write("login", audit.Targets, audit.Action, audit.Detail);
+
+            // vault.json 을 미리 읽는다 — 처음 쓸 때 읽으면 읽기 실패 경고가 시작 경고 창(메인 창 Loaded)에 실리지 않는다
+            try { VaultStore.Preload(); } catch { }
+            try { K8sStore.Preload(); } catch { }
+            // 지난 실행이 비정상 종료해 남은 복호화 kubeconfig (다른 Nubis 가 쓰는 중인 파일은 열려 있어 남는다).
+            // 이번에 쓰는 프로필뿐 아니라 공통 폴더와 모든 계정 프로필 (지난 실행이 다른 계정이었을 수 있다)
+            try { SecureTempFile.CleanupStale(SecureTempFile.K8sDir); } catch { }
+            try { SecureTempFile.CleanupAllStale(AppPaths.RootDir, AppPaths.UsersDir); } catch { }
+            // 지난 실행이 남긴 SFTP 편집 임시 폴더 (하루 넘게 손대지 않은 것만) — 백그라운드에서, 시작을 늦추지 않게
+            _ = SftpPanel.CleanupTempOnStartup();
+
+            var main = new MainWindow();
+            MainWindow = main;
+            ShutdownMode = ShutdownMode.OnMainWindowClose;
+            SettingsStore.SaveBlocked += OnSettingsSaveBlocked;
+            main.Loaded += (_, _) => Dispatcher.BeginInvoke(ShowSettingsSaveBlockedToast, DispatcherPriority.ApplicationIdle);
+            main.Show();
+            _startupDone = true;
+        }
+        catch (Exception ex)
+        {
+            _startupFailed = true;
+            ReportUnhandled(ex);
             Shutdown();
-            return;
         }
-        SingleInstance.StartServer(AppPaths.RootDir, AcceptForwardedArgs);
-
-        CloudPaths.Apply();   // 사용자가 지정한 클라우드 인증 경로를 환경변수로 적용
-
-        // 화면 언어: 처음 실행이면 고르게 하고(한국어 기본), 앱 전체 문구에 적용 (바꾸면 다시 시작해야 적용)
-        LanguageWindow.EnsureChosen();
-        L.Init(SettingsStore.Global.Language);
-        AppPaths.ReportLegacyLeftovers();   // 예전 폴더에 지우지 못하고 남은 평문 서버·계정 파일 (시작 경고로)
-
-        // 시작 화면 로그인 (설정한 경우). 로그인에 실패·취소하면 메인 창을 열지 않고 종료
-        if (!LoginWindow.EnsureAtStartup(out var signedIn, out var pendingLoginAudit))
-        {
-            Shutdown();
-            return;
-        }
-
-        // 계정별 프로필: 로그인한 계정(또는 로그인을 껐을 때 소유자)의 폴더로 데이터 위치를 바꾼다.
-        // 소유자가 처음 로그인하면 로그인을 켜기 전 공통 폴더의 데이터를 넘겨받는다.
-        var cfg = SettingsStore.Global.Login;
-        // 소유자 기능이 생기기 전에 로그인을 설정한 경우: 업그레이드 후 처음 로그인한 계정을 소유자로 (기존 데이터를 넘겨받음)
-        if (cfg.Enabled && cfg.OwnerKey.Length == 0 && signedIn != null)
-        {
-            SettingsStore.UpdateGlobal(s => s.Login.OwnerKey = signedIn);
-            cfg = SettingsStore.Global.Login;
-        }
-        if (Profiles.Choose(cfg, signedIn, Profiles.Exists) is { } key)
-        {
-            Profiles.ActiveKey = key;
-            var dir = Profiles.Dir(key);
-            var owner = string.Equals(key, cfg.OwnerKey, StringComparison.OrdinalIgnoreCase);
-            // 예전 소유자 프로필을 옮기지 못했으면 이번 실행은 예전 폴더를 그대로 쓴다 (빈 새 폴더로 시작해 데이터가 가려지지 않게).
-            // PreviousOwnerKey 가 남아 있어 다음 실행 때 다시 옮긴다
-            if (owner && !Profiles.ClaimOwner(cfg, dir, AppPaths.RootDir, AppPaths.UsersDir))
-                dir = Profiles.DirForRun(cfg, dir, AppPaths.UsersDir, claimed: false);
-            AppPaths.UseDataDir(dir);
-            SettingsStore.UseProfile(inheritGlobal: owner);
-            // 클라우드 인증 경로는 계정별 설정(CloudPaths)이다 — 위 처음 적용은 공통 설정 기준이라 프로필 설정으로 다시 적용
-            // (AWS 자격 체인 · OCI_CLI_CONFIG_FILE 등 환경변수가 다른 프로필 값으로 남지 않게)
-            CloudPaths.Apply();
-        }
-        if (pendingLoginAudit is { } audit)
-            AuditLog.Write("login", audit.Targets, audit.Action, audit.Detail);
-
-        // vault.json 을 미리 읽는다 — 처음 쓸 때 읽으면 읽기 실패 경고가 시작 경고 창(메인 창 Loaded)에 실리지 않는다
-        try { VaultStore.Preload(); } catch { }
-        try { K8sStore.Preload(); } catch { }
-        // 지난 실행이 비정상 종료해 남은 복호화 kubeconfig (다른 Nubis 가 쓰는 중인 파일은 열려 있어 남는다).
-        // 이번에 쓰는 프로필뿐 아니라 공통 폴더와 모든 계정 프로필 (지난 실행이 다른 계정이었을 수 있다)
-        try { SecureTempFile.CleanupStale(SecureTempFile.K8sDir); } catch { }
-        try { SecureTempFile.CleanupAllStale(AppPaths.RootDir, AppPaths.UsersDir); } catch { }
-        // 지난 실행이 남긴 SFTP 편집 임시 폴더 (하루 넘게 손대지 않은 것만) — 백그라운드에서, 시작을 늦추지 않게
-        _ = SftpPanel.CleanupTempOnStartup();
-
-        var main = new MainWindow();
-        MainWindow = main;
-        ShutdownMode = ShutdownMode.OnMainWindowClose;
-        SettingsStore.SaveBlocked += OnSettingsSaveBlocked;
-        main.Loaded += (_, _) => Dispatcher.BeginInvoke(ShowSettingsSaveBlockedToast, DispatcherPriority.ApplicationIdle);
-        main.Show();
-        _startupDone = true;
     }
 
     private bool _settingsBlockedToastShown;
@@ -129,6 +165,12 @@ public partial class App : Application
     /// <summary>시작 과정(언어·로그인 창, 메인 창 만들기)이 끝났는지 — 그 전에는 보이는 창이 없어도 응답하는 것으로 본다</summary>
     private volatile bool _startupDone;
 
+    /// <summary>시작 과정에서 예외가 발생해 종료 중인지</summary>
+    private volatile bool _startupFailed;
+
+    internal static bool ShouldAcceptForwardedArgs(bool startupDone, bool startupFailed, bool hasVisibleWindow) =>
+        !startupFailed && (!startupDone || hasVisibleWindow);
+
     /// <summary>
     /// 파이프 서버 스레드에서 부른다: UI 스레드가 명령을 받아 처리하기 시작하면 true (응답 바이트 1).
     /// UI 스레드가 멈췄거나(4초 안에 실행되지 않음) 시작이 끝났는데 보이는 창이 없으면(창 없이 남은 프로세스) false —
@@ -142,7 +184,7 @@ public partial class App : Application
         {
             Dispatcher.InvokeAsync(() =>
             {
-                accepted = !_startupDone || HasVisibleWindow();
+                accepted = ShouldAcceptForwardedArgs(_startupDone, _startupFailed, HasVisibleWindow());
                 ready.Set();
                 if (accepted) OnForwardedArgs(args);
             });
@@ -186,7 +228,9 @@ public partial class App : Application
                 return false;
             }
             // 새 프로세스는 이 프로세스가 끝나 단일 인스턴스 잠금이 풀릴 때까지 기다렸다가 시작한다
-            if (System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(exe, WaitPreviousArg) { UseShellExecute = false }) == null)
+            var psi = new System.Diagnostics.ProcessStartInfo(exe, WaitPreviousArg) { UseShellExecute = false };
+            RestoreInitialCloudEnv(psi.Environment, _initialCloudEnv);
+            if (System.Diagnostics.Process.Start(psi) == null)
             {
                 Dialog.Show(L.T("새 Nubis 프로세스를 시작하지 못했습니다. 직접 닫고 다시 실행하세요."),
                     "Nubis", MessageBoxButton.OK, MessageBoxImage.Error);
@@ -204,18 +248,28 @@ public partial class App : Application
         return true;
     }
 
-    private static void OnUnhandled(object sender, DispatcherUnhandledExceptionEventArgs e)
+    private static void ReportUnhandled(Exception ex)
     {
         try
         {
             LogFiles.Rotate(Path.Combine(AppPaths.DataDir, "error.log"));
             File.AppendAllText(Path.Combine(AppPaths.DataDir, "error.log"),
-                $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] {e.Exception}\r\n\r\n");
+                $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] {ex}\r\n\r\n");
         }
         catch { /* 로그 실패는 무시 */ }
 
-        Dialog.Show(e.Exception.Message, L.T("Nubis 오류"), MessageBoxButton.OK, MessageBoxImage.Error);
+        Dialog.Show(ex.Message, L.T("Nubis 오류"), MessageBoxButton.OK, MessageBoxImage.Error);
+    }
+
+    private void OnUnhandled(object sender, DispatcherUnhandledExceptionEventArgs e)
+    {
+        ReportUnhandled(e.Exception);
         e.Handled = true;
+        if ((!_startupDone || _startupFailed) && !HasVisibleWindow())
+        {
+            _startupFailed = true;
+            Shutdown();
+        }
     }
 }
 

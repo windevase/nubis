@@ -104,15 +104,24 @@ public sealed partial class SshSessionView
                L.T("저장된 값과 다릅니다. 서버를 다시 설치했거나 IP 가 다른 서버로 바뀐 경우가 아니라면 중간자 공격일 수 있습니다.\n그래도 새 키로 교체하고 접속할까요?"),
                L.F("{0}\n저장된 값: {1}\n현재 값:   {2}", knownFrom, known, fp), MessageBoxImage.Warning);
 
-        var ok = AskSerialized(() =>
-            !_closed && Dialog.Show(Window.GetWindow(this), msg, title, MessageBoxButton.YesNo, icon, detail) == MessageBoxResult.Yes);
-        if (ok)
+        var ok = AskSerialized<bool?>(() =>
+        {
+            if (_closed) return null;
+            var res = Dialog.Show(Window.GetWindow(this), msg, title, MessageBoxButton.YesNo, icon, detail);
+            return _closed ? null : res == MessageBoxResult.Yes;
+        });
+        if (ok == true)
         {
             KnownHostStore.Set(key, fp);
             return HostKeyDecision.AcceptedAfterPrompt;
         }
-        // 거부한 키는 기록해 둔다 — Claude 일괄 실행·SFTP 의 "처음 보는 키 자동 신뢰" 가 이 키를 받아들이지 않도록
-        if (KnownHostStore.Get(key) == null) KnownHostStore.Set(key, KnownHostStore.RejectedMark(fp));
+        // 거부한 키는 기록해 둔다 — Claude 일괄 실행·SFTP 의 "처음 보는 키 자동 신뢰" 가 이 키를 받아들이지 않도록.
+        // 단 창이 닫혀 취소된 경우(ok == null)는 사용자가 거부한 것이 아니므로 기록하지 않는다
+        if (ShouldRecordRejectedHostKey(ok, KnownHostStore.Get(key))) KnownHostStore.Set(key, KnownHostStore.RejectedMark(fp));
         return HostKeyDecision.Rejected;
     }
+
+    /// <summary>호스트키를 REJECTED 로 기록할지: 사용자가 명시적으로 거부(false)했고 기존 저장값이 없을 때만</summary>
+    internal static bool ShouldRecordRejectedHostKey(bool? accepted, string? existingKnown) =>
+        accepted == false && existingKnown == null;
 }

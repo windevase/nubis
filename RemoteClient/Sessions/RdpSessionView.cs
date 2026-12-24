@@ -62,7 +62,7 @@ public sealed partial class RdpSessionView : UserControl, ISessionView
         SizeChanged += (_, _) => RestartResizeTimer();
         // 숨은 탭은 해상도를 바꾸지 않고(크기 0 → 640x480 로 줄였다 되돌리는 낭비 방지), 다시 보일 때 한 번 맞춘다
         IsVisibleChanged += (_, _) => { if (IsVisible) RestartResizeTimer(); };
-        Loaded += (_, _) => { if (!_initialized) { _initialized = true; Dispatcher.BeginInvoke(Connect, DispatcherPriority.Loaded); } };
+        Loaded += (_, _) => { if (!_initialized) { _initialized = true; Dispatcher.BeginInvoke(() => _ = ConnectAsync(), DispatcherPriority.Loaded); } };
     }
 
     /// <summary>RDP 컨트롤 이벤트 연결 (생성 때, 그리고 치명적 오류 뒤 컨트롤을 바꿀 때)</summary>
@@ -177,7 +177,7 @@ public sealed partial class RdpSessionView : UserControl, ISessionView
             Margin = new Thickness(0, 20, 0, 0),
             MinWidth = 120,
         };
-        reconnect.Click += (_, _) => Connect();
+        reconnect.Click += (_, _) => _ = ConnectAsync();
 
         var panel = new StackPanel();
         panel.Children.Add(_overlayBadge);
@@ -251,127 +251,139 @@ public sealed partial class RdpSessionView : UserControl, ISessionView
     /// <summary>마지막 연결 시도에서 사용자가 계정 입력을 취소했는가 ("끊긴 탭 모두 다시 연결" 이 나머지 탭을 묻지 않고 멈추는 데 씀)</summary>
     public bool LastConnectCancelled { get; private set; }
 
-    // 계정 입력 창(중첩 메시지 루프)이 떠 있는 동안 MCP reconnect 등으로 Connect 가 다시 불리면 창이 두 개 겹쳐 뜬다 — 한 번만
-    private bool _prompting;
+    // 연결 시도·계정 입력 창(중첩 메시지 루프)이 떠 있는 동안 MCP reconnect 등으로 다시 불리면 겹치지 않게 한 번만
+    private bool _connecting;
 
-    private void Connect()
+    private async System.Threading.Tasks.Task ConnectAsync()
     {
-        if (_closed || _prompting) return;
-        LastConnectCancelled = false;
-
-        // 저장된 호스트·Vault 의 계정이 바뀌었으면(이 탭을 연 뒤 Vault 비밀번호를 고친 경우 등) 그 값으로 다시 읽는다
-        // 계정이 새로 바뀌었으면 인증 실패 때의 비밀번호가 아니므로 저장된 값으로 바로 시도한다
-        // Vault 파일을 읽지 못해 지정 계정을 확인할 수 없으면(VaultUnavailableException) 다른 계정으로 대신 접속하지 않고 멈춘다
+        if (_closed || _connecting) return;
+        _connecting = true;
         try
         {
-            if (_source?.Reload() is { } fresh && _host.RefreshCredentialsFrom(fresh)) { _user = null; _forcePrompt = false; }
-        }
-        catch (Exception ex)
-        {
-            SetStatus(SessionStatus.Disconnected);
-            ShowOverlay(L.T("연결 실패"), ex.Message, OverlayKind.Error);
-            return;
-        }
+            LastConnectCancelled = false;
 
-        if (_user == null || _forcePrompt)
-        {
-            if (_user == null)
+            // 저장된 호스트·Vault 의 계정이 바뀌었으면(이 탭을 연 뒤 Vault 비밀번호를 고친 경우 등) 그 값으로 다시 읽는다
+            // 계정이 새로 바뀌었으면 인증 실패 때의 비밀번호가 아니므로 저장된 값으로 바로 시도한다
+            // Vault 파일을 읽지 못해 지정 계정을 확인할 수 없으면(VaultUnavailableException) 다른 계정으로 대신 접속하지 않고 멈춘다
+            try
             {
-                _user = _host.Username;
-                _password = _host.Password;
+                if (_source?.Reload() is { } fresh && _host.RefreshCredentialsFrom(fresh)) { _user = null; _forcePrompt = false; }
             }
-            // 인증 실패 뒤에는 저장된 비밀번호가 있어도 묻는다 (사용자 이름만 채워서)
-            if (_forcePrompt || string.IsNullOrWhiteSpace(_user) || string.IsNullOrEmpty(_password))
+            catch (Exception ex)
             {
-                (string User, string Password, bool Save)? cred;
-                _prompting = true;
-                try { cred = CredentialDialog.Ask(Window.GetWindow(this), $"{_host.DisplayName} ({_host.Address})", _user, _saveCredentials != null); }
-                finally { _prompting = false; }
-                // 대화상자(중첩 메시지 루프)가 떠 있는 동안 탭이 닫혔을 수 있다 (MCP close_session 등) — 컨트롤은 이미 풀에 반납됨
-                if (_closed) return;
-                if (cred == null)
+                SetStatus(SessionStatus.Disconnected);
+                ShowOverlay(L.T("연결 실패"), ex.Message, OverlayKind.Error);
+                return;
+            }
+
+            if (_user == null || _forcePrompt)
+            {
+                if (_user == null)
                 {
-                    // 인증 실패 뒤 취소했으면 사용자 이름은 남겨 다음에도 다시 묻고, 틀린 비밀번호는 버린다
-                    if (_forcePrompt) _password = null;
-                    else _user = null;
-                    LastConnectCancelled = true;
-                    SetStatus(SessionStatus.Disconnected);
-                    ShowOverlay(L.T("연결 취소됨"), L.T("인증 정보 입력이 취소되었습니다."), OverlayKind.Neutral);
-                    return;
+                    _user = _host.Username;
+                    _password = _host.Password;
                 }
-                _user = cred.Value.User;
-                _password = cred.Value.Password;
-                _pendingSave = cred.Value.Save;
+                // 인증 실패 뒤에는 저장된 비밀번호가 있어도 묻는다 (사용자 이름만 채워서)
+                if (_forcePrompt || string.IsNullOrWhiteSpace(_user) || string.IsNullOrEmpty(_password))
+                {
+                    (string User, string Password, bool Save)? cred;
+                    await SessionPromptGate.Gate.WaitAsync();
+                    try
+                    {
+                        if (_closed) return;
+                        cred = CredentialDialog.Ask(Window.GetWindow(this), $"{_host.DisplayName} ({_host.Address})", _user, _saveCredentials != null);
+                    }
+                    finally { SessionPromptGate.Gate.Release(); }
+                    // 대화상자(중첩 메시지 루프)가 떠 있는 동안 탭이 닫혔을 수 있다 (MCP close_session 등) — 컨트롤은 이미 풀에 반납됨
+                    if (_closed) return;
+                    if (cred == null)
+                    {
+                        // 인증 실패 뒤 취소했으면 사용자 이름은 남겨 다음에도 다시 묻고, 틀린 비밀번호는 버린다
+                        if (_forcePrompt) _password = null;
+                        else _user = null;
+                        LastConnectCancelled = true;
+                        SetStatus(SessionStatus.Disconnected);
+                        ShowOverlay(L.T("연결 취소됨"), L.T("인증 정보 입력이 취소되었습니다."), OverlayKind.Neutral);
+                        return;
+                    }
+                    _user = cred.Value.User;
+                    _password = cred.Value.Password;
+                    _pendingSave = cred.Value.Save;
+                }
+            }
+
+            // 연결 중에는 ActiveX 의 흰 화면 대신 어두운 안내 화면을 보여주고, OnConnected 때 컨트롤을 드러낸다
+            ShowOverlay(L.F("{0} 에 연결 중...", _host.DisplayName), $"{_host.Address}:{_host.Port}", OverlayKind.Connecting);
+            SetStatus(SessionStatus.Connecting);
+            _loggedIn = false;
+            _appliedDisplay = default;   // 새 세션 — 로그인 뒤 한 번은 반드시 맞춘다
+            _sessionGeneration++;        // Claude 화면 조작 허용은 이 연결에만 (다시 연결하면 새로 승인)
+
+            try
+            {
+                if (_rdp.Faulted) ReplaceFaultedControl();
+                _rdp.CreateControl();
+                var ocx = _rdp.Ocx;
+                var (w, h, scale) = DesktopSize();
+
+                ocx.Server = _host.Address;
+                var user = _user ?? "";
+                var slash = user.IndexOf('\\');
+                if (slash > 0) { ocx.Domain = user[..slash]; ocx.UserName = user[(slash + 1)..]; }
+                else { ocx.Domain = ""; ocx.UserName = user; }
+
+                ocx.DesktopWidth = w;
+                ocx.DesktopHeight = h;
+                // 첫 연결부터 화면 배율을 맞춘다 (고 DPI 모니터에서 원격 글자가 작게 보이지 않게). 지원하지 않는 버전이면 무시
+                _rdp.TrySetExtendedProperty("DesktopScaleFactor", (uint)scale);
+                _rdp.TrySetExtendedProperty("DeviceScaleFactor", 100u);
+                // mstsc 기본 설정(문서\Default.rdp)을 그대로 따른다
+                var d = RdpDefaults.Load();
+                ocx.ColorDepth = d.ColorDepth;
+                ocx.ConnectingText = L.F("{0} 에 연결 중...", _host.DisplayName);
+                try { ocx.FullScreenTitle = _host.DisplayName; } catch { }
+
+                var adv = ocx.AdvancedSettings9;
+                adv.RDPPort = _host.Port;
+                // NLA(CredSSP): 기본은 켬. Default.rdp 가 조용히 NLA 를 끄지 못하게 하고 호스트에서 명시적으로 끈 경우만 끈다 —
+                // 끄면 접속 전 인증 없이 원격 로그인 화면까지 연결되고, 계정은 그 화면에서 확인된다
+                _credSspOff = _host.RdpDisableNla;
+                adv.EnableCredSspSupport = !_credSspOff;
+                // 서버 인증(인증서) 검증: 2 = 확인 실패 시 경고 후 선택(기본), 0 = 경고 없이 연결(자체 서명 인증서 환경용 설정)
+                var authLevel = EffectiveAuthLevel(SettingsStore.Current.RdpCertWarning, _credSspOff, _password);
+                adv.AuthenticationLevel = authLevel;
+                adv.SmartSizing = true;              // 해상도 갱신 전까지는 창 크기에 맞춰 축소/확대 (Nubis 탭 동작)
+                adv.RedirectClipboard = d.RedirectClipboard;
+                adv.EnableAutoReconnect = d.AutoReconnect;
+                adv.BitmapPersistence = d.BitmapPersistence ? 1 : 0;
+                // Default.rdp 가 조용히 프린터·드라이브·스마트카드 리디렉션을 켜지 않도록 항상 끈다
+                try { adv.RedirectPrinters = false; } catch { }
+                try { adv.RedirectDrives = false; } catch { }
+                try { adv.RedirectSmartCards = false; } catch { }
+                // 연결 품질: 자동 감지(7)면 대역폭을 재서 화면 효과를 알아서 정하고, 직접 고른 경우에만 화면 효과 플래그를 적용 (풀 재사용 대비 항상 초기화)
+                try { adv.BandwidthDetection = d.BandwidthDetection; adv.NetworkConnectionType = d.ConnectionType; } catch { }
+                try { adv.PerformanceFlags = d.ConnectionType != 7 ? d.PerformanceFlags : 0; } catch { }
+                // 풀에서 재사용한 컨트롤일 수 있으므로 비밀번호는 항상 초기화 후 설정 (이전 호스트 비밀번호가 남지 않게)
+                try { _rdp.NonScriptable?.ResetPassword(); } catch { }
+                if (ShouldSendClearTextPassword(_credSspOff, authLevel, _password)) adv.ClearTextPassword = _password!;
+                else adv.ClearTextPassword = "";
+
+                ApplyGateway(ocx, d);
+                try { ocx.SecuredSettings3.KeyboardHookMode = d.KeyboardHook; } catch { }   // Win/Alt+Tab 키 전달 방식
+                try { ocx.SecuredSettings2.AudioRedirectionMode = d.AudioMode; } catch { }   // 소리 재생 위치
+
+                _rdp.BeginSession();
+                ocx.Connect();
+            }
+            catch (Exception ex)
+            {
+                SetStatus(SessionStatus.Disconnected);
+                ShowOverlay(L.T("연결 실패"), ex.Message, OverlayKind.Error);
             }
         }
-
-        // 연결 중에는 ActiveX 의 흰 화면 대신 어두운 안내 화면을 보여주고, OnConnected 때 컨트롤을 드러낸다
-        ShowOverlay(L.F("{0} 에 연결 중...", _host.DisplayName), $"{_host.Address}:{_host.Port}", OverlayKind.Connecting);
-        SetStatus(SessionStatus.Connecting);
-        _loggedIn = false;
-        _appliedDisplay = default;   // 새 세션 — 로그인 뒤 한 번은 반드시 맞춘다
-        _sessionGeneration++;        // Claude 화면 조작 허용은 이 연결에만 (다시 연결하면 새로 승인)
-
-        try
+        finally
         {
-            if (_rdp.Faulted) ReplaceFaultedControl();
-            _rdp.CreateControl();
-            var ocx = _rdp.Ocx;
-            var (w, h, scale) = DesktopSize();
-
-            ocx.Server = _host.Address;
-            var user = _user ?? "";
-            var slash = user.IndexOf('\\');
-            if (slash > 0) { ocx.Domain = user[..slash]; ocx.UserName = user[(slash + 1)..]; }
-            else { ocx.Domain = ""; ocx.UserName = user; }
-
-            ocx.DesktopWidth = w;
-            ocx.DesktopHeight = h;
-            // 첫 연결부터 화면 배율을 맞춘다 (고 DPI 모니터에서 원격 글자가 작게 보이지 않게). 지원하지 않는 버전이면 무시
-            _rdp.TrySetExtendedProperty("DesktopScaleFactor", (uint)scale);
-            _rdp.TrySetExtendedProperty("DeviceScaleFactor", 100u);
-            // mstsc 기본 설정(문서\Default.rdp)을 그대로 따른다
-            var d = RdpDefaults.Load();
-            ocx.ColorDepth = d.ColorDepth;
-            ocx.ConnectingText = L.F("{0} 에 연결 중...", _host.DisplayName);
-            try { ocx.FullScreenTitle = _host.DisplayName; } catch { }
-
-            var adv = ocx.AdvancedSettings9;
-            adv.RDPPort = _host.Port;
-            // NLA(CredSSP): 기본은 켬. Default.rdp 가 조용히 NLA 를 끄지 못하게 하고 호스트에서 명시적으로 끈 경우만 끈다 —
-            // 끄면 접속 전 인증 없이 원격 로그인 화면까지 연결되고, 계정은 그 화면에서 확인된다
-            _credSspOff = _host.RdpDisableNla;
-            adv.EnableCredSspSupport = !_credSspOff;
-            // 서버 인증(인증서) 검증: 2 = 확인 실패 시 경고 후 선택(기본), 0 = 경고 없이 연결(자체 서명 인증서 환경용 설정)
-            var authLevel = EffectiveAuthLevel(SettingsStore.Current.RdpCertWarning, _credSspOff, _password);
-            adv.AuthenticationLevel = authLevel;
-            adv.SmartSizing = true;              // 해상도 갱신 전까지는 창 크기에 맞춰 축소/확대 (Nubis 탭 동작)
-            adv.RedirectClipboard = d.RedirectClipboard;
-            adv.EnableAutoReconnect = d.AutoReconnect;
-            adv.BitmapPersistence = d.BitmapPersistence ? 1 : 0;
-            // Default.rdp 가 조용히 프린터·드라이브·스마트카드 리디렉션을 켜지 않도록 항상 끈다
-            try { adv.RedirectPrinters = false; } catch { }
-            try { adv.RedirectDrives = false; } catch { }
-            try { adv.RedirectSmartCards = false; } catch { }
-            // 연결 품질: 자동 감지(7)면 대역폭을 재서 화면 효과를 알아서 정하고, 직접 고른 경우에만 화면 효과 플래그를 적용 (풀 재사용 대비 항상 초기화)
-            try { adv.BandwidthDetection = d.BandwidthDetection; adv.NetworkConnectionType = d.ConnectionType; } catch { }
-            try { adv.PerformanceFlags = d.ConnectionType != 7 ? d.PerformanceFlags : 0; } catch { }
-            // 풀에서 재사용한 컨트롤일 수 있으므로 비밀번호는 항상 초기화 후 설정 (이전 호스트 비밀번호가 남지 않게)
-            try { _rdp.NonScriptable?.ResetPassword(); } catch { }
-            if (ShouldSendClearTextPassword(_credSspOff, authLevel, _password)) adv.ClearTextPassword = _password!;
-            else adv.ClearTextPassword = "";
-
-            ApplyGateway(ocx, d);
-            try { ocx.SecuredSettings3.KeyboardHookMode = d.KeyboardHook; } catch { }   // Win/Alt+Tab 키 전달 방식
-            try { ocx.SecuredSettings2.AudioRedirectionMode = d.AudioMode; } catch { }   // 소리 재생 위치
-
-            _rdp.BeginSession();
-            ocx.Connect();
-        }
-        catch (Exception ex)
-        {
-            SetStatus(SessionStatus.Disconnected);
-            ShowOverlay(L.T("연결 실패"), ex.Message, OverlayKind.Error);
+            _connecting = false;
         }
     }
 
@@ -511,7 +523,7 @@ public sealed partial class RdpSessionView : UserControl, ISessionView
     public System.Threading.Tasks.Task<string?> GetSelectionAsync() => System.Threading.Tasks.Task.FromResult<string?>(null);
     public bool SendText(string text) => false;
 
-    public void Reconnect() { if (_status == SessionStatus.Disconnected) Connect(); }
+    public void Reconnect() { if (_status == SessionStatus.Disconnected) _ = ConnectAsync(); }
 
     public bool IsConnected => _status == SessionStatus.Connected;
 

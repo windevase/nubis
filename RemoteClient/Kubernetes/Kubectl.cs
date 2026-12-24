@@ -25,7 +25,7 @@ public static class KubectlArgs
     /// <summary>클러스터·서버·인증을 바꾸는 긴 옵션</summary>
     private static readonly string[] AuthLong =
     {
-        "--kubeconfig", "--context", "--cluster", "--user", "--server", "--token", "--as", "--as-group", "--as-uid",
+        "--kubeconfig", "--context", "--cluster", "--user", "--server", "--token", "--as", "--as-group", "--as-uid", "--as-user-extra",
         "--username", "--password", "--client-certificate", "--client-key", "--certificate-authority",
         "--insecure-skip-tls-verify", "--tls-server-name", "--proxy-url",
     };

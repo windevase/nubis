@@ -126,15 +126,16 @@ public partial class MainWindow
             throw new McpToolException("사용자가 연결 테스트를 거부했습니다.");
         }
         // 승인을 기다리는 동안 지워졌거나 인증이 바뀌었을 수 있다 — 최신 저장본으로
-        if (K8sStore.Get(c.Id) is not { } cur)
+        var cur = K8sStore.Get(c.Id);
+        if (McpK8sRules.ClusterStaleReason(c, cur, checkDefaultNamespace: false) is { } staleWhy)
         {
-            AuditLog.Write("test_k8s_cluster", new[] { label }, command, "승인 후 취소 (대기 중 클러스터가 지워짐)");
-            throw new McpToolException("승인을 기다리는 동안 클러스터가 목록에서 지워졌습니다.");
+            AuditLog.Write("test_k8s_cluster", new[] { label }, command, $"승인 후 취소 ({staleWhy})");
+            throw new McpToolException($"승인을 기다리는 동안 클러스터 상태가 바뀌어 실행하지 않았습니다 ({staleWhy}).");
         }
         var how = autoApproved ? "자동 승인(읽기 전용)" : "승인";
         AuditLog.Write("test_k8s_cluster", new[] { label }, command, how + "·실행 시작");
         K8sTestResult r;
-        try { r = await RunK8sTestAsync(cur, McpRequest.Token); }
+        try { r = await RunK8sTestAsync(cur!, McpRequest.Token); }
         catch (OperationCanceledException)
         {
             AuditLog.Write("test_k8s_cluster", new[] { label }, command, "요청 취소");

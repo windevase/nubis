@@ -311,7 +311,7 @@ public partial class SftpPanel
             // 주소는 경로에 그대로 쓰지 않는다 (IPv6 의 ':' 등)
             var host = SafeLocalName(_getAuth()?.Host.Address ?? "sftp");
             dir = Path.Combine(OpenTempRoot, host, Guid.NewGuid().ToString("N")[..8]);
-            Directory.CreateDirectory(dir);
+            EnsureProtectedTempRoot(dir);
         }
         catch (Exception ex) { ShowStatus(L.F("다운로드 실패: {0}", ex.Message), kind: ToastKind.Error); return; }
         TrackTempDir(dir);   // 패널이 닫힐 때 지운다
