@@ -120,7 +120,7 @@ public partial class MainWindow
                 var sb = new StringBuilder("session_id | 제목 | 종류 | 호스트 | 상태 | active\n");
                 foreach (var t in _tabs)
                     sb.AppendLine($"{t.Id} | {t.Title} | {(t.K8sClusterId != null ? (t.K8sPod ? "k8s-pod" : "k8s-cluster") : t.Protocol.ToString().ToLowerInvariant())} | " +
-                                  $"{(t.Host != null ? $"{t.Host.Address}:{t.Host.Port}" : t.K8sClusterId is { } cid ? "k8s:" + (K8sStore.Get(cid)?.Name ?? "?") : "local")} | {t.Status} | {(t.IsSelected ? "active" : "")}");
+                                  $"{(SessionEndpointText(t) is { } ep ? ep : t.K8sClusterId is { } cid ? "k8s:" + (K8sStore.Get(cid)?.Name ?? "?") : "local")} | {t.Status} | {(t.IsSelected ? "active" : "")}");
                 return sb.ToString();
             }));
 
@@ -192,7 +192,7 @@ public partial class MainWindow
             {
                 var tab = FindSession(a) ?? throw new McpToolException("세션을 찾을 수 없습니다. list_sessions 로 확인하세요.");
                 var title = tab.Title;
-                var target = $"session {tab.Id}: {McpHelpers.VisibleControlChars(title)}" + (tab.Host != null ? $" ({tab.Host.Address})" : "");
+                var target = SessionAuditTarget(tab);
                 // 연결된 탭을 닫으면 SSH 는 원격 포그라운드 프로세스에 SIGHUP, 로컬은 프로세스 종료 — 항상 승인 (사용자의 탭 닫기 확인 설정과 무관).
                 // SFTP 로 편집 중인 파일이 있으면 끊긴 탭이어도 승인 (닫은 뒤 편집기에서 저장한 내용은 올라가지 않음 — close_sessions 와 같은 기준)
                 var live = tab.Status != SessionStatus.Disconnected;

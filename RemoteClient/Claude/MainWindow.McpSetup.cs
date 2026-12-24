@@ -41,16 +41,22 @@ public partial class MainWindow
             }, "page"),
             a => OnUiAsync(() => UnderRdpInputSectionAsync(() =>   // 화면을 바꾸며 진행 중인 RDP 입력을 끊지 않게
             {
+                if (!CanOpenMcpPage(_mcpEditDialogOpen, System.Windows.Interop.ComponentDispatcher.IsThreadModal))
+                    throw new McpToolException(_mcpEditDialogOpen
+                        ? "open_app_page 로 연 입력 창이 아직 열려 있습니다. 사용자가 그 창을 저장하거나 닫은 뒤 다시 시도하세요."
+                        : "앱에 다른 창(대화상자)이 열려 있습니다. 사용자가 그 창을 닫은 뒤 다시 시도하세요.");
                 var page = Arg(a, "page").Trim();
                 if (OpenEditDialogPage(page, a) is { } opened)
                 {
                     AuditLog.Write("open_app_page", new[] { McpHelpers.VisibleControlChars(page) }, "(입력 창 열기)", "조회");
                     return opened;
                 }
+                var shown = NormalizeAppPage(page);
+                if (AppPageNames.Contains(shown))
+                    EnsureHostEditorCleanFor(shown);
                 if (!OpenAppPage(page))
                     throw new McpToolException($"알 수 없는 화면입니다: {McpHelpers.VisibleControlChars(page)}. 쓸 수 있는 이름: {string.Join(", ", AppPageNames)}, " +
                                                "vault_new, vault_edit:…, cloud_profile:…, host_edit:…, kubeconfig_import");
-                var shown = NormalizeAppPage(page);
                 AuditLog.Write("open_app_page", new[] { shown }, "(화면 열기)", "조회");
                 return $"'{shown}' 화면을 열었습니다. 사용자가 지금 그 화면을 보고 있습니다.";
             })));
@@ -86,25 +92,103 @@ public partial class MainWindow
     // open_app_page 로 띄운 입력 창(모달)이 열려 있는 동안 또 띄우지 않는다 (창 위에 창이 겹겹이 쌓이지 않게)
     private bool _mcpEditDialogOpen;
 
+    /// <summary>open_app_page 로 새 화면/창을 열 수 있는가 (이미 MCP 대화상자나 다른 모달 창이 떠 있으면 false)</summary>
+    internal static bool CanOpenMcpPage(bool mcpEditDialogOpen, bool isThreadModal) => !mcpEditDialogOpen && !isThreadModal;
+
+    /// <summary>UnderRdpInputSectionAsync 밖으로(Dispatcher Background) 미뤄서 열어야 하는 대화상자 페이지인가</summary>
+    internal static bool IsDeferredDialogPage(string page)
+    {
+        var p = page.Trim().ToLowerInvariant().Replace('-', '_');
+        return p is "onboarding" or "new_host" or "vault_new" or "kubeconfig_import"
+            || p.StartsWith("vault_edit:", StringComparison.Ordinal)
+            || p.StartsWith("cloud_profile:", StringComparison.Ordinal)
+            || p.StartsWith("host_edit:", StringComparison.Ordinal);
+    }
+
+    private bool IsHostEditorDirty() => _editorOpen && EditorSnapshot() != _editorSnapshot;
+
+    private void EnsureHostEditorCleanFor(string? targetKind, HostEntry? targetHost = null)
+    {
+        if (!IsHostEditorDirty()) return;
+        if (targetKind is "hosts" or "onboarding") return;
+        if (targetKind == "host_edit" && targetHost != null && ReferenceEquals(targetHost, _editing)) return;
+        throw new McpToolException("호스트 편집 창에 저장하지 않은 변경 내용이 있습니다. 사용자가 먼저 저장하거나 닫은 뒤 다시 시도하세요.");
+    }
+
+    private void BeginDeferredMcpDialog(Action open, bool allowDirtyEditor = false)
+    {
+        // 모달 창: 띄우기 전(대기 중)부터 닫힐 때까지 표시해 두 번째 요청을 막는다
+        _mcpEditDialogOpen = true;
+        Dispatcher.BeginInvoke(new Action(() =>
+        {
+            try
+            {
+                if (System.Windows.Interop.ComponentDispatcher.IsThreadModal) return;
+                if (!allowDirtyEditor && IsHostEditorDirty()) return;
+                open();
+            }
+            finally { _mcpEditDialogOpen = false; }
+        }), System.Windows.Threading.DispatcherPriority.Background);
+    }
+
     /// <summary>
-    /// 사용자가 직접 입력할 창을 연다 (vault_new · vault_edit: · cloud_profile: · host_edit:). 이 종류가 아니면 null.
+    /// 사용자가 직접 입력할 창을 연다 (onboarding · new_host · vault_new · vault_edit: · cloud_profile: · host_edit: · kubeconfig_import). 이 종류가 아니면 null.
     /// 대상은 여기서 확인해 오류를 바로 돌려주고, 모달 창은 MCP 응답을 붙잡지 않게 나중에(BeginInvoke) 띄운다.
     /// 저장은 사용자가 창에서 직접 한다 — Claude 는 값을 넣거나 읽지 않는다 (비밀번호·키는 사용자 입력만).
     /// </summary>
     private string? OpenEditDialogPage(string page, System.Text.Json.JsonElement a)
     {
-        var (kind, target) = page.IndexOf(':') is var i and > 0 ? (page[..i].Trim().ToLowerInvariant(), page[(i + 1)..].Trim()) : (page.ToLowerInvariant(), "");
-        if (kind is "vault_new" or "vault_edit" or "cloud_profile" or "kubeconfig_import" && _mcpEditDialogOpen)
-            throw new McpToolException("open_app_page 로 연 입력 창이 아직 열려 있습니다. 사용자가 그 창을 저장하거나 닫은 뒤 다시 시도하세요.");
-        // 사용자가 직접 연 대화상자(가져오기·Vault 수정 등)나 승인 창이 떠 있으면 그 위에 같은 창을 겹쳐 띄우지 않는다
-        if (kind is "vault_new" or "vault_edit" or "cloud_profile" or "kubeconfig_import" or "host_edit" && System.Windows.Interop.ComponentDispatcher.IsThreadModal)
-            throw new McpToolException("앱에 다른 창(대화상자)이 열려 있습니다. 사용자가 그 창을 닫은 뒤 다시 시도하세요.");
+        var i = page.IndexOf(':');
+        var hasColon = i >= 0;
+        var kind = (hasColon ? page[..i] : page).Trim().ToLowerInvariant().Replace('-', '_');
+        var target = hasColon ? page[(i + 1)..].Trim() : "";
+        if (kind is not ("onboarding" or "new_host" or "vault_new" or "kubeconfig_import" or "vault_edit" or "cloud_profile" or "host_edit"))
+            return null;
+        if (kind is "onboarding" or "new_host" or "vault_new" or "kubeconfig_import" && hasColon)
+        {
+            throw new McpToolException(kind == "kubeconfig_import"
+                ? "kubeconfig_import 는 대상 없이 씁니다 (파일은 사용자가 창에서 고릅니다)."
+                : $"{kind} 는 대상 없이 씁니다.");
+        }
+        if (kind is "vault_edit" or "cloud_profile" or "host_edit" && (!hasColon || target.Length == 0))
+        {
+            throw new McpToolException(kind switch
+            {
+                "vault_edit" => "vault_edit:<계정 이름 또는 id> 형식으로 지정하세요.",
+                "cloud_profile" => "cloud_profile:<프로필 이름 또는 id> 형식으로 지정하세요.",
+                _ => "host_edit:<호스트 이름·IP·id> 형식으로 지정하세요.",
+            });
+        }
+        if (!CanOpenMcpPage(_mcpEditDialogOpen, System.Windows.Interop.ComponentDispatcher.IsThreadModal))
+            throw new McpToolException(_mcpEditDialogOpen
+                ? "open_app_page 로 연 입력 창이 아직 열려 있습니다. 사용자가 그 창을 저장하거나 닫은 뒤 다시 시도하세요."
+                : "앱에 다른 창(대화상자)이 열려 있습니다. 사용자가 그 창을 닫은 뒤 다시 시도하세요.");
         Action? open = null;
+        var allowDirtyEditor = false;
         string result;
         switch (kind)
         {
+            case "onboarding":
+            {
+                EnsureHostEditorCleanFor("onboarding");
+                allowDirtyEditor = true;
+                SelectHome();
+                open = ShowOnboarding;
+                result = "'onboarding' 화면을 열었습니다. 사용자가 지금 그 화면을 보고 있습니다.";
+                break;
+            }
+            case "new_host":
+            {
+                EnsureHostEditorCleanFor("new_host");
+                SelectHome();
+                NavHosts.IsChecked = true;
+                open = () => OpenEditor(null);
+                result = "새 호스트 편집 창을 열었습니다. 사용자가 직접 입력하고 저장합니다.";
+                break;
+            }
             case "vault_new":
             {
+                EnsureHostEditorCleanFor("vault_new");
                 var name = PrefillText(Arg(a, "name"));
                 var user = PrefillText(Arg(a, "username"));
                 SelectHome();
@@ -120,6 +204,7 @@ public partial class MainWindow
             }
             case "vault_edit":
             {
+                EnsureHostEditorCleanFor("vault_edit");
                 var v = ResolveVaultStrict(target);
                 SelectHome();
                 NavVault.IsChecked = true;
@@ -130,6 +215,7 @@ public partial class MainWindow
             }
             case "cloud_profile":
             {
+                EnsureHostEditorCleanFor("cloud_profile");
                 var p = ResolveProfileForPage(target);
                 SelectHome();
                 NavCloud.IsChecked = true;
@@ -140,6 +226,8 @@ public partial class MainWindow
             case "host_edit":
             {
                 var h = ResolveOneHost(target);
+                EnsureHostEditorCleanFor("host_edit", h);
+                allowDirtyEditor = ReferenceEquals(h, _editing);
                 SelectHome();
                 NavHosts.IsChecked = true;
                 open = () => { if (_hosts.Contains(h)) OpenEditor(h); };
@@ -148,7 +236,7 @@ public partial class MainWindow
             }
             case "kubeconfig_import":
             {
-                if (target.Length > 0) throw new McpToolException("kubeconfig_import 는 대상 없이 씁니다 (파일은 사용자가 창에서 고릅니다).");
+                EnsureHostEditorCleanFor("kubeconfig_import");
                 SelectHome();
                 NavK8s.IsChecked = true;
                 // Kubernetes 페이지의 '가져오기' 버튼과 같은 경로 — 파일·컨텍스트 고르기와 저장은 사용자가 창에서 한다
@@ -161,18 +249,7 @@ public partial class MainWindow
         }
         Dialog.RestoreIfMinimized(this);
         Activate();
-        if (kind == "host_edit") Dispatcher.BeginInvoke(open, System.Windows.Threading.DispatcherPriority.Background);
-        else
-        {
-            // 모달 창: 띄우기 전(대기 중)부터 닫힐 때까지 표시해 두 번째 요청을 막는다
-            _mcpEditDialogOpen = true;
-            var modal = open!;
-            Dispatcher.BeginInvoke(new Action(() =>
-            {
-                try { modal(); }
-                finally { _mcpEditDialogOpen = false; }
-            }), System.Windows.Threading.DispatcherPriority.Background);
-        }
+        BeginDeferredMcpDialog(open!, allowDirtyEditor);
         return result;
     }
 

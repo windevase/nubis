@@ -158,7 +158,7 @@ public partial class MainWindow
                     if (tab.Status != SessionStatus.Connected)
                         throw new McpToolException($"session {tab.Id} 은 연결이 끊겨 있어 입력할 수 없습니다.");
                     // 탭 이름의 보이지 않는 제어·양방향 문자는 승인 창에서 드러낸다 (다른 서버처럼 보이게 꾸민 이름)
-                    var target = McpHelpers.VisibleControlChars($"session {tab.Id}: {tab.Title}" + (tab.Host != null ? $" ({tab.Host.Address})" : ""));
+                    var target = SessionAuditTarget(tab);
                     var shell = tab.Protocol == Protocol.Local ? CommandShell.PowerShell : CommandShell.Sh;
                     // 감사 로그에는 제어 문자를 \xNN 으로 드러낸 형태로 남긴다 (승인 창 표시와 같은 형태)
                     // 탭도 \t 로 드러낸다 — 대화형 셸에서 탭은 자동 완성이라 보이는 글자와 실제 실행이 달라질 수 있다
@@ -169,12 +169,18 @@ public partial class MainWindow
                     // 로컬 탭은 gc ~\.ssh\id_rsa 같은 '읽기 전용' 명령으로 이 PC 의 비밀 파일을 화면에 띄워 read_terminal 로 읽을 수 있어 제외
                     // OS 가 Windows 로 보이거나 OS 를 모르는(직접 추가한 호스트 등) SSH 대상은 Windows OpenSSH(기본 셸 cmd/PowerShell)일 수 있어
                     // sh 기준 판정이 맞지 않으므로 항상 승인
+                    // 탭이 연결된 실제 대상(주소·포트·점프 호스트)과 저장된 호스트가 일치할 때만 저장된 SshBannerOs 를 사용한다
+                    var storedHost = _hosts.FirstOrDefault(x => x.Id == tab.Host?.Id);
+                    var (bannerOs, sessionOs) = tab.View is SshSessionView sshView
+                        ? sshView.ConnectedEndpoint is var ep
+                            ? (McpHelpers.BannerOsForSession(ep.Address, ep.Port, ep.JumpHostId, ep.InitialBannerOs, storedHost),
+                               McpHelpers.OsForSession(ep.Address, ep.Port, ep.JumpHostId, ep.InitialOs, storedHost))
+                            : (null, tab.Host?.Os)
+                        : (storedHost != null ? storedHost.SshBannerOs : tab.Host?.SshBannerOs,
+                           storedHost != null ? storedHost.Os : tab.Host?.Os);
                     var auto = McpHelpers.CanAutoApproveTerminalInput(SettingsStore.Current.AutoApproveReadOnly, text, enter,
                         atPromptBefore, t => ReadOnlyCommands.IsReadOnly(t, shell), localTerminal: tab.Protocol == Protocol.Local,
-                        windowsHost: McpHelpers.ShellNotKnownSh(tab.Host?.Os,
-                            // 탭의 호스트는 연결 전에 만든 사본이라, 접속 뒤 배너 판별은 저장된 호스트에서 읽는다.
-                            // 목록에 있는 호스트면 저장값만 — 저장값이 지워졌는데(null) 탭 사본의 옛 값으로 되돌아가면 안 된다. 목록에 없을 때만 사본
-                            _hosts.FirstOrDefault(x => x.Id == tab.Host?.Id) is { } stored ? stored.SshBannerOs : tab.Host?.SshBannerOs));
+                        windowsHost: McpHelpers.ShellNotKnownSh(sessionOs, bannerOs));
                     // 승인 창은 제어 문자를 \xNN 으로 보여 준다 (ApprovalDialog). 탭은 창에서 공백처럼 보이므로 설명에 따로 알린다
                     var description = L.T("아래 세션의 터미널에 텍스트를 입력합니다.");
                     if (text.Contains('\t'))

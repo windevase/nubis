@@ -252,9 +252,6 @@ public static partial class ReadOnlyCommands
         return rest;
     }
 
-    /// <summary>출력을 버리는 리디렉션 낱말 (&gt; /dev/null · 2&gt;&amp;1 …) — 파일 인자가 아니다</summary>
-    private static readonly Regex ShDiscardRedirRx = new(@"^(?:[0-9]|&)?>{1,2}(?:&[0-9]|/dev/null)?$", ReadOpts);
-
     /// <summary>명령 한 구간의 파일 인자(내용을 읽는 것)와 재귀 여부를 뽑는다</summary>
     private static List<string> ShReadOperands(ReadSpec sp, List<string> a, out bool recursive)
     {
@@ -269,7 +266,6 @@ public static partial class ReadOnlyCommands
             var x = rest[i];
             if (endOpts || x.Length < 2 || x[0] != '-')
             {
-                if (ShDiscardRedirRx.IsMatch(x)) continue;
                 positional.Add(x);
                 continue;
             }

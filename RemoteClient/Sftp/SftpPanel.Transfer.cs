@@ -108,13 +108,15 @@ public partial class SftpPanel
                 foreach (var f in files)
                 {
                     ct.ThrowIfCancellationRequested();
-                    if (names?.Exists(f.Remote) ?? c.Exists(f.Remote)) set.Add(f.Remote);
+                    var exists = names?.Exists(f.Remote) ?? (SftpRaw.LStatSupported && f.Remote.StartsWith('/') ? TryLStatAttributes(c, f.Remote) != null : c.Exists(f.Remote));
+                    if (exists) set.Add(f.Remote);
                 }
                 return set;
             }, ct);
+            var choice = -1;
             if (existing.Count > 0)
             {
-                var choice = Dialog.Choose(Window.GetWindow(this), L.F("서버에 같은 이름의 파일이 {0}개 있습니다.", existing.Count), L.T("업로드"),
+                choice = Dialog.Choose(Window.GetWindow(this), L.F("서버에 같은 이름의 파일이 {0}개 있습니다.", existing.Count), L.T("업로드"),
                     L.T("덮어쓰기"), L.T("건너뛰기"), L.T("취소"), MessageBoxImage.Question,
                     string.Join("\n", existing.Take(15)) + (existing.Count > 15 ? "\n..." : ""));
                 if (choice is -1 or 2) { EndTransfer(null); return; }
@@ -132,7 +134,19 @@ public partial class SftpPanel
                 foreach (var d in dirs)
                 {
                     ct.ThrowIfCancellationRequested();
-                    if (names?.Exists(d) ?? c.Exists(d)) continue;
+                    if (SftpRaw.LStatSupported && d.StartsWith('/'))
+                    {
+                        var now = TryLStatAttributes(c, d);
+                        if (now != null)
+                        {
+                            if (now.IsDirectory && !now.IsSymbolicLink) continue;
+                            throw new IOException(L.F("업로드 대상 폴더 경로가 심볼릭 링크이거나 폴더가 아닙니다: {0}", d));
+                        }
+                    }
+                    else if (names?.Exists(d) ?? c.Exists(d))
+                    {
+                        continue;
+                    }
                     c.CreateDirectory(d);
                     names?.Created(d);
                 }
@@ -153,8 +167,12 @@ public partial class SftpPanel
                     SetProgress(now, total);
                     TransferText.Text = $"{label}  ({meter.Detail(now)})";
                 });
-                // 목록으로 없다고 확인한 파일은 업로드 전에 다시 묻지 않는다 (새 폴더에 올리는 수천 개 파일)
-                await UploadOneAsync(c, () => File.OpenRead(local), remote, progress, ct, knownMissing: names?.Exists(remote) == false,
+                // 승인한 기존 파일만 덮어쓰기를 허용하고, 파일 심볼릭 링크는 따라가지 않는다
+                var (knownMissing, allowFallbackOverwrite) = UploadOverwritePolicy(choice, existing.Contains(remote));
+                await UploadOneAsync(c, () => File.OpenRead(local), remote, progress, ct,
+                    knownMissing: knownMissing,
+                    noFollowSymlink: true,
+                    allowFallbackOverwrite: allowFallbackOverwrite,
                     onSpecialBitsLost: bits => { lock (modeNotes) modeNotes.Add(L.F("{0}: 원래 파일의 특수 권한({1})을 새 파일에 걸지 못했습니다. 필요하면 서버에서 chmod 로 다시 설정하세요.", Path.GetFileName(remote), SpecialBitsText(bits))); });
                 done += size;
                 SetProgress(done, total);
@@ -167,6 +185,13 @@ public partial class SftpPanel
         catch (OperationCanceledException) { EndTransfer(L.T("업로드를 취소했습니다.")); }
         catch (Exception ex) { EndTransfer(L.F("업로드 실패: {0}", ex.Message), ToastKind.Error); }
         await NavigateAsync(_cwd);
+    }
+
+    /// <summary>업로드 덮어쓰기 정책: 사용자가 덮어쓰기(choice==0)를 승인하고 사전에 존재하던 파일만 fallback 덮어쓰기를 허용한다</summary>
+    internal static (bool KnownMissing, bool AllowFallbackOverwrite) UploadOverwritePolicy(int choice, bool existedBefore)
+    {
+        var approvedOverwrite = choice == 0 && existedBefore;
+        return (!approvedOverwrite, approvedOverwrite);
     }
 
     /// <summary>

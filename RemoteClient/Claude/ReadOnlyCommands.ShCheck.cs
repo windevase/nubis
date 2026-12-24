@@ -34,8 +34,10 @@ public static partial class ReadOnlyCommands
         if (bare.IndexOfAny(new[] { '(', ')' }) >= 0) { reason = "따옴표 밖 괄호 (서브셸·glob 한정자)"; return false; }
         // 옵션 자리의 와일드카드는 현재 폴더 파일명(-delete 등)으로 펼쳐질 수 있다
         if (Regex.IsMatch(bare, @"(^|\s)-[^\s=]*[*?\[]")) { reason = "옵션 자리의 와일드카드"; return false; }
-        // 버리는 리디렉션만 허용, 나머지 '>' 는 파일 쓰기
-        var noDevNull = Regex.Replace(bare, @"(\d|&)?>>?\s*/dev/null(?![^\s;|&)])|2>&1|1>&2", " ");
+        // 따옴표 밖 '#' 주석: 뒤의 명령·옵션·리디렉션이 셸에서는 무시되지만 판정기는 계속 본다 (예: ls # > /etc/x)
+        if (Regex.IsMatch(bare, @"(?:^|[\s;|&])#")) { reason = "주석(#)"; return false; }
+        // 버리는 리디렉션만 허용 (양쪽 경계가 독립 토큰일 때만), 나머지 '>' 는 파일 쓰기
+        var noDevNull = Regex.Replace(bare, @"(?<=^|[ \t;|]|&&)(?:(?:[0-9]|&)?>>?[ \t]*/dev/null|2>&1|1>&2)(?=$|[ \t;|]|&&)", " ");
         if (noDevNull.Contains('>')) { reason = "파일로 출력(>)"; return false; }
         if (noDevNull.Replace("&&", "  ").Contains('&')) { reason = "백그라운드 실행(&)"; return false; }
 
@@ -49,26 +51,26 @@ public static partial class ReadOnlyCommands
         {
             foreach (var (seg, sep) in SplitShSegments(command))
             {
-                var t = Tokens(seg, BothQuotes);
+                var t = TokensWithQuote(seg, BothQuotes);
                 // 빈 인자('' "")는 읽기 전용으로 보지 않는다 — 하위 명령 자리의 빈 인자를 "인자 없음" 과 구분하지 못하는 판정이 있다 (ip '' add …)
-                if (t.Any(x => x.Length == 0)) { reason = "빈 인자"; return false; }
+                if (t.Any(x => x.Text.Length == 0)) { reason = "빈 인자"; return false; }
                 var wrapped = false;
                 // sudo / timeout / nice 앞부분 건너뛰기
                 while (t.Count > 0)
                 {
-                    if (t[0] == "sudo") { wrapped = true; t.RemoveAt(0); while (t.Count > 0 && t[0] is "-n" or "-E" or "-H") t.RemoveAt(0); continue; }
-                    if (t[0] == "timeout" && t.Count > 1 && Regex.IsMatch(t[1], @"^\d+(?:\.\d+)?[smhd]?$", RegexOptions.CultureInvariant))
+                    if (t[0].Text == "sudo") { wrapped = true; t.RemoveAt(0); while (t.Count > 0 && t[0].Text is "-n" or "-E" or "-H") t.RemoveAt(0); continue; }
+                    if (t[0].Text == "timeout" && t.Count > 1 && Regex.IsMatch(t[1].Text, @"^\d+(?:\.\d+)?[smhd]?$", RegexOptions.CultureInvariant))
                     {
                         wrapped = true;
                         t.RemoveRange(0, 2);
                         continue;
                     }
-                    if (t[0] == "nice") { wrapped = true; t.RemoveAt(0); continue; }
+                    if (t[0].Text == "nice") { wrapped = true; t.RemoveAt(0); continue; }
                     break;
                 }
                 if (t.Count == 0) { reason = "명령 없음"; return false; }
-                if (t[0].Contains('=')) { reason = "환경변수 지정"; return false; }
-                var cmd = t[0];
+                if (t[0].Text.Contains('=')) { reason = "환경변수 지정"; return false; }
+                var cmd = t[0].Text;
                 if (cmd.Contains('/'))
                 {
                     var dir = SafeBinDirs.FirstOrDefault(d => cmd.StartsWith(d, StringComparison.Ordinal));
@@ -76,6 +78,7 @@ public static partial class ReadOnlyCommands
                     cmd = cmd[dir.Length..];
                     wrapped = true;   // /usr/bin/cd 는 별도 프로세스라 셸의 폴더를 바꾸지 못한다
                 }
+                if (!ShRedirectTokensOk(seg)) { reason = "파일로 출력(>)"; return false; }
                 var args = StripRedirectWords(t.Skip(1).ToList());
                 // 끝나지 않는 입력 (/dev/zero · /dev/urandom · /dev/random · 커널 로그 스트림 …) 은 어떤 명령이 읽어도 멈추지 않는다
                 if (args.Any(x => EndlessSourceRx.IsMatch(x))) { reason = $"끝나지 않는 입력 장치: {seg}"; return false; }

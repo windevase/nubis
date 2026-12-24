@@ -286,11 +286,12 @@ public static class SafeFile
         }
         try
         {
-            var value = parse(UnprotectBytes(bytes)) ?? fallback();
+            var plain = UnprotectBytes(bytes);
+            var value = parse(plain) ?? throw new InvalidDataException("Data file root is null.");
             if (!IsProtected(bytes))
             {
                 // 평문을 .bak 으로 남기지 않는다
-                try { WriteProtected(path, UnprotectBytes(bytes), keepBackup: false); } catch { }
+                try { WriteProtected(path, plain, keepBackup: false); } catch { }
                 ProtectPlainBackup(path);
             }
             return value;
@@ -424,7 +425,7 @@ public static class SafeFile
         catch (Exception ex) { return Recover(path, parseBytes, fallback, ex.Message.Split('\n')[0], out failed, out _, restoreBackup); }
         try
         {
-            return parseBytes(bytes) ?? fallback();
+            return parseBytes(bytes) ?? throw new InvalidDataException("Data file root is null.");
         }
         catch (Exception ex)
         {
@@ -699,7 +700,13 @@ public static class HostStore
     {
         lock (WriteGate)
         {
-            var hosts = SafeFile.LoadProtected(AppPaths.HostsFile, s => JsonSerializer.Deserialize<List<HostEntry>>(s, Options), () => new List<HostEntry>(), out var failed);
+            var hosts = SafeFile.LoadProtected(
+                AppPaths.HostsFile,
+                s => JsonSerializer.Deserialize<List<HostEntry?>>(s, Options) is { } list
+                    ? list.Where(h => h != null).Select(h => h!.Normalize()).ToList()
+                    : null,
+                () => new List<HostEntry>(),
+                out var failed);
             LoadFailed = failed;
             var migrated = false;
             foreach (var h in hosts) migrated |= h.MigrateLegacyVault();

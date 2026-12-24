@@ -149,7 +149,7 @@ public partial class MainWindow
         // RDP 화면 조작(rdp_click 등)은 Claude 가 본 마지막 이미지의 좌표를 쓴다 — 이미지 크기와 그때의 탭 크기를 기억
         _captureGeometry.AddOrUpdate(tab, new CaptureGeometry(outW, outH, crop.Width, crop.Height, (tab.View as RdpSessionView)?.SessionGeneration ?? 0));
 
-        var target = $"session {tab.Id}: {tab.Title}" + (tab.Host != null ? $" ({tab.Host.Address})" : "");
+        var target = SessionAuditTarget(tab);
         AuditLog.Write("capture_screen", new[] { target }, $"({outW}x{outH} {mime})", "조회");
         var kind = tab.Protocol switch { Protocol.Rdp => "RDP", Protocol.Ssh => "SSH", _ => "로컬" };
         return new McpImage(data, mime,

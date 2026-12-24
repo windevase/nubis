@@ -1,0 +1,10 @@
+{
+  "업로드 대상이 폴더여서 중단했습니다: {0}": "Stopped because the upload target is a directory: {0}",
+  "업로드 대상이 끊긴 심볼릭 링크라 중단했습니다: {0}": "Stopped because the upload target is a broken symbolic link: {0}",
+  "업로드 대상 폴더 경로가 심볼릭 링크이거나 폴더가 아닙니다: {0}": "Upload target directory path is a symbolic link or not a directory: {0}",
+  "편집을 시작한 뒤 서버의 심볼릭 링크 대상이 사라졌습니다.\n\n{0}\n\n새로 올릴까요? (아니요를 누르면 이번 저장은 올리지 않습니다)": "The target of the symbolic link on the server disappeared after you started editing.\n\n{0}\n\nUpload a new file? (Choosing No skips this save)",
+  "편집을 시작한 뒤 서버의 파일이 사라졌습니다.\n\n{0}\n\n다시 올릴까요? (아니요를 누르면 이번 저장은 올리지 않습니다)": "The file on the server disappeared after you started editing.\n\n{0}\n\nUpload it again? (Choosing No skips this save)",
+  "올리지 않음: {0} (서버 파일이 사라짐)": "Not uploaded: {0} (remote file disappeared)",
+  "{0}\n→ 편집 대상이 심볼릭 링크로 바뀌어 올리지 않았습니다. ({1})": "{0}\n→ Not uploaded because the edited target was replaced with a symbolic link. ({1})",
+  "{0}\n→ 편집을 시작한 뒤 서버 파일이 사라져 올리지 않았습니다. ({1})": "{0}\n→ Not uploaded because the remote file disappeared after editing started. ({1})"
+}

@@ -62,18 +62,36 @@ public static partial class ReadOnlyCommands
     private static readonly Regex RedirOpRx = new(@"^(?:[0-9]|&)?>>?\z", RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
     /// <summary>
+    /// 따옴표 밖 공백 구분 토큰 중 '>' 를 포함하는 모든 토큰이 독립된 RedirWordRx 이거나
+    /// 독립된 RedirOpRx 다음 토큰이 정확히 "/dev/null" 인지 확인한다 (붙여 쓴 리디렉션·변형 거부).
+    /// </summary>
+    private static bool ShRedirectTokensOk(string seg)
+    {
+        var bareTokens = StripQuoted(seg).Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+        for (var i = 0; i < bareTokens.Length; i++)
+        {
+            var tok = bareTokens[i];
+            if (!tok.Contains('>')) continue;
+            if (RedirWordRx.IsMatch(tok)) continue;
+            if (RedirOpRx.IsMatch(tok) && i + 1 < bareTokens.Length && bareTokens[i + 1] == "/dev/null") { i++; continue; }
+            return false;
+        }
+        return true;
+    }
+
+    /// <summary>
     /// 버리는 리디렉션(2&gt;&amp;1 · 2&gt;/dev/null · &gt;/dev/null · &gt; /dev/null)은 인자가 아니다 — CheckSh 가 따로 허용하므로 인자 검사에서 뺀다
     /// (systemctl status nginx 2&gt;&amp;1 · hostname 2&gt;/dev/null 이 유닛 이름·알 수 없는 인자로 오인되지 않게)
     /// </summary>
-    private static List<string> StripRedirectWords(List<string> args)
+    private static List<string> StripRedirectWords(List<(string Text, bool Quoted)> args)
     {
         var res = new List<string>(args.Count);
         for (var i = 0; i < args.Count; i++)
         {
             var x = args[i];
-            if (RedirWordRx.IsMatch(x)) continue;
-            if (RedirOpRx.IsMatch(x) && i + 1 < args.Count && args[i + 1] == "/dev/null") { i++; continue; }
-            res.Add(x);
+            if (!x.Quoted && RedirWordRx.IsMatch(x.Text)) continue;
+            if (!x.Quoted && RedirOpRx.IsMatch(x.Text) && i + 1 < args.Count && !args[i + 1].Quoted && args[i + 1].Text == "/dev/null") { i++; continue; }
+            res.Add(x.Text);
         }
         return res;
     }

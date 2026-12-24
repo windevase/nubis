@@ -184,9 +184,7 @@ public sealed partial class SshSessionView
                 catch
                 {
                     // 연결은 됐는데 셸 생성에 실패한 경우에도 연결을 남기지 않는다
-                    try { shell?.Dispose(); } catch { }
-                    try { client?.Dispose(); } catch { }
-                    tunnel?.Dispose();
+                    DisposeSshConnection(shell, client, tunnel);
                     throw;
                 }
 
@@ -205,11 +203,11 @@ public sealed partial class SshSessionView
                 }
                 if (discard)
                 {
-                    try { shell.Dispose(); } catch { }
-                    try { client.Dispose(); } catch { }
-                    tunnel?.Dispose();
+                    DisposeSshConnection(shell, client, tunnel);
                     throw new OperationCanceledException();
                 }
+                var banner = client.ConnectionInfo?.ServerVersion;
+                if (!string.IsNullOrEmpty(banner)) _host.SshBannerOs = SshServerOs.Classify(banner);
                 SshServerOs.Report(_host, client);
                 connected = client;
                 connectedAddress = _host.Address;

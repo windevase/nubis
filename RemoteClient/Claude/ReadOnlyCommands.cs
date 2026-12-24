@@ -114,6 +114,29 @@ public static partial class ReadOnlyCommands
         return list;
     }
 
+    /// <summary>
+    /// 공백 기준 토큰과 각 토큰에서 따옴표가 한 번이라도 열렸는지(Quoted)를 함께 돌려준다.
+    /// 따옴표로 감싼 리디렉션 낱말("2>&amp;1", "&gt;nul", "&gt;" 등)을 실제 셸 리디렉션으로 오인해 벗겨내지 않기 위해 사용한다.
+    /// </summary>
+    internal static List<(string Text, bool Quoted)> TokensWithQuote(string s, string quotes)
+    {
+        var list = new List<(string Text, bool Quoted)>();
+        var sb = new StringBuilder();
+        var has = false;
+        var quoted = false;
+        char quote = '\0';
+        foreach (var c in s)
+        {
+            if (quote != '\0') { if (c == quote) quote = '\0'; else sb.Append(c); continue; }
+            if (quotes.IndexOf(c) >= 0) { quote = c; has = true; quoted = true; continue; }
+            if (c is ' ' or '\t' or '\n' or '\r') { if (has || sb.Length > 0) { list.Add((sb.ToString(), quoted)); sb.Clear(); has = false; quoted = false; } continue; }
+            sb.Append(c);
+            has = true;
+        }
+        if (has || sb.Length > 0) list.Add((sb.ToString(), quoted));
+        return list;
+    }
+
     /// <summary>따옴표 안 내용을 지운 문자열 (구조 검사용). 짝이 안 맞는 따옴표는 그대로 남는다</summary>
     private static string StripQuoted(string s, bool cmd = false) => (cmd ? CmdQuotedRx : QuotedRx).Replace(s, cmd ? "\"\"" : "''");
 

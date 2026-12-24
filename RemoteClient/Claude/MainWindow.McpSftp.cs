@@ -168,17 +168,27 @@ public partial class MainWindow
             }
             var tab = _tabs.FirstOrDefault(t => t.Id == sid) ?? throw new McpToolException($"session {sid} 탭이 없습니다. list_sessions 로 확인하세요.");
             if (tab.View is not SshSessionView v || tab.Host is not { } th) throw new McpToolException($"session {sid} 는 SSH 탭이 아닙니다.");
-            if (spec.Trim().Length > 0 && ResolveOneHost(spec).Id != th.Id)
-                throw new McpToolException($"host '{spec}' 와 session {sid} 의 호스트({th.DisplayName})가 다릅니다. 하나만 지정하세요.");
-            var saved = _hosts.FirstOrDefault(x => x.Id == th.Id) ?? th;
-            if (saved.Protocol != Protocol.Ssh) throw new McpToolException($"session {sid} 는 SSH 탭이 아닙니다.");
+            var ep = v.ConnectedEndpoint;
+            if (spec.Trim().Length > 0)
+            {
+                var resolvedHost = ResolveOneHost(spec);
+                if (resolvedHost.Id != th.Id)
+                    throw new McpToolException($"host '{spec}' 와 session {sid} 의 호스트({th.DisplayName})가 다릅니다. 하나만 지정하세요.");
+                if (!McpHelpers.SessionMatchesHostTarget(ep.Address, ep.Port, ep.JumpHostId, resolvedHost))
+                    throw new McpToolException($"session {sid} 이 연결된 대상({ep.Address}:{ep.Port})이 현재 호스트 '{resolvedHost.DisplayName}' 설정({resolvedHost.PrimaryAddress}:{resolvedHost.Port})과 다릅니다. host 를 빼고 session_id 만 지정하거나 새 탭을 여세요.");
+            }
+            var saved = _hosts.FirstOrDefault(x => x.Id == th.Id);
+            var host = saved != null && saved.Protocol == Protocol.Ssh && McpHelpers.SessionMatchesHostTarget(ep.Address, ep.Port, ep.JumpHostId, saved)
+                ? saved
+                : v.SnapshotHost();
+            if (host.Protocol != Protocol.Ssh) throw new McpToolException($"session {sid} 는 SSH 탭이 아닙니다.");
             var access = v.McpSftpAccess() ?? throw new McpToolException($"session {sid} 탭이 연결된 상태가 아닙니다 (연결 중이거나 끊김).");
             var user = McpHelpers.VisibleControlChars(access.User);
             var runAs = access.RunAs is { } r ? McpHelpers.VisibleControlChars(r) : null;
-            var label = $"[SFTP]  {McpHelpers.VisibleControlChars(saved.DisplayName)}  (session {sid}: {user}{(runAs != null ? $" → sudo {runAs}" : "")})";
+            var label = $"[SFTP]  {McpHelpers.VisibleControlChars(host.DisplayName)}  ({ep.Address}:{ep.Port}, session {sid}: {user}{(runAs != null ? $" → sudo {runAs}" : "")})";
             var note = L.F("\n열린 터미널 탭(session {0})의 로그인된 연결을 씁니다 (다시 인증하지 않음, 계정 {1}).", sid, user) +
                        (runAs != null ? L.F("\n⚠ 이 탭의 SFTP 가 sudo 로 {0} 권한으로 열려 있어, 이 작업도 {0} 권한으로 실행됩니다.", runAs) : "");
-            return new SftpTarget(saved, label, note, runAs != null, access.Open);
+            return new SftpTarget(host, label, note, runAs != null, access.Open);
         });
     }
 

@@ -27,6 +27,40 @@ public static partial class ReadOnlyCommands
 
     private static readonly HashSet<string> CmdBuiltins = new(StringComparer.OrdinalIgnoreCase) { "dir", "type", "echo", "ver", "vol", "date", "time" };
 
+    private static readonly Regex CmdRedirWordRx = new(@"^(?:[0-9]?>>?nul|2>&1)\z", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
+    private static readonly Regex CmdRedirOpRx = new(@"^[0-9]?>>?\z", RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
+    /// <summary>
+    /// 따옴표 밖 공백 구분 토큰 중 '>' 를 포함하는 모든 토큰이 독립된 cmd 리디렉션(CmdRedirWordRx)이거나
+    /// 독립된 CmdRedirOpRx 다음 토큰이 정확히 "nul"(대소문자 무시)인지 확인한다.
+    /// </summary>
+    private static bool CmdRedirectTokensOk(string seg)
+    {
+        var bareTokens = StripQuoted(seg, cmd: true).Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+        for (var i = 0; i < bareTokens.Length; i++)
+        {
+            var tok = bareTokens[i];
+            if (!tok.Contains('>')) continue;
+            if (CmdRedirWordRx.IsMatch(tok)) continue;
+            if (CmdRedirOpRx.IsMatch(tok) && i + 1 < bareTokens.Length && bareTokens[i + 1].Equals("nul", StringComparison.OrdinalIgnoreCase)) { i++; continue; }
+            return false;
+        }
+        return true;
+    }
+
+    private static List<string> StripCmdRedirectWords(List<(string Text, bool Quoted)> args)
+    {
+        var res = new List<string>(args.Count);
+        for (var i = 0; i < args.Count; i++)
+        {
+            var x = args[i];
+            if (!x.Quoted && CmdRedirWordRx.IsMatch(x.Text)) continue;
+            if (!x.Quoted && CmdRedirOpRx.IsMatch(x.Text) && i + 1 < args.Count && !args[i + 1].Quoted && args[i + 1].Text.Equals("nul", StringComparison.OrdinalIgnoreCase)) { i++; continue; }
+            res.Add(x.Text);
+        }
+        return res;
+    }
+
     private static bool CheckCmd(string command, out string reason)
     {
         reason = "";
@@ -45,23 +79,25 @@ public static partial class ReadOnlyCommands
         // echo "%CMDCMDLINE% & net user x P /add & " 처럼 따옴표 짝을 어긋나게 한다. 목록 밖 변수(사용자가 만든 값 포함)는 거부
         if (Regex.Replace(command, @"%([A-Za-z_][\w()]*)%", m => CmdSafeVars.Contains(m.Groups[1].Value) ? "" : m.Value).Contains('%'))
         { reason = "변수 치환·부분 문자열 확장(%) 또는 허용 목록에 없는 변수"; return false; }
-        var noNul = Regex.Replace(bare, @"(\d)?>\s*nul(?![^\s&|)])|2>&1", " ", RegexOptions.IgnoreCase);
+        var noNul = Regex.Replace(bare, @"(?<=^|[ \t&|])(?:[0-9]?>>?[ \t]*nul|2>&1)(?=$|[ \t&|])", " ", RegexOptions.IgnoreCase);
         if (noNul.Contains('>')) { reason = "파일로 출력(>)"; return false; }
         if (bare.Contains('%') && Regex.IsMatch(bare, @"%[^%\s]+%.*\(")) { reason = "변수 확장 실행"; return false; }
         var segments = SplitCmdSegments(command);
         for (var si = 0; si < segments.Count; si++)
         {
             var (seg, sep) = segments[si];
-            var t = Tokens(seg, DoubleQuoteOnly);
-            if (t.Any(x => x.Length == 0)) { reason = "빈 인자"; return false; }
+            var t = TokensWithQuote(seg, DoubleQuoteOnly);
+            if (t.Any(x => x.Text.Length == 0)) { reason = "빈 인자"; return false; }
             if (t.Count == 0) continue;
+            if (!CmdRedirectTokensOk(seg)) { reason = "파일로 출력(>)"; return false; }
+            if (!t[0].Quoted && (CmdRedirWordRx.IsMatch(t[0].Text) || CmdRedirOpRx.IsMatch(t[0].Text))) { reason = "허용되지 않은 리디렉션(>)"; return false; }
             // 명령 이름에 따옴표가 있으면(`"dir"` · `d"i"r` · `"echo"`) cmd 는 내장 명령이 아니라 PATH 의 같은 이름 exe 를 찾아 실행한다
             if (FirstWordHasQuote(seg)) { reason = "따옴표가 붙은 명령 이름"; return false; }
             // dir · type · echo · ver · vol · date · time 은 cmd 내장 명령이라 .exe 가 없다 — dir.exe 는 PATH·현재 폴더의 같은 이름 파일을 실행한다
-            if (t[0].EndsWith(".exe", StringComparison.OrdinalIgnoreCase) && CmdBuiltins.Contains(t[0][..^4]))
-            { reason = $"내장 명령 이름의 .exe: {t[0]}"; return false; }
-            var first = t[0].EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? t[0][..^4] : t[0];
-            var args = t.Skip(1).ToList();
+            if (t[0].Text.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) && CmdBuiltins.Contains(t[0].Text[..^4]))
+            { reason = $"내장 명령 이름의 .exe: {t[0].Text}"; return false; }
+            var first = t[0].Text.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? t[0].Text[..^4] : t[0].Text;
+            var args = StripCmdRedirectWords(t.Skip(1).ToList());
             // 표준 입력을 기다리는 형태: 앞에 파이프(|)가 없는 구간의 findstr · find · sort 에 파일 인자가 없으면 입력 대기로 끝나지 않는다
             if (sep != "|" && first.ToLowerInvariant() is "findstr" or "find" or "sort" && !WinHasFileOperand(first, args))
             { reason = $"표준 입력을 기다림(파일 인자 없음): {first}"; return false; }
@@ -116,6 +152,7 @@ public static partial class ReadOnlyCommands
             if (c == '"') { quote = c; sb.Append(c); continue; }
             var two = i + 1 < s.Length ? s.Substring(i, 2) : "";
             if (two is "&&" or "||") { Flush(); sep = two; i++; continue; }
+            if (c == '&' && i > 0 && s[i - 1] == '>') { sb.Append(c); continue; }
             if (c is ';' or '|' or '\n' or '&') { Flush(); sep = c.ToString(); continue; }
             sb.Append(c);
         }

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
@@ -210,8 +211,30 @@ public partial class SftpPanel
     /// </summary>
     internal const int MaxPlanDepth = 256;
 
+    internal sealed record PlanEntry(
+        string Name,
+        string FullName,
+        bool IsSymbolicLink,
+        bool IsDirectory,
+        bool IsSocket,
+        bool IsNamedPipe,
+        bool IsCharacterDevice,
+        bool IsBlockDevice,
+        SftpFileAttributes? Attributes);
+
     private static void Plan(SftpClient c, string remote, bool isDir, string local,
-        List<(string, string, long)> files, List<string> dirs, List<string> skipped, CancellationToken ct, SftpFileAttributes? known = null, int depth = 0)
+        List<(string, string, long)> files, List<string> dirs, List<string> skipped, CancellationToken ct, SftpFileAttributes? known = null, int depth = 0) =>
+        PlanCore(
+            dir => c.ListDirectory(dir).Select(f => new PlanEntry(f.Name, f.FullName, f.IsSymbolicLink, f.IsDirectory, f.IsSocket, f.IsNamedPipe, f.IsCharacterDevice, f.IsBlockDevice, f.Attributes)),
+            c.GetAttributes,
+            remote, isDir, local, files, dirs, skipped, ct, known, depth);
+
+    internal static void PlanCore(
+        Func<string, IEnumerable<PlanEntry>> listDirectory,
+        Func<string, SftpFileAttributes> getAttributes,
+        string remote, bool isDir, string local,
+        List<(string, string, long)> files, List<string> dirs, List<string> skipped,
+        CancellationToken ct, SftpFileAttributes? known = null, int depth = 0)
     {
         ct.ThrowIfCancellationRequested();
         if (depth > MaxPlanDepth)
@@ -219,36 +242,49 @@ public partial class SftpPanel
         if (!isDir)
         {
             // 직접 고른 항목도 장치·FIFO·소켓이면 받지 않는다 — /dev/zero·/dev/urandom 은 끝없이, FIFO 는 멈춘다
-            // (known: 부르는 쪽이 병렬로 미리 읽은 속성)
-            var a = known ?? c.GetAttributes(remote);
+            // (known: 부르는 쪽이 병렬로 미리 읽거나 목록에서 이미 받은 속성)
+            var a = known ?? getAttributes(remote);
             // 목록을 읽은 뒤 폴더로 바뀐 경우도 받지 않는다 (파일로 받으려다 전체 다운로드가 실패하지 않게)
             if (a.IsDirectory || IsSpecialFile(a.IsSocket, a.IsNamedPipe, a.IsCharacterDevice, a.IsBlockDevice)) { skipped.Add(remote); return; }
             files.Add((remote, local, a.Size));
             return;
         }
         dirs.Add(local);
-        var children = new List<(string Name, string Remote, bool IsDir)>();
-        foreach (var f in c.ListDirectory(remote).Where(f => f.Name is not "." and not ".."))
+        var entries = listDirectory(remote).Where(f => f.Name is not "." and not "..").ToList();
+        var linkAttrs = new ConcurrentDictionary<string, SftpFileAttributes>(StringComparer.Ordinal);
+        var symlinks = entries.Where(f => f.IsSymbolicLink).Select(f => f.FullName).Distinct(StringComparer.Ordinal).ToList();
+        if (symlinks.Count > 1)
+        {
+            Parallel.ForEach(symlinks, new ParallelOptions { MaxDegreeOfParallelism = 8, CancellationToken = ct }, path =>
+            {
+                try { linkAttrs[path] = getAttributes(path); } catch { /* 끊긴 링크 */ }
+            });
+        }
+        var children = new List<(string Name, string Remote, bool IsDir, SftpFileAttributes? Attr)>(entries.Count);
+        foreach (var f in entries)
         {
             ct.ThrowIfCancellationRequested();
             if (f.IsSymbolicLink)
             {
                 SftpFileAttributes? target = null;
-                try { target = c.GetAttributes(f.FullName); } catch { /* 끊긴 링크 */ }
+                if (symlinks.Count > 1)
+                    linkAttrs.TryGetValue(f.FullName, out target);
+                else
+                    try { target = getAttributes(f.FullName); } catch { /* 끊긴 링크 */ }
                 if (target is { IsSymbolicLink: false, IsDirectory: false } &&
                     !IsSpecialFile(target.IsSocket, target.IsNamedPipe, target.IsCharacterDevice, target.IsBlockDevice))
-                    children.Add((f.Name, f.FullName, false));
+                    children.Add((f.Name, f.FullName, false, target));
                 else skipped.Add(f.FullName);
             }
-            else if (f.IsDirectory) children.Add((f.Name, f.FullName, true));
+            else if (f.IsDirectory) children.Add((f.Name, f.FullName, true, null));
             // 소켓·FIFO·장치 파일로 "명시된" 것만 건너뛴다 — 권한 비트(파일 종류)를 안 보내는 서버에서는
             // IsRegularFile·IsDirectory 가 모두 거짓이라, 일반 파일까지 건너뛰지 않게 나머지는 파일로 받는다
             else if (IsSpecialFile(f.IsSocket, f.IsNamedPipe, f.IsCharacterDevice, f.IsBlockDevice)) skipped.Add(f.FullName);
-            else children.Add((f.Name, f.FullName, false));
+            else children.Add((f.Name, f.FullName, false, f.Attributes));
         }
         var targets = UniqueTargets(children.Select(ch => (ch.Name, ch.IsDir)), local);
         for (var i = 0; i < children.Count; i++)
-            Plan(c, children[i].Remote, children[i].IsDir, targets[i], files, dirs, skipped, ct, depth: depth + 1);
+            PlanCore(listDirectory, getAttributes, children[i].Remote, children[i].IsDir, targets[i], files, dirs, skipped, ct, known: children[i].Attr, depth: depth + 1);
     }
 
     /// <summary>받지 않을 특수 파일인가 — 서버가 소켓·FIFO·문자/블록 장치로 명시한 것만 (종류를 모르면 일반 파일로 본다)</summary>

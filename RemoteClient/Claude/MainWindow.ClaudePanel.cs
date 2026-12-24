@@ -267,10 +267,17 @@ public partial class MainWindow
         $" 화면을 나눠 {(onRight ? "오른쪽" : "왼쪽")}에 함께 보이는 탭: session_id={id} · \"{SafeContextTitle(title)}\" " +
         "(사용자가 '오른쪽/왼쪽 화면' 이라고 하면 위치로 구분하세요. 따로 말하지 않으면 위의 포커스가 있는 탭이 기준입니다).";
 
-    private static string ActiveContextCore(SessionTab? tab, int openTabs) =>
-        tab == null
-            ? ActiveContextText(null, "", Protocol.Local, null, 0, SessionStatus.Disconnected, openTabs)
-            : ActiveContextText(tab.Id, tab.Title, tab.Protocol, tab.Host?.Address, tab.Host?.Port ?? 0, tab.Status, openTabs, K8sTabKind(tab));
+    private static string ActiveContextCore(SessionTab? tab, int openTabs)
+    {
+        if (tab == null) return ActiveContextText(null, "", Protocol.Local, null, 0, SessionStatus.Disconnected, openTabs);
+        var (addr, port) = tab.View switch
+        {
+            SshSessionView sv => (sv.ConnectedEndpoint.Address, sv.ConnectedEndpoint.Port),
+            RdpSessionView rv => (rv.ConnectedEndpoint.Address, rv.ConnectedEndpoint.Port),
+            _ => (tab.Host?.Address, tab.Host?.Port ?? 0),
+        };
+        return ActiveContextText(tab.Id, tab.Title, tab.Protocol, addr, port, tab.Status, openTabs, K8sTabKind(tab));
+    }
 
     /// <summary>쿠버네티스 탭 종류 설명 (현재 화면 문구 · list_sessions). 쿠버네티스 탭이 아니면 null</summary>
     internal static string? K8sTabKind(SessionTab tab) =>

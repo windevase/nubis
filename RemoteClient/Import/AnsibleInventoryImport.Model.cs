@@ -138,20 +138,17 @@ public static partial class AnsibleInventoryImport
 
         // ── 결과 만들기 ──
 
-        private int Depth(string name, HashSet<string> visiting)
-        {
-            if (name == AllGroup) return 0;
-            if (!_groups.TryGetValue(name, out var g) || !visiting.Add(name)) return 1;
-            int d = 1;
-            foreach (var p in g.Parents) d = Math.Max(d, Depth(p, visiting) + 1);
-            visiting.Remove(name);
-            return d;
-        }
-
         private void Ancestors(string name, HashSet<string> acc)
         {
-            if (!acc.Add(name) || !_groups.TryGetValue(name, out var g)) return;
-            foreach (var p in g.Parents) Ancestors(p, acc);
+            var stack = new Stack<string>();
+            stack.Push(name);
+            while (stack.Count > 0)
+            {
+                var cur = stack.Pop();
+                if (!acc.Add(cur) || !_groups.TryGetValue(cur, out var g)) continue;
+                for (int i = g.Parents.Count - 1; i >= 0; i--)
+                    stack.Push(g.Parents[i]);
+            }
         }
 
         /// <summary>"prod / web" 처럼 첫 번째 상위 그룹을 따라 올라간 경로 (all 제외)</summary>
@@ -179,7 +176,48 @@ public static partial class AnsibleInventoryImport
             int skippedConn = 0;
             bool multiHop = false;
             var depthCache = new Dictionary<string, int>(StringComparer.Ordinal);
-            int DepthOf(string g) => depthCache.TryGetValue(g, out var d) ? d : depthCache[g] = Depth(g, new HashSet<string>(StringComparer.Ordinal));
+            int DepthOf(string start)
+            {
+                if (start == AllGroup) return 0;
+                if (depthCache.TryGetValue(start, out var cached)) return cached;
+                if (!_groups.TryGetValue(start, out var startGroup)) return depthCache[start] = 1;
+
+                var inStack = new HashSet<string>(StringComparer.Ordinal) { start };
+                var stack = new Stack<(string Name, GroupInfo Group, int ParentIndex, int Best)>();
+                stack.Push((start, startGroup, 0, 1));
+
+                while (stack.Count > 0)
+                {
+                    var (name, group, idx, best) = stack.Pop();
+                    if (idx < group.Parents.Count)
+                    {
+                        var parent = group.Parents[idx];
+                        if (parent == AllGroup)
+                        {
+                            stack.Push((name, group, idx + 1, Math.Max(best, 1)));
+                        }
+                        else if (depthCache.TryGetValue(parent, out var pd))
+                        {
+                            stack.Push((name, group, idx + 1, Math.Max(best, pd + 1)));
+                        }
+                        else if (!_groups.TryGetValue(parent, out var pg) || !inStack.Add(parent))
+                        {
+                            stack.Push((name, group, idx + 1, Math.Max(best, 2)));
+                        }
+                        else
+                        {
+                            stack.Push((name, group, idx, best));
+                            stack.Push((parent, pg, 0, 1));
+                        }
+                    }
+                    else
+                    {
+                        depthCache[name] = best;
+                        inStack.Remove(name);
+                    }
+                }
+                return depthCache[start];
+            }
 
             foreach (var h in _hostOrder)
             {

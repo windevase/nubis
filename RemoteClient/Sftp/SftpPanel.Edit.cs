@@ -21,10 +21,29 @@ public partial class SftpPanel
     // 임시 폴더로 받아 편집기로 열고, 파일이 저장될 때마다(내용이 바뀌었을 때만) 같은 원격 경로로 다시 올린다.
     // 편집하는 동안 서버 쪽 파일이 바뀌었으면(수정 시각·크기) 덮어쓰기 전에 묻는다.
 
+    internal enum EditConflictKind
+    {
+        None,
+        TurnedIntoSymlink,
+        BrokenSymlink,
+        RemoteMissing,
+        ChangedOnServer,
+    }
+
+    internal static EditConflictKind ClassifyEditRemoteState(bool openedAsLink, bool nowIsLink, bool remoteMissing, bool changedOnServer)
+    {
+        if (!openedAsLink && nowIsLink) return EditConflictKind.TurnedIntoSymlink;
+        if (openedAsLink && nowIsLink && remoteMissing) return EditConflictKind.BrokenSymlink;
+        if (remoteMissing) return EditConflictKind.RemoteMissing;
+        if (changedOnServer) return EditConflictKind.ChangedOnServer;
+        return EditConflictKind.None;
+    }
+
     private sealed class EditSession : IDisposable
     {
         public required string Remote { get; init; }
         public required string Local { get; init; }
+        public bool OpenedAsLink { get; set; }
         public DateTime RemoteMtime { get; set; }
         public long RemoteSize { get; set; }
         public string Hash { get; set; } = "";
@@ -141,6 +160,7 @@ public partial class SftpPanel
             var c = await ClientAsync();
             // 충돌 확인 기준(시각·크기)은 받기 "전"에 잡는다 — 받는 동안 서버 파일이 바뀌면 첫 저장 때 충돌로 묻게
             // (받은 뒤에 잡으면 받은 내용보다 새 서버 파일을 기준으로 삼아, 그 변경을 말없이 덮어쓴다)
+            var openedAsLink = await Task.Run(() => SftpRaw.LStatSupported && item.FullName.StartsWith('/') ? TryLStatAttributes(c, item.FullName)?.IsSymbolicLink == true : item.IsLink, ct);
             var attr = await Task.Run(() => c.GetAttributes(item.FullName), ct);
             // 목록을 읽은 뒤 바뀌었거나 링크 대상이 장치 파일인 경우 — /dev/zero 등은 끝없이 받게 된다
             if (attr.IsDirectory || IsSpecialFile(attr.IsSocket, attr.IsNamedPipe, attr.IsCharacterDevice, attr.IsBlockDevice))
@@ -168,7 +188,7 @@ public partial class SftpPanel
             File.Move(part, local);
             MarkFromInternet(local);
 
-            var s = new EditSession { Remote = item.FullName, Local = local, RemoteMtime = attr.LastWriteTimeUtc, RemoteSize = attr.Size, Hash = hash };
+            var s = new EditSession { Remote = item.FullName, Local = local, OpenedAsLink = openedAsLink, RemoteMtime = attr.LastWriteTimeUtc, RemoteSize = attr.Size, Hash = hash };
             HoldEditDir(dir);
             // 감시를 걸다 실패하면(감시 한도 등) 만든 감시·디바운스와 ActiveEditDirs 보유를 바로 놓는다 — _edits 에 안 들어가 아무도 정리하지 않게 되므로
             try { Watch(s); }
@@ -261,16 +281,54 @@ public partial class SftpPanel
             if (hash == s.Hash) return;   // 내용이 같으면(저장만 누름) 올리지 않음
 
             // 1) 충돌 확인 — 연결 잠금은 서버에 묻는 동안만 잡는다 (확인 창을 띄운 채로 잡고 있지 않게)
-            var attr = await WithClientLockAsync(c => Task.Run(() => TryGetAttributes(c, s.Remote)));
-            if (attr != null && (attr.LastWriteTimeUtc != s.RemoteMtime || attr.Size != s.RemoteSize) &&
-                Dialog.Show(Window.GetWindow(this)!,
-                    L.F("편집을 시작한 뒤 서버의 파일이 바뀌었습니다.\n\n{0}\n서버: {1:yyyy-MM-dd HH:mm:ss} · {2}\n\n내가 편집한 내용으로 덮어쓸까요? (아니요를 누르면 이번 저장은 올리지 않습니다)",
-                        s.Remote, attr.LastWriteTime, HumanSize(attr.Size)),
-                    L.T("편집 충돌"), MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
+            var (nowIsLink, attr) = await WithClientLockAsync(c => Task.Run(() =>
             {
-                s.Hash = hash;   // 같은 내용으로 다시 묻지 않음
-                ShowStatus(L.F("올리지 않음: {0} (서버 파일이 바뀌어 있음)", name), keepIfBusy: true, kind: ToastKind.Warning);
-                return;
+                var hasLStat = SftpRaw.LStatSupported && s.Remote.StartsWith('/');
+                var lstat = hasLStat ? TryLStatAttributes(c, s.Remote) : null;
+                var isLink = lstat is { IsSymbolicLink: true };
+                if (!s.OpenedAsLink && isLink) return (true, (SftpFileAttributes?)null);
+                if (hasLStat && lstat == null) return (false, (SftpFileAttributes?)null);
+                if (hasLStat && !isLink) return (false, lstat);
+                var target = TryGetAttributes(c, s.Remote);
+                if (target is { IsSymbolicLink: true }) return (true, (SftpFileAttributes?)null);
+                return (isLink, target);
+            }));
+            var conflict = ClassifyEditRemoteState(
+                s.OpenedAsLink,
+                nowIsLink,
+                remoteMissing: attr == null,
+                changedOnServer: attr != null && (attr.LastWriteTimeUtc != s.RemoteMtime || attr.Size != s.RemoteSize));
+            if (conflict == EditConflictKind.TurnedIntoSymlink)
+                throw new IOException(L.F("업로드 대상이 심볼릭 링크로 바뀌어 중단했습니다: {0}", s.Remote));
+            if (conflict == EditConflictKind.BrokenSymlink)
+                throw new IOException(L.F("업로드 대상이 끊긴 심볼릭 링크라 중단했습니다: {0}", s.Remote));
+            if (conflict == EditConflictKind.RemoteMissing)
+            {
+                var msg = s.OpenedAsLink
+                    ? L.F("편집을 시작한 뒤 서버의 심볼릭 링크 대상이 사라졌습니다.\n\n{0}\n\n새로 올릴까요? (아니요를 누르면 이번 저장은 올리지 않습니다)", s.Remote)
+                    : L.F("편집을 시작한 뒤 서버의 파일이 사라졌습니다.\n\n{0}\n\n다시 올릴까요? (아니요를 누르면 이번 저장은 올리지 않습니다)", s.Remote);
+                var answer = Dialog.Show(Window.GetWindow(this)!, msg, L.T("편집 충돌"), MessageBoxButton.YesNo, MessageBoxImage.Warning);
+                if (s.Disposed || _closed) return;
+                if (answer != MessageBoxResult.Yes)
+                {
+                    s.Hash = hash;   // 같은 내용으로 다시 묻지 않음
+                    ShowStatus(L.F("올리지 않음: {0} (서버 파일이 사라짐)", name), keepIfBusy: true, kind: ToastKind.Warning);
+                    return;
+                }
+            }
+            else if (conflict == EditConflictKind.ChangedOnServer)
+            {
+                var answer = Dialog.Show(Window.GetWindow(this)!,
+                    L.F("편집을 시작한 뒤 서버의 파일이 바뀌었습니다.\n\n{0}\n서버: {1:yyyy-MM-dd HH:mm:ss} · {2}\n\n내가 편집한 내용으로 덮어쓸까요? (아니요를 누르면 이번 저장은 올리지 않습니다)",
+                        s.Remote, attr!.LastWriteTime, HumanSize(attr.Size)),
+                    L.T("편집 충돌"), MessageBoxButton.YesNo, MessageBoxImage.Warning);
+                if (s.Disposed || _closed) return;
+                if (answer != MessageBoxResult.Yes)
+                {
+                    s.Hash = hash;   // 같은 내용으로 다시 묻지 않음
+                    ShowStatus(L.F("올리지 않음: {0} (서버 파일이 바뀌어 있음)", name), keepIfBusy: true, kind: ToastKind.Warning);
+                    return;
+                }
             }
             // 2) 임시 이름으로 올린 뒤 바꿔치기 (UploadOneAsync) — 중간에 끊겨도 원래 파일(/etc 설정 등)은 그대로.
             //    올리는 동안 연결 잠금을 잡아, 사용자 전환(RunAsAsync)·재연결·패널 닫기가 쓰는 중인 연결을 닫지 않게 한다
@@ -281,9 +339,11 @@ public partial class SftpPanel
             {
                 await UploadOneAsync(c, () => new MemoryStream(data, writable: false), s.Remote,
                     NoProgress<Renci.SshNet.UploadFileProgressReport>.Instance, timeout.Token,
+                    noFollowSymlink: !nowIsLink,
                     onSpecialBitsLost: bits => lostSpecial = bits);
                 var a = await Task.Run(() => c.GetAttributes(s.Remote));
                 // 기준값은 잠금을 놓기 전에 바꾼다 — 그 사이 탭을 닫으면 Close 가 옛 기준으로 "서버 파일이 바뀜"이라 잘못 판단하지 않게
+                s.OpenedAsLink = nowIsLink;
                 s.RemoteMtime = a.LastWriteTimeUtc;
                 s.RemoteSize = a.Size;
                 s.Hash = hash;
@@ -319,13 +379,36 @@ public partial class SftpPanel
             if (c is not { IsConnected: true })
                 return L.F("{0}\n→ 연결이 끊겨 올리지 못했습니다. ({1})", s.Remote, s.Local);
             // GetAttributes 는 취소를 모른다(응답 대기 최대 60초) — 기다리기만 멈추고, 연결은 Close 가 곧 닫는다
-            var attr = await Task.Run(() => TryGetAttributes(c, s.Remote)).WaitAsync(ct);
-            if (attr != null && (attr.LastWriteTimeUtc != s.RemoteMtime || attr.Size != s.RemoteSize))
+            var (nowIsLink, attr) = await Task.Run(() =>
+            {
+                var hasLStat = SftpRaw.LStatSupported && s.Remote.StartsWith('/');
+                var lstat = hasLStat ? TryLStatAttributes(c, s.Remote) : null;
+                var isLink = lstat is { IsSymbolicLink: true };
+                if (!s.OpenedAsLink && isLink) return (true, (SftpFileAttributes?)null);
+                if (hasLStat && lstat == null) return (false, (SftpFileAttributes?)null);
+                if (hasLStat && !isLink) return (false, lstat);
+                var target = TryGetAttributes(c, s.Remote);
+                if (target is { IsSymbolicLink: true }) return (true, (SftpFileAttributes?)null);
+                return (isLink, target);
+            }).WaitAsync(ct);
+            var conflict = ClassifyEditRemoteState(
+                s.OpenedAsLink,
+                nowIsLink,
+                remoteMissing: attr == null,
+                changedOnServer: attr != null && (attr.LastWriteTimeUtc != s.RemoteMtime || attr.Size != s.RemoteSize));
+            if (conflict == EditConflictKind.TurnedIntoSymlink)
+                return L.F("{0}\n→ 편집 대상이 심볼릭 링크로 바뀌어 올리지 않았습니다. ({1})", s.Remote, s.Local);
+            if (conflict == EditConflictKind.BrokenSymlink)
+                return L.F("{0}\n→ 편집을 시작한 뒤 서버 파일이 사라져 올리지 않았습니다. ({1})", s.Remote, s.Local);
+            if (conflict == EditConflictKind.RemoteMissing)
+                return L.F("{0}\n→ 편집을 시작한 뒤 서버 파일이 사라져 올리지 않았습니다. ({1})", s.Remote, s.Local);
+            if (conflict == EditConflictKind.ChangedOnServer)
                 return L.F("{0}\n→ 편집을 시작한 뒤 서버 파일이 바뀌어 올리지 않았습니다. ({1})", s.Remote, s.Local);
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
             timeout.CancelAfter(EditUploadTimeout(data.Length));
             await UploadOneAsync(c, () => new MemoryStream(data, writable: false), s.Remote,
-                NoProgress<Renci.SshNet.UploadFileProgressReport>.Instance, timeout.Token);
+                NoProgress<Renci.SshNet.UploadFileProgressReport>.Instance, timeout.Token,
+                noFollowSymlink: !nowIsLink);
             s.Hash = hash;
             return null;
         }

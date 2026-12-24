@@ -95,6 +95,10 @@ public static class TerminalCwd
         return lines[^1].TrimEnd().Length > 0;
     }
 
+    /// <summary>커서 줄에 원격 셸 프롬프트(user@host:경로$ 또는 [user@host 폴더]$)가 있는가 (빈 커서 줄은 false)</summary>
+    public static bool IsRemoteShellPrompt(string screen) =>
+        CursorLineHasText(screen) && (PromptUser(screen) != null || XtermView.PromptPath(screen, "~") != null);
+
     private static readonly Regex PowerShellPrompt = new(@"^PS (?<p>[A-Za-z]:\\[^>]*|\\\\[^>]+|[A-Za-z]+::[^>]*)>\s*$", RegexOptions.Compiled);
 
     /// <summary>PowerShell 프롬프트("PS C:\Users\me>")의 현재 폴더. 프롬프트가 아니면 null</summary>
@@ -103,6 +107,10 @@ public static class TerminalCwd
         var last = screen.Replace("\r", "").Split('\n').Select(l => l.TrimEnd()).LastOrDefault(l => l.Length > 0);
         return last != null && PowerShellPrompt.Match(last) is { Success: true } m ? m.Groups["p"].Value : null;
     }
+
+    /// <summary>커서 줄에 PowerShell 프롬프트("PS C:\Users\me>")가 있을 때만 현재 폴더 (빈 커서 줄은 null)</summary>
+    public static string? PowerShellCwdAtCursor(string screen) =>
+        CursorLineHasText(screen) ? PowerShellCwd(screen) : null;
 
     /// <summary>cd 인자를 현재 폴더 기준 절대 경로로 (~, ., .. 처리). "-" 처럼 알 수 없으면 null</summary>
     public static string? Combine(string current, string arg, string home)

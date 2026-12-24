@@ -165,6 +165,44 @@ public static class McpHelpers
         return true;
     }
 
+    /// <summary>
+    /// 열린 SSH 탭의 실제 접속 대상(주소·포트·점프 호스트)이 현재 저장된 호스트 target 과 같은 서버인지 확인.
+    /// 호스트가 편집되어 주소·포트·점프 호스트가 바뀌었으면 기존 열린 탭의 연결·배너 OS 를 재사용하지 않는다.
+    /// </summary>
+    public static bool SessionMatchesHostTarget(string sessionAddress, int sessionPort, Guid? sessionJumpHostId, HostEntry target) =>
+        sessionPort == target.Port &&
+        sessionJumpHostId == target.JumpHostId &&
+        SshExec.AddressOrder(target).Contains(sessionAddress, StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// 세션의 배너 OS 판별값: 저장된 호스트가 여전히 같은 대상을 가리킬 때만 저장값을 사용하고
+    /// (어느 한쪽이라도 Windows 면 Windows 를 유지, 저장값이 null 이어도 초기 unix-sh 로 되돌리지 않음),
+    /// 주소·포트·점프 호스트가 바뀐 호스트의 SshBannerOs 는 절대 빌려오지 않는다.
+    /// </summary>
+    public static string? BannerOsForSession(string sessionAddress, int sessionPort, Guid? sessionJumpHostId, string? initialBannerOs, HostEntry? stored)
+    {
+        if (stored != null && SessionMatchesHostTarget(sessionAddress, sessionPort, sessionJumpHostId, stored))
+        {
+            if (stored.SshBannerOs == SshServerOs.Windows || initialBannerOs == SshServerOs.Windows)
+                return SshServerOs.Windows;
+            return stored.SshBannerOs;
+        }
+        return initialBannerOs;
+    }
+
+    /// <summary>
+    /// 세션의 OS 표기: 저장된 호스트가 여전히 같은 대상을 가리킬 때만 저장값을 사용한다
+    /// (어느 한쪽이라도 Windows 면 Windows 를 유지). 주소·포트·점프 호스트가 바뀐 호스트의 Os 는 빌려오지 않는다.
+    /// </summary>
+    public static string? OsForSession(string sessionAddress, int sessionPort, Guid? sessionJumpHostId, string? initialOs, HostEntry? stored)
+    {
+        if (stored == null || !SessionMatchesHostTarget(sessionAddress, sessionPort, sessionJumpHostId, stored))
+            return initialOs;
+        if (IsWindowsOs(stored.Os)) return stored.Os;
+        if (IsWindowsOs(initialOs)) return initialOs;
+        return stored.Os;
+    }
+
     /// <summary>승인 대기 뒤 다시 확인: 아직 목록에 있는 항목과 이미 사라진 항목으로 나눈다 (순서 유지)</summary>
     public static (System.Collections.Generic.List<T> Present, System.Collections.Generic.List<T> Gone) SplitStillPresent<T>(
         System.Collections.Generic.IEnumerable<T> items, Func<T, bool> stillPresent)

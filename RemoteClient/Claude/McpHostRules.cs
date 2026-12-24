@@ -173,12 +173,23 @@ internal static class McpHostRules
         // 주소·포트·프로토콜은 접속 대상을 정하는 한 묶음 — 하나라도 바뀌었으면 셋을 함께 (한쪽만 옛 값이면 엉뚱한 서버·포트로 이어질 수 있음)
         if (TargetLabels.Any(Changed))
         {
-            if (original.Address != copy.Address) { original.SshBannerOs = null; original.OsDistro = null; SshServerOs.ForgetProbes(original.Id); }   // 다른 서버일 수 있어 다음 접속 때 다시 판별
-            else if (original.Port != copy.Port) { original.OsDistro = null; SshServerOs.ForgetProbes(original.Id); }   // 같은 주소의 다른 포트 (NAT 뒤 다른 서버일 수 있음)
+            if (original.Address != copy.Address || original.Port != copy.Port || original.Protocol != copy.Protocol)
+            {
+                original.SshBannerOs = null;
+                original.OsDistro = null;
+                SshServerOs.ForgetProbes(original.Id);   // 다른 서버일 수 있어 다음 접속 때 다시 판별
+            }
             original.Protocol = copy.Protocol; original.Address = copy.Address; original.Port = copy.Port;
         }
+        var jumpBefore = original.JumpHostId;
         foreach (var rule in FieldRules)
             if (Changed(rule.Label)) rule.CopyTo(original, copy);
+        if (original.JumpHostId != jumpBefore)
+        {
+            original.SshBannerOs = null;
+            original.OsDistro = null;
+            SshServerOs.ForgetProbes(original.Id);
+        }
         // 위에서 반영한 프로토콜이 SSH 가 아니면 포트 포워딩 규칙도 지운다 (편집 창과 같음). 승인 창에 보인 개수와 달라도
         // (대기 중 편집 창에서 규칙을 바꿈) SSH 가 아닌 호스트의 규칙은 쓰이지 않으므로 같이 지운다
         ClearForwardsIfNotSsh(original);

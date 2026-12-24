@@ -11,6 +11,9 @@ namespace Nubis;
 public sealed partial class RdpSessionView : UserControl, ISessionView
 {
     private readonly HostEntry _host;
+
+    /// <summary>이 RDP 탭이 실제로 연결된 대상(주소·포트)</summary>
+    internal (string Address, int Port) ConnectedEndpoint => (_host.Address, _host.Port);
     private RdpAxHost _rdp = RdpAxHost.Acquire();   // 풀에서 재사용 (핸들·스레드 누수 방지). 치명적 오류 뒤에는 새 컨트롤로 바꾼다
     private readonly WindowsFormsHost _wfh;
     private readonly Border _overlay;

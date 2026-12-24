@@ -251,6 +251,15 @@ public sealed partial class SshSessionView : UserControl, ISessionView
         if (reason != null) Dispatcher.BeginInvoke(() => ScheduleAutoReconnect());
     }
 
+    /// <summary>셸·SSH 클라이언트(소유한 ConnectionInfo 포함)·점프 터널을 안전하게 해제한다 (멱등)</summary>
+    internal static void DisposeSshConnection(ShellStream? shell, SshClient? client, JumpTunnel? tunnel)
+    {
+        try { shell?.Dispose(); } catch { }
+        try { if (client?.IsConnected == true) client.Disconnect(); } catch { }
+        SshAuth.DisposeClient(client);
+        try { tunnel?.Dispose(); } catch { }
+    }
+
     private void DisposeSsh()
     {
         ShellStream? shell; SshClient? client; JumpTunnel? tunnel;
@@ -266,9 +275,7 @@ public sealed partial class SshSessionView : UserControl, ISessionView
             try { shell?.Dispose(); } catch { }
             // 포워딩 포트를 목록에서 빼는 중에 Disconnect 가 같은 목록을 훑으면 예외로 끝나 세션이 남는다 — 끝나길 기다린다 (보통 바로 끝남)
             try { fwdStopping.Wait(TimeSpan.FromSeconds(10)); } catch { }
-            try { if (client?.IsConnected == true) client.Disconnect(); } catch { }
-            try { client?.Dispose(); } catch { }
-            tunnel?.Dispose();   // 점프 서버 연결은 대상 서버 연결을 닫은 뒤에
+            DisposeSshConnection(null, client, tunnel);   // 점프 서버 연결은 대상 서버 연결을 닫은 뒤에
         });
     }
 

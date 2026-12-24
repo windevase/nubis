@@ -5,6 +5,13 @@ namespace Nubis;
 
 public sealed partial class SshSessionView
 {
+    /// <summary>이 SSH 탭이 실제로 연결된 대상(주소·포트·점프 호스트·초기 배너 OS·초기 OS)</summary>
+    internal (string Address, int Port, Guid? JumpHostId, string? InitialBannerOs, string? InitialOs) ConnectedEndpoint =>
+        (_host.Address, _host.Port, _host.JumpHostId, _host.SshBannerOs, _host.Os);
+
+    /// <summary>이 탭의 접속 호스트 사본 (저장된 호스트가 다른 대상으로 편집됐을 때 사용)</summary>
+    internal HostEntry SnapshotHost() => _host.Clone();
+
     /// <summary>
     /// MCP SFTP 도구용 (UI 스레드에서 호출): 이 탭의 로그인된 SSH 연결 위에 SFTP 채널을 여는 함수.
     /// 다시 인증하지 않으므로 OTP 서버에서도 묻지 않는다. 탭의 SFTP 패널이 sudo 로 다른 사용자가 돼 있으면(RunAs) 같은 권한으로 연다.

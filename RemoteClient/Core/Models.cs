@@ -73,6 +73,44 @@ public sealed class HostEntry : INotifyPropertyChanged
         return true;
     }
 
+    /// <summary>
+    /// JSON 역직렬화 직후 null 필드·null 컬렉션 항목·대소문자 구분 Tags 사전을 정리한다.
+    /// </summary>
+    internal HostEntry Normalize()
+    {
+        Label ??= "";
+        Group ??= "";
+        Address ??= "";
+        Username ??= "";
+        if (PromptAnswers != null)
+        {
+            var cleaned = new Dictionary<string, string>(PromptAnswers.Count);
+            foreach (var kv in PromptAnswers)
+                if (kv.Key != null && kv.Value != null) cleaned[kv.Key] = kv.Value;
+            PromptAnswers = cleaned;
+        }
+        if (Tags != null)
+        {
+            var normalized = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var kv in Tags)
+                if (!string.IsNullOrWhiteSpace(kv.Key) && !string.IsNullOrEmpty(kv.Value))
+                    normalized[kv.Key] = kv.Value;
+            Tags = normalized;
+        }
+        if (PortForwards != null)
+        {
+            var rules = new List<PortForwardRule>(PortForwards.Count);
+            foreach (var r in PortForwards)
+            {
+                if (r == null) continue;
+                r.TargetHost ??= Nubis.PortForwards.DefaultTargetHost;
+                rules.Add(r);
+            }
+            PortForwards = rules;
+        }
+        return this;
+    }
+
     // ----- 클라우드 동기화로 등록된 호스트 -----
     /// <summary>소속 클라우드 프로필 (null 이면 직접 등록한 호스트)</summary>
     public Guid? CloudProfileId { get; set; }

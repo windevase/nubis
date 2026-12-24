@@ -979,6 +979,108 @@ public sealed class XtermView : UserControl
         return string.Join("\n", all[Math.Max(0, all.Length - lines)..]).TrimEnd();
     }
 
+    private static char CharAt(System.Text.StringBuilder pending, System.Text.StringBuilder outBuf, int index) =>
+        index < pending.Length ? pending[index] : outBuf[index - pending.Length];
+
+    /// <summary>
+    /// 화면 준비 전 대기 버퍼(pending + outBuf)에서 마지막 대체 화면(alternate screen) 전환 시퀀스가
+    /// 활성화(h)로 끝나는지 확인한다 (?1049h/l, ?1047h/l, ?47h/l).
+    /// </summary>
+    internal static bool IsPendingAlternateScreen(System.Text.StringBuilder pending, System.Text.StringBuilder outBuf)
+    {
+        var total = pending.Length + outBuf.Length;
+        for (var i = total - 1; i >= 5; i--)
+        {
+            var last = CharAt(pending, outBuf, i);
+            if (last != 'h' && last != 'l') continue;
+            if (CharAt(pending, outBuf, i - 1) == '7' && CharAt(pending, outBuf, i - 2) == '4'
+                && CharAt(pending, outBuf, i - 3) == '?' && CharAt(pending, outBuf, i - 4) == '['
+                && CharAt(pending, outBuf, i - 5) == '\x1b')
+                return last == 'h';
+            if (i >= 7 && CharAt(pending, outBuf, i - 1) is '7' or '9' && CharAt(pending, outBuf, i - 2) == '4'
+                && CharAt(pending, outBuf, i - 3) == '0' && CharAt(pending, outBuf, i - 4) == '1'
+                && CharAt(pending, outBuf, i - 5) == '?' && CharAt(pending, outBuf, i - 6) == '['
+                && CharAt(pending, outBuf, i - 7) == '\x1b')
+                return last == 'h';
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// 프롬프트 감지용 대기 버퍼 읽기: 대체 화면이 켜져 있으면 빈 문자열,
+    /// 그렇지 않으면 마지막 N 줄을 ANSI 제거 후 "\n" 으로 이어 돌려준다 (끝의 빈 커서 줄 "\n" 을 지우지 않는다).
+    /// </summary>
+    internal static string ReadPendingPromptLines(System.Text.StringBuilder pending, System.Text.StringBuilder outBuf, int lines)
+    {
+        lines = Math.Clamp(lines, 1, 500);
+        var pLen = pending.Length;
+        var oLen = outBuf.Length;
+        var total = pLen + oLen;
+        if (total == 0) return "";
+        if (IsPendingAlternateScreen(pending, outBuf)) return "";
+
+        var newlines = 0;
+        var lineStart = 0;
+        for (var i = oLen - 1; i >= 0; i--)
+        {
+            if (outBuf[i] == '\n' && ++newlines > lines)
+            {
+                lineStart = pLen + i + 1;
+                break;
+            }
+        }
+        if (newlines <= lines)
+        {
+            for (var i = pLen - 1; i >= 0; i--)
+            {
+                if (pending[i] == '\n' && ++newlines > lines)
+                {
+                    lineStart = i + 1;
+                    break;
+                }
+            }
+        }
+
+        var extractStart = Math.Max(0, lineStart - 256);
+        string slice;
+        if (extractStart < pLen && oLen > 0)
+        {
+            var tail = new System.Text.StringBuilder(total - extractStart);
+            tail.Append(pending, extractStart, pLen - extractStart);
+            tail.Append(outBuf);
+            slice = tail.ToString();
+        }
+        else if (extractStart < pLen)
+        {
+            slice = pending.ToString(extractStart, pLen - extractStart);
+        }
+        else
+        {
+            slice = outBuf.ToString(extractStart - pLen, total - extractStart);
+        }
+
+        var plain = AnsiStripRegex.Replace(slice.Replace("\r\n", "\n"), "");
+        var all = plain.Split('\n');
+        return string.Join("\n", all[Math.Max(0, all.Length - lines)..]);
+    }
+
+    /// <summary>
+    /// 프롬프트 감지용 현재 화면 마지막 N 줄 (UI 스레드에서 호출).
+    /// 대체 화면(vim·less·top 등)에서는 빈 문자열, 일반 화면에서는 끝의 빈 커서 줄을 보존한다.
+    /// </summary>
+    public async Task<string> ReadPromptScreenAsync(int lines = 8)
+    {
+        if (_closed) return "";
+        lines = Math.Clamp(lines, 1, 500);
+        if (!IsReady || _web.CoreWebView2 == null)
+        {
+            lock (_outLock) return ReadPendingPromptLines(_pending, _outBuf, lines);
+        }
+        var json = await _web.CoreWebView2.ExecuteScriptAsync(
+            "(function(){const b=term.buffer.active;if(b.type!=='normal')return '';const e=b.baseY+b.cursorY;return readLines(b,Math.max(0,e-" + lines + "+1),e).join('\\n');})()");
+        return JsonSerializer.Deserialize<string>(json) ?? "";
+    }
+
     /// <summary>현재 화면 버퍼의 마지막 N 줄 (UI 스레드에서 호출)</summary>
     public async Task<string> ReadBufferAsync(int lines)
     {

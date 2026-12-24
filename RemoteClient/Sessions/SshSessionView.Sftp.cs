@@ -23,7 +23,8 @@ public sealed partial class SshSessionView
         }
         if (!SettingsStore.Current.SftpFollowTerminal) return;
         // 터미널이 이미 다른 사용자(sudo su -)로 전환된 뒤에 패널을 연 경우
-        if (FollowPromptUser(await _term.ReadBufferAsync(8))) return;
+        var screen = await _term.ReadPromptScreenAsync(8);
+        if (TerminalCwd.CursorLineHasText(screen) && FollowPromptUser(screen)) return;
         if ((_lastCwd ?? _promptCwd ?? await TerminalCwdAsync()) is { } cwd) await panel.FollowAsync(cwd);
     }
 
@@ -62,7 +63,8 @@ public sealed partial class SshSessionView
     {
         if (_lastCwd != null) return _lastCwd;
         if (_sftp is not { IsOpen: true }) return _promptCwd;   // 홈 폴더를 아직 모름
-        var screen = await _term.ReadBufferAsync(8);
+        var screen = await _term.ReadPromptScreenAsync(8);
+        if (!TerminalCwd.CursorLineHasText(screen)) return _promptCwd;
         return TerminalCwd.Resolve(screen, _sftp.Home, _promptCwd ?? _sftp.Home) ?? _promptCwd;
     }
 
@@ -81,7 +83,8 @@ public sealed partial class SshSessionView
     /// </summary>
     /// <summary>로그인 계정의 프롬프트일 때만 그 호스트 이름을 돌려준다</summary>
     internal static string? MatchingLoginPromptHost(string screen, string? authUser) =>
-        !string.IsNullOrEmpty(authUser) && TerminalCwd.PromptUser(screen) == authUser ? TerminalCwd.PromptHost(screen) : null;
+        !string.IsNullOrEmpty(authUser) && TerminalCwd.CursorLineHasText(screen) && TerminalCwd.PromptUser(screen) == authUser
+            ? TerminalCwd.PromptHost(screen) : null;
 
     private bool FollowPromptUser(string screen)
     {
@@ -110,7 +113,7 @@ public sealed partial class SshSessionView
             await Task.Delay(500);
             if (_closed || gen != _gen || _status != SessionStatus.Connected) return;
             string screen;
-            try { screen = await _term.ReadBufferAsync(4); }
+            try { screen = await _term.ReadPromptScreenAsync(4); }
             catch { return; }
             if (_loginPromptHost == null && MatchingLoginPromptHost(screen, _authUser) is { } host) _loginPromptHost = host;
         }

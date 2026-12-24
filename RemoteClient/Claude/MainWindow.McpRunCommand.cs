@@ -16,11 +16,13 @@ public partial class MainWindow
     /// <summary>대상 호스트별로 연결된 SSH 탭의 로그인된 연결 (UI 스레드에서 호출). 같은 호스트 탭이 여럿이면 앞의 것</summary>
     private Dictionary<Guid, (Renci.SshNet.SshClient Client, string User)> OpenSshConnections(IEnumerable<HostEntry> hosts)
     {
-        var ids = hosts.Select(h => h.Id).ToHashSet();
+        var byId = hosts.GroupBy(h => h.Id).ToDictionary(g => g.Key, g => g.First());
         var map = new Dictionary<Guid, (Renci.SshNet.SshClient, string)>();
         foreach (var tab in _tabs)
-            if (tab.Host is { } th && ids.Contains(th.Id) && !map.ContainsKey(th.Id)
-                && tab.View is SshSessionView v && v.SharedConnection is { } c)
+            if (tab.Host is { } th && byId.TryGetValue(th.Id, out var target) && !map.ContainsKey(th.Id)
+                && tab.View is SshSessionView v && v.SharedConnection is { } c
+                && v.ConnectedEndpoint is var ep
+                && McpHelpers.SessionMatchesHostTarget(ep.Address, ep.Port, ep.JumpHostId, target))
                 map[th.Id] = c;
         return map;
     }

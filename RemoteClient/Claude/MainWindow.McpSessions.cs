@@ -316,9 +316,17 @@ public partial class MainWindow
         return (int)d;
     }
 
+    /// <summary>세션 탭이 실제로 연결된(또는 설정된) 주소:포트. SSH/RDP 는 뷰의 ConnectedEndpoint 를 우선 사용</summary>
+    private static string? SessionEndpointText(SessionTab t) => t.View switch
+    {
+        SshSessionView sv => $"{sv.ConnectedEndpoint.Address}:{sv.ConnectedEndpoint.Port}",
+        RdpSessionView rv => $"{rv.ConnectedEndpoint.Address}:{rv.ConnectedEndpoint.Port}",
+        _ => t.Host != null ? $"{t.Host.Address}:{t.Host.Port}" : null,
+    };
+
     /// <summary>감사 로그·승인 창용 탭 표시 (보이지 않는 문자는 드러낸다, 비밀번호 없음)</summary>
     private static string SessionAuditTarget(SessionTab t) =>
-        $"session {t.Id}: {McpHelpers.VisibleControlChars(t.Title)}" + (t.Host != null ? $" ({t.Host.Address})" : "");
+        McpHelpers.VisibleControlChars($"session {t.Id}: {t.Title}" + (SessionEndpointText(t) is { } ep ? $" ({ep})" : ""));
 
     /// <summary>SFTP 패널이 열려 있는가 — 패널은 처음 열 때 만들어지고, 닫으면 Collapsed 로 남는다 (SshSessionView.ToggleSftp)</summary>
     private static bool IsSftpPanelOpen(SshSessionView ssh) =>

@@ -19,8 +19,9 @@ public sealed partial class SshSessionView
         };
         if (_status != SessionStatus.Connected) return string.Join("\n", lines);
 
-        var screen = await _term.ReadBufferAsync(8);
-        var promptUser = TerminalCwd.PromptUser(screen);
+        var screen = await _term.ReadPromptScreenAsync(8);
+        var onCursor = TerminalCwd.CursorLineHasText(screen);
+        var promptUser = onCursor ? TerminalCwd.PromptUser(screen) : null;
         lines.Add($"로그인 계정: {_authUser ?? _host.Username}");
         if (promptUser != null && promptUser != _authUser) lines.Add($"현재 셸 사용자: {promptUser} (sudo su - 등으로 전환됨)");
 
@@ -31,12 +32,12 @@ public sealed partial class SshSessionView
         if (_lastCwd != null) { cwd = _lastCwd; how = "셸이 알려준 값 (OSC 7)"; }
         else
         {
-            cwd = TerminalCwd.Resolve(screen, home ?? "~", _promptCwd ?? home) ?? _promptCwd;
+            cwd = (onCursor ? TerminalCwd.Resolve(screen, home ?? "~", _promptCwd ?? home) : null) ?? _promptCwd;
             how = cwd == null ? "" : "프롬프트에서 읽은 값";
         }
         lines.Add(cwd != null ? $"현재 폴더: {cwd} ({how})" : "현재 폴더: 알 수 없음 (프롬프트에 경로가 없고 셸이 알려주지 않음 — read_terminal 로 화면을 보거나 사용자 승인 후 pwd)");
 
-        var atPrompt = promptUser != null || TerminalCwd.PowerShellCwd(screen) != null;
+        var atPrompt = onCursor && (promptUser != null || TerminalCwd.PowerShellCwd(screen) != null);
         lines.Add(atPrompt ? "상태: 셸 프롬프트 (명령 입력 대기)" : "상태: 프롬프트가 보이지 않음 — 명령 실행 중이거나 프로그램(vim·mysql 등)·질문(비밀번호 등) 화면일 수 있음");
         if (_sftp is { IsOpen: true } panel)
             lines.Add($"SFTP 패널: {(panel.RunAs != null ? $"{panel.RunAs} 권한 (sudo)" : "로그인 계정")} · 홈 {panel.Home}");
@@ -47,7 +48,7 @@ public sealed partial class SshSessionView
     public async Task<bool> IsAtPromptAsync()
     {
         if (_status != SessionStatus.Connected) return false;
-        var screen = await _term.ReadBufferAsync(4);
-        return TerminalCwd.PromptUser(screen) != null || XtermView.PromptPath(screen, "~") != null;
+        var screen = await _term.ReadPromptScreenAsync(4);
+        return TerminalCwd.IsRemoteShellPrompt(screen);
     }
 }
