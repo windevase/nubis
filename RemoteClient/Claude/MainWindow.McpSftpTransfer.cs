@@ -224,9 +224,8 @@ public partial class MainWindow
         var many = StringListArg(a, "local_paths")?.Select(x => x.Trim().Trim('"')).ToList();
         if (McpSftpRules.CollectPaths("local_path", Arg(a, "local_path").Trim().Trim('"'), "local_paths", many, ignoreCase: true, out var locals) is { } badArgs)
             throw new McpToolException(badArgs);
-        var remoteDir = Arg(a, "remote_dir").Trim();
-        if (remoteDir.Length == 0) throw new McpToolException("remote_dir 가 필요합니다.");
-        if (McpSftpRules.HasBadChars(remoteDir)) throw new McpToolException("remote_dir 에 제어 문자(줄바꿈 등)나 보이지 않는 문자(양방향 제어 등)가 있습니다.");
+        if (McpSftpRules.ValidateRemotePath(Arg(a, "remote_dir"), out var remoteDir) is { } badRemote)
+            throw new McpToolException($"remote_dir: {badRemote}");
         if (McpSftpRules.ResolveConflictMode(Arg(a, "on_conflict"), BoolArg(a, "overwrite"), out var mode) is { } badMode) throw new McpToolException(badMode);
         // 링크(끊긴 링크 포함)를 알아볼 수 없으면 승인 창을 띄우기 전에 거부한다 (UploadDecision 이 링크를 구분해야 함)
         if (!SftpRaw.LStatSupported) throw new McpToolException("이 SSH.NET 버전에서는 심볼릭 링크를 확인할 수 없어 sftp_upload 를 쓸 수 없습니다.");

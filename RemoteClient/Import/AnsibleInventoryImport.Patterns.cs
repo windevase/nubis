@@ -17,10 +17,16 @@ public static partial class AnsibleInventoryImport
 
     /// <summary>한 패턴 안에 허용할 최대 범위([a:b]) 개수 (중첩 재귀 스택 오버플로 방지)</summary>
     private const int MaxRangesPerPattern = 8;
+    /// <summary>범위를 펼칠 단일 패턴 최대 길이 (긴 접두·접미사 수천 배 복제 방지)</summary>
+    private const int MaxPatternLength = 1024;
+    /// <summary>ExpandHostPattern 한 번 호출당 펼쳐진 이름들의 누적 길이 한도</summary>
+    private const long MaxExpandedChars = 1_000_000;
 
     /// <summary>"web[01:03].example.com:2222" → 이름 목록 + 포트. 범위 안의 콜론은 포트로 보지 않는다</summary>
     internal static (List<string> Names, int? Port, bool Truncated) ExpandHostPattern(string pattern, int limit)
     {
+        if (pattern.Length > MaxPatternLength)
+            return (new List<string> { pattern.Substring(0, MaxPatternLength) }, null, true);
         int? port = null;
         var body = pattern;
         // 범위 괄호를 지운 뒤 콜론이 정확히 하나이고 뒤가 숫자면 name:port (IPv6 주소는 콜론이 여러 개라 제외)
@@ -33,21 +39,22 @@ public static partial class AnsibleInventoryImport
         }
         var names = new List<string>();
         var stepBudget = (int)Math.Clamp((long)Math.Max(limit, 1) * (MaxRangesPerPattern + 2), 64, 600_000);
-        bool truncated = Expand(body, names, limit, 0, ref stepBudget);
+        long charBudget = MaxExpandedChars;
+        bool truncated = Expand(body, names, limit, 0, ref stepBudget, ref charBudget);
         return (names, port, truncated);
     }
 
-    /// <summary>범위를 재귀로 펼친다. limit 개 또는 반복 예산/깊이를 넘으면 멈추고 true</summary>
-    private static bool Expand(string pattern, List<string> output, int limit, int depth, ref int stepBudget)
+    /// <summary>범위를 재귀로 펼친다. limit 개 또는 반복 예산/깊이/누적 길이를 넘으면 멈추고 true</summary>
+    private static bool Expand(string pattern, List<string> output, int limit, int depth, ref int stepBudget, ref long charBudget)
     {
         if (depth >= MaxRangesPerPattern)
         {
             // 더 깊게 펼치지 않고 리터럴로 처리 (잘렸음을 알려 폭주 패턴을 드러낸다)
             if (RangePattern.IsMatch(pattern)) return true;
-            return ExpandLiteral(pattern, output, limit);
+            return ExpandLiteral(pattern, output, limit, ref charBudget);
         }
         var m = RangePattern.Match(pattern);
-        if (!m.Success) { if (output.Count >= limit) return true; output.Add(pattern); return false; }
+        if (!m.Success) return ExpandLiteral(pattern, output, limit, ref charBudget);
 
         var head = pattern.Substring(0, m.Index);
         var tail = pattern.Substring(m.Index + m.Length);
@@ -60,14 +67,16 @@ public static partial class AnsibleInventoryImport
         {
             if (!long.TryParse(start, NumberStyles.None, CultureInfo.InvariantCulture, out var s)
                 || !long.TryParse(end, NumberStyles.None, CultureInfo.InvariantCulture, out var e))
-                return ExpandLiteral(pattern, output, limit);
+                return ExpandLiteral(pattern, output, limit, ref charBudget);
             if (s > e) return false;
-            // 시작값에 앞자리 0 이 있으면 그 자릿수로 맞춘다 (Ansible 과 같음)
-            var fmt = start.Length > 1 && start[0] == '0' ? "D" + start.Length.ToString(CultureInfo.InvariantCulture) : "D";
+            // 시작값에 앞자리 0 이 있으면 그 자릿수로 맞춘다 (Ansible 과 같음, Int64 범위 20자 초과 시 "D" 로 OOM 방지)
+            var fmt = start.Length > 1 && start[0] == '0' && start.Length <= 20
+                ? "D" + start.Length.ToString(CultureInfo.InvariantCulture)
+                : "D";
             for (long i = s; ; )
             {
                 if (--stepBudget < 0) return true;
-                if (Expand(head + i.ToString(fmt, CultureInfo.InvariantCulture) + tail, output, limit, depth + 1, ref stepBudget)) return true;
+                if (Expand(head + i.ToString(fmt, CultureInfo.InvariantCulture) + tail, output, limit, depth + 1, ref stepBudget, ref charBudget)) return true;
                 if (e - i < step) break;
                 i += step;
             }
@@ -79,17 +88,18 @@ public static partial class AnsibleInventoryImport
             for (int c = start[0]; c <= end[0]; c += step)
             {
                 if (--stepBudget < 0) return true;
-                if (Expand(head + (char)c + tail, output, limit, depth + 1, ref stepBudget)) return true;
+                if (Expand(head + (char)c + tail, output, limit, depth + 1, ref stepBudget, ref charBudget)) return true;
             }
             return false;
         }
-        return ExpandLiteral(pattern, output, limit);
+        return ExpandLiteral(pattern, output, limit, ref charBudget);
     }
 
     /// <summary>범위로 해석할 수 없는 괄호는 그대로 둔다</summary>
-    private static bool ExpandLiteral(string pattern, List<string> output, int limit)
+    private static bool ExpandLiteral(string pattern, List<string> output, int limit, ref long charBudget)
     {
-        if (output.Count >= limit) return true;
+        if (output.Count >= limit || pattern.Length > charBudget) return true;
+        charBudget -= pattern.Length;
         output.Add(pattern);
         return false;
     }
@@ -157,7 +167,7 @@ public static partial class AnsibleInventoryImport
                 else if (key.Equals("ProxyCommand", StringComparison.OrdinalIgnoreCase))
                 {
                     var pc = FromProxyCommand(value);
-                    if (pc != null) return (pc, false);
+                    if (pc != null) return (CapJump(pc), false);
                 }
             }
             if (string.IsNullOrWhiteSpace(jump) || jump.Equals("none", StringComparison.OrdinalIgnoreCase)) continue;
@@ -167,10 +177,13 @@ public static partial class AnsibleInventoryImport
             // Nubis 의 점프 서버는 한 단계뿐 — ssh_config 가져오기와 같이 첫 번째(이 PC 에서 바로 닿는) 점프 서버를 쓴다
             var first = hops[0];
             if (first.StartsWith("ssh://", StringComparison.OrdinalIgnoreCase)) first = first.Substring(6);
-            return (first.TrimEnd('/'), hops.Length > 1);
+            return (CapJump(first.TrimEnd('/')), hops.Length > 1);
         }
         return (null, false);
     }
+
+    private static string CapJump(string j) =>
+        j.Length > ImportMerge.MaxMetadataLength ? j.Substring(0, ImportMerge.MaxMetadataLength) : j;
 
     /// <summary>"ssh -W %h:%p -q -p 2222 user@bastion" → "user@bastion:2222". ssh 가 아니면 null</summary>
     private static string? FromProxyCommand(string command)

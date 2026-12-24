@@ -1,0 +1,4 @@
+{
+  "인벤토리 파일이 너무 커서 건너뛰었습니다 (8MB 이하): {0}": "Inventory file is too large and was skipped (8 MB max): {0}",
+  "인벤토리 내용이 한도({0}자)를 넘어 가져오지 않았습니다.": "Inventory content exceeds the limit ({0} characters) and was not imported."
+}

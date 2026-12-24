@@ -29,8 +29,12 @@ public static class SshConfigImport
     public const int MaxTotalChars = 8 * 1024 * 1024;
     /// <summary>가져올 최대 호스트(별칭) 수</summary>
     public const int MaxHosts = 10_000;
-    /// <summary>Host 패턴 매칭 전체 시도 횟수 한도 (별칭 × 와일드카드·부정 블록 폭주 방지)</summary>
-    public const int MaxPatternChecks = 5_000_000;
+    /// <summary>Host 패턴 매칭 전체 단계(문자 비교 포함) 예산 한도 (별칭 × 와일드카드·부정 블록 폭주 방지)</summary>
+    public const int MaxPatternChecks = 10_000_000;
+    /// <summary>HostName 토큰(%h 등) 확장 후 최대 길이 (IsValidAddress 는 253자 초과를 거부)</summary>
+    private const int MaxExpandedHostNameLength = 1024;
+    /// <summary>호스트당 메모에 기록할 최대 IdentityFile 개수</summary>
+    private const int MaxIdentityFilesPerHost = 16;
 
     /// <summary>테스트용: 이 스레드에서 glob 항목 수 한도를 낮춘다 (파일 2만 개를 만들지 않고 한도 동작을 확인)</summary>
     [ThreadStatic] internal static int? TestGlobEntryLimit;
@@ -564,6 +568,8 @@ public static class SshConfigImport
     {
         var first = new Dictionary<string, List<string>>(StringComparer.Ordinal);
         var identities = new List<string>();
+        var identitySet = new HashSet<string>(StringComparer.Ordinal);
+        int extraIdentities = 0;
         string? proxyKey = null; // ProxyJump 와 ProxyCommand 중 먼저 나온 쪽 (OpenSSH 에서 둘은 서로 배타)
         List<string>? proxyArgs = null;
 
@@ -574,22 +580,29 @@ public static class SshConfigImport
             {
                 if (patternBudget < 0)
                 {
-                    if (!st.PatternLimitWarned)
-                    {
-                        st.PatternLimitWarned = true;
-                        st.Warnings.Add(L.F("Host 패턴 비교가 {0}회를 넘어 나머지 호스트 해석을 중단했습니다.", MaxPatternChecks));
-                    }
+                    WarnPatternLimit(st);
                     return null;
                 }
                 continue;
             }
             foreach (var opt in b.Options)
             {
+                if (--patternBudget < 0)
+                {
+                    WarnPatternLimit(st);
+                    return null;
+                }
                 if (opt.Value.Count == 0) continue;
                 switch (opt.Key)
                 {
                     case "identityfile":
-                        if (!identities.Contains(opt.Value[0], StringComparer.Ordinal)) identities.Add(opt.Value[0]);
+                        var rawId = opt.Value[0];
+                        var idFile = rawId.Length > ImportMerge.MaxMetadataLength ? rawId.Substring(0, ImportMerge.MaxMetadataLength) : rawId;
+                        if (identitySet.Add(idFile))
+                        {
+                            if (identities.Count < MaxIdentityFilesPerHost) identities.Add(idFile);
+                            else extraIdentities++;
+                        }
                         break;
                     case "proxyjump":
                     case "proxycommand":
@@ -613,7 +626,7 @@ public static class SshConfigImport
                 && p >= 1 && p <= 65535)
                 port = p;
             else
-                st.Warnings.Add(L.F("{0}: 포트 값이 올바르지 않아 무시했습니다: {1}", alias, pv[0]));
+                st.Warnings.Add(L.F("{0}: 포트 값이 올바르지 않아 무시했습니다: {1}", Truncate(alias, 253), Truncate(pv[0], 80)));
         }
 
         string? user = first.TryGetValue("user", out var uv) && uv[0].Length > 0 ? uv[0] : null;
@@ -621,26 +634,70 @@ public static class SshConfigImport
         string? jump = null;
         if (proxyKey == "proxyjump" && proxyArgs != null)
         {
-            var hops = string.Join("", proxyArgs).Split(',');
-            var hop = hops[0].Trim();
+            var hopSb = new StringBuilder();
+            bool sawComma = false;
+            bool multiHop = false;
+            foreach (var part in proxyArgs)
+            {
+                if (!sawComma)
+                {
+                    int comma = part.IndexOf(',');
+                    if (comma >= 0)
+                    {
+                        if (hopSb.Length < MaxExpandedHostNameLength)
+                            hopSb.Append(part, 0, Math.Min(comma, MaxExpandedHostNameLength - hopSb.Length));
+                        sawComma = true;
+                        for (int i = comma + 1; i < part.Length; i++)
+                        {
+                            if (!char.IsWhiteSpace(part[i]) && part[i] != ',') { multiHop = true; break; }
+                        }
+                        if (multiHop) break;
+                    }
+                    else if (hopSb.Length < MaxExpandedHostNameLength)
+                    {
+                        hopSb.Append(part, 0, Math.Min(part.Length, MaxExpandedHostNameLength - hopSb.Length));
+                    }
+                }
+                else
+                {
+                    for (int i = 0; i < part.Length; i++)
+                    {
+                        if (!char.IsWhiteSpace(part[i]) && part[i] != ',') { multiHop = true; break; }
+                    }
+                    if (multiHop) break;
+                }
+            }
+            var hop = hopSb.ToString().Trim();
             if (hop.StartsWith("ssh://", StringComparison.OrdinalIgnoreCase)) hop = hop[6..].TrimEnd('/');
             if (hop.Length > 0 && !hop.Equals("none", StringComparison.OrdinalIgnoreCase))
             {
                 jump = hop;
                 // Nubis 의 점프 서버는 한 단계뿐 — 첫 번째(이 PC 에서 바로 닿는) 점프 서버만 쓴다
-                if (hops.Count(x => x.Trim().Length > 0) > 1)
-                    st.Warnings.Add(L.F("{0}: 다단계 ProxyJump 는 첫 번째 점프 서버만 가져왔습니다.", alias));
+                if (multiHop)
+                    st.Warnings.Add(L.F("{0}: 다단계 ProxyJump 는 첫 번째 점프 서버만 가져왔습니다.", Truncate(alias, 253)));
             }
         }
         else if (proxyKey == "proxycommand" && proxyArgs != null
                  && !(proxyArgs.Count == 1 && proxyArgs[0].Equals("none", StringComparison.OrdinalIgnoreCase)))
         {
-            st.Warnings.Add(L.F("{0}: ProxyCommand 는 지원하지 않아 점프 서버 없이 가져옵니다.", alias));
+            st.Warnings.Add(L.F("{0}: ProxyCommand 는 지원하지 않아 점프 서버 없이 가져옵니다.", Truncate(alias, 253)));
         }
 
-        string? note = identities.Count == 0
-            ? null
-            : string.Join("; ", identities.Select(f => "IdentityFile: " + f));
+        string? note = null;
+        if (identities.Count > 0)
+        {
+            var sb = new StringBuilder();
+            for (int i = 0; i < identities.Count && sb.Length < ImportMerge.MaxMetadataLength; i++)
+            {
+                if (i > 0) sb.Append("; ");
+                sb.Append("IdentityFile: ");
+                sb.Append(identities[i]);
+            }
+            if (extraIdentities > 0 && sb.Length < ImportMerge.MaxMetadataLength)
+                sb.Append("; ... (+").Append(extraIdentities).Append(')');
+            if (sb.Length > ImportMerge.MaxMetadataLength) sb.Length = ImportMerge.MaxMetadataLength;
+            note = sb.ToString();
+        }
 
         return new ImportedHost
         {
@@ -655,18 +712,35 @@ public static class SshConfigImport
         };
     }
 
-    /// <summary>HostName 의 %h(별칭) · %% 치환. 다른 토큰은 그대로 둔다</summary>
+    private static void WarnPatternLimit(State st)
+    {
+        if (st.PatternLimitWarned) return;
+        st.PatternLimitWarned = true;
+        st.Warnings.Add(L.F("Host 패턴 비교가 {0}회를 넘어 나머지 호스트 해석을 중단했습니다.", MaxPatternChecks));
+    }
+
+    private static string Truncate(string s, int max) =>
+        s.Length > max ? s.Substring(0, max) + "…" : s;
+
+    /// <summary>HostName 의 %h(별칭) · %% 치환. 다른 토큰은 그대로 둔다 (출력은 MaxExpandedHostNameLength 자로 제한)</summary>
     private static string ExpandHostToken(string value, string alias)
     {
-        if (value.IndexOf('%') < 0) return value;
-        var sb = new StringBuilder();
-        for (int i = 0; i < value.Length; i++)
+        if (value.AsSpan(0, Math.Min(value.Length, MaxExpandedHostNameLength)).IndexOf('%') < 0)
+            return value.Length > MaxExpandedHostNameLength ? value.Substring(0, MaxExpandedHostNameLength) : value;
+        var sb = new StringBuilder(Math.Min(value.Length, MaxExpandedHostNameLength));
+        for (int i = 0; i < value.Length && sb.Length < MaxExpandedHostNameLength; i++)
         {
             char c = value[i];
             if (c == '%' && i + 1 < value.Length)
             {
                 char n = value[i + 1];
-                if (n == 'h') { sb.Append(alias); i++; continue; }
+                if (n == 'h')
+                {
+                    int remain = MaxExpandedHostNameLength - sb.Length;
+                    if (remain > 0) sb.Append(alias, 0, Math.Min(alias.Length, remain));
+                    i++;
+                    continue;
+                }
                 if (n == '%') { sb.Append('%'); i++; continue; }
             }
             sb.Append(c);
@@ -691,7 +765,11 @@ public static class SshConfigImport
             if (--patternBudget < 0) return false;
             bool negate = raw[0] == '!';
             var pat = negate ? raw.AsSpan(1) : raw.AsSpan();
-            if (!WildcardMatch(pat, hostSpan)) continue;
+            if (!WildcardMatch(pat, hostSpan, ref patternBudget))
+            {
+                if (patternBudget < 0) return false;
+                continue;
+            }
             if (negate) return false;
             matched = true;
         }
@@ -704,9 +782,16 @@ public static class SshConfigImport
 
     internal static bool WildcardMatch(ReadOnlySpan<char> pattern, ReadOnlySpan<char> text)
     {
+        long budget = long.MaxValue;
+        return WildcardMatch(pattern, text, ref budget);
+    }
+
+    internal static bool WildcardMatch(ReadOnlySpan<char> pattern, ReadOnlySpan<char> text, ref long patternBudget)
+    {
         int p = 0, t = 0, star = -1, mark = 0;
         while (t < text.Length)
         {
+            if (--patternBudget < 0) return false;
             if (p < pattern.Length && (pattern[p] == '?' || char.ToLowerInvariant(pattern[p]) == char.ToLowerInvariant(text[t])))
             {
                 p++; t++;
@@ -723,7 +808,11 @@ public static class SshConfigImport
             }
             else return false;
         }
-        while (p < pattern.Length && pattern[p] == '*') p++;
+        while (p < pattern.Length && pattern[p] == '*')
+        {
+            if (--patternBudget < 0) return false;
+            p++;
+        }
         return p == pattern.Length;
     }
 }

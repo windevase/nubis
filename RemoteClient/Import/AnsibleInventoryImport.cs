@@ -59,6 +59,13 @@ public static partial class AnsibleInventoryImport
     public static ImportResult ParseFile(string path)
     {
         var full = Path.GetFullPath(path);
+        var info = new FileInfo(full);
+        if (info.Exists && info.Length > YamlGuard.MaxChars)
+        {
+            var r = ImportResult.Empty();
+            r.Warnings.Add(L.F("인벤토리 파일이 너무 커서 건너뛰었습니다 (8MB 이하): {0}", full));
+            return r;
+        }
         var varsDir = Path.GetDirectoryName(full);
         return Parse(ImportText.ReadFile(full), varsDir, DefaultBlockPath(varsDir));
     }
@@ -103,6 +110,12 @@ public static partial class AnsibleInventoryImport
     {
         text ??= "";
         if (text.Length > 0 && text[0] == '﻿') text = text.Substring(1);
+        if (text.Length > YamlGuard.MaxChars)
+        {
+            var r = ImportResult.Empty();
+            r.Warnings.Add(L.F("인벤토리 내용이 한도({0}자)를 넘어 가져오지 않았습니다.", YamlGuard.MaxChars));
+            return r;
+        }
         var inv = new Inventory();
         if (LooksLikeYaml(text)) ParseYaml(text, inv);
         else ParseIni(text, inv);

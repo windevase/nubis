@@ -170,7 +170,14 @@ public static partial class AnsibleInventoryImport
                 cur = parent;
             }
             parts.Reverse();
-            return string.Join(" / ", parts);
+            var sb = new StringBuilder();
+            for (int i = 0; i < parts.Count && sb.Length < ImportMerge.MaxMetadataLength; i++)
+            {
+                if (i > 0) sb.Append(" / ");
+                sb.Append(parts[i]);
+            }
+            if (sb.Length > ImportMerge.MaxMetadataLength) sb.Length = ImportMerge.MaxMetadataLength;
+            return sb.ToString();
         }
 
         public ImportResult Build()
@@ -227,8 +234,17 @@ public static partial class AnsibleInventoryImport
             var groupPathCache = new Dictionary<string, string>(StringComparer.Ordinal);
             var groupVarsCache = new Dictionary<string, Dictionary<string, VarValue>>(StringComparer.Ordinal);
             var groupAncestorsCache = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+            var jumpCache = new Dictionary<string, (string? Jump, bool MultiHop)>(StringComparer.Ordinal);
             int evalBudget = MaxReadItems;
             bool evalLimitHit = false;
+
+            (string? Jump, bool MultiHop) GetJumpHost(string? args)
+            {
+                if (string.IsNullOrWhiteSpace(args)) return (null, false);
+                if (!jumpCache.TryGetValue(args, out var cached))
+                    jumpCache[args] = cached = FindJumpHost(args);
+                return cached;
+            }
 
             string GetGroupPath(string g)
             {
@@ -379,7 +395,12 @@ public static partial class AnsibleInventoryImport
                 if (portText != null)
                 {
                     if (int.TryParse(portText, NumberStyles.None, CultureInfo.InvariantCulture, out var p) && p is > 0 and <= 65535) port = p;
-                    else Warn(L.F("포트 값이 올바르지 않아 무시했습니다: {0}", h.Name + " = " + portText));
+                    else
+                    {
+                        var nameShown = h.Name.Length > 253 ? h.Name.Substring(0, 253) + "…" : h.Name;
+                        var portShown = portText.Length > 80 ? portText.Substring(0, 80) + "…" : portText;
+                        Warn(L.F("포트 값이 올바르지 않아 무시했습니다: {0}", nameShown + " = " + portShown));
+                    }
                 }
 
                 // 그룹: 직접 속한 그룹 중 가장 깊은 것 (같으면 먼저 선언된 것). ungrouped 는 다른 그룹이 없을 때만
@@ -408,13 +429,23 @@ public static partial class AnsibleInventoryImport
 
                 var notes = new List<string>();
                 if (winrm) notes.Add(port is int wp ? "WinRM :" + wp.ToString(CultureInfo.InvariantCulture) : "WinRM");
-                if (others is { Count: > 0 }) notes.Add(L.F("다른 그룹: {0}", string.Join(", ", others)));
+                if (others is { Count: > 0 })
+                {
+                    var sb = new StringBuilder();
+                    for (int i = 0; i < others.Count && sb.Length < ImportMerge.MaxMetadataLength; i++)
+                    {
+                        if (i > 0) sb.Append(", ");
+                        sb.Append(others[i]);
+                    }
+                    if (sb.Length > ImportMerge.MaxMetadataLength) sb.Length = ImportMerge.MaxMetadataLength;
+                    notes.Add(L.F("다른 그룹: {0}", sb.ToString()));
+                }
 
                 string? jump = null;
                 if (!winrm)
                 {
-                    var (j, multi) = FindJumpHost(Get("ansible_ssh_common_args"));
-                    if (j == null) (j, multi) = FindJumpHost(Get("ansible_ssh_extra_args"));
+                    var (j, multi) = GetJumpHost(Get("ansible_ssh_common_args"));
+                    if (j == null) (j, multi) = GetJumpHost(Get("ansible_ssh_extra_args"));
                     jump = j;
                     multiHop |= multi;
                 }

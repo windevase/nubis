@@ -143,7 +143,10 @@ public static partial class TableImport
     {
         if (f == Field.Password || !map.TryGetValue(f, out var idx)) return null;
         foreach (var i in idx)
-            if (i < cells.Count && cells[i].Length > 0) return cells[i];
+        {
+            if (i >= cells.Count) break;
+            if (cells[i].Length > 0) return cells[i];
+        }
         return null;
     }
 

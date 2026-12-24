@@ -174,13 +174,17 @@ public static partial class ImportMerge
         };
     }
 
+    /// <summary>이름·그룹·사용자명·메모 등 사람이 읽는 메타데이터 필드 최대 길이</summary>
+    public const int MaxMetadataLength = 1024;
+
     /// <summary>
     /// 이름·그룹·사용자명처럼 사람이 읽는 값에서 제어 문자(줄바꿈·탭 등)는 공백으로, 보이지 않는 서식·양방향 문자는 지운다.
-    /// 아무것도 걸리지 않으면 같은 문자열을 그대로 돌려준다 (수천 줄 가져오기에서 할당을 피함)
+    /// 길이는 <see cref="MaxMetadataLength"/> 자로 제한한다. 아무것도 걸리지 않으면 같은 문자열을 그대로 돌려준다 (수천 줄 가져오기에서 할당을 피함)
     /// </summary>
     public static string CleanText(string? s)
     {
         if (string.IsNullOrEmpty(s)) return "";
+        if (s.Length > MaxMetadataLength) s = s.Substring(0, MaxMetadataLength);
         if (!McpHelpers.HasInvisibleChars(s)) return s;
         var sb = new System.Text.StringBuilder(s.Length);
         for (var i = 0; i < s.Length; i++)
@@ -195,13 +199,22 @@ public static partial class ImportMerge
         return sb.ToString().Trim();
     }
 
+    private static string CapMetadata(string? s) =>
+        string.IsNullOrEmpty(s) ? "" : s.Length > MaxMetadataLength ? s.Substring(0, MaxMetadataLength) : s;
+
+    private static string TruncateSpec(string s) =>
+        s.Length > 256 ? s.Substring(0, 256) + "…" : s;
+
     /// <summary>
     /// 주소 칸에 포트가 붙어 온 경우("host:2222" · "[v6]:22" · "[v6]")를 나눈다. 콜론이 여럿인 IPv6 는 그대로.
     /// 이렇게 하지 않으면 "host:2222" 가 주소로 등록돼 접속할 수 없다 (':' 는 IPv6 때문에 주소 글자로 허용됨)
     /// </summary>
     public static (string Host, int? Port) SplitHostPort(string address)
     {
-        var s = address.Trim();
+        var span = (address ?? "").AsSpan().Trim();
+        if (span.Length > MaxMetadataLength)
+            return (span[..MaxMetadataLength].ToString(), null);
+        var s = span.ToString();
         if (s.StartsWith('[') && s.IndexOf(']') is var close && close > 0)
         {
             var rest = s[(close + 1)..];
@@ -222,7 +235,7 @@ public static partial class ImportMerge
     public static Protocol InferProtocol(ImportedHost h)
     {
         if (h.Protocol is { } p) return p;
-        if (h.Os?.Contains("windows", StringComparison.OrdinalIgnoreCase) == true || (h.Port ?? SplitHostPort(h.Address).Port) == 3389) return Protocol.Rdp;
+        if (CapMetadata(h.Os).Contains("windows", StringComparison.OrdinalIgnoreCase) || (h.Port ?? SplitHostPort(h.Address).Port) == 3389) return Protocol.Rdp;
         return Protocol.Ssh;
     }
 
@@ -252,14 +265,18 @@ public static partial class ImportMerge
         {
             // 점프 서버는 SSH 호스트만 될 수 있다 (등록할 때도 SSH 만 찾음) — RDP 항목 이름으로 "찾음" 이라 미리 보이지 않게
             if (InferProtocol(h) != Protocol.Ssh) continue;
-            if (!string.IsNullOrWhiteSpace(h.Name)) { names.Add(h.Name.Trim()); importedJump.TryAdd("n:" + h.Name.Trim(), h); }
+            var cleanName = CapMetadata(h.Name).Trim();
+            if (cleanName.Length > 0) { names.Add(cleanName); importedJump.TryAdd("n:" + cleanName, h); }
             if (!string.IsNullOrWhiteSpace(h.Address))
             {
                 var (ha, hp) = SplitHostPort(h.Address);
-                var pp = h.Port ?? hp ?? d.SshPort;
-                addrs.Add(ha, pp);
-                importedJump.TryAdd("a:" + ha, h);
-                importedJump.TryAdd("a:" + ha + "|" + pp.ToString(System.Globalization.CultureInfo.InvariantCulture), h);
+                if (IsValidAddress(ha))
+                {
+                    var pp = h.Port ?? hp ?? d.SshPort;
+                    addrs.Add(ha, pp);
+                    importedJump.TryAdd("a:" + ha, h);
+                    importedJump.TryAdd("a:" + ha + "|" + pp.ToString(System.Globalization.CultureInfo.InvariantCulture), h);
+                }
             }
         }
         SshLookup? existingSsh = null;
@@ -295,12 +312,13 @@ public static partial class ImportMerge
             var host = ToHostEntry(h, d);
             var notes = new List<string>();
             var jumpCandidate = false;
-            if (McpHelpers.HasInvisibleChars(h.Name) || McpHelpers.HasInvisibleChars(h.Group ?? "") || McpHelpers.HasInvisibleChars(h.Username ?? ""))
+            if (McpHelpers.HasInvisibleChars(CapMetadata(h.Name)) || McpHelpers.HasInvisibleChars(CapMetadata(h.Group)) || McpHelpers.HasInvisibleChars(CapMetadata(h.Username)))
                 notes.Add(L.T("이름·그룹·사용자명의 제어 문자·보이지 않는 문자를 지웠습니다."));
-            if (!string.IsNullOrWhiteSpace(h.JumpHost))
+            var jumpSpec = CapMetadata(h.JumpHost).Trim();
+            if (jumpSpec.Length > 0)
             {
                 if (host.Protocol != Protocol.Ssh) notes.Add(L.T("RDP 는 점프 서버를 쓰지 않아 무시합니다."));
-                else if (!CanResolveJump(h.JumpHost, names, addrs)) notes.Add(L.F("점프 서버 '{0}' 를 찾지 못해 비워 둡니다.", h.JumpHost.Trim()));
+                else if (!CanResolveJump(jumpSpec, names, addrs)) notes.Add(L.F("점프 서버 '{0}' 를 찾지 못해 비워 둡니다.", TruncateSpec(jumpSpec)));
                 else jumpCandidate = true;
             }
 
@@ -322,7 +340,7 @@ public static partial class ImportMerge
             // 점프 한 단계 규칙을 Apply 와 같은 순서(줄 순서, 먼저 연결한 쪽이 남음)로 미리 계산한다 — 새로 추가될 줄만
             if (jumpCandidate)
             {
-                var target = ResolveJumpTarget(h.JumpHost!, importedJump, ref existingSsh, existing);
+                var target = ResolveJumpTarget(jumpSpec, importedJump, ref existingSsh, existing);
                 var targetHasJump = target switch
                 {
                     ImportedHost ih => keptJump.Contains(ih),
@@ -362,7 +380,7 @@ public static partial class ImportMerge
         foreach (var row in plan.Rows)
         {
             if (row.Host is not { } src || row.Status is ImportStatus.Invalid or ImportStatus.Duplicate) continue;
-            var name = row.Source.Name.Trim();
+            var name = CapMetadata(row.Source.Name).Trim();
             var match = index.Find(src.Protocol, src.Address, src.Port);
             // 고르지 않은 줄이라도 이미 목록에 있으면 점프 서버 이름으로 찾을 수 있게
             if (match != null && name.Length > 0) byName.TryAdd(name, match);
@@ -397,16 +415,16 @@ public static partial class ImportMerge
         var usedAsJump = new HashSet<Guid>();
         foreach (var (row, host) in added)
         {
-            var spec = row.Source.JumpHost?.Trim();
-            if (string.IsNullOrEmpty(spec) || host.Protocol != Protocol.Ssh) continue;
+            var spec = CapMetadata(row.Source.JumpHost).Trim();
+            if (spec.Length == 0 || host.Protocol != Protocol.Ssh) continue;
             ssh ??= new SshLookup(existing);
             var jump = ResolveJump(spec, byName, ssh);
             if (jump == null || jump.Id == host.Id || jump.Protocol != Protocol.Ssh)
-                warnings.Add(L.F("{0}: 점프 서버 '{1}' 를 찾지 못해 비워 두었습니다.", host.DisplayName, spec));
+                warnings.Add(L.F("{0}: 점프 서버 '{1}' 를 찾지 못해 비워 두었습니다.", host.DisplayName, TruncateSpec(spec)));
             else if (McpHostRules.JumpError(host, jump) != null)
-                warnings.Add(L.F("{0}: 점프 서버 '{1}' 도 점프 서버를 거쳐 접속합니다. 점프 서버는 한 단계만 지원해 비워 두었습니다.", host.DisplayName, spec));
+                warnings.Add(L.F("{0}: 점프 서버 '{1}' 도 점프 서버를 거쳐 접속합니다. 점프 서버는 한 단계만 지원해 비워 두었습니다.", host.DisplayName, TruncateSpec(spec)));
             else if (usedAsJump.Contains(host.Id))
-                warnings.Add(L.F("{0}: 이 호스트가 이미 다른 호스트의 점프 서버라 점프 서버 '{1}' 를 지정하지 않았습니다 (점프 서버는 한 단계만 지원).", host.DisplayName, spec));
+                warnings.Add(L.F("{0}: 이 호스트가 이미 다른 호스트의 점프 서버라 점프 서버 '{1}' 를 지정하지 않았습니다 (점프 서버는 한 단계만 지원).", host.DisplayName, TruncateSpec(spec)));
             else
             {
                 host.JumpHostId = jump.Id;

@@ -70,7 +70,7 @@ public partial class MainWindow
                 session_id = new { type = "integer", description = SessionIdHelp },
                 local_path = new { type = "string", description = "이 PC 의 파일 또는 폴더 (절대 경로, local_paths 와 둘 중 하나)" },
                 local_paths = new { type = "array", items = new { type = "string" }, description = "이 PC 의 파일·폴더 여러 개 (절대 경로)" },
-                remote_dir = new { type = "string", description = "올릴 원격 폴더" },
+                remote_dir = new { type = "string", description = "올릴 원격 폴더 (절대 경로)" },
                 on_conflict = new { type = "string", @enum = McpSftpRules.UploadConflictModes, description = "같은 이름이 있을 때: overwrite / skip / fail (기본 fail)" },
                 overwrite = new { type = "boolean", description = "예전 인자 — true 는 on_conflict=overwrite" },
             }, "remote_dir"),

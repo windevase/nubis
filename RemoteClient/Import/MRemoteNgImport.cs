@@ -64,6 +64,8 @@ public static class MRemoteNgImport
 
     /// <summary>XML 요소 중첩 한도 — 폴더(Container)를 이보다 깊게 겹친 파일은 읽지 않는다 (실제 mRemoteNG 폴더는 몇 단계)</summary>
     public const int MaxXmlDepth = 64;
+    /// <summary>가져올 최대 호스트 수</summary>
+    public const int MaxHosts = 10_000;
 
     /// <summary>
     /// XmlReader 로 트리를 만든다 (XDocument.Load 와 같은 결과). 요소 중첩이 MaxXmlDepth 를 넘으면 XmlException —
@@ -142,6 +144,8 @@ public static class MRemoteNgImport
         var state = new WalkState();
         Walk(root, Context.Root, state, result.Hosts);
 
+        if (state.HostLimitHit)
+            result.Warnings.Add(L.F("호스트가 {0}개를 넘어 나머지는 가져오지 않았습니다.", MaxHosts));
         if (state.Skipped.Count > 0)
         {
             var total = state.Skipped.Values.Sum();
@@ -168,6 +172,7 @@ public static class MRemoteNgImport
         public readonly Dictionary<string, int> Skipped = new(StringComparer.OrdinalIgnoreCase);
         public int NoAddress;
         public bool PasswordSeen;
+        public bool HostLimitHit;
     }
 
     /// <summary>
@@ -189,14 +194,18 @@ public static class MRemoteNgImport
             var port = Resolve(node, "Port", ctx.Port, ctx.IsRoot);
             var protocol = Resolve(node, "Protocol", ctx.Protocol, ctx.IsRoot);
             var domain = Resolve(node, "Domain", ctx.Domain, ctx.IsRoot);
-            var name = (Attr(node, "Name") ?? "").Trim();
+            var name = Cap(Attr(node, "Name")).Trim();
             var hostname = (Attr(node, "Hostname") ?? "").Trim();
 
             if (IsContainer(node, hostname))
             {
                 var group = string.IsNullOrEmpty(name) ? ctx.Group
-                    : string.IsNullOrEmpty(ctx.Group) ? name : ctx.Group + " / " + name;
-                stack.Push((node.Elements().Where(IsNode).GetEnumerator(), new Context(group, username, port, protocol, domain, false)));
+                    : string.IsNullOrEmpty(ctx.Group) ? name
+                    : ctx.Group.Length >= ImportMerge.MaxMetadataLength ? ctx.Group
+                    : Cap(ctx.Group + " / " + name);
+                var childUser = username == null ? null : Cap(username);
+                var childDomain = domain == null ? null : Cap(domain);
+                stack.Push((node.Elements().Where(IsNode).GetEnumerator(), new Context(group, childUser, port, protocol, childDomain, false)));
                 continue;
             }
 
@@ -210,11 +219,22 @@ public static class MRemoteNgImport
             if (hostname.Length == 0) { state.NoAddress++; continue; }
 
             // RDP 의 Domain 칸은 "DOMAIN\user" 로 합친다 (사용자명에 이미 도메인 · UPN 이 있으면 그대로)
-            var user = string.IsNullOrWhiteSpace(username) ? null : username.Trim();
-            if (user != null && mapped == Nubis.Protocol.Rdp && !string.IsNullOrWhiteSpace(domain)
-                && !user.Contains('\\') && !user.Contains('@'))
-                user = domain.Trim() + "\\" + user;
+            var cappedUser = Cap(username);
+            var user = string.IsNullOrWhiteSpace(cappedUser) ? null : cappedUser.Trim();
+            if (user != null && mapped == Nubis.Protocol.Rdp)
+            {
+                var cappedDomain = Cap(domain);
+                if (!string.IsNullOrWhiteSpace(cappedDomain) && !user.Contains('\\') && !user.Contains('@'))
+                    user = Cap(cappedDomain.Trim() + "\\" + user);
+            }
 
+            if (hosts.Count >= MaxHosts)
+            {
+                state.HostLimitHit = true;
+                while (stack.Count > 0) stack.Pop().Nodes.Dispose();
+                return;
+            }
+            var descr = Cap(Attr(node, "Descr"));
             hosts.Add(new ImportedHost
             {
                 Name = name.Length > 0 ? name : hostname,
@@ -223,12 +243,15 @@ public static class MRemoteNgImport
                 Protocol = mapped,
                 Group = string.IsNullOrEmpty(ctx.Group) ? null : ctx.Group,
                 Username = user,
-                Note = string.IsNullOrWhiteSpace(Attr(node, "Descr")) ? null : Attr(node, "Descr")!.Trim(),
+                Note = string.IsNullOrWhiteSpace(descr) ? null : descr.Trim(),
             });
             // 연결 아래에 Node 가 더 있는 이상한 파일도 놓치지 않는다 (그룹은 그대로)
             if (node.Elements().Any(IsNode)) stack.Push((node.Elements().Where(IsNode).GetEnumerator(), ctx));
         }
     }
+
+    private static string Cap(string? s) =>
+        string.IsNullOrEmpty(s) ? "" : s.Length > ImportMerge.MaxMetadataLength ? s.Substring(0, ImportMerge.MaxMetadataLength) : s;
 
     /// <summary>Inherit&lt;속성&gt;="true" 이고 상위 폴더가 있으면 상위 값, 아니면 자기 값</summary>
     private static string? Resolve(XElement node, string attr, string? inherited, bool parentIsRoot)

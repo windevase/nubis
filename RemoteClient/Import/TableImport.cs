@@ -18,6 +18,9 @@ namespace Nubis;
 /// </summary>
 public static partial class TableImport
 {
+    /// <summary>가져올 최대 호스트 수</summary>
+    public const int MaxHosts = 10_000;
+
     private enum Field { Name, Address, Port, Protocol, Group, User, Os, Note, Jump, Password }
 
     /// <summary>머리글 동의어 (정규화한 형태로 비교: 소문자, 공백 · _ · - · . 등 제거)</summary>
@@ -92,6 +95,7 @@ public static partial class TableImport
         string? lastGroup = null;
         int filledGroups = 0;
         bool fillGroups = map != null && map.ContainsKey(Field.Group);
+        bool hostLimitHit = false;
         for (int i = start; i < rows.Count; i++)
         {
             if (IsBlank(rows[i])) { lastGroup = null; continue; }
@@ -102,9 +106,12 @@ public static partial class TableImport
             if (portBad) badPort.Add(rowNo);
             if (fillGroups && NormalizeGroup(Cell(cells, map!, Field.Group)) is { } rowGroup) lastGroup = rowGroup;
             if (host == null) { missing.Add(rowNo); continue; }
+            if (result.Hosts.Count >= MaxHosts) { hostLimitHit = true; break; }
             if (fillGroups && host.Group == null && lastGroup != null) { host = host with { Group = lastGroup }; filledGroups++; }
             result.Hosts.Add(host);
         }
+        if (hostLimitHit)
+            result.Warnings.Add(L.F("호스트가 {0}개를 넘어 나머지는 가져오지 않았습니다.", MaxHosts));
         if (filledGroups > 0)
             result.Warnings.Add(L.F("그룹 칸이 빈 {0}개 줄은 위 줄의 그룹으로 채웠습니다 (병합된 셀). 다르면 미리보기에서 확인하세요.", filledGroups));
 
