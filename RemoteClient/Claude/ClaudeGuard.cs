@@ -45,6 +45,9 @@ public static class ClaudeGuard
     public static string LegacyDataDir =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "RemoteClient");
 
+    /// <summary>SFTP 편집·임시 파일이 놓이는 임시 폴더 (%TEMP%\Nubis)</summary>
+    internal static string TempDataDir => Path.Combine(Path.GetTempPath(), "Nubis");
+
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
     private static extern uint GetLongPathNameW(string shortPath, StringBuilder longPath, uint size);
 
@@ -136,6 +139,22 @@ public static class ClaudeGuard
         rules.Add("PowerShell(*mcp-config.json*)");
         rules.Add("Bash(*k8s-run*)");
         rules.Add("PowerShell(*k8s-run*)");
+        // SFTP 편집·임시 파일 폴더 (%TEMP%\Nubis) — 서버에서 내려받아 편집 중인 설정·키 파일이 놓일 수 있다
+        var tempBases = new List<string>();
+        if (ToRulePath(TempDataDir) is { } tempRp) tempBases.Add(tempRp);
+        foreach (var v in PathVariants(Path.GetTempPath()).Select(p => Path.Combine(p, "Nubis")).Concat(PathVariants(TempDataDir)))
+            if (ToRulePath(v) is { } tv && !tempBases.Contains(tv, StringComparer.OrdinalIgnoreCase))
+                tempBases.Add(tv);
+        foreach (var t in tempBases)
+        {
+            rules.Add($"Read({t}/**)");
+            rules.Add($"Edit({t}/**)");
+        }
+        foreach (var pat in new[] { "*sftp-edit*", "*Nubis/sftp*", @"*Nubis\sftp*" })
+        {
+            rules.Add($"Bash({pat})");
+            rules.Add($"PowerShell({pat})");
+        }
         // 사용자 전역 Claude Code 설정도 고치지 못하게 한다 — 작업 폴더의 .claude\ 를 막아도 ~/.claude/settings*.json 에 hook·allow 규칙을,
         // ~/.claude.json 에 프로젝트별 allowedTools · mcpServers 를 써 넣으면 같은 우회가 된다 (Edit 도구만 해당, claude 자체 저장은 영향 없음)
         foreach (var f in GlobalClaudeSettings) rules.Add($"Edit({f})");

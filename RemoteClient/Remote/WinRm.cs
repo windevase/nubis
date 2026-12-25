@@ -3,6 +3,7 @@ using System.Buffers;
 using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.IO;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
@@ -13,6 +14,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Xml;
 using System.Xml.Linq;
 
 namespace Nubis;
@@ -157,8 +159,11 @@ public static class WinRm
     internal static bool StopRetrying(Exception ex, bool shellCreated, CancellationToken ct) =>
         shellCreated || ct.IsCancellationRequested || ex is WinRmFatalException;   // Cert·Auth·Fault 는 모두 WinRmFatalException
 
+    /// <summary>WinRM HTTPS 인증서 고정 키 (정규화된 호스트 사용)</summary>
+    internal static string PinKey(string addr) => $"winrm:{SshAuth.CanonicalHost(addr)}:{HttpsPort}";
+
     /// <summary>이 주소의 WinRM HTTPS 인증서 지문이 저장돼 있다 (거부 표시 포함)</summary>
-    internal static bool HttpsPinned(string addr) => KnownHostStore.Get($"winrm:{addr}:{HttpsPort}") != null;
+    internal static bool HttpsPinned(string addr) => KnownHostStore.Get(PinKey(addr)) != null;
 
     /// <summary>호스트의 모든 주소 후보 중 하나라도 WinRM HTTPS 인증서가 고정(또는 거부 표시)되어 있는가</summary>
     internal static bool AnyHttpsPinned(HostEntry h)
@@ -175,16 +180,19 @@ public static class WinRm
     /// </summary>
     internal static (string Known, string Got, string Id)? CheckPinOrSibling(HostEntry h, string host, string fp)
     {
-        var id = $"winrm:{host}:{HttpsPort}";
+        var canonHost = SshAuth.CanonicalHost(host);
+        var id = PinKey(canonHost);
         var known = KnownHostStore.Get(id);
         if (known != null)
             return known == fp ? null : (known, fp, id);
 
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { host };
+        var seen = new HashSet<string>(StringComparer.Ordinal) { canonHost };
         foreach (var sib in new[] { h.OriginalAddress, h.Address, h.PrivateIp, h.PublicIp })
         {
-            if (string.IsNullOrWhiteSpace(sib) || !seen.Add(sib)) continue;
-            var sibId = $"winrm:{sib}:{HttpsPort}";
+            if (string.IsNullOrWhiteSpace(sib)) continue;
+            var canonSib = SshAuth.CanonicalHost(sib);
+            if (canonSib.Length == 0 || !seen.Add(canonSib)) continue;
+            var sibId = PinKey(canonSib);
             var sibKnown = KnownHostStore.Get(sibId);
             if (sibKnown == null) continue;
             if (sibKnown == KnownHostStore.UnavailableMark) return (sibKnown, fp, sibId);
@@ -204,9 +212,79 @@ public static class WinRm
         if (KnownHostStore.Get(id) == null) KnownHostStore.Set(id, fingerprint);
     }
 
+    /// <summary>
+    /// WinRM 접속 호스트를 정규화하고 검증한다.
+    /// 단일 외부 [...] 는 내부가 유효한 IPv6 리터럴일 때만 벗긴다.
+    /// 빈 값·잘못된 구문·경로/사용자정보/쿼리/프래그먼트 구분자·공백·제어 문자·IP가 아닌 콜론은 WinRmFatalException 으로 거부한다(5985 폴백 차단).
+    /// </summary>
+    internal static string NormalizeAndValidateHost(string host)
+    {
+        var h = (host ?? "").Trim();
+        if (h.Length == 0)
+            throw new WinRmFatalException("WinRM 호스트 주소가 비어 있습니다.");
+
+        foreach (var ch in h)
+        {
+            if (ch is '/' or '\\' or '?' or '#' or '@' || char.IsWhiteSpace(ch) || char.IsControl(ch))
+                throw new WinRmFatalException($"잘못된 WinRM 호스트 주소입니다: {host}");
+        }
+
+        if (h.Length >= 2 && h[0] == '[' && h[^1] == ']')
+        {
+            var inner = h[1..^1];
+            if (!inner.Contains('[') && !inner.Contains(']') &&
+                IPAddress.TryParse(inner, out var ip6) && ip6.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6)
+                return inner;
+            throw new WinRmFatalException($"잘못된 WinRM 호스트 주소입니다: {host}");
+        }
+
+        foreach (var ch in h)
+        {
+            if (ch is '[' or ']')
+                throw new WinRmFatalException($"잘못된 WinRM 호스트 주소입니다: {host}");
+        }
+
+        if (IPAddress.TryParse(h, out _))
+            return h;
+
+        if (h.Contains(':'))
+            throw new WinRmFatalException($"잘못된 WinRM 호스트 주소입니다: {host}");
+
+        return h;
+    }
+
+    internal static Uri BuildEndpointUri(string scheme, string normalizedHost, int expectedPort)
+    {
+        var raw = $"{scheme}://{UrlHost(normalizedHost)}:{expectedPort}/wsman";
+        if (!Uri.TryCreate(raw, UriKind.Absolute, out var uri) ||
+            !string.Equals(uri.Scheme, scheme, StringComparison.OrdinalIgnoreCase) ||
+            uri.Port != expectedPort ||
+            uri.AbsolutePath != "/wsman" ||
+            !string.IsNullOrEmpty(uri.UserInfo) ||
+            !string.IsNullOrEmpty(uri.Query) ||
+            !string.IsNullOrEmpty(uri.Fragment))
+        {
+            throw new WinRmFatalException($"잘못된 WinRM 엔드포인트 주소입니다: {raw}");
+        }
+        return uri;
+    }
+
     /// <summary>URL 에 넣을 호스트: IPv6 리터럴은 [ ] 로 감싼다 (영역 ID "%12" 는 .NET Uri 가 그대로 받아들임)</summary>
     internal static string UrlHost(string host) =>
         !host.Contains(':') || host.StartsWith('[') ? host : "[" + host + "]";
+
+    internal static XDocument ParseSoap(string body)
+    {
+        var settings = new XmlReaderSettings
+        {
+            DtdProcessing = DtdProcessing.Prohibit,
+            XmlResolver = null,
+            MaxCharactersInDocument = MaxResponseBytes,
+        };
+        using var sr = new StringReader(body);
+        using var reader = XmlReader.Create(sr, settings);
+        return XDocument.Load(reader);
+    }
 
     private static string Describe(Exception ex)
     {
@@ -480,7 +558,7 @@ public static class WinRm
             var (code, body) = await PostAsync(soap, ct);
             if (code == HttpStatusCode.Unauthorized) throw new WinRmAuthException("인증 실패 (401) — 계정/비밀번호 또는 WinRM 인증 설정 확인");
             XDocument doc;
-            try { doc = XDocument.Parse(body); }
+            try { doc = ParseSoap(body); }
             // WinRM 이 아닌 응답(다른 서비스·프록시 오류 페이지 등)은 연결 실패처럼 다음 포트로 넘어갈 수 있게 Fatal 이 아닌 예외로
             catch { throw new InvalidOperationException($"HTTP {(int)code}: 응답을 해석할 수 없습니다. {CloudProviders_FirstLine(body)}"); }
             // SOAP 봉투로 답한 경우만 WinRM 으로 확인 — XML 을 돌려주는 다른 TLS 서비스의 인증서를 고정해 5985 를 영구히 막지 않게
@@ -499,6 +577,7 @@ public static class WinRm
         private readonly HttpClient _http;
         private readonly HostEntry _entry;
         private readonly string _host;
+        private readonly Uri _uri;
         /// <summary>처음 본 인증서 지문 — WinRM 응답으로 확인된 뒤에야 저장한다 (WinRM 이 아닌 TLS 리스너가 5985 폴백을 영구 차단하지 않게)</summary>
         private volatile string? _pendingFingerprint;
         /// <summary>저장된 지문과 다른 인증서를 받았으면 (저장된 지문, 받은 지문, 충돌 id)</summary>
@@ -508,12 +587,13 @@ public static class WinRm
         public HttpsTransport(HostEntry entry, string host, NetworkCredential cred)
         {
             _entry = entry;
-            _host = host;
-            Url = $"https://{UrlHost(host)}:{HttpsPort}/wsman";
+            _host = NormalizeAndValidateHost(host);
+            _uri = BuildEndpointUri("https", _host, HttpsPort);
+            Url = _uri.AbsoluteUri;
             var handler = new SocketsHttpHandler
             {
                 ConnectTimeout = TimeSpan.FromSeconds(5),
-                Credentials = new CredentialCache { { new Uri(Url), "Negotiate", cred }, { new Uri(Url), "NTLM", cred } },
+                Credentials = new CredentialCache { { _uri, "Negotiate", cred }, { _uri, "NTLM", cred } },
                 UseProxy = false,   // TCP 확인은 직접 연결이므로 SOAP 도 시스템 프록시를 타지 않게
                 PreAuthenticate = true,
                 MaxConnectionsPerServer = 1,
@@ -523,7 +603,7 @@ public static class WinRm
                 SslOptions = new SslClientAuthenticationOptions
                 {
                     RemoteCertificateValidationCallback = (_, cert, _, errors) =>
-                        cert != null && PinCertificate(host, cert),
+                        cert != null && PinCertificate(_host, cert),
                 },
             };
             _http = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(60), MaxResponseContentBufferSize = MaxResponseBytes };
@@ -539,7 +619,7 @@ public static class WinRm
                 _certMismatch = m;
                 return false;
             }
-            if (KnownHostStore.Get($"winrm:{host}:{HttpsPort}") == null)
+            if (KnownHostStore.Get(PinKey(host)) == null)
                 _pendingFingerprint = fp;   // 저장은 WinRM 응답 확인 후 (OnWsManVerified)
             return true;
         }
@@ -549,7 +629,7 @@ public static class WinRm
             var fp = _pendingFingerprint;
             if (fp == null) return;
             _pendingFingerprint = null;
-            CommitPin($"winrm:{_host}:{HttpsPort}", fp);
+            CommitPin(PinKey(_host), fp);
         }
 
         public override async Task ConnectAsync(CancellationToken ct)
@@ -566,7 +646,7 @@ public static class WinRm
             using var content = new StringContent(soap, Encoding.UTF8);
             content.Headers.ContentType = MediaTypeHeaderValue.Parse("application/soap+xml;charset=UTF-8");
             HttpResponseMessage resp;
-            try { resp = await _http.PostAsync(Url, content, ct); }
+            try { resp = await _http.PostAsync(_uri, content, ct); }
             catch (HttpRequestException) when (_certMismatch is { } m)
             {
                 throw new WinRmCertException(
@@ -591,6 +671,7 @@ public static class WinRm
         private const string Protocol = "application/HTTP-SPNEGO-session-encrypted";
         private readonly string _host;
         private readonly NetworkCredential _cred;
+        private readonly Uri _uri;
         private HttpClient _http;
         private NegotiateAuthentication _auth;
         public override string Url { get; }
@@ -600,10 +681,11 @@ public static class WinRm
 
         public HttpEncryptedTransport(string host, NetworkCredential cred, bool requirePrivateRemote = false)
         {
-            _host = host;
+            _host = NormalizeAndValidateHost(host);
             _cred = cred;
             _requirePrivateRemote = requirePrivateRemote;
-            Url = $"http://{UrlHost(host)}:{HttpPort}/wsman";
+            _uri = BuildEndpointUri("http", _host, HttpPort);
+            Url = _uri.AbsoluteUri;
             _http = NewHttp();
             _auth = NewAuth();
         }
@@ -622,6 +704,8 @@ public static class WinRm
             if (_requirePrivateRemote)
                 handler.ConnectCallback = async (ctx, token) =>
                 {
+                    if (ctx.DnsEndPoint.Port != HttpPort)
+                        throw new WinRmFatalException($"예상하지 않은 WinRM HTTP 포트입니다: {ctx.DnsEndPoint.Port}");
                     // 기본 연결과 같게 직접 연결하되, 연결된 원격 IP 가 공인이면 NTLM 을 보내기 전에 끊는다
                     var socket = new System.Net.Sockets.Socket(System.Net.Sockets.SocketType.Stream, System.Net.Sockets.ProtocolType.Tcp) { NoDelay = true };
                     try
@@ -686,7 +770,7 @@ public static class WinRm
         private async Task<HttpResponseMessage> PostRawAsync(HttpContent? content, string? authorization, CancellationToken ct)
         {
             // 요청(본문 포함)은 보내고 나면 Dispose — 응답 본문은 SendAsync 가 기본값(ResponseContentRead)으로 이미 다 받아 둔다
-            using var req = new HttpRequestMessage(HttpMethod.Post, Url) { Content = content ?? new ByteArrayContent(Array.Empty<byte>()) };
+            using var req = new HttpRequestMessage(HttpMethod.Post, _uri) { Content = content ?? new ByteArrayContent(Array.Empty<byte>()) };
             if (authorization != null) req.Headers.TryAddWithoutValidation("Authorization", authorization);
             if (content == null) req.Content.Headers.ContentLength = 0;
             return await _http.SendAsync(req, ct);

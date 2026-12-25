@@ -151,11 +151,25 @@ public sealed class SshPortForwardSet
             foreach (var f in _items)
             {
                 f.Error = null;
-                if (f.Enabled) OpenLocked(f, client);
-                else f.State = ForwardState.Off;
+                if (!f.Enabled) f.State = ForwardState.Off;
+                else if (stop.Count > 0) f.State = ForwardState.Waiting;
+                else OpenLocked(f, client);
+            }
+            UpdateClaimsLocked();
+        }
+        if (stop.Count > 0)
+        {
+            StopInBackground(stop, oldClient);
+            lock (_lock)
+            {
+                if (!_closed && ReferenceEquals(_client, client) && (stillValid?.Invoke() != false))
+                {
+                    foreach (var f in _items.Where(f => f.Enabled && f.Port == null))
+                        OpenLocked(f, client);
+                    UpdateClaimsLocked();
+                }
             }
         }
-        StopInBackground(stop, oldClient);
         Changed?.Invoke();
         return true;
     }

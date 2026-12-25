@@ -1,0 +1,6 @@
+{
+  "exec 명령이 네트워크 경로(UNC)·장치 경로·file:// 입니다. 읽지 않습니다.": "exec command is a network path (UNC), device path, or file://. Refusing to read.",
+  "exec 인자가 네트워크 경로(UNC)·장치 경로·file:// 입니다. 읽지 않습니다.": "exec argument is a network path (UNC), device path, or file://. Refusing to read.",
+  "auth-provider 설정 {0} 의 값이 네트워크 경로(UNC)·장치 경로·file:// 입니다. 읽지 않습니다.": "auth-provider config '{0}' value is a network path (UNC), device path, or file://. Refusing to read.",
+  "auth-provider 설정이 너무 길어 확인 창에 다 보일 수 없습니다 ({0}자 초과). 읽지 않습니다.": "auth-provider config is too long to show in full in the confirmation dialog (over {0} chars). Refusing to read."
+}

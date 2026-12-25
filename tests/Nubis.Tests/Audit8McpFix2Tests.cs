@@ -245,7 +245,10 @@ public class Audit8McpFix2Tests
                 case McpHostRules.NlaLabel: current.RdpDisableNla = true; break;
                 default: throw new InvalidOperationException(label);
             }
-            Assert.Equal(new[] { label }, McpHostRules.StaleFields(snapshot, current, new[] { C(label) }));
+            var expected = label is McpHostRules.PublicIpLabel or McpHostRules.UsePublicIpLabel or McpHostRules.JumpLabel or McpHostRules.GatewayLabel
+                ? new[] { "접속 대상(프로토콜·주소·포트)", label }
+                : new[] { label };
+            Assert.Equal(expected, McpHostRules.StaleFields(snapshot, current, new[] { C(label) }));
         }
     }
 

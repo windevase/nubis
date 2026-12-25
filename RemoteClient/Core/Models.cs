@@ -347,12 +347,23 @@ public sealed class HostEntry : INotifyPropertyChanged
         return port is >= 1 and <= 65535 ? port : DefaultPort(p);
     }
 
-    /// <summary>실제로 로그인할 사용자명: EffectiveVaultId 계정의 사용자명 → 호스트 Username → 프로필 DefaultUsername</summary>
+    /// <summary>접속 대상(주소·포트)이 바뀔 때 이전 서버에서 알아낸 OS 판별 값과 탐색 기록을 지운다. 클라우드 호스트의 Os 는 유지한다.</summary>
+    public void ResetDetectedOsOnTargetChange()
+    {
+        SshBannerOs = null;
+        OsDistro = null;
+        if (!IsCloud) Os = null;
+        SshServerOs.ForgetProbes(Id);
+    }
+
+    /// <summary>실제로 로그인할 사용자명: 호스트에 직접 고른 Vault 사용자명 → 호스트 Username → 기본 Vault 사용자명 → 프로필 DefaultUsername</summary>
     public string EffectiveUsername(CloudProfile? profile)
     {
-        var vaultUser = VaultStore.Get(EffectiveVaultId(profile))?.Username;
-        if (!string.IsNullOrWhiteSpace(vaultUser)) return vaultUser;
+        var (vid, source) = ResolveVault(profile);
+        var vaultUser = VaultStore.Get(vid)?.Username;
+        if (source == "host" && !string.IsNullOrWhiteSpace(vaultUser)) return vaultUser;
         if (!string.IsNullOrWhiteSpace(Username)) return Username;
+        if (!string.IsNullOrWhiteSpace(vaultUser)) return vaultUser;
         return profile?.DefaultUsername ?? "";
     }
 

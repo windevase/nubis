@@ -62,7 +62,7 @@ public class Audit8WinRmPolicyTests
     [InlineData("::ffff:10.0.0.1", HttpFallback.Allowed)]
     [InlineData("win01.example.com", HttpFallback.CheckEndpoint)]
     [InlineData("localhost", HttpFallback.CheckEndpoint)]
-    [InlineData("", HttpFallback.CheckEndpoint)]
+    [InlineData("", HttpFallback.Denied)]
     public void 주소로_폴백_허용_결정(string addr, HttpFallback expected) =>
         Assert.Equal(expected, WinRmPolicy.Decide(addr));
 

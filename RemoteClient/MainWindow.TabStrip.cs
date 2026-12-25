@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
@@ -121,17 +122,35 @@ public partial class MainWindow
     }
 
     /// <summary>
-    /// 끊긴 탭 여러 개 다시 연결. RDP 는 계정 입력 창을 탭마다 차례로 띄우므로, 사용자가 한 번 취소하면
+    /// 끊긴 탭 여러 개 다시 연결. RDP/SSH 는 계정 입력 창을 탭마다 차례로 띄우므로, 사용자가 한 번 취소하면
     /// 나머지 탭은 묻지 않고 멈춘다 (취소해도 다음 창이 계속 뜨던 문제).
     /// </summary>
-    private void ReconnectAll(IReadOnlyList<SessionTab> tabs)
+    private async void ReconnectAll(IReadOnlyList<SessionTab> tabs)
     {
-        foreach (var t in tabs.ToList())
+        try
         {
-            // 앞 탭의 계정 입력 창(중첩 메시지 루프)이 떠 있는 동안 닫혔거나 이미 다시 연결된 탭은 건너뛴다
-            if (!_tabs.Contains(t) || t.Status != SessionStatus.Disconnected) continue;
-            t.Session.Reconnect();
-            if (t.View is RdpSessionView { LastConnectCancelled: true }) break;
+            var snapshot = tabs.ToList();
+            var sessions = snapshot.Select(t => t.Session).ToList();
+            await ReconnectBatchAsync(sessions, i =>
+                IsLoaded && _tabs.Contains(snapshot[i]) && snapshot[i].Status == SessionStatus.Disconnected);
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"ReconnectAll 실패: {ex}");
+        }
+    }
+
+    /// <summary>세션 목록을 순서대로 다시 연결하되, 한 세션에서 사용자가 계정 입력을 취소하면 중단한다 (테스트 가능).</summary>
+    internal static async Task ReconnectBatchAsync(
+        IReadOnlyList<ISessionView> sessions,
+        Func<int, bool>? shouldAttempt = null)
+    {
+        for (var i = 0; i < sessions.Count; i++)
+        {
+            if (shouldAttempt != null && !shouldAttempt(i)) continue;
+            var s = sessions[i];
+            await s.ReconnectPromptAsync();
+            if (s.LastConnectCancelled) break;
         }
     }
 

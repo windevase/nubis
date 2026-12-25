@@ -488,7 +488,7 @@ public static class KubectlArgs
         // 자격 증명 폴더도 — -f 로 읽은 JSON·YAML 이 kubectl 디코드 오류 메시지에 내용째 찍힐 수 있다
         var dirs = new List<string>
         {
-            AppPaths.DataDir, AppPaths.RootDir, ClaudeGuard.LegacyDataDir, Path.Combine(appData, "Nubis"), Path.Combine(home, ".ssh"),
+            AppPaths.DataDir, AppPaths.RootDir, ClaudeGuard.LegacyDataDir, ClaudeGuard.TempDataDir, Path.Combine(appData, "Nubis"), Path.Combine(home, ".ssh"),
             Path.Combine(home, ".kube"), Path.Combine(home, ".aws"), Path.Combine(home, ".azure"), Path.Combine(home, ".oci"),
             Path.Combine(home, ".tccli"), Path.Combine(home, ".docker"), Path.Combine(home, ".config", "gcloud"), Path.Combine(appData, "gcloud"),
         };
@@ -673,14 +673,16 @@ public static class Kubectl
     public static bool CommandExists(string command)
     {
         if (string.IsNullOrWhiteSpace(command)) return false;
-        // UNC · 장치 경로는 확인하지 않는다 — File.Exists 만으로도 그 서버에 SMB 접속(NTLM 자격 증명 노출)이 일어난다.
+        var t = command.Trim();
+        // UNC · 장치 경로 · file: URL 은 확인하지 않는다 — File.Exists 만으로도 그 서버에 SMB 접속(NTLM 자격 증명 노출)이 일어난다.
         // 가져오기 확인 창 전에 불리는 곳(배지)이라 악성 kubeconfig 가 확인 전에 유출시키지 못하게 즉시 false
-        if (McpImport.IsUncLike(command.Trim())) return false;
+        if (t.Length == 0 || McpImport.IsUncLike(t) || McpHelpers.IsDevicePathPrefix(t) || t.StartsWith("file:", StringComparison.OrdinalIgnoreCase))
+            return false;
         var now = Environment.TickCount64;
-        if (CommandCache.TryGetValue(command, out var hit) && now - hit.At < CommandCacheMs) return hit.Exists;
-        var exists = CommandExistsUncached(command);
+        if (CommandCache.TryGetValue(t, out var hit) && now - hit.At < CommandCacheMs) return hit.Exists;
+        var exists = CommandExistsUncached(t);
         if (CommandCache.Count > 256) CommandCache.Clear();   // 이상한 입력으로 끝없이 커지지 않게
-        CommandCache[command] = (exists, now);
+        CommandCache[t] = (exists, now);
         return exists;
     }
 
@@ -694,11 +696,15 @@ public static class Kubectl
             catch { return false; }
         }
         foreach (var dir in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(';', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var d = dir.Trim().Trim('"').Trim();
+            if (d.Length == 0 || McpImport.IsUncLike(d) || McpHelpers.IsDevicePathPrefix(d) || d.StartsWith("file:", StringComparison.OrdinalIgnoreCase)) continue;
             foreach (var ext in exts)
             {
-                try { if (File.Exists(Path.Combine(dir.Trim().Trim('"'), command + ext))) return true; }
+                try { if (File.Exists(Path.Combine(d, command + ext))) return true; }
                 catch { }
             }
+        }
         return false;
     }
 
@@ -799,6 +805,7 @@ public static class Kubectl
         catch (OperationCanceledException)
         {
             try { p.Kill(entireProcessTree: true); } catch { }
+            try { p.WaitForExit(1000); } catch { }
             if (ct.IsCancellationRequested) throw;
             timedOut = true;
         }

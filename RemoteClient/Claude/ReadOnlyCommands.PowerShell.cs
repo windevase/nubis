@@ -77,7 +77,7 @@ public static partial class ReadOnlyCommands
         ["gm"] = "Get-Member", ["cd"] = "Set-Location", ["sl"] = "Set-Location",
     };
 
-    private static readonly string[] PsCommonPathParams = { "path", "literalpath", "filter", "include", "exclude" };
+    private static readonly string[] PsCommonPathParams = { "path", "literalpath", "lp", "pspath", "filter", "include", "exclude" };
 
     /// <summary>
     /// 경로·파일 이름이 든 매개변수를 줘도 읽기만 하는 cmdlet 과 그때 허용하는 매개변수 (접두 약어도 허용).
@@ -140,7 +140,7 @@ public static partial class ReadOnlyCommands
     private static readonly string[] PsWriteNameParts = { "path", "file", "directory", "folder", "destination", "out", "export", "save" };
 
     /// <summary>접두 약어(-Dest · -Dir · -Pa · -O)가 위 매개변수가 될 수 있는 전체 이름</summary>
-    private static readonly string[] PsWriteFullNames = { "path", "file", "directory", "folder", "destination", "output" };
+    private static readonly string[] PsWriteFullNames = { "path", "file", "directory", "folder", "destination", "output", "pspath", "lp" };
 
     /// <summary>끝나지 않고 기다리는 매개변수 (Get-Content -Wait · Get-Counter -Continuous). 접두 약어 포함.
     /// -Tail 은 마지막 N 줄을 읽고 끝나므로 허용 (-Wait 과 함께면 -Wait 으로 거부)</summary>

@@ -68,21 +68,24 @@ public partial class SftpPanel
                   "\n\n" + string.Join("\n", items.Take(10).Select(i => i.FullName)) + (items.Count > 10 ? "\n..." : "");
         if (Dialog.Show(Window.GetWindow(this)!, msg, L.T("삭제 확인"), MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return;
         if (_busy) { ShowBusyHint(); return; }   // 확인 창을 띄운 사이 다른 전송이 시작됨
-        // 연결을 기다리기 전에 전송 중으로 표시 — 그 사이 다른 작업·사용자 전환이 끼어들지 않게
-        var ct = BeginTransfer(L.T("삭제 중..."), 0);
-        string? result = null;
-        var kind = ToastKind.Info;
-        try
+        await RunTrackedTransferAsync(async () =>
         {
-            var c = await ClientAsync();
-            await Task.Run(() => { foreach (var i in items) SftpRaw.DeleteTree(c, i.FullName, i.IsDir && !i.IsLink, i.IsLink, ct); }, ct);
-            result = L.F("삭제 완료: {0}개", items.Count);
-            kind = ToastKind.Success;
-        }
-        // 취소해도 그 전까지 지운 것은 사라졌다 — 말없이 끝내지 않고 알린다
-        catch (OperationCanceledException) { result = L.T("삭제를 취소했습니다. 이미 삭제한 항목은 되돌릴 수 없습니다."); }
-        catch (Exception ex) { if (!_closed) Dialog.Show(Window.GetWindow(this)!, ex.Message, L.T("삭제")); }
-        finally { EndTransfer(result, kind); }
+            // 연결을 기다리기 전에 전송 중으로 표시 — 그 사이 다른 작업·사용자 전환이 끼어들지 않게
+            var ct = BeginTransfer(L.T("삭제 중..."), 0);
+            string? result = null;
+            var kind = ToastKind.Info;
+            try
+            {
+                var c = await ClientAsync();
+                await Task.Run(() => { foreach (var i in items) SftpRaw.DeleteTree(c, i.FullName, i.IsDir && !i.IsLink, i.IsLink, ct); }, ct);
+                result = L.F("삭제 완료: {0}개", items.Count);
+                kind = ToastKind.Success;
+            }
+            // 취소해도 그 전까지 지운 것은 사라졌다 — 말없이 끝내지 않고 알린다
+            catch (OperationCanceledException) { result = L.T("삭제를 취소했습니다. 이미 삭제한 항목은 되돌릴 수 없습니다."); }
+            catch (Exception ex) { if (!_closed) Dialog.Show(Window.GetWindow(this)!, ex.Message, L.T("삭제")); }
+            finally { EndTransfer(result, kind); }
+        });
         if (!_closed) await NavigateAsync(_cwd);
     }
 

@@ -192,12 +192,25 @@ public static partial class ReadOnlyCommands
         if (!ShStdinFilters.Contains(cmd)) return false;
         if (cmd == "tr") return true;   // tr 은 파일을 받지 않는다
         if (cmd == "jq" && a.Any(x => ShortHas(x, "n") || LongPrefix(x, "null-input"))) return false;
-        var operands = ShReadSpecs.TryGetValue(cmd, out var sp)
-            ? ShReadOperands(sp, a, out _)
-            : a.Where(x => !x.StartsWith('-') || x == "-").ToList();
+        var stdinOnlySpecs = new Dictionary<string, ReadSpec>(StringComparer.Ordinal)
+        {
+            ["wc"] = new() { LongPath = S("files0-from"), LongFlag = S("bytes chars lines max-line-length words") },
+            ["numfmt"] = new()
+            {
+                ShortValue = "d",
+                LongValue = S("delimiters field format from from-unit grouping header padding round suffix to to-unit invalid"),
+                LongFlag = S("debug zero-terminated"),
+            },
+        };
+        List<string> operands;
+        if (ShReadSpecs.TryGetValue(cmd, out var sp) || stdinOnlySpecs.TryGetValue(cmd, out sp))
+            _ = ShReadOperands(sp, a, out _, out operands);
+        else
+            operands = a.Where(x => !x.StartsWith('-') || x == "-").ToList();
         if (cmd is "awk" or "gawk" or "mawk" && operands.Count == 0 && AwkBeginOnly(a)) return false;
-        if (cmd is "diff" or "cmp") return operands.Contains("-");
-        return operands.All(o => o == "-");
+        if (cmd == "diff") return operands.Contains("-");
+        if (cmd == "cmp") return operands.Count < 2 || operands.Contains("-");
+        return operands.Count == 0 || operands.All(o => o == "-");
     }
 
     // ================================================================ file · findmnt

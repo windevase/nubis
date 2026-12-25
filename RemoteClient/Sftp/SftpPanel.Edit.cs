@@ -21,6 +21,24 @@ public partial class SftpPanel
     // 임시 폴더로 받아 편집기로 열고, 파일이 저장될 때마다(내용이 바뀌었을 때만) 같은 원격 경로로 다시 올린다.
     // 편집하는 동안 서버 쪽 파일이 바뀌었으면(수정 시각·크기) 덮어쓰기 전에 묻는다.
 
+    internal const long EditConfirmBytes = 50L * 1024 * 1024;
+
+    internal enum EditSizeAction
+    {
+        Allow,
+        Confirm,
+        RejectTooLarge,
+    }
+
+    internal static EditSizeAction ClassifyEditSize(long listedSize, long resolvedSize)
+    {
+        if (resolvedSize > int.MaxValue || resolvedSize > Array.MaxLength)
+            return EditSizeAction.RejectTooLarge;
+        if (listedSize <= EditConfirmBytes && resolvedSize > EditConfirmBytes)
+            return EditSizeAction.Confirm;
+        return EditSizeAction.Allow;
+    }
+
     internal enum EditConflictKind
     {
         None,
@@ -148,10 +166,17 @@ public partial class SftpPanel
         }
         if (item.IsSpecial) { ShowStatus(L.F("장치·FIFO·소켓 같은 특수 파일은 열 수 없습니다: {0}", item.Name)); return; }
         if (_busy) { ShowBusyHint(); return; }
-        if (item.Size > 50L * 1024 * 1024 &&
+        if (ClassifyEditSize(0, item.Size) == EditSizeAction.RejectTooLarge)
+        {
+            ShowStatus(L.T("파일이 너무 커서(2GB 초과) 받아서 편집할 수 없습니다."), kind: ToastKind.Error);
+            return;
+        }
+        if (item.Size > EditConfirmBytes &&
             Dialog.Show(Window.GetWindow(this)!, L.F("{0} 파일입니다. 받아서 편집할까요?", HumanSize(item.Size)), L.T("편집"),
                 MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
         if (_busy) { ShowBusyHint(); return; }   // 확인 창을 띄운 사이 다른 전송이 시작됨
+        await RunTrackedTransferAsync(async () =>
+        {
         // 연결을 기다리기 전에 전송 중으로 표시 — 그 사이 다른 작업·사용자 전환이 끼어들지 않게
         var ct = BeginTransfer(L.F("편집용으로 받는 중: {0}", item.Name), item.Size);
         string? dir = null;
@@ -165,6 +190,20 @@ public partial class SftpPanel
             // 목록을 읽은 뒤 바뀌었거나 링크 대상이 장치 파일인 경우 — /dev/zero 등은 끝없이 받게 된다
             if (attr.IsDirectory || IsSpecialFile(attr.IsSocket, attr.IsNamedPipe, attr.IsCharacterDevice, attr.IsBlockDevice))
                 throw new InvalidOperationException(L.F("장치·FIFO·소켓 같은 특수 파일은 열 수 없습니다: {0}", item.Name));
+            var sizeAction = ClassifyEditSize(item.Size, attr.Size);
+            if (sizeAction == EditSizeAction.RejectTooLarge)
+                throw new InvalidOperationException(L.T("파일이 너무 커서(2GB 초과) 받아서 편집할 수 없습니다."));
+            if (sizeAction == EditSizeAction.Confirm)
+            {
+                if (_closed || ct.IsCancellationRequested) throw new OperationCanceledException();
+                var ok = await Dispatcher.InvokeAsync(() =>
+                {
+                    if (_closed || ct.IsCancellationRequested) return false;
+                    return Dialog.Show(Window.GetWindow(this)!, L.F("{0} 파일입니다. 받아서 편집할까요?", HumanSize(attr.Size)), L.T("편집"),
+                        MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes;
+                });
+                if (!ok) throw new OperationCanceledException();
+            }
             await Task.Run(CleanupEditTemp);   // 임시 폴더가 많으면 디스크를 오래 훑는다 — UI 스레드에서 돌리지 않는다
             var host = SafeLocalName(_getAuth()?.Host.DisplayName ?? "sftp");
             dir = Path.Combine(EditTempRoot, host, Guid.NewGuid().ToString("N")[..8]);
@@ -200,6 +239,7 @@ public partial class SftpPanel
         }
         catch (OperationCanceledException) { DeleteTempDirs([dir]); EndTransfer(L.T("편집 열기를 취소했습니다.")); }
         catch (Exception ex) { DeleteTempDirs([dir]); EndTransfer(L.F("편집 열기 실패: {0}", ex.Message), ToastKind.Error); }
+        });
     }
 
     private void Watch(EditSession s)
@@ -548,14 +588,47 @@ public partial class SftpPanel
     internal static void EnsureProtectedTempRoot(string leafDir) =>
         EnsureProtectedTempRoot(Path.Combine(Path.GetTempPath(), "Nubis"), leafDir);
 
+    internal static bool IsTrustedTempOwner(
+        System.Security.Principal.SecurityIdentifier? owner,
+        System.Security.Principal.SecurityIdentifier? currentUser)
+    {
+        if (owner == null) return false;
+        if (currentUser != null && owner.Equals(currentUser)) return true;
+        return owner.IsWellKnown(System.Security.Principal.WellKnownSidType.LocalSystemSid)
+            || owner.IsWellKnown(System.Security.Principal.WellKnownSidType.BuiltinAdministratorsSid);
+    }
+
+    private static void EnsureTrustedTempOwner(string path)
+    {
+        if (!IsNtfsDrive(path) || !Directory.Exists(path)) return;
+        try
+        {
+            var owner = new DirectoryInfo(path).GetAccessControl(System.Security.AccessControl.AccessControlSections.Owner)
+                .GetOwner(typeof(System.Security.Principal.SecurityIdentifier))
+                as System.Security.Principal.SecurityIdentifier;
+            var currentUser = System.Security.Principal.WindowsIdentity.GetCurrent().User;
+            if (!IsTrustedTempOwner(owner, currentUser))
+                throw new IOException(L.T("임시 폴더의 소유자가 신뢰할 수 없는 계정이라 중단했습니다."));
+        }
+        catch (PlatformNotSupportedException) { }
+        catch (IOException) { throw; }
+        catch (Exception ex)
+        {
+            throw new IOException(L.F("임시 폴더 소유자를 확인하지 못했습니다: {0}", ex.Message), ex);
+        }
+    }
+
     internal static void EnsureProtectedTempRoot(string root, string leafDir)
     {
-        var fullRoot = Path.GetFullPath(root);
-        var fullLeaf = Path.GetFullPath(leafDir);
+        var fullRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
+        var fullLeaf = Path.TrimEndingDirectorySeparator(Path.GetFullPath(leafDir));
+        if (!string.Equals(fullLeaf, fullRoot, StringComparison.OrdinalIgnoreCase) && !IsUnder(fullLeaf, fullRoot))
+            throw new IOException(L.T("임시 편집 경로가 허용된 폴더 범위를 벗어났습니다."));
         EnsureNotReparsePoint(fullRoot);
         if (!Directory.Exists(fullRoot))
             Directory.CreateDirectory(fullRoot);
         EnsureNotReparsePoint(fullRoot);
+        EnsureTrustedTempOwner(fullRoot);
 
         try
         {
@@ -583,15 +656,6 @@ public partial class SftpPanel
         if (string.Equals(fullLeaf, fullRoot, StringComparison.OrdinalIgnoreCase))
             return;
 
-        if (!IsUnder(fullLeaf, fullRoot))
-        {
-            EnsureNotReparsePoint(fullLeaf);
-            if (!Directory.Exists(fullLeaf))
-                Directory.CreateDirectory(fullLeaf);
-            EnsureNotReparsePoint(fullLeaf);
-            return;
-        }
-
         var rel = Path.GetRelativePath(fullRoot, fullLeaf);
         var cur = fullRoot;
         foreach (var part in rel.Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries))
@@ -601,6 +665,7 @@ public partial class SftpPanel
             if (!Directory.Exists(cur))
                 Directory.CreateDirectory(cur);
             EnsureNotReparsePoint(cur);
+            EnsureTrustedTempOwner(cur);
         }
     }
 
@@ -654,8 +719,11 @@ public partial class SftpPanel
     /// <summary>dir 이 root 폴더 아래인가 (대소문자 무시, 경로 구분자 기준 — "sftp-edit2" 같은 이름은 아래로 보지 않음)</summary>
     public static bool IsUnder(string dir, string root)
     {
-        var r = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root)) + Path.DirectorySeparatorChar;
-        return Path.GetFullPath(dir).StartsWith(r, StringComparison.OrdinalIgnoreCase);
+        var trimmed = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
+        var fullDir = Path.TrimEndingDirectorySeparator(Path.GetFullPath(dir));
+        if (string.Equals(fullDir, trimmed, StringComparison.OrdinalIgnoreCase)) return false;
+        var r = trimmed.EndsWith(Path.DirectorySeparatorChar) ? trimmed : trimmed + Path.DirectorySeparatorChar;
+        return fullDir.StartsWith(r, StringComparison.OrdinalIgnoreCase);
     }
 
     private static void DeleteTempDirs(IEnumerable<string?> dirs)

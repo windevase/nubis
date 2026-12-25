@@ -1,0 +1,6 @@
+{
+  "임시 폴더의 소유자가 신뢰할 수 없는 계정이라 중단했습니다.": "Stopped because the temp folder is owned by an untrusted account.",
+  "임시 폴더 소유자를 확인하지 못했습니다: {0}": "Could not verify the temp folder owner: {0}",
+  "파일이 너무 커서(2GB 초과) 받아서 편집할 수 없습니다.": "The file is too large (over 2 GB) to download and edit.",
+  "임시 편집 경로가 허용된 폴더 범위를 벗어났습니다.": "The temporary edit path is outside the allowed folder."
+}

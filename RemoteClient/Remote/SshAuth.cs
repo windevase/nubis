@@ -418,6 +418,7 @@ public static class SshAuth
     }
 
     internal const int MaxKbdPrompts = 16;
+    internal const int MaxKbdRounds = 16;
     internal const int MaxKbdInstructionLength = 4096;
     internal const int MaxKbdPromptLength = 512;
 
@@ -446,6 +447,8 @@ public static class SshAuth
     private static void Answer(AuthenticationPromptEventArgs e, string password, KbdAuth.State state, AuthPrompter? prompter, AuthBuildInfo? info = null)
     {
         prompter?.MarkAuthStarted();
+        if (++state.Rounds > MaxKbdRounds)
+            throw new SshAuthenticationException("Too many keyboard-interactive authentication rounds from server.");
         if (e.Prompts.Count > MaxKbdPrompts)
             throw new SshAuthenticationException("Too many authentication prompts from server.");
         var prompts = e.Prompts.OrderBy(p => p.Id).ToList();
@@ -456,11 +459,13 @@ public static class SshAuth
             if (auto[i] != null) { prompts[i].Response = auto[i]; if (info != null) info.PasswordSent = true; }
 
         // 호스트에 기억해 둔 답 ("Choose [1] Push, or [2] TOTP" 같은 고정 선택). KbdAuth.CanRemember 참고 —
-        // 예전에 저장된 OTP 같은 값은 쓰지 않는다
+        // 예전에 저장된 OTP 같은 값은 쓰지 않고, 같은 인증 교환에서 같은 질문이 다시 나오면 사용자에게 묻는다
         var memo = new string?[prompts.Count];
         if (prompter != null)
             for (var i = 0; i < prompts.Count; i++)
-                if (auto[i] == null && prompter.Remembered(promptTexts[i]) is { } a && KbdAuth.CanRemember(promptTexts[i], prompts[i].IsEchoed, a))
+                if (auto[i] == null && prompter.Remembered(promptTexts[i]) is { } a &&
+                    KbdAuth.CanRemember(promptTexts[i], prompts[i].IsEchoed, a) &&
+                    state.UsedRemembered.Add(promptTexts[i]))
                 {
                     prompts[i].Response = memo[i] = a;
                     prompter.UsedRemembered = true;
@@ -711,7 +716,25 @@ public static class SshAuth
     public static string PasswordUsedAsKeyPassphraseNotice() =>
         L.T("저장된 비밀번호를 SSH 키의 암호로 사용해 서버 비밀번호로는 보내지 않았습니다. 서버 비밀번호가 따로 있으면 호스트·Vault 에 키 암호를 따로 저장하고, 비밀번호 칸에는 서버 비밀번호를 저장하세요.");
 
-    public static string HostKeyId(HostEntry h) => $"{h.Address}:{h.Port}";
+    /// <summary>호스트키·핀 저장소 키 비교용 호스트 정규화 (공백·외부 대괄호 제거, 소문자화)</summary>
+    internal static string CanonicalHost(string? host)
+    {
+        var h = (host ?? "").Trim();
+        if (h.Length >= 2 && h[0] == '[' && h[^1] == ']')
+        {
+            var inner = h[1..^1];
+            if (!inner.Contains('[') && !inner.Contains(']'))
+                h = inner.Trim();
+        }
+        if (h.Contains(':') && !h.Contains('[') && !h.Contains(']') &&
+            System.Net.IPAddress.TryParse(h, out var ip6) && ip6.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6)
+            return (ip6.IsIPv4MappedToIPv6 ? ip6.MapToIPv4() : ip6).ToString().ToLowerInvariant();
+        var trimmed = h.TrimEnd('.');
+        if (trimmed.Length > 0) h = trimmed;
+        return h.ToLowerInvariant();
+    }
+
+    public static string HostKeyId(HostEntry h) => $"{CanonicalHost(h.Address)}:{h.Port}";
     /// <summary>
     /// 저장·비교용 호스트키 지문 "키형식 SHA256:...". 형식은 협상된 서명 알고리즘(HostKeyName = rsa-sha2-512 등)이 아니라 키 형식(ssh-rsa)으로 —
     /// 같은 RSA 키라도 서버·SSH.NET 버전에 따라 rsa-sha2-512 / rsa-sha2-256 / ssh-rsa 로 달라져 "키가 바뀌었다" 로 보이던 문제.
@@ -753,13 +776,18 @@ public static class SshAuth
         var verdict = SiblingVerdict.Unknown;
         string? hitId = null, hitKnown = null;
         var addrs = new List<string>();
+        var self = CanonicalHost(h.Address);
+        var seen = new HashSet<string>(StringComparer.Ordinal) { self };
         // 접속용 사본(ForConnection)이면 바뀌기 전 Address(OriginalAddress)도 후보 — 호출부가 원래 주소 목록을 따로 넘기지 않아도 사설 주소가 빠지지 않는다
         var candidates = new List<string?> { h.Address, h.OriginalAddress, h.PrivateIp, h.PublicIp };
         if (originalAddresses != null) candidates.AddRange(originalAddresses);
         foreach (var a in candidates)
-            if (!string.IsNullOrWhiteSpace(a) && !string.Equals(a, h.Address, StringComparison.OrdinalIgnoreCase) &&
-                !addrs.Contains(a, StringComparer.OrdinalIgnoreCase))
-                addrs.Add(a);
+        {
+            if (string.IsNullOrWhiteSpace(a)) continue;
+            var canon = CanonicalHost(a);
+            if (canon.Length == 0 || !seen.Add(canon)) continue;
+            addrs.Add(canon);
+        }
         var type = FingerprintType(fp);
         foreach (var a in addrs)
         {
@@ -907,6 +935,10 @@ public static class KbdAuth
     {
         /// <summary>이번 연결에서 저장된 비밀번호를 이미 답했음 — 또 물으면 틀렸다는 뜻이라 같은 값을 다시 보내지 않는다(계정 잠금 방지)</summary>
         public bool PasswordUsed;
+        /// <summary>keyboard-interactive 라운드(호출) 횟수 — 끝없이 묻는 서버를 막는다</summary>
+        public int Rounds;
+        /// <summary>이번 인증 교환에서 이미 자동 입력한 기억된 답의 질문 문구 — 같은 질문을 다시 물으면 사용자에게 확인한다</summary>
+        public HashSet<string> UsedRemembered { get; } = new(StringComparer.Ordinal);
         /// <summary>keyboard-interactive 비밀번호 변경에서 "New password:" 에 답한 값 (확인 질문과 같으면 새 비밀번호로 확정)</summary>
         public string? PendingNewPassword;
     }

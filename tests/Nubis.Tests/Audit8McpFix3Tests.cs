@@ -281,6 +281,8 @@ public class Audit8McpFix3Tests
 
     [Theory]
     [InlineData(McpHostRules.UsernameLabel)]
+    [InlineData(McpHostRules.PublicIpLabel)]
+    [InlineData(McpHostRules.UsePublicIpLabel)]
     [InlineData(McpHostRules.VaultLabel)]
     [InlineData(McpHostParity.PasswordLabel)]
     [InlineData(McpHostParity.KeyPathLabel)]
@@ -302,8 +304,6 @@ public class Audit8McpFix3Tests
     [InlineData(McpHostRules.NameLabel)]
     [InlineData(McpHostRules.GroupLabel)]
     [InlineData(McpHostRules.FavoriteLabel)]
-    [InlineData(McpHostRules.PublicIpLabel)]
-    [InlineData(McpHostRules.UsePublicIpLabel)]
     [InlineData(McpHostRules.ForwardsLabel)]
     [InlineData(McpHostRules.AnswersLabel)]
     public void 접속_대상이_바뀌어도_접속_대상과_무관한_변경은_통과(string label)

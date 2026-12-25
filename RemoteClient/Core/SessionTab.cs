@@ -27,6 +27,13 @@ public interface ISessionView
     bool SendText(string text);
     /// <summary>끊긴 세션 다시 연결 (연결 중이면 무시)</summary>
     void Reconnect();
+    /// <summary>마지막 연결 시도에서 사용자가 계정 입력을 취소했는가 ("끊긴 탭 모두 다시 연결" 이 나머지 탭을 멈추는 데 씀)</summary>
+    bool LastConnectCancelled => false;
+    /// <summary>
+    /// 끊긴 세션 다시 연결. 초기 계정 입력 단계가 끝나면(취소·종료·연결 시도 진입) 완료되는 Task.
+    /// 기본은 Reconnect() 호출 후 바로 완료.
+    /// </summary>
+    System.Threading.Tasks.Task ReconnectPromptAsync() { Reconnect(); return System.Threading.Tasks.Task.CompletedTask; }
     /// <summary>
     /// 앱이 이미 알고 있는 터미널 상태 (현재 폴더·사용자 등, Claude 가 읽는 글). 명령을 보내지 않는다.
     /// 터미널이 아니면(RDP) null. UI 스레드에서 호출

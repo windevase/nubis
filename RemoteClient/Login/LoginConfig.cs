@@ -155,12 +155,30 @@ public sealed class LoginState
     /// 로그인 유지·오프라인 허용을 판단하는 파일이라, 같은 Windows 계정의 다른 프로그램이 평문으로 써 둔 기록으로 로그인 화면을 건너뛰게 하지 않는다.
     /// 이 앱은 항상 암호화해 저장하므로 정상 사용에서는 평문 파일이 없다.
     /// </summary>
+    /// <summary>JSON 역직렬화 직후 null 문자열 필드를 빈 문자열로 정리한다.</summary>
+    internal LoginState Normalize()
+    {
+        ClientId ??= "";
+        Account ??= "";
+        AccountId ??= "";
+        Org ??= "";
+        Tenant ??= "";
+        return this;
+    }
+
     public static LoginState? Load()
     {
         // 이 앱은 login.json 의 .bak 을 만들지 않는다 — 예전 버전이 남긴 .bak(다른 계정의 기록·평문일 수 있음)이 "복구" 로 되살아나지 않게 지운다
         try { File.Delete(SafeFile.BackupPath(FilePath)); } catch { }
         if (!File.Exists(FilePath)) return null;
-        var state = SafeFile.LoadProtected<LoginState>(FilePath, s => JsonSerializer.Deserialize<LoginState>(s), () => new LoginState(), out var failed, out _, restoreBackup: false, requireProtected: true);
+        var state = SafeFile.LoadProtected<LoginState>(
+            FilePath,
+            s => JsonSerializer.Deserialize<LoginState>(s)?.Normalize(),
+            () => new LoginState(),
+            out var failed,
+            out _,
+            restoreBackup: false,
+            requireProtected: true);
         return failed ? null : state;
     }
 

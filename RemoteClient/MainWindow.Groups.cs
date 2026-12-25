@@ -273,7 +273,14 @@ public partial class MainWindow
     internal static int SetGroupPublicIpOn(IEnumerable<HostEntry> members, CloudProfile? profile, bool usePublic)
     {
         var targets = members.Where(h => h.HasPublicIp).ToList();
-        foreach (var h in targets) h.UsePublicIp = usePublic;
+        foreach (var h in targets)
+        {
+            if (h.UsePublicIp != usePublic)
+            {
+                h.UsePublicIp = usePublic;
+                h.ResetDetectedOsOnTargetChange();
+            }
+        }
         if (profile != null) profile.UsePublicIp = usePublic;
         return targets.Count;
     }

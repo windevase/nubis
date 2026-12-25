@@ -205,9 +205,14 @@ public static class Profiles
         return prev != null && Directory.Exists(prev) && !SamePath(prev, dir) ? prev : dir;
     }
 
-    /// <summary>호스트·Vault·클라우드 프로필 중 하나라도 있는지 (빈 폴더·설정 파일만 있는 폴더는 데이터 없음으로 본다)</summary>
+    /// <summary>호스트·Vault·클라우드 프로필·Kubernetes 클러스터 파일(또는 그 .bak) 중 하나라도 있는지 (빈 폴더·설정 파일만 있는 폴더는 데이터 없음으로 본다)</summary>
     internal static bool HasUserData(string dir) =>
-        Directory.Exists(dir) && new[] { "hosts.json", "vault.json", "cloud_profiles.json" }.Any(f => File.Exists(Path.Combine(dir, f)));
+        Directory.Exists(dir) && new[] { "hosts.json", "vault.json", "cloud_profiles.json", "k8s_clusters.json" }
+            .Any(f =>
+            {
+                var p = Path.Combine(dir, f);
+                return File.Exists(p) || File.Exists(SafeFile.BackupPath(p));
+            });
 
     private static bool SamePath(string a, string b) =>
         string.Equals(Path.GetFullPath(a).TrimEnd(Path.DirectorySeparatorChar), Path.GetFullPath(b).TrimEnd(Path.DirectorySeparatorChar), StringComparison.OrdinalIgnoreCase);

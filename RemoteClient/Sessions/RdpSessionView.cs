@@ -257,9 +257,9 @@ public sealed partial class RdpSessionView : UserControl, ISessionView
     // 연결 시도·계정 입력 창(중첩 메시지 루프)이 떠 있는 동안 MCP reconnect 등으로 다시 불리면 겹치지 않게 한 번만
     private bool _connecting;
 
-    private async System.Threading.Tasks.Task ConnectAsync()
+    private async System.Threading.Tasks.Task ConnectAsync(System.Threading.Tasks.TaskCompletionSource? promptDone = null)
     {
-        if (_closed || _connecting) return;
+        if (_closed || _connecting) { promptDone?.TrySetResult(); return; }
         _connecting = true;
         try
         {
@@ -314,6 +314,8 @@ public sealed partial class RdpSessionView : UserControl, ISessionView
                     _pendingSave = cred.Value.Save;
                 }
             }
+
+            promptDone?.TrySetResult();
 
             // 연결 중에는 ActiveX 의 흰 화면 대신 어두운 안내 화면을 보여주고, OnConnected 때 컨트롤을 드러낸다
             ShowOverlay(L.F("{0} 에 연결 중...", _host.DisplayName), $"{_host.Address}:{_host.Port}", OverlayKind.Connecting);
@@ -386,6 +388,7 @@ public sealed partial class RdpSessionView : UserControl, ISessionView
         }
         finally
         {
+            promptDone?.TrySetResult();
             _connecting = false;
         }
     }
@@ -527,6 +530,15 @@ public sealed partial class RdpSessionView : UserControl, ISessionView
     public bool SendText(string text) => false;
 
     public void Reconnect() { if (_status == SessionStatus.Disconnected) _ = ConnectAsync(); }
+
+    public System.Threading.Tasks.Task ReconnectPromptAsync()
+    {
+        if (_closed || _connecting || _status != SessionStatus.Disconnected)
+            return System.Threading.Tasks.Task.CompletedTask;
+        var promptDone = new System.Threading.Tasks.TaskCompletionSource(System.Threading.Tasks.TaskCreationOptions.RunContinuationsAsynchronously);
+        _ = ConnectAsync(promptDone);
+        return promptDone.Task;
+    }
 
     public bool IsConnected => _status == SessionStatus.Connected;
 

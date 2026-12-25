@@ -232,7 +232,7 @@ public partial class KubeconfigImportDialog : Window
     private void SetLoading(bool loading)
     {
         _isLoading = loading;
-        if (FindName("OkBtn") is Button ok) ok.IsEnabled = !loading;
+        OkButton.IsEnabled = !loading;
     }
 
     private void Apply(LoadResult r)

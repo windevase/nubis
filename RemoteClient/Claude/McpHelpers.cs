@@ -139,29 +139,47 @@ public static class McpHelpers
     /// <summary>마지막 줄(커서 줄)이 입력을 기다리는 모양인가 (InputWaitLine). 테스트용 공개</summary>
     public static bool LooksLikeInputWait(string line) => InputWaitLine.IsMatch(line.TrimEnd());
 
+    private static readonly Regex WindowsOsTokenRx = new(
+        @"windows|윈도우|(?<![a-z])win(?:2k[0-9]{0,2}|[0-9]+|server|nt|sshd|os|(?![a-z]))",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
+    private static readonly Regex KnownPosixOsRx = new(
+        @"\b(?:linux|unix|freebsd|openbsd|netbsd|darwin|macos|ubuntu|debian|centos|rhel|amazon|rocky|alma|almalinux|suse|sles|fedora|oracle|alpine|arch|raspbian|tencentos|opencloudos)\b|red\s+hat|리눅스",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
     /// <summary>
-    /// 호스트 OS 표기(클라우드 동기화의 Os 등)가 Windows 로 보이는가 (대소문자 무시 "windows" 포함).
+    /// 호스트 OS 표기(클라우드 동기화의 Os 등)가 Windows 로 보이는가 (대소문자 무시 "windows" · "윈도우" · 단어 경계 "win" 토큰).
+    /// "darwin" · "twin" · "windowing" 은 오탐하지 않는다.
     /// Windows OpenSSH 서버의 기본 셸은 cmd(또는 PowerShell)라 sh 기준 읽기 전용 판정이 맞지 않는다
     /// (echo 'x &amp; net user ... &amp; ' 는 sh 에선 문자열이지만 cmd 에선 명령 연결) — 이런 SSH 대상은 자동 승인하지 않는다.
     /// </summary>
-    public static bool IsWindowsOs(string? os) => os != null && os.Contains("windows", StringComparison.OrdinalIgnoreCase);
+    public static bool IsWindowsOs(string? os) => os != null && WindowsOsTokenRx.IsMatch(os);
+
+    /// <summary>OS 문자열이 알려진 POSIX(Linux/UNIX/BSD/macOS 등) 표기인가 (Windows 표기가 아니고 명시적 Unix/Linux 토큰이 있음)</summary>
+    public static bool IsKnownPosixOs(string? os)
+    {
+        if (string.IsNullOrWhiteSpace(os) || IsWindowsOs(os)) return false;
+        var kind = ServerOsKind.FromCloudOs(os);
+        if (kind != null && kind != ServerOsKind.Windows) return true;
+        return KnownPosixOsRx.IsMatch(os);
+    }
 
     /// <summary>
-    /// SSH 대상의 셸이 sh 라고 확인되지 않는다 — OS 가 Windows 로 보이거나, OS 정보가 없다(직접 추가한 호스트 등 클라우드 동기화 Os 가 빈 경우).
-    /// OS 를 모르면 Windows OpenSSH(cmd/PowerShell)일 수도 있어 sh 기준 읽기 전용 판정을 믿을 수 없다 → 자동 승인하지 않는다 (애매하면 승인 창).
+    /// SSH 대상의 셸이 sh 라고 확인되지 않는다 — OS 가 Windows 로 보이거나, 알려진 POSIX(Linux/UNIX/BSD 등) OS 가 아니다.
+    /// OS 를 모르면("-" · "N/A" · "Unknown" · 빈 값 등) Windows OpenSSH(cmd/PowerShell)일 수도 있어 sh 기준 읽기 전용 판정을 믿을 수 없다 → 자동 승인하지 않는다 (애매하면 승인 창).
     /// </summary>
-    public static bool ShellNotKnownSh(string? os) => string.IsNullOrWhiteSpace(os) || IsWindowsOs(os);
+    public static bool ShellNotKnownSh(string? os) => !IsKnownPosixOs(os);
 
     /// <summary>
     /// 클라우드 Os 와 SSH 배너 판별(SshServerOs)을 함께 본다. 어느 쪽이든 Windows 면 sh 가 아님(승인),
-    /// 둘 다 모르면 승인, 클라우드 Os 가 있거나 배너가 unix 면 sh 로 본다.
+    /// 둘 다 모르면 승인, 클라우드 Os 가 알려진 POSIX 이거나 배너가 unix 면 sh 로 본다.
     /// 배너는 새 토큰(SshServerOs.Unix = "unix-sh")만 인정한다 — 예전 버전이 Bitvise 등 비 OpenSSH 서버까지 넓게 저장한 "unix" 는
     /// 다음 접속에서 다시 판정될 때까지 sh 로 보지 않는다 (자동 승인 안 함).
     /// </summary>
     public static bool ShellNotKnownSh(string? os, string? bannerOs)
     {
         if (IsWindowsOs(os) || bannerOs == SshServerOs.Windows) return true;
-        if (!string.IsNullOrWhiteSpace(os) || bannerOs == SshServerOs.Unix) return false;
+        if (IsKnownPosixOs(os) || bannerOs == SshServerOs.Unix) return false;
         return true;
     }
 
@@ -530,6 +548,7 @@ public static class McpHelpers
         // 계정별 프로필을 쓰면 dataDir 은 users\<계정> 이고, 공통 폴더(login.json, 다른 계정의 users\**)는 따로 막는다
         if (rootDir != null && PathIsUnderAny(full, final, rootDir)) return "Nubis 데이터 폴더(로그인 설정·계정별 프로필)의 파일은 업로드할 수 없습니다.";
         if (PathIsUnderAny(full, final, ClaudeGuard.LegacyDataDir)) return "이전 Nubis 데이터 폴더(계정·설정)의 파일은 업로드할 수 없습니다.";
+        if (PathIsUnderAny(full, final, ClaudeGuard.TempDataDir)) return "Nubis 임시 폴더(편집·전송 중인 파일)의 파일은 업로드할 수 없습니다.";
         return BlockedLocalCredentialReason(full, final, sshDir: null, allowSshDir: false, allowKubeDir: false, verb: "업로드할");
     }
 

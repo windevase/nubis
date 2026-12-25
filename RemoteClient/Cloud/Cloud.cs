@@ -278,7 +278,11 @@ public static class CloudProviders
         PooledConnectionLifetime = TimeSpan.FromMinutes(5),
         AllowAutoRedirect = false,
         AutomaticDecompression = System.Net.DecompressionMethods.GZip | System.Net.DecompressionMethods.Deflate,
-    }) { Timeout = TimeSpan.FromSeconds(60) };
+    })
+    {
+        Timeout = TimeSpan.FromSeconds(60),
+        MaxResponseContentBufferSize = 64 * 1024 * 1024,
+    };
 
     /// <summary>CLI 명령(--profile 등)에 안전하게 넣을 수 있는 프로필 이름인지 확인 (영숫자로 시작, 영숫자 · _ · . · @ · - 와 선택적으로 / 만 허용)</summary>
     internal static string SafeCliProfileName(string? name, string fallback = "default", bool allowSlash = false)

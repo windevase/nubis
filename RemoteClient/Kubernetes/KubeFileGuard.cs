@@ -47,6 +47,8 @@ public static class KubeFileGuard
         var final = McpHelpers.FinalPath(full);
         var reason = SegmentReason(full) ?? (final.Equals(full, StringComparison.OrdinalIgnoreCase) ? null : SegmentReason(final));
         if (reason != null) return reason;
+        var customCloudReason = CustomCloudPathReason(full) ?? (final.Equals(full, StringComparison.OrdinalIgnoreCase) ? null : CustomCloudPathReason(final));
+        if (customCloudReason != null) return customCloudReason;
         if (field == "tokenFile" && !TokenFileAllowed(full, final, baseDir, allowedDirs))
             return L.T("tokenFile 은 kubeconfig 파일이 있는 폴더, ~/.kube, ~/.minikube 안의 파일만 읽습니다.");
         return null;
@@ -78,6 +80,51 @@ public static class KubeFileGuard
     {
         var d = dir.TrimEnd('\\', '/') + Path.DirectorySeparatorChar;
         return p.StartsWith(d, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool MatchesOrUnder(string p, string target) =>
+        p.TrimEnd('\\', '/').Equals(target.TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase) || IsUnder(p, target);
+
+    /// <summary>설정의 사용자 지정 CloudPaths 항목 · 유효 기본 경로 · AWS_SHARED_CREDENTIALS_FILE(및 AWS 설정 파일 옆 credentials)과 같거나 그 아래 경로인지 검사</summary>
+    private static string? CustomCloudPathReason(string p)
+    {
+        try
+        {
+            var candidates = new List<(bool IsAws, string? Value)>();
+            foreach (var (key, val) in SettingsStore.Current.CloudPaths)
+                candidates.Add((key.Equals(nameof(CloudProvider.Aws), StringComparison.OrdinalIgnoreCase), val));
+            foreach (var provider in Enum.GetValues<CloudProvider>())
+                candidates.Add((provider == CloudProvider.Aws, CloudPaths.Effective(provider)));
+            candidates.Add((false, Environment.GetEnvironmentVariable("AWS_SHARED_CREDENTIALS_FILE")));
+
+            foreach (var (isAws, val) in candidates)
+            {
+                if (string.IsNullOrWhiteSpace(val)) continue;
+                var trimmed = val.Trim();
+                if (!Path.IsPathFullyQualified(trimmed)) continue;
+                if (McpImport.IsUncLike(trimmed) || McpHelpers.IsDevicePathPrefix(trimmed)) continue;
+                string cp;
+                try { cp = Path.GetFullPath(trimmed); }
+                catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { continue; }
+                if (Path.GetPathRoot(cp) is { } pr && string.Equals(pr.TrimEnd('\\', '/'), cp.TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase)) continue;
+                var cpFinal = McpHelpers.FinalPath(cp);
+                if (MatchesOrUnder(p, cp) || MatchesOrUnder(p, cpFinal))
+                    return L.T("클라우드 자격 증명 경로의 파일은 인증 파일로 읽지 않습니다.");
+                if (isAws)
+                {
+                    foreach (var dir in new[] { Path.GetDirectoryName(cp), Path.GetDirectoryName(cpFinal) })
+                    {
+                        if (string.IsNullOrEmpty(dir) || McpImport.IsUncLike(dir) || McpHelpers.IsDevicePathPrefix(dir)) continue;
+                        var creds = Path.Combine(dir, "credentials");
+                        var credsFinal = McpHelpers.FinalPath(creds);
+                        if (MatchesOrUnder(p, creds) || MatchesOrUnder(p, credsFinal))
+                            return L.T("클라우드 자격 증명 경로의 파일은 인증 파일로 읽지 않습니다.");
+                    }
+                }
+            }
+        }
+        catch { }
+        return null;
     }
 
     /// <summary>경로 조각으로 보는 민감 위치 검사 (디렉터리 · 파일 이름 · 연속 조각)</summary>
@@ -118,6 +165,7 @@ public static class KubeFileGuard
         "네트워크 경로(UNC)의 인증 파일은 읽지 않습니다." => L.T("네트워크 경로(UNC)의 인증 파일은 읽지 않습니다."),
         "네트워크 경로로 이어지는 링크는 읽지 않습니다." => L.T("네트워크 경로로 이어지는 링크는 읽지 않습니다."),
         "Nubis 데이터 폴더(계정·Vault·설정)의 파일은 인증 파일로 읽지 않습니다." => L.T("Nubis 데이터 폴더(계정·Vault·설정)의 파일은 인증 파일로 읽지 않습니다."),
+        "Nubis 임시 폴더(편집·전송 중인 파일)의 파일은 인증 파일로 읽지 않습니다." => L.T("Nubis 임시 폴더(편집·전송 중인 파일)의 파일은 인증 파일로 읽지 않습니다."),
         "~/.ssh 폴더(개인키)의 파일은 인증 파일로 읽지 않습니다." => L.T("~/.ssh 폴더(개인키)의 파일은 인증 파일로 읽지 않습니다."),
         "드라이브·루트 기준 상대 경로(C:x · \\x)는 읽지 않습니다. 전체 경로로 적어 주세요." => L.T("드라이브·루트 기준 상대 경로(C:x · \\x)는 읽지 않습니다. 전체 경로로 적어 주세요."),
         _ => why,

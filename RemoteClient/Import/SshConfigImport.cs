@@ -386,6 +386,7 @@ public static class SshConfigImport
                     continue;
                 }
                 if (GlobOver(st)) return new List<string>();
+                if (st.BlockPath?.Invoke(dir) != null) continue;
                 if (!Directory.Exists(dir)) continue;
                 var names = new List<string>();
                 try
@@ -409,6 +410,7 @@ public static class SshConfigImport
         foreach (var c in current)
         {
             if (GlobOver(st)) return new List<string>();
+            if (st.BlockPath?.Invoke(c) != null) continue;
             if (File.Exists(c)) files.Add(c);
         }
         return files;

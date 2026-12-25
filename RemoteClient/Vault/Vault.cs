@@ -43,6 +43,15 @@ public sealed class VaultEntry : System.ComponentModel.INotifyPropertyChanged
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public VaultKind? Kind { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? ProtectedSecret { get; set; }
 
+    /// <summary>JSON 역직렬화 직후 null 문자열 필드를 빈 문자열로 정리한다.</summary>
+    internal VaultEntry Normalize()
+    {
+        Name ??= "";
+        Username ??= "";
+        Note ??= "";
+        return this;
+    }
+
     /// <summary>예전 형식이면 새 필드로 옮긴다. 바뀌었으면 true</summary>
     public bool MigrateLegacy()
     {
@@ -179,7 +188,14 @@ public static class VaultStore
             lock (Gate)
             {
                 if (_entries != null) return _entries;
-                _entries = SafeFile.LoadProtected(FilePath, s => JsonSerializer.Deserialize<List<VaultEntry>>(s, Options), () => new List<VaultEntry>(), out var failed, out var recovered);
+                _entries = SafeFile.LoadProtected(
+                    FilePath,
+                    s => JsonSerializer.Deserialize<List<VaultEntry?>>(s, Options) is { } list
+                        ? list.Where(e => e != null).Select(e => e!.Normalize()).ToList()
+                        : null,
+                    () => new List<VaultEntry>(),
+                    out var failed,
+                    out var recovered);
                 LoadFailed = failed;
                 LoadRecovered = recovered;
                 var migrated = false;

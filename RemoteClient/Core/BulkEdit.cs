@@ -51,11 +51,13 @@ public sealed class BulkEdit
             if (Port is >= 1 and <= 65535 && h.Port != Port.Value)
             {
                 h.Port = Port.Value;
-                h.OsDistro = null;
-                h.SshBannerOs = null;
-                SshServerOs.ForgetProbes(h.Id);
+                h.ResetDetectedOsOnTargetChange();
             }
-            if (UsePublicIp != null && h.HasPublicIp) h.UsePublicIp = UsePublicIp.Value;
+            if (UsePublicIp != null && h.HasPublicIp && h.UsePublicIp != UsePublicIp.Value)
+            {
+                h.UsePublicIp = UsePublicIp.Value;
+                h.ResetDetectedOsOnTargetChange();
+            }
         }
         if (Favorite != null) h.Favorite = Favorite.Value;
         if (Tags is { Count: > 0 })

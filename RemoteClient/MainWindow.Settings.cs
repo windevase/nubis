@@ -353,8 +353,7 @@ public partial class MainWindow
             if (h.Port != newPort)
             {
                 h.Port = newPort;
-                h.OsDistro = null;
-                SshServerOs.ForgetProbes(h.Id);
+                h.ResetDetectedOsOnTargetChange();
             }
         }
         if (targets.Count > 0) { SaveHosts(); RefreshHosts(); }

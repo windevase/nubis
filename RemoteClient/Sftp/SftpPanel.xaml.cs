@@ -79,6 +79,23 @@ public partial class SftpPanel : UserControl
     private string _home = "/";
     private CancellationTokenSource? _cts;
     private bool _busy;
+    private readonly object _transferLock = new();
+    private Task _activeTransfer = Task.CompletedTask;
+
+    private async Task<T> RunTrackedTransferAsync<T>(Func<Task<T>> work)
+    {
+        var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        lock (_transferLock)
+        {
+            var prev = _activeTransfer;
+            _activeTransfer = prev.IsCompleted ? tcs.Task : Task.WhenAll(prev, tcs.Task);
+        }
+        try { return await work(); }
+        finally { tcs.TrySetResult(); }
+    }
+
+    private Task RunTrackedTransferAsync(Func<Task> work) =>
+        RunTrackedTransferAsync(async () => { await work(); return true; });
 
     public event Action? CloseRequested;
 
@@ -592,8 +609,11 @@ public partial class SftpPanel : UserControl
         catch (Exception ex) { Debug.WriteLine($"SFTP 패널 닫기 준비 실패: {ex.Message}"); }
 
         var dispatcher = Dispatcher;
+        Task activeTransfer;
+        lock (_transferLock) activeTransfer = _activeTransfer;
         // 편집 자동 업로드는 _clientLock 을 잡고 한다 — 올리는 중이면 끝난 뒤에 연결을 닫는다 (서버 파일이 반쯤 쓰인 채 남지 않게).
         // 저장했지만 디바운스(0.8초)를 기다리던 편집도 연결을 닫기 전에 올린다.
+        // 진행 중인 전송도 연결·임시 폴더를 정리하기 전에 기다린다 (CloseBudget 안에서).
         // 잠금 대기 + 마지막 업로드 전체를 CloseBudget(2분) 안에 끝낸다 — 부르는 쪽은 이 Task 뒤에 SSH 연결을 닫으므로
         // 멈춘 채널 때문에 닫은 탭의 연결이 끝없이 남지 않게. 시간 안에 못 올린 것은 로컬 파일 위치와 함께 알린다
         _closeTask = Task.Run(async () =>
@@ -603,6 +623,12 @@ public partial class SftpPanel : UserControl
             using var budget = new CancellationTokenSource(CloseBudget);
             try
             {
+                if (!activeTransfer.IsCompleted)
+                {
+                    try { await activeTransfer.WaitAsync(budget.Token); }
+                    catch (OperationCanceledException) { }
+                    catch { }
+                }
                 if (uploading || sessions.Count > 0)
                 {
                     try { locked = await _clientLock.WaitAsync(Timeout.InfiniteTimeSpan, budget.Token); }
@@ -617,7 +643,12 @@ public partial class SftpPanel : UserControl
                 SshAuth.DisposeClient(c);
                 if (locked) try { _clientLock.Release(); } catch { }
             }
-            try { DeleteTempDirs(temps); } catch { }
+            try
+            {
+                temps.AddRange(TakePanelTempDirs().Where(d => !IsEditTempDir(d)));
+                DeleteTempDirs(temps.Distinct(StringComparer.OrdinalIgnoreCase));
+            }
+            catch { }
             if (failures.Count > 0)
             {
                 try

@@ -35,10 +35,11 @@ public partial class MainWindow : Window
         InitializeComponent();
         _hosts = HostStore.Load();
         // SSH 접속 때 배너로 판별한 서버 OS 를 저장된 호스트에 기억 (읽기 전용 자동 승인 판단에 씀)
-        SshServerOs.Detected += (id, kind) => Dispatcher.BeginInvoke(() =>
+        SshServerOs.Detected += (id, kind, address, port, jumpHostId, generation) => Dispatcher.BeginInvoke(() =>
         {
             var h = _hosts.FirstOrDefault(x => x.Id == id);
-            if (h == null || h.SshBannerOs == kind) return;
+            if (!SshServerOs.ShouldApplyBanner(h, address, port, jumpHostId, generation)) return;
+            if (h!.SshBannerOs == kind) return;
             h.SshBannerOs = kind;   // Windows 로고는 HostEntry 가 화면에 알린다. 알 수 없는 배너(null)면 예전 판정을 지운다 — 자동 승인은 알려진 sh 일 때만
             SaveHostsSoon();   // 접속할 때마다 오는 자동 판별 — 디바운스 (종료 때는 FlushPendingHostSave 가 씀)
         });

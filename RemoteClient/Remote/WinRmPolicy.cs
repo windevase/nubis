@@ -52,9 +52,10 @@ internal static class WinRmPolicy
     /// </summary>
     internal static HttpFallback Decide(string addr)
     {
-        var a = (addr ?? "").Trim();
-        if (a.Length > 2 && a[0] == '[' && a[^1] == ']') a = a[1..^1];
-        if (!IPAddress.TryParse(a, out var ip)) return HttpFallback.CheckEndpoint;
+        string h;
+        try { h = WinRm.NormalizeAndValidateHost(addr); }
+        catch (WinRmFatalException) { return HttpFallback.Denied; }
+        if (!IPAddress.TryParse(h, out var ip)) return HttpFallback.CheckEndpoint;
         return IsPrivateOrLocal(ip) ? HttpFallback.Allowed : HttpFallback.Denied;
     }
 

@@ -194,6 +194,8 @@ internal static class McpK8sRules
         }
         if (UnderAny(full, final, dataDir) || (rootDir != null && UnderAny(full, final, rootDir)) || UnderAny(full, final, ClaudeGuard.LegacyDataDir))
             return "Nubis 데이터 폴더(계정·Vault·설정)의 파일은 인증 파일로 읽지 않습니다.";
+        if (UnderAny(full, final, ClaudeGuard.TempDataDir))
+            return "Nubis 임시 폴더(편집·전송 중인 파일)의 파일은 인증 파일로 읽지 않습니다.";
         if (UnderAny(full, final, sshDir)) return "~/.ssh 폴더(개인키)의 파일은 인증 파일로 읽지 않습니다.";
         return null;
     }
@@ -269,11 +271,15 @@ internal static class McpK8sRules
         return t.Length >= 3 && char.IsAsciiLetter(t[0]) && t[1] == ':' && t[2] is '\\' or '/';
     }
 
-    /// <summary>UNC(\\ · //) · 장치 경로(\\?\ · \\.\ · \??\) · file:// 모양인가 — exec 환경 변수 값으로는 거부한다 (NTLM 자격 증명 유출 · 장치 접근)</summary>
+    /// <summary>UNC(\\ · //) · 장치 경로(\\?\ · \\.\ · \??\ · /??/) · file:// 모양인가 — exec 환경 변수·명령·인자·auth-provider 값으로는 거부한다 (NTLM 자격 증명 유출 · 장치 접근)</summary>
     internal static bool IsUncDeviceOrFileUrl(string v)
     {
         var t = v.Trim();
-        return McpImport.IsUncLike(t) || t.StartsWith(@"\??\", StringComparison.Ordinal) || t.StartsWith("file:", StringComparison.OrdinalIgnoreCase);
+        return McpImport.IsUncLike(t)
+            || McpHelpers.IsDevicePathPrefix(t)
+            || t.StartsWith(@"\??\", StringComparison.Ordinal)
+            || t.StartsWith("/??/", StringComparison.Ordinal)
+            || t.StartsWith("file:", StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>
@@ -312,13 +318,48 @@ internal static class McpK8sRules
     public static string? ExecBlocked(KubeconfigDoc doc, string context, int max = 300)
     {
         var e = ExecFull(doc, context);
-        if (e.Command == null) return null;
-        foreach (var (name, value) in e.Env)
-            if (IsUncDeviceOrFileUrl(value))
-                return L.F("exec 환경 변수 {0} 의 값이 네트워크 경로(UNC)·장치 경로·file:// 입니다. 읽지 않습니다.", OneLine(name));
-        var (cmd, env) = ExecLines(e.Command, e.Args, e.Env.Select(x => x.Name).ToList(), e.Env.Select(x => x.Value).ToList());
-        if (cmd.Length > max || (env != null && env.Length > max))
-            return L.F("exec 명령·인자·환경 변수가 너무 길어 확인 창에 다 보일 수 없습니다 ({0}자 초과). 읽지 않습니다.", max);
+        if (e.Command != null)
+        {
+            if (IsUncDeviceOrFileUrl(e.Command))
+                return L.F("exec 명령이 네트워크 경로(UNC)·장치 경로·file:// 입니다. 읽지 않습니다.");
+            foreach (var arg in e.Args)
+                if (IsUncDeviceOrFileUrl(arg))
+                    return L.F("exec 인자가 네트워크 경로(UNC)·장치 경로·file:// 입니다. 읽지 않습니다.");
+            foreach (var (name, value) in e.Env)
+                if (IsUncDeviceOrFileUrl(value))
+                    return L.F("exec 환경 변수 {0} 의 값이 네트워크 경로(UNC)·장치 경로·file:// 입니다. 읽지 않습니다.", OneLine(name));
+            var (cmd, env) = ExecLines(e.Command, e.Args, e.Env.Select(x => x.Name).ToList(), e.Env.Select(x => x.Value).ToList());
+            if (cmd.Length > max || (env != null && env.Length > max))
+                return L.F("exec 명령·인자·환경 변수가 너무 길어 확인 창에 다 보일 수 없습니다 ({0}자 초과). 읽지 않습니다.", max);
+        }
+        if (Kubeconfig.AuthProviderOf(doc, context) is { } ap)
+        {
+            static YamlNode? Get(YamlMappingNode m, string key) => Kubeconfig.Get(m, key);
+            static string? Str(YamlMappingNode m, string key) => Get(m, key) is YamlScalarNode s ? s.Value : null;
+            static YamlMappingNode? Named(YamlMappingNode root, string key, string name) =>
+                Get(root, key) is YamlSequenceNode seq ? seq.Children.OfType<YamlMappingNode>().FirstOrDefault(i => Str(i, "name") == name) : null;
+
+            var userName = Named(doc.Root, "contexts", context) is { } ci && Get(ci, "context") is YamlMappingNode ctx ? Str(ctx, "user") ?? "" : "";
+            if (Named(doc.Root, "users", userName) is { } ui &&
+                Get(ui, "user") is YamlMappingNode user &&
+                Get(user, "auth-provider") is YamlMappingNode apNode &&
+                Get(apNode, "config") is YamlMappingNode cfg)
+            {
+                foreach (var (k, v) in cfg.Children)
+                {
+                    if (k is not YamlScalarNode { Value: { } key } || v is not YamlScalarNode { Value: { } rawVal }) continue;
+                    if (IsUncDeviceOrFileUrl(rawVal) ||
+                        (key == "cmd-args" && rawVal.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Any(IsUncDeviceOrFileUrl)))
+                        return L.F("auth-provider 설정 {0} 의 값이 네트워크 경로(UNC)·장치 경로·file:// 입니다. 읽지 않습니다.", OneLine(key));
+                }
+            }
+            if (ap.Config.Count > 0)
+            {
+                var items = ap.Config.Select(c => c.Value != null ? $"{c.Key}={c.Value}" : $"{c.Key} ({L.T("값 숨김")})");
+                if (OneLine(string.Join(", ", items)).Length > max)
+                    return L.F("auth-provider 설정이 너무 길어 확인 창에 다 보일 수 없습니다 ({0}자 초과). 읽지 않습니다.", max);
+            }
+        }
         return null;
     }
 

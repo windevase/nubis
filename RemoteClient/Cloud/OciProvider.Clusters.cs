@@ -138,8 +138,11 @@ public sealed partial class OciProvider
         CancellationToken ct)
     {
         var ce = $"https://containerengine.{s.Region}.{ctx.Domain}/{ContainerEngineApiVersion}";
-        var clusters = (await ListAllAsync(ctx, $"{ce}/clusters?compartmentId={Uri.EscapeDataString(s.CompartmentId)}", ct))
-            .Where(c => c.Str("id").Length > 0 && !IsClusterGone(c.Str("lifecycleState"))).ToList();
+        var rawClusters = await ListAllAsync(ctx, $"{ce}/clusters?compartmentId={Uri.EscapeDataString(s.CompartmentId)}", ct);
+        foreach (var c in rawClusters)
+            if (!IsClusterGone(c.Str("lifecycleState")) && c.Str("id").Length == 0)
+                throw new InvalidOperationException(L.T("클러스터 ID 가 비어 있는 항목이 있어 이 범위 조회를 실패로 처리했습니다."));
+        var clusters = rawClusters.Where(c => c.Str("id").Length > 0 && !IsClusterGone(c.Str("lifecycleState"))).ToList();
         if (clusters.Count == 0) return Array.Empty<OkeFound>();
 
         var tasks = clusters.Select(async c =>

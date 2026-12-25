@@ -73,7 +73,11 @@ public partial class SftpPanel
         catch (System.Runtime.InteropServices.COMException) { }
         // 탐색기 등 놓은 쪽이 COM IDataObject 를 끌기가 끝난 뒤에도 붙잡고 있을 수 있다 — 패널·항목 목록을 끊어 패널(탭)이 그 때문에 남지 않게
         finally { data.Detach(); }
-        if (Directory.Exists(dir)) TrackTempDir(dir);   // 다른 드라이브로 복사돼 남은 임시 파일은 패널이 닫힐 때 지운다
+        if (Directory.Exists(dir))
+        {
+            if (_closed) DeleteTempDirs([dir]);
+            else TrackTempDir(dir);   // 다른 드라이브로 복사돼 남은 임시 파일은 패널이 닫힐 때 지운다
+        }
     }
 
     /// <summary>끌어낼 항목들의 임시 폴더 안 로컬 경로 (Windows 이름으로 바꾼 뒤 겹치면 "이름 (1).확장자")</summary>
@@ -98,7 +102,7 @@ public partial class SftpPanel
     /// </summary>
     internal bool DownloadForDrag(List<SftpItem> items, List<string> targets, string dir)
     {
-        if (_busy) return false;
+        if (_busy || _closed) return false;
         try { EnsureProtectedTempRoot(dir); }
         catch (Exception ex) { ShowStatus(L.F("다운로드 실패: {0}", ex.Message), kind: ToastKind.Error); return false; }
         TrackTempDir(dir);

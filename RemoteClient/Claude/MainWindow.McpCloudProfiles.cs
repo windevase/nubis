@@ -404,8 +404,12 @@ internal static class CloudProfileEdit
         if (before.UsePublicIp != p.UsePublicIp)
             foreach (var h in mine.Where(h => h.HasPublicIp && (overrideCustom || h.UsePublicIp == before.UsePublicIp)))
             {
-                if (h.UsePublicIp != p.UsePublicIp) address++;
-                h.UsePublicIp = p.UsePublicIp;
+                if (h.UsePublicIp != p.UsePublicIp)
+                {
+                    h.UsePublicIp = p.UsePublicIp;
+                    h.ResetDetectedOsOnTargetChange();
+                    address++;
+                }
             }
         foreach (var h in mine)
         {

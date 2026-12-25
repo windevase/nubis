@@ -253,14 +253,20 @@ public static partial class ReadOnlyCommands
     }
 
     /// <summary>명령 한 구간의 파일 인자(내용을 읽는 것)와 재귀 여부를 뽑는다</summary>
-    private static List<string> ShReadOperands(ReadSpec sp, List<string> a, out bool recursive)
+    private static List<string> ShReadOperands(ReadSpec sp, List<string> a, out bool recursive) =>
+        ShReadOperands(sp, a, out recursive, out _);
+
+    /// <summary>명령 한 구간의 파일 인자(내용을 읽는 것), 재귀 여부, 그리고 표준 입력을 대체하는 데이터 입력(dataInputs)을 뽑는다</summary>
+    private static List<string> ShReadOperands(ReadSpec sp, List<string> a, out bool recursive, out List<string> dataInputs)
     {
         recursive = false;
         var paths = new List<string>();
+        dataInputs = new List<string>();
         var positional = new List<string>();
         var patternByOpt = false;
         var endOpts = false;
         var rest = ShTakeInputRedirects(a, paths);
+        dataInputs.AddRange(paths);
         for (var i = 0; i < rest.Count; i++)
         {
             var x = rest[i];
@@ -280,7 +286,14 @@ public static partial class ReadOnlyCommands
                 string? Next() => i + 1 < rest.Count ? rest[++i] : null;
                 switch (ResolveLong(sp, name, out var full))
                 {
-                    case LongKind.Path: val ??= Next(); if (val != null) paths.Add(val); break;
+                    case LongKind.Path:
+                        val ??= Next();
+                        if (val != null)
+                        {
+                            paths.Add(val);
+                            if (full is "files0-from" or "from-file" or "to-file") dataInputs.Add(val);
+                        }
+                        break;
                     case LongKind.PathPattern: patternByOpt = true; val ??= Next(); if (val != null) paths.Add(val); break;
                     case LongKind.Path2: if (!hasEq) Next(); val = hasEq ? val : Next(); if (val != null) paths.Add(val); break;
                     case LongKind.Pattern: patternByOpt = true; if (!hasEq) Next(); break;
@@ -314,6 +327,7 @@ public static partial class ReadOnlyCommands
         }
         if (sp.FirstIsPattern && !patternByOpt && positional.Count > 0) positional.RemoveAt(0);
         paths.AddRange(positional);
+        dataInputs.AddRange(positional);
         return paths;
     }
 

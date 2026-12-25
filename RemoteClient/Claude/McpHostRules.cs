@@ -134,7 +134,7 @@ internal static class McpHostRules
     /// </summary>
     private static readonly string[] TargetDependentLabels =
     {
-        UsernameLabel, VaultLabel, McpHostParity.PasswordLabel, McpHostParity.KeyPathLabel, JumpLabel, GatewayLabel, NlaLabel,
+        UsernameLabel, PublicIpLabel, UsePublicIpLabel, VaultLabel, McpHostParity.PasswordLabel, McpHostParity.KeyPathLabel, JumpLabel, GatewayLabel, NlaLabel,
     };
 
     /// <summary>
@@ -147,9 +147,23 @@ internal static class McpHostRules
     public static List<string> StaleFields(HostEntry snapshot, HostEntry current, IReadOnlyCollection<string> changes)
     {
         var stale = new List<string>();
-        var targetMoved = snapshot.Protocol != current.Protocol || snapshot.Address != current.Address || snapshot.Port != current.Port;
+        var targetMoved = snapshot.Protocol != current.Protocol
+            || snapshot.Address != current.Address
+            || snapshot.Port != current.Port
+            || !string.Equals(snapshot.PublicIp, current.PublicIp, StringComparison.OrdinalIgnoreCase)
+            || snapshot.UsePublicIp != current.UsePublicIp
+            || snapshot.JumpHostId != current.JumpHostId
+            || !string.Equals(snapshot.RdpGateway, current.RdpGateway, StringComparison.OrdinalIgnoreCase);
         if (targetMoved && (TargetLabels.Any(l => HasChange(changes, l)) || TargetDependentLabels.Any(l => HasChange(changes, l))))
             stale.Add("접속 대상(프로토콜·주소·포트)");
+        var credMoved = snapshot.VaultId != current.VaultId
+            || snapshot.ProtectedPassword != current.ProtectedPassword
+            || snapshot.KeyPath != current.KeyPath
+            || snapshot.Username != current.Username;
+        if (credMoved && (TargetLabels.Any(l => HasChange(changes, l)) ||
+            HasChange(changes, PublicIpLabel) || HasChange(changes, UsePublicIpLabel) ||
+            HasChange(changes, JumpLabel) || HasChange(changes, GatewayLabel)))
+            stale.Add("저장된 계정 정보");
         foreach (var rule in FieldRules)
             if (rule.Differs(snapshot, current) && HasChange(changes, rule.Label)) stale.Add(rule.Label);
         foreach (var key in ChangedTagKeys(snapshot.Tags, current.Tags))
@@ -180,18 +194,15 @@ internal static class McpHostRules
         }
         var jumpBefore = original.JumpHostId;
         var publicIpBefore = original.PublicIp;
+        var usePublicIpBefore = original.UsePublicIp;
         foreach (var rule in FieldRules)
             if (Changed(rule.Label)) rule.CopyTo(original, copy);
         if (original.JumpHostId != jumpBefore ||
+            original.UsePublicIp != usePublicIpBefore ||
             !string.Equals(original.PublicIp, publicIpBefore, StringComparison.OrdinalIgnoreCase))
             targetChanged = true;
         if (targetChanged)
-        {
-            original.SshBannerOs = null;
-            original.OsDistro = null;
-            SshServerOs.ForgetProbes(original.Id);   // 다른 서버일 수 있어 다음 접속 때 다시 판별
-            if (!original.IsCloud) original.Os = null;
-        }
+            original.ResetDetectedOsOnTargetChange();
         // 위에서 반영한 프로토콜이 SSH 가 아니면 포트 포워딩 규칙도 지운다 (편집 창과 같음). 승인 창에 보인 개수와 달라도
         // (대기 중 편집 창에서 규칙을 바꿈) SSH 가 아닌 호스트의 규칙은 쓰이지 않으므로 같이 지운다
         ClearForwardsIfNotSsh(original);

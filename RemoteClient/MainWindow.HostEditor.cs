@@ -115,6 +115,17 @@ public partial class MainWindow
     internal static bool[] ChangedFields(string[] before, string[] now) =>
         now.Select((v, i) => before.Length != now.Length || before[i] != v).ToArray();
 
+    /// <summary>접속 대상이 바뀌었는지 판별한다 (OS/배포판 캐시 초기화 기준)</summary>
+    internal static bool HasTargetChanged(
+        Protocol prevProtocol, string prevAddress, string? prevPublicIp, bool prevUsePublicIp, int prevPort, Guid? prevJumpHostId,
+        Protocol nextProtocol, string nextAddress, string? nextPublicIp, bool nextUsePublicIp, int nextPort, Guid? nextJumpHostId) =>
+        prevProtocol != nextProtocol
+        || !string.Equals(prevAddress, nextAddress, StringComparison.OrdinalIgnoreCase)
+        || !string.Equals(prevPublicIp, nextPublicIp, StringComparison.OrdinalIgnoreCase)
+        || prevUsePublicIp != nextUsePublicIp
+        || prevPort != nextPort
+        || prevJumpHostId != nextJumpHostId;
+
     /// <summary>저장하지 않은 변경이 있으면 물어보고 닫는다 (Esc · 바깥 클릭 · X)</summary>
     private void TryCloseEditor()
     {
@@ -376,14 +387,18 @@ public partial class MainWindow
         var changed = ChangedFields(editing == null || readd ? Array.Empty<string>() : _editorValues, EditorValues());
         var ssh = ProtoSsh.IsChecked == true;
 
+        var prevProtocol = h.Protocol;
+        var prevAddress = h.Address;
+        var prevPublicIp = h.PublicIp;
+        var prevUsePublicIp = h.UsePublicIp;
+        var prevPort = h.Port;
+        var prevJumpHostId = h.JumpHostId;
+
         if (changed[FProto]) h.Protocol = ssh ? Protocol.Ssh : Protocol.Rdp;
         if (changed[FAddress])
         {
             h.Address = address;
             if (h.PrivateIp != null) h.PrivateIp = address;
-            h.SshBannerOs = null;   // 다른 서버일 수 있어 다음 접속 때 다시 판별
-            h.OsDistro = null;
-            SshServerOs.ForgetProbes(h.Id);   // 주소를 바꿨다가 되돌려도 다음 접속 때 다시 읽게
         }
         if (changed[FPublicIp] || changed[FUsePublic])
         {
@@ -392,8 +407,6 @@ public partial class MainWindow
         }
         if (changed[FPort])
         {
-            // 같은 주소의 다른 포트는 NAT 뒤 다른 서버일 수 있다 — 배포판은 다음 접속 때 다시 읽는다 (A→B→A 로 되돌려도)
-            if (h.Port != port) { h.OsDistro = null; SshServerOs.ForgetProbes(h.Id); }
             h.Port = port;
         }
         if (changed[FLabel]) h.Label = EdLabel.Text.Trim();
@@ -416,6 +429,12 @@ public partial class MainWindow
             // 클라우드 호스트였으면 직접 관리하는 호스트로 (복제와 같게 — 같은 인스턴스 ID 를 가진 유령 사본 방지)
             if (h.IsCloud) DetachFromCloud(h);
             UpdateProfileCounts();
+        }
+        if (HasTargetChanged(
+                prevProtocol, prevAddress, prevPublicIp, prevUsePublicIp, prevPort, prevJumpHostId,
+                h.Protocol, h.Address, h.PublicIp, h.UsePublicIp, h.Port, h.JumpHostId))
+        {
+            h.ResetDetectedOsOnTargetChange();
         }
         if (editing == null || readd) _hosts.Add(h);
         _template = null;

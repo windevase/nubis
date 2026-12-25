@@ -315,7 +315,11 @@ public sealed class GcpProvider : ICloudProvider
         {
             var name = c.Str("name");
             var location = c.Str("location");
-            if (name.Length == 0) continue;
+            if (name.Length == 0)
+            {
+                errors.Add(L.T("GKE: 클러스터 이름이 비어 있어 동기화에서 제외했습니다 (삭제 판단 안 함)"));
+                continue;
+            }
             var selfLink = c.Str("selfLink");
             var id = "gke:" + (selfLink.Length > 0 ? selfLink : $"projects/{project}/locations/{location}/clusters/{name}");
             var (host, ca) = GkeEndpoint(c);

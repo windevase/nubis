@@ -207,21 +207,21 @@ public static partial class TableImport
         }
         port ??= addr.Port;
 
-        os = OneLine(os);
+        os = OneLine(CapMeta(os));
         Protocol? proto = ParseProtocol(protoRaw) ?? addr.Scheme ?? InferProtocol(port, os);
 
-        var display = OneLine(name);
+        var display = OneLine(CapMeta(name));
         return new ImportedHost
         {
-            Name = string.IsNullOrEmpty(display) ? addr.Host : display,
+            Name = string.IsNullOrEmpty(display) ? CapMeta(addr.Host)! : display,
             Address = addr.Host,
             Port = port,
             Protocol = proto,
-            Group = NormalizeGroup(group),
-            Username = OneLine(user) ?? addr.User,
+            Group = CapMeta(NormalizeGroup(CapMeta(group))),
+            Username = OneLine(CapMeta(user)) ?? OneLine(CapMeta(addr.User)),
             Os = os,
-            Note = OneLine(note),
-            JumpHost = OneLine(jump),
+            Note = OneLine(CapMeta(note)),
+            JumpHost = OneLine(CapMeta(jump)),
         };
     }
 }

@@ -17,13 +17,19 @@ public sealed partial class SshSessionView
         finally { SessionPromptGate.Gate.Release(); }
     }
 
+    /// <summary>마지막 연결 시도에서 사용자가 계정 입력을 취소했는가 ("끊긴 탭 모두 다시 연결" 이 나머지 탭을 멈추는 데 씀)</summary>
+    public bool LastConnectCancelled { get; private set; }
+
     // ---------- SSH ----------
-    private async Task ConnectAsync()
+    private async Task ConnectAsync(TaskCompletionSource? promptDone = null)
     {
-        if (_connecting || _closed) return;
+        if (_connecting || _closed) { promptDone?.TrySetResult(); return; }
         _connecting = true;
-        SetStatus(SessionStatus.Connecting);
         var gen = ++_gen;   // 이전 연결의 Closed/Error/DataReceived 이벤트는 무시
+        try
+        {
+            LastConnectCancelled = false;
+            SetStatus(SessionStatus.Connecting);
         DisposeSsh();
         // 앞 셸 출력이 UTF-8 글자 중간에서 끊겼으면 디코더에 남은 바이트가 새 셸 첫 출력을 깨뜨린다
         lock (_decodeLock) _utf8.Reset();
@@ -45,6 +51,7 @@ public sealed partial class SshSessionView
         try { fresh = _source?.Reload(); }
         catch (Exception ex)
         {
+            promptDone?.TrySetResult();
             _term.Info(L.F("연결 실패: {0}", ex.Message.Replace("\r\n", "\n").Replace("\n", "\r\n")), "31");
             _connecting = false;
             SetStatus(SessionStatus.Disconnected);
@@ -83,13 +90,15 @@ public sealed partial class SshSessionView
             await SessionPromptGate.Gate.WaitAsync();
             try
             {
-                if (_closed) { _connecting = false; return; }
+                if (_closed) { promptDone?.TrySetResult(); _connecting = false; return; }
                 cred = CredentialDialog.Ask(Window.GetWindow(this), $"{_host.DisplayName} ({_host.Address})", user, _saveCredentials != null);
             }
             finally { SessionPromptGate.Gate.Release(); }
-            if (_closed) { _connecting = false; return; }
+            if (_closed) { promptDone?.TrySetResult(); _connecting = false; return; }
             if (cred == null)
             {
+                LastConnectCancelled = true;
+                promptDone?.TrySetResult();
                 _term.Info(L.T("인증 정보 입력이 취소되었습니다. Enter 키를 누르면 다시 시도합니다."), "33");
                 _connecting = false;
                 SetStatus(SessionStatus.Disconnected);
@@ -100,6 +109,8 @@ public sealed partial class SshSessionView
             save = cred.Value.Save;
             credSource = L.T("입력한 계정");
         }
+
+        promptDone?.TrySetResult();
 
         // 어느 계정으로 시도하는지 보이게 (Vault · 호스트에 저장 · 입력) — 인증이 실패했을 때 무엇을 고쳐야 하는지 알 수 있게
         _term.Info($"Connecting to {user}@{_host.Address}:{_host.Port} ..." + (credSource != null ? $"  ({credSource})" : ""));
@@ -124,6 +135,10 @@ public sealed partial class SshSessionView
         // OS 로고용 배포판을 읽을 연결 · 접속한 주소 (SFTP 패널이 채널을 연 뒤에 읽는다 — 아래)
         SshClient? connected = null;
         var connectedAddress = _host.Address;
+        var bannerGen = SshServerOs.ProbeGeneration(_host.Id);
+        var bannerAddr = _host.Address;
+        var bannerPort = _host.Port;
+        var bannerJump = _host.JumpHostId;
         try
         {
             _hostKeyAccepted = false;
@@ -208,7 +223,7 @@ public sealed partial class SshSessionView
                 }
                 var banner = client.ConnectionInfo?.ServerVersion;
                 if (!string.IsNullOrEmpty(banner)) _host.SshBannerOs = SshServerOs.Classify(banner);
-                SshServerOs.Report(_host, client);
+                SshServerOs.Report(_host, client, bannerGen, bannerAddr, bannerPort, bannerJump);
                 connected = client;
                 connectedAddress = _host.Address;
             });
@@ -376,13 +391,18 @@ public sealed partial class SshSessionView
             SetStatus(SessionStatus.Disconnected);
             if (!ScheduleAutoReconnect()) _term.Info(L.T("Enter 키를 누르면 다시 연결합니다. (탭 우클릭 → 다시 연결)"));
         }
+            finally
+            {
+                // 기억한 답(Push 선택 등)을 쓴 시도가 실패함 — 이 탭의 다음 시도는 기억한 답 없이 묻는다 (성공하면 위에서 다시 끈다)
+                if (!authenticated && prompter.UsedRemembered) _skipRemembered = true;
+            }
+        }
         finally
         {
+            promptDone?.TrySetResult();
             // 호스트키 저장 뒤 재시도·공인 IP 재시도는 catch 안에서 새 ConnectAsync 를 이미 시작했다(첫 await 까지 동기 실행 → _gen 증가).
             // 그 시도가 진행 중인데 여기서 _connecting 을 끄면 탭 메뉴 "다시 연결" 이 시도를 하나 더 겹쳐 시작한다 (OTP·비밀번호 중복 전송)
             if (gen == _gen) _connecting = false;
-            // 기억한 답(Push 선택 등)을 쓴 시도가 실패함 — 이 탭의 다음 시도는 기억한 답 없이 묻는다 (성공하면 위에서 다시 끈다)
-            if (!authenticated && prompter.UsedRemembered) _skipRemembered = true;
         }
     }
 
@@ -451,5 +471,15 @@ public sealed partial class SshSessionView
         if (_closed || _connecting) return;
         _autoAttempts = 0;
         _ = ConnectAsync();
+    }
+
+    public Task ReconnectPromptAsync()
+    {
+        if (_closed || _connecting || _status != SessionStatus.Disconnected)
+            return Task.CompletedTask;
+        _autoAttempts = 0;
+        var promptDone = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _ = ConnectAsync(promptDone);
+        return promptDone.Task;
     }
 }

@@ -833,6 +833,8 @@ public sealed class AppSettings
         Login.GitHubOrg ??= "";
         Login.OwnerKey ??= "";
         Login.PreviousOwnerKey ??= "";
+        if (Login.RememberHours is < 0 or > 24 * 30) Login.RememberHours = 0;
+        if (Login.OfflineDays is < 0 or > 30) Login.OfflineDays = 0;
         CloudPaths = CloudPaths == null
             ? new()
             : CloudPaths.Where(kv => kv.Key != null && kv.Value != null).ToDictionary(kv => kv.Key, kv => kv.Value);
@@ -1043,6 +1045,8 @@ public static class KnownHostStore
     private static (string path, DateTime stamp, long length)? _failedFile;
     // 파일을 읽지 못하는 동안 대화형 확인 창에서 신뢰한 키 (이번 실행에서만)
     private static readonly Dictionary<string, string> SessionTrust = new();
+    // 거부 표시(REJECTED)를 파일에 쓰지 못했을 때 이번 실행 동안 유지한다 (대화형 거부·비대화형 accept-new 차단 유지)
+    private static readonly Dictionary<string, string> SessionRejected = new(StringComparer.Ordinal);
 
     /// <summary>known_hosts.json 을 읽지 못해 저장된 호스트키를 확인할 수 없는 상태</summary>
     public static bool LoadFailed { get; private set; }
@@ -1068,6 +1072,7 @@ public static class KnownHostStore
         var exists = File.Exists(path);
         // 원본이 없어도 직전 저장본(.bak)이 있으면 LoadProtected 가 그것으로 복구한다 (빈 목록이면 모든 서버가 "처음 보는 서버" 가 된다)
         if (!exists && !File.Exists(SafeFile.BackupPath(path))) { LoadFailed = false; _failedFile = null; _cache = null; _cacheFile = null; return new Dictionary<string, string>(); }
+        if (SafeFile.IsLockedUnread(path)) { LoadFailed = true; _cache = null; _cacheFile = null; return null; }
         var stamp = exists ? Stamp(path) : (path, DateTime.MinValue, -1L);
         if (_failedFile is { } f && f == stamp) { LoadFailed = true; return null; }
         if (_cache != null && _cacheFile is { } c && c == stamp) { LoadFailed = false; return _cache; }
@@ -1098,6 +1103,8 @@ public static class KnownHostStore
         var path = AppPaths.KnownHostsFile;
         try
         {
+            if (!SafeFile.EnsureOriginalPreserved(path))
+                throw new IOException(SafeFile.BlockedSaveMessage(path, L.T("known_hosts.json 을 읽지 못했고 원본 사본도 만들지 못해, 덮어쓰지 않도록 저장하지 않았습니다.")));
             SafeFile.WriteProtected(path, JsonSerializer.Serialize(all, WriteOptions));
             _cache = all;
             _cacheFile = Stamp(path);
@@ -1118,10 +1125,16 @@ public static class KnownHostStore
         lock (Gate)
         {
             var all = TryLoad() ?? SessionTrust;
-            var result = new Dictionary<string, string>(all.Count);
+            var result = new Dictionary<string, string>(all.Count + SessionRejected.Count);
             // 손으로 고친 파일 등의 null 값은 건너뛴다 (Normalize 에서 예외가 나 설정 화면이 열리지 않게)
             foreach (var kv in all)
                 if (kv.Value != null) result[kv.Key] = Normalize(kv.Value);
+            foreach (var kv in SessionRejected)
+                if (kv.Value != null)
+                {
+                    RemoveMatchingKeys(result, kv.Key);
+                    result[kv.Key] = Normalize(kv.Value);
+                }
             return result;
         }
     }
@@ -1154,14 +1167,50 @@ public static class KnownHostStore
     }
 
     /// <summary>
+    /// 키 조회: 정확히 일치하는 키 → 대소문자 무시 순으로 찾되, 혼재된 중복 키 중 하나라도 REJECTED 이면 REJECTED 를 우선한다.
+    /// </summary>
+    private static string? FindEntry(Dictionary<string, string> dict, string key)
+    {
+        string? exact = null;
+        if (dict.TryGetValue(key, out var e) && e != null)
+        {
+            var norm = Normalize(e);
+            if (IsRejected(norm)) return norm;
+            exact = norm;
+        }
+        string? fallback = null;
+        foreach (var kv in dict)
+        {
+            if (kv.Value == null) continue;
+            if (!string.Equals(kv.Key, key, StringComparison.OrdinalIgnoreCase)) continue;
+            var norm = Normalize(kv.Value);
+            if (IsRejected(norm)) return norm;
+            fallback ??= norm;
+        }
+        return exact ?? fallback;
+    }
+
+    private static bool RemoveMatchingKeys(Dictionary<string, string> dict, string key)
+    {
+        if (dict.Count == 0) return false;
+        List<string>? toRemove = null;
+        foreach (var k in dict.Keys)
+            if (string.Equals(k, key, StringComparison.OrdinalIgnoreCase)) (toRemove ??= new()).Add(k);
+        if (toRemove == null) return false;
+        foreach (var k in toRemove) dict.Remove(k);
+        return true;
+    }
+
+    /// <summary>
     /// 저장된 지문. 처음 보는 서버면 null. 파일을 읽지 못했으면 <see cref="UnavailableMark"/> (이번 실행에서 확인 창으로 신뢰한 키는 그 값)
     /// </summary>
     public static string? Get(string key)
     {
         lock (Gate)
         {
-            if (TryLoad() is { } all) return all.TryGetValue(key, out var v) ? Normalize(v) : null;
-            return SessionTrust.TryGetValue(key, out var t) ? Normalize(t) : UnavailableMark;
+            if (FindEntry(SessionRejected, key) is { } rej) return rej;
+            if (TryLoad() is { } all) return FindEntry(all, key);
+            return FindEntry(SessionTrust, key) ?? UnavailableMark;
         }
     }
 
@@ -1173,12 +1222,40 @@ public static class KnownHostStore
     public static void Set(string key, string value)
     {
         value = Normalize(value);
+        var rejected = IsRejected(value);
         lock (Gate)
         {
-            if (TryLoad() is not { } all) { SessionTrust[key] = value; return; }   // 손상된 원본 위에 쓰지 않는다
-            if (all.TryGetValue(key, out var old) && old == value) return;   // 같은 값이면 파일을 다시 쓰지 않는다
+            if (TryLoad() is not { } all)
+            {
+                RemoveMatchingKeys(SessionTrust, key);
+                RemoveMatchingKeys(SessionRejected, key);
+                if (rejected) SessionRejected[key] = value;
+                else SessionTrust[key] = value;
+                return;   // 손상된 원본 위에 쓰지 않는다
+            }
+            if (all.TryGetValue(key, out var old) && old == value &&
+                !all.Keys.Any(k => k != key && string.Equals(k, key, StringComparison.OrdinalIgnoreCase)))
+            {
+                RemoveMatchingKeys(SessionRejected, key);
+                return;   // 같은 값이면 파일을 다시 쓰지 않는다
+            }
+            RemoveMatchingKeys(all, key);
             all[key] = value;
-            Write(all);
+            try
+            {
+                Write(all);
+                RemoveMatchingKeys(SessionRejected, key);
+            }
+            catch
+            {
+                if (rejected)
+                {
+                    RemoveMatchingKeys(SessionRejected, key);
+                    SessionRejected[key] = value;
+                    return;   // 거부 기록을 잃지 않는다 (대화형 거부 표시·비대화형 accept-new 차단 유지)
+                }
+                throw;
+            }
         }
     }
 
@@ -1186,8 +1263,14 @@ public static class KnownHostStore
     {
         lock (Gate)
         {
-            if (TryLoad() is not { } all) { SessionTrust.Remove(key); return; }
-            if (all.Remove(key)) Write(all);
+            if (TryLoad() is not { } all)
+            {
+                RemoveMatchingKeys(SessionTrust, key);
+                RemoveMatchingKeys(SessionRejected, key);
+                return;
+            }
+            if (RemoveMatchingKeys(all, key)) Write(all);
+            RemoveMatchingKeys(SessionRejected, key);
         }
     }
 }

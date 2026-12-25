@@ -142,46 +142,46 @@ public static partial class ReadOnlyCommands
 
     private static readonly PsParamSpec PsGetContentSpec = new()
     {
-        Path = S("path literalpath"),
+        Path = S("path literalpath pspath lp"),
         Value = S("totalcount readcount tail head first last filter include exclude delimiter encoding " + PsCommonValue),
         Switch = S("force raw asbytestream wait usetransaction verbose debug"), Reject = S("stream credential"),
     };
 
     private static readonly PsParamSpec PsGetChildItemSpec = new()
     {
-        Path = S("path literalpath"), Value = S("filter include exclude depth attributes " + PsCommonValue),
+        Path = S("path literalpath pspath lp"), Value = S("filter include exclude depth attributes " + PsCommonValue),
         Switch = S("recurse force name directory file hidden readonly system followsymlink usetransaction verbose debug ad af ah ar as"), RecurseAliases = S("r s"),
     };
 
     private static readonly PsParamSpec PsGetItemSpec = new()
     {
-        Path = S("path literalpath"), Value = S("filter include exclude " + PsCommonValue), Switch = S("force usetransaction verbose debug"),
+        Path = S("path literalpath pspath lp"), Value = S("filter include exclude " + PsCommonValue), Switch = S("force usetransaction verbose debug"),
     };
 
     private static readonly PsParamSpec PsGetItemPropertySpec = new()
     {
-        Path = S("path literalpath"), Value = S("name filter include exclude " + PsCommonValue), Switch = S("force usetransaction verbose debug"),
+        Path = S("path literalpath pspath lp"), Value = S("name filter include exclude " + PsCommonValue), Switch = S("force usetransaction verbose debug"),
     };
 
     private static readonly Regex PsProviderPathRx = new(@"^(?:[A-Za-z]{2,}:|registry::)", ReadOpts | RegexOptions.IgnoreCase);
 
     private static readonly PsParamSpec PsPfxSpec = new()
     {
-        Path = S("filepath path literalpath"), Value = S("password " + PsCommonValue), Switch = S("verbose debug"), Reject = S("credential"),
+        Path = S("filepath path literalpath pspath lp"), Value = S("password " + PsCommonValue), Switch = S("verbose debug"), Reject = S("credential"),
     };
 
     private static PsPk ResolvePsParam(PsParamSpec sp, string p, out string full)
     {
         full = p;
         if (p is "ea" or "wa" or "infa") return PsPk.Value;
-        if (p is "vb" or "db") return PsPk.Switch;
+        if (p is "vb" or "db" or "usetx") return PsPk.Switch;
         if (p == "pspath") return PsPk.Path;
         if (sp.RecurseAliases.Contains(p)) { full = "recurse"; return PsPk.Switch; }
         var all = sp.Path.Select(n => (n, k: PsPk.Path)).Concat(sp.Value.Select(n => (n, k: PsPk.Value)))
             .Concat(sp.Switch.Select(n => (n, k: PsPk.Switch))).Concat(sp.Reject.Select(n => (n, k: PsPk.Reject))).ToList();
         foreach (var (n, k) in all) if (n == p) { full = n; return k; }
         var cands = all.Where(c => c.n.StartsWith(p, StringComparison.Ordinal)).ToList();
-        if (cands.Count == 0) return PsPk.Switch;   // 모르는 이름: 값이 없는 것으로 보고 다음 낱말을 경로 후보로 검사한다 (엄격한 쪽)
+        if (cands.Count == 0) return PsPk.Reject;   // 모르는 매개변수: 값·경로 해석이 갈릴 수 있어 거부
         if (cands.Count > 1) return PsPk.Reject;     // 모호한 약어는 PowerShell 도 실행하지 않는다
         full = cands[0].n;
         return cands[0].k;
@@ -201,7 +201,11 @@ public static partial class ReadOnlyCommands
                 var kind = ResolvePsParam(sp, p, out var full);
                 if (kind == PsPk.Reject) { reason = $"허용하지 않거나 모호한 매개변수 {t.Text}"; return false; }
                 if (full == "recurse") recurse = true;
-                if (kind == PsPk.Switch) continue;
+                if (kind == PsPk.Switch)
+                {
+                    if (t.Text.IndexOf(':') >= 0) { reason = $"스위치 매개변수에 콜론 값: {t.Text}"; return false; }
+                    continue;
+                }
                 var colon = t.Text.IndexOf(':');
                 string? val = colon >= 0 && colon < t.Text.Length - 1 ? t.Text[(colon + 1)..] : null;
                 if (val == null && i + 1 < args.Count && args[i + 1].Kind is PsKind.Word or PsKind.Str &&
@@ -236,6 +240,7 @@ public static partial class ReadOnlyCommands
         var spec = cmdlet == "Get-PfxCertificate" ? PsPfxSpec : PsGetContentSpec;
         var paths = new List<string>();
         if (!PsFileOperands(args, spec, paths, out _, out reason)) return false;
+        if (paths.Count == 0) { reason = $"{cmdlet} 에 읽을 파일 경로가 없음"; return false; }
         foreach (var p in paths)
             if (!ReadAllowedWindows(p)) { reason = $"파일 내용을 읽는데 허용 위치(로그 폴더 · 로그 형태 이름)가 아님: {p}"; return false; }
         return true;

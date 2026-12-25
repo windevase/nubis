@@ -2,6 +2,7 @@ using System;
 using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
+using System.Threading.Tasks;
 using Renci.SshNet;
 
 namespace Nubis;
@@ -139,7 +140,8 @@ public static class SudoSftp
 
         // 3) 확인한 비밀번호를 앞에 보내고 sftp-server 실행
         var preamble = Encoding.UTF8.GetBytes(password + "\n");
-        return (OpenServer(shell, WithNeutralLocale(ServerCommand(server, user, true)), preamble), home, password);
+        try { return (OpenServer(shell, WithNeutralLocale(ServerCommand(server, user, true)), preamble), home, password); }
+        finally { CryptographicOperations.ZeroMemory(preamble); }
     }
 
     private static SftpClient OpenServer(SshClient shell, string command, byte[]? preamble)
@@ -155,12 +157,40 @@ public static class SudoSftp
         }
     }
 
+    private const long MaxCommandOutputBytes = 64 * 1024;
+    private const int RetainOutputBytes = 4096;
+
+    private static (int Exit, string Output, string Error) ExecCapped(SshCommand cmd, IAsyncResult ar)
+    {
+        var cap = new CappedProbeOutput(MaxCommandOutputBytes);
+        void OnExceeded() { try { cmd.CancelAsync(); } catch { } }
+        var outTask = Task.Run(() => cap.Drain(cmd.OutputStream, RetainOutputBytes, OnExceeded));
+        var errTask = Task.Run(() => cap.Drain(cmd.ExtendedOutputStream, RetainOutputBytes, OnExceeded));
+        try
+        {
+            cmd.EndExecute(ar);
+        }
+        catch when (cap.Exceeded)
+        {
+            // 한도 초과로 취소됨
+        }
+        finally
+        {
+            try { cmd.OutputStream.Dispose(); cmd.ExtendedOutputStream.Dispose(); } catch { }
+            try { Task.WaitAll([outTask, errTask], TimeSpan.FromSeconds(5)); } catch { }
+        }
+        var output = outTask.IsCompletedSuccessfully ? Encoding.UTF8.GetString(outTask.Result) : "";
+        var error = errTask.IsCompletedSuccessfully ? Encoding.UTF8.GetString(errTask.Result) : "";
+        var exit = cap.Exceeded ? -1 : (cmd.ExitStatus ?? -1);
+        return (exit, output, error);
+    }
+
     private static (int Exit, string Output, string Error) Run(SshClient shell, string command)
     {
         using var cmd = shell.CreateCommand(command);
         cmd.CommandTimeout = TimeSpan.FromSeconds(15);
-        cmd.Execute();
-        return (cmd.ExitStatus ?? -1, cmd.Result ?? "", cmd.Error ?? "");
+        var ar = cmd.BeginExecute();
+        return ExecCapped(cmd, ar);
     }
 
     /// <summary>비밀번호 한 줄을 넣고 입력을 닫는다 — 틀리면 sudo 가 다음 줄 대신 EOF 를 읽고 바로 끝난다(실패 1회)</summary>
@@ -184,7 +214,6 @@ public static class SudoSftp
         {
             CryptographicOperations.ZeroMemory(bytes);
         }
-        cmd.EndExecute(ar);
-        return (cmd.ExitStatus ?? -1, cmd.Result ?? "", cmd.Error ?? "");
+        return ExecCapped(cmd, ar);
     }
 }

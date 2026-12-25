@@ -353,7 +353,18 @@ public sealed class AzureProvider : ICloudProvider
             throw;
         }
 
-        var infos = raw.Select(ParseAks).Where(a => a.Id.Length > 0 && a.Name.Length > 0).ToList();
+        var invalidErrors = new List<string>();
+        var infos = new List<AksInfo>();
+        foreach (var r in raw)
+        {
+            var info = ParseAks(r);
+            if (info.Id.Length == 0 || info.Name.Length == 0)
+            {
+                invalidErrors.Add(L.F("{0}: 클러스터 ID 또는 이름이 비어 있어 동기화에서 제외했습니다 (삭제 판단 안 함)", info.Name.Length > 0 ? info.Name : info.Id));
+                continue;
+            }
+            infos.Add(info);
+        }
         // 목록은 다 읽었으므로 kubeconfig 를 못 받은 클러스터(중지·실패 상태, 권한 없음 등)는 그 클러스터만 보호한다 —
         // 프로필 전체를 부분 실패로 만들면 다른 클러스터의 삭제가 영영 반영되지 않는다
         var skipped = new ConcurrentBag<(string id, string error)>();
@@ -378,6 +389,7 @@ public sealed class AzureProvider : ICloudProvider
             }
         }, a => a.Name, ct);
         var skippedList = skipped.OrderBy(s => s.error, StringComparer.Ordinal).ToList();
+        errors.AddRange(invalidErrors);
         errors.AddRange(skippedList.Select(s => s.error));
         return new ClusterFetchResult(items.OrderBy(c => c.Name, StringComparer.OrdinalIgnoreCase).ToList(), errors)
         {

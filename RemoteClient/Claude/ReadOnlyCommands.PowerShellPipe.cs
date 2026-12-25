@@ -259,6 +259,7 @@ public static partial class ReadOnlyCommands
                     {
                         if (args[k + 1].Text.Contains("powershell", StringComparison.OrdinalIgnoreCase)) { reason = "PowerShell 이벤트 로그"; return false; }
                         k++;
+                        if (k + 1 < args.Count && args[k + 1].Kind == PsKind.Comma) { reason = "-FilterXPath 에 배열 인자는 허용하지 않음"; return false; }
                     }
                     continue;
                 }
@@ -292,6 +293,13 @@ public static partial class ReadOnlyCommands
                     !(args[k + 1].Kind == PsKind.Word && PsParamName(args[k + 1].Text, out _)))
                 {
                     var next = args[++k].Text;
+                    if (next.Contains("powershell", StringComparison.OrdinalIgnoreCase)) { reason = "PowerShell 이벤트 로그(스크립트 블록 로그에 비밀이 흔함)"; return false; }
+                    if (next.IndexOfAny(new[] { '*', '?' }) >= 0) { reason = "이벤트 로그 이름·공급자의 와일드카드"; return false; }
+                }
+                while (k + 2 < args.Count && args[k + 1].Kind == PsKind.Comma && args[k + 2].Kind is PsKind.Word or PsKind.Str)
+                {
+                    k += 2;
+                    var next = args[k].Text;
                     if (next.Contains("powershell", StringComparison.OrdinalIgnoreCase)) { reason = "PowerShell 이벤트 로그(스크립트 블록 로그에 비밀이 흔함)"; return false; }
                     if (next.IndexOfAny(new[] { '*', '?' }) >= 0) { reason = "이벤트 로그 이름·공급자의 와일드카드"; return false; }
                 }

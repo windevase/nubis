@@ -542,6 +542,11 @@ public static partial class Kubeconfig
         {
             // 열린 핸들로 하드 링크 수를 확인한다 (하드 링크는 최종 경로로는 원본을 알아볼 수 없다) — 읽는 것도 같은 핸들
             using var fs = McpHelpers.OpenReadNoHardLinks(expanded);
+            var final = McpHelpers.FinalPathOfHandle(fs.SafeFileHandle);
+            if (final == null)
+                throw new FormatException(L.F("인증 파일 '{0}' 을(를) 읽지 않습니다: {1}", path, L.T("실제 경로를 확인할 수 없습니다.")));
+            if (KubeFileGuard.Blocked(path, final, AppPaths.DataDir, AppPaths.RootDir, field, baseDir, allowedDirs) is { } postWhy)
+                throw new FormatException(L.F("인증 파일 '{0}' 을(를) 읽지 않습니다: {1}", path, postWhy));
             if (fs.Length > MaxChars) throw new FormatException(L.F("인증 파일이 너무 큽니다: {0}", path));
             var buf = new byte[(int)fs.Length];
             var read = 0;

@@ -142,7 +142,6 @@ public sealed class K8sForward : IPortForwardRow
         _proc = null;
         var cfg = _cfg;
         _cfg = null;
-        try { cfg?.Dispose(); } catch { }
         K8sPortForward.Release(LocalPort, this);
         if (IsRunning || p != null)
         {
@@ -150,7 +149,11 @@ public sealed class K8sForward : IPortForwardRow
             StatusText = L.T("중지됨");
             StateChanged?.Invoke(this);
         }
-        if (p == null) return;
+        if (p == null)
+        {
+            try { cfg?.Dispose(); } catch { }
+            return;
+        }
         System.Threading.Tasks.Task.Run(() =>
         {
             try

@@ -271,6 +271,7 @@ public static class SshExec
             {
                 // 취소됐으면 다음 주소로 접속하지 않는다
                 if (ct.IsCancellationRequested) return new ExecResult(h, false, null, "", "취소되어 실행하지 않았습니다.", sw.ElapsedMilliseconds);
+                var bannerGen = SshServerOs.ProbeGeneration(h.Id);
                 var target = h.Clone();
                 target.Address = addr;
                 var info = new AuthBuildInfo();
@@ -279,20 +280,27 @@ public static class SshExec
                 var reachedAuth = false;
                 // 비대화형이므로 처음 보는 서버는 저장 후 신뢰(accept-new), 저장값과 다르면 거부.
                 // 사본의 주소를 바꿨으므로 원래 호스트의 주소들(Address · PrivateIp · PublicIp)도 같은 서버의 다른 주소로 비교한다
-                c.HostKeyReceived += (_, e) => { reachedAuth = true; e.CanTrust = (hostKeyError = SshAuth.VerifyAcceptNew(target, e, OriginalAddresses(h))) == null; };
+                c.HostKeyReceived += (_, e) =>
+                {
+                    hostKeyError = SshAuth.VerifyAcceptNew(target, e, OriginalAddresses(h));
+                    e.CanTrust = hostKeyError == null;
+                    if (e.CanTrust) reachedAuth = true;
+                };
                 try
                 {
                     c.Connect();
                     if (outcome != null) outcome.Value = AuthVerdict.Accepted;
-                    SshServerOs.Report(h, c);
+                    if (reachedAuth && hostKeyError == null)
+                        SshServerOs.Report(h, c, bannerGen, addr, target.Port, h.JumpHostId);
                     client = c;
                     usedAddress = addr;
                     break;
                 }
                 catch (Exception ex)
                 {
-                    // 배너는 인증 전에 받으므로 인증(OTP 요구 등)에서 실패해도 서버 OS 는 기억한다
-                    if (reachedAuth) SshServerOs.Report(h, c);
+                    // 배너는 인증 전에 받으므로 인증(OTP 요구 등)에서 실패해도 서버 OS 는 기억한다 (호스트키 검증 통과 후에만)
+                    if (reachedAuth && hostKeyError == null)
+                        SshServerOs.Report(h, c, bannerGen, addr, target.Port, h.JumpHostId);
                     SshAuth.DisposeClient(c);
                     if (hostKeyError != null) return new ExecResult(h, false, null, "", $"{addr}: {hostKeyError}", sw.ElapsedMilliseconds);
                     if (ex is SshAuthenticationException)
@@ -420,6 +428,7 @@ public static class SshExec
         var tunnel = h.Jump is { } jump ? JumpTunnel.Open(jump, h.Address, h.Port, null, SshAuth.VerifyAcceptNew) : null;
         foreach (var addr in tunnel != null ? [h.Address] : AddressOrder(h))
         {
+            var bannerGen = SshServerOs.ProbeGeneration(h.Id);
             var target = h.Clone();
             target.Address = addr;
             TunneledSftpClient c;
@@ -441,14 +450,23 @@ public static class SshExec
             string? hostKeyError = null;
             var reachedAuth = false;
             // 사본의 주소를 바꿨으므로 원래 호스트의 주소들도 같은 서버의 다른 주소로 비교한다
-            c.HostKeyReceived += (_, e) => { reachedAuth = true; e.CanTrust = (hostKeyError = SshAuth.VerifyAcceptNew(target, e, OriginalAddresses(h))) == null; };
+            c.HostKeyReceived += (_, e) =>
+            {
+                hostKeyError = SshAuth.VerifyAcceptNew(target, e, OriginalAddresses(h));
+                e.CanTrust = hostKeyError == null;
+                if (e.CanTrust) reachedAuth = true;
+            };
             try
             {
                 c.Connect();
+                if (reachedAuth && hostKeyError == null)
+                    SshServerOs.Report(h, c, bannerGen, addr, target.Port, h.JumpHostId);
                 return c;
             }
             catch (Exception ex)
             {
+                if (reachedAuth && hostKeyError == null)
+                    SshServerOs.Report(h, c, bannerGen, addr, target.Port, h.JumpHostId);
                 SshAuth.DisposeClient(c);
                 if (hostKeyError != null) throw new InvalidOperationException($"{addr}: {hostKeyError}");
                 if (ex is SshAuthenticationException) throw new InvalidOperationException($"{addr}: 인증 실패 — {ex.Message}{KeyPassphraseNote(info)}");

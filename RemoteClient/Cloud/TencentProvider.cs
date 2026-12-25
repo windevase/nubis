@@ -115,6 +115,7 @@ public sealed class TencentProvider : ICloudProvider
                     denied[region] = CloudProviders.FirstLine(ex.Message);
                     return Enumerable.Empty<CloudInstance>();
                 }
+                resp = RequirePage(resp, "InstanceSet");
                 foreach (var inst in resp.Arr("InstanceSet"))
                 {
                     rawCount++;
@@ -133,7 +134,7 @@ public sealed class TencentProvider : ICloudProvider
                         inst.Arr("PublicIpAddresses").Select(x => x.GetString()).FirstOrDefault() ?? "",
                         os.Contains("windows", StringComparison.OrdinalIgnoreCase), os));
                 }
-                var total = resp.TryGetProperty("TotalCount", out var tc) ? tc.GetInt32() : 0;
+                var total = resp.GetProperty("TotalCount").GetInt32();
                 if (firstTotal < 0) firstTotal = total;
                 else if (total != firstTotal) inconsistent = true;
                 lastTotal = total;
@@ -199,13 +200,17 @@ public sealed class TencentProvider : ICloudProvider
                     // CVM 은 있지만 TKE 를 제공하지 않는 리전 — 클러스터 없음
                     return Enumerable.Empty<CloudCluster>();
                 }
+                resp = RequirePage(resp, "Clusters");
                 foreach (var c in resp.Arr("Clusters"))
                 {
                     rawCount++;
-                    if (!ids.Add(c.Str("ClusterId"))) inconsistent = true;
+                    var cid = c.Str("ClusterId");
+                    if (cid.Length == 0 && !IsClusterGone(c.Str("ClusterStatus")))
+                        throw new InvalidOperationException(L.T("클러스터 ID 가 비어 있는 항목이 있어 이 리전 조회를 실패로 처리했습니다."));
+                    if (cid.Length > 0 && !ids.Add(cid)) inconsistent = true;
                     clusters.Add(c);
                 }
-                var total = resp.TryGetProperty("TotalCount", out var tc) && tc.ValueKind == JsonValueKind.Number ? tc.GetInt32() : 0;
+                var total = resp.GetProperty("TotalCount").GetInt32();
                 if (firstTotal < 0) firstTotal = total;
                 else if (total != firstTotal) inconsistent = true;
                 lastTotal = total;
@@ -369,10 +374,27 @@ public sealed class TencentProvider : ICloudProvider
         var err = root.Obj("Error");
         if (err.ValueKind == JsonValueKind.Object)
             throw new TencentApiException(err.Str("Code"), $"{err.Str("Code")}: {err.Str("Message")}");
+        if (!resp.IsSuccessStatusCode)
+            throw new InvalidOperationException($"HTTP {(int)resp.StatusCode}: {CloudProviders.FirstLine(body.Length > 200 ? body[..200] : body)}");
         // 성공 상태인데 Response 가 없으면 빈 결과로 오인하지 않게 실패로 (리전 0개 · 서버 0개로 보여 삭제되는 것 방지)
         if (root.ValueKind != JsonValueKind.Object)
             throw new InvalidOperationException($"HTTP {(int)resp.StatusCode}: unexpected response (no Response object)");
         return root;
+    }
+
+    /// <summary>목록 응답의 TotalCount(0 이상 정수)와 배열 속성(또는 total == 0 일 때 Null)을 검증한다</summary>
+    internal static JsonElement RequirePage(JsonElement resp, string arrayName)
+    {
+        if (resp.ValueKind != JsonValueKind.Object ||
+            !resp.TryGetProperty("TotalCount", out var tc) ||
+            tc.ValueKind != JsonValueKind.Number ||
+            !tc.TryGetInt32(out var total) || total < 0)
+            throw new InvalidOperationException("Tencent list: unexpected response (invalid TotalCount)");
+        if (!resp.TryGetProperty(arrayName, out var arr))
+            throw new InvalidOperationException($"Tencent list: unexpected response (missing {arrayName})");
+        if (arr.ValueKind == JsonValueKind.Array || (arr.ValueKind == JsonValueKind.Null && total == 0))
+            return resp;
+        throw new InvalidOperationException($"Tencent list: unexpected response (invalid {arrayName})");
     }
 
     private static string Sha256Hex(string s) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(s))).ToLowerInvariant();

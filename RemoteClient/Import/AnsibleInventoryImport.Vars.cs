@@ -24,8 +24,8 @@ public static partial class AnsibleInventoryImport
         try
         {
             if (blockPath?.Invoke(varsDir) != null) return;
-            hasGroupDir = Directory.Exists(groupDir);
-            hasHostDir = Directory.Exists(hostDir);
+            hasGroupDir = blockPath?.Invoke(groupDir) == null && Directory.Exists(groupDir);
+            hasHostDir = blockPath?.Invoke(hostDir) == null && Directory.Exists(hostDir);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { return; }
         if (!hasGroupDir && !hasHostDir) return;
@@ -42,7 +42,7 @@ public static partial class AnsibleInventoryImport
             {
                 if (inspected >= MaxVarsFiles || inv.ReadBudgetExceeded) break;
                 if (!MayHaveVars(groupNames, g)) continue;
-                foreach (var file in VarsFiles(groupDir, g, MaxVarsFiles - inspected))
+                foreach (var file in VarsFiles(groupDir, g, MaxVarsFiles - inspected, blockPath))
                 {
                     if (inspected >= MaxVarsFiles) break;
                     inspected++;
@@ -54,7 +54,7 @@ public static partial class AnsibleInventoryImport
             {
                 if (inspected >= MaxVarsFiles || inv.ReadBudgetExceeded) break;
                 if (!MayHaveVars(hostNames, name)) continue;
-                foreach (var file in VarsFiles(hostDir, name, MaxVarsFiles - inspected))
+                foreach (var file in VarsFiles(hostDir, name, MaxVarsFiles - inspected, blockPath))
                 {
                     if (inspected >= MaxVarsFiles) break;
                     inspected++;
@@ -80,7 +80,7 @@ public static partial class AnsibleInventoryImport
         names == null || names.Contains(name) || names.Contains(name + ".yml") || names.Contains(name + ".yaml") || names.Contains(name + ".json");
 
     /// <summary>이름에 해당하는 변수 파일 (Ansible 의 기본 확장자 규칙). 경로로 쓸 수 없는 이름은 건너뛴다</summary>
-    private static List<string> VarsFiles(string dir, string name, int remaining)
+    private static List<string> VarsFiles(string dir, string name, int remaining, Func<string, string?>? blockPath)
     {
         var files = new List<string>();
         if (remaining <= 0) return files;
@@ -94,7 +94,7 @@ public static partial class AnsibleInventoryImport
                 if (File.Exists(f)) files.Add(f);
             }
             var sub = Path.Combine(dir, name);
-            if (Directory.Exists(sub))
+            if (blockPath?.Invoke(sub) == null && Directory.Exists(sub))
             {
                 var cap = Math.Max(0, remaining);
                 files.AddRange(Directory.EnumerateFiles(sub)

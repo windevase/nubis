@@ -673,10 +673,36 @@ public sealed class XtermView : UserControl
         return _zoom;
     }
 
+    internal static bool TryPostWebMessage(Action send)
+    {
+        try { send(); return true; }
+        catch (Exception ex) when (ex is ObjectDisposedException or InvalidOperationException or System.Runtime.InteropServices.COMException)
+        {
+            return false;
+        }
+    }
+
+    internal static async Task<string> SafeExecuteScriptStringAsync(
+        Func<Task<string>> execute,
+        Func<bool> isClosed,
+        Func<string>? fallback = null)
+    {
+        try
+        {
+            var json = await execute();
+            return JsonSerializer.Deserialize<string>(json) ?? "";
+        }
+        catch (Exception ex) when (ex is ObjectDisposedException or InvalidOperationException or System.Runtime.InteropServices.COMException or JsonException)
+        {
+            if (isClosed() || fallback == null) return "";
+            return fallback();
+        }
+    }
+
     private void Post(object msg)
     {
-        if (_closed || _web.CoreWebView2 == null) return;
-        _web.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(msg));
+        if (_closed || _failed || !IsReady || _web.CoreWebView2 is not { } core) return;
+        TryPostWebMessage(() => core.PostWebMessageAsJson(JsonSerializer.Serialize(msg)));
     }
 
     private readonly System.Text.StringBuilder _outBuf = new();
@@ -1068,39 +1094,44 @@ public sealed class XtermView : UserControl
     /// 프롬프트 감지용 현재 화면 마지막 N 줄 (UI 스레드에서 호출).
     /// 대체 화면(vim·less·top 등)에서는 빈 문자열, 일반 화면에서는 끝의 빈 커서 줄을 보존한다.
     /// </summary>
-    public async Task<string> ReadPromptScreenAsync(int lines = 8)
+    public Task<string> ReadPromptScreenAsync(int lines = 8)
     {
-        if (_closed) return "";
+        if (_closed) return Task.FromResult("");
         lines = Math.Clamp(lines, 1, 500);
-        if (!IsReady || _web.CoreWebView2 == null)
+        if (_failed || !IsReady || _web.CoreWebView2 is not { } core)
         {
-            lock (_outLock) return ReadPendingPromptLines(_pending, _outBuf, lines);
+            lock (_outLock) return Task.FromResult(ReadPendingPromptLines(_pending, _outBuf, lines));
         }
-        var json = await _web.CoreWebView2.ExecuteScriptAsync(
-            "(function(){const b=term.buffer.active;if(b.type!=='normal')return '';const e=b.baseY+b.cursorY;return readLines(b,Math.max(0,e-" + lines + "+1),e).join('\\n');})()");
-        return JsonSerializer.Deserialize<string>(json) ?? "";
+        var script = "(function(){const b=term.buffer.active;if(b.type!=='normal')return '';const e=b.baseY+b.cursorY;return readLines(b,Math.max(0,e-" + lines + "+1),e).join('\\n');})()";
+        return SafeExecuteScriptStringAsync(
+            () => core.ExecuteScriptAsync(script),
+            () => _closed,
+            () => { lock (_outLock) return ReadPendingPromptLines(_pending, _outBuf, lines); });
     }
 
     /// <summary>현재 화면 버퍼의 마지막 N 줄 (UI 스레드에서 호출)</summary>
-    public async Task<string> ReadBufferAsync(int lines)
+    public Task<string> ReadBufferAsync(int lines)
     {
-        if (_closed) return "";
+        if (_closed) return Task.FromResult("");
         lines = Math.Clamp(lines, 1, 5000);
-        if (!IsReady || _web.CoreWebView2 == null)
+        if (_failed || !IsReady || _web.CoreWebView2 is not { } core)
         {
             // 화면 준비 전: 모아 둔 출력(_pending + _outBuf)에서 마지막 N 줄만 추출
-            lock (_outLock) return ReadPendingLines(_pending, _outBuf, lines);
+            lock (_outLock) return Task.FromResult(ReadPendingLines(_pending, _outBuf, lines));
         }
-        var json = await _web.CoreWebView2.ExecuteScriptAsync($"readBuffer({lines})");
-        return JsonSerializer.Deserialize<string>(json) ?? "";
+        return SafeExecuteScriptStringAsync(
+            () => core.ExecuteScriptAsync($"readBuffer({lines})"),
+            () => _closed,
+            () => { lock (_outLock) return ReadPendingLines(_pending, _outBuf, lines); });
     }
 
     /// <summary>터미널에서 드래그로 선택한 텍스트 (UI 스레드에서 호출)</summary>
-    public async Task<string> GetSelectionAsync()
+    public Task<string> GetSelectionAsync()
     {
-        if (_closed || _web.CoreWebView2 == null) return "";
-        var json = await _web.CoreWebView2.ExecuteScriptAsync("term.getSelection()");
-        return JsonSerializer.Deserialize<string>(json) ?? "";
+        if (_closed || _failed || !IsReady || _web.CoreWebView2 is not { } core) return Task.FromResult("");
+        return SafeExecuteScriptStringAsync(
+            () => core.ExecuteScriptAsync("term.getSelection()"),
+            () => _closed);
     }
 
     public void Close()

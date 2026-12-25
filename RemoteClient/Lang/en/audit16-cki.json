@@ -1,0 +1,11 @@
+{
+  "실제 경로를 확인할 수 없습니다.": "Could not verify the actual file path.",
+  "클라우드 자격 증명 경로의 파일은 인증 파일로 읽지 않습니다.": "Files inside cloud credential paths are not read as auth files.",
+  "Nubis 임시 폴더(편집·전송 중인 파일)의 파일은 인증 파일로 읽지 않습니다.": "Files inside the Nubis temporary folder (files being edited or transferred) are not read as auth files.",
+  "클러스터 ID 가 비어 있는 항목이 있어 이 리전 조회를 실패로 처리했습니다.": "An item has an empty cluster ID, so this region query was treated as failed.",
+  "클러스터 ID 가 비어 있는 항목이 있어 이 범위 조회를 실패로 처리했습니다.": "An item has an empty cluster ID, so this scope query was treated as failed.",
+  "{0}: 클러스터 ID 또는 이름이 비어 있어 동기화에서 제외했습니다 (삭제 판단 안 함)": "{0}: Excluded from sync because cluster ID or name is empty (no deletion performed).",
+  "GKE: 클러스터 이름이 비어 있어 동기화에서 제외했습니다 (삭제 판단 안 함)": "GKE: Excluded from sync because cluster name is empty (no deletion performed).",
+  "표 데이터가 너무 큽니다 ({0}자 이하).": "Table data is too large (max {0} characters).",
+  "표 행 수가 {0}행을 넘어 나머지는 가져오지 않았습니다.": "Table exceeded {0} rows; remaining rows were not imported."
+}

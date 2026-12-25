@@ -46,10 +46,10 @@ public static class SshServerOs
     }
 
     /// <summary>
-    /// 판별 결과 알림 (호스트 Id, "windows"/"unix-sh", 알 수 없는 배너면 null) — MainWindow 가 받아 저장된 호스트에 반영한다.
+    /// 판별 결과 알림 (호스트 Id, "windows"/"unix-sh" 또는 알 수 없는 배너면 null, 접속 주소, 포트, 점프 호스트 Id, 판별을 시작할 때의 <see cref="ProbeGeneration"/>) — MainWindow 가 받아 저장된 호스트에 반영한다.
     /// null 도 알린다: 예전 판정이 넓게 "unix" 로 저장한 값을 다음 접속 때 지우거나(알 수 없는 배너) 새 토큰으로 바꿔(OpenSSH · Dropbear) 다시 승인을 받게. 아무 스레드에서나 올 수 있다
     /// </summary>
-    public static event Action<Guid, string?>? Detected;
+    public static event Action<Guid, string?, string, int, Guid?, int>? Detected;
 
     /// <summary>
     /// 배포판 판별 알림 (호스트 Id, 접속한 주소, 포트, 배포판 낱말, os-release 에서 읽었는가, 판별을 시작할 때의 <see cref="ProbeGeneration"/>).
@@ -88,14 +88,23 @@ public static class SshServerOs
             if (key.Item1 == hostId) Probed.TryRemove(key, out _);
     }
 
+    /// <summary>배너 판별 결과(Detected · 배너 기반 DistroDetected)를 현재 호스트에 적용해도 되는가</summary>
+    internal static bool ShouldApplyBanner(HostEntry? h, string address, int port, Guid? jumpHostId, int generation) =>
+        h != null && ProbeGeneration(h.Id) == generation && SameEndpoint(h, address, port) && h.JumpHostId == jumpHostId;
+
     /// <summary>연결된 클라이언트의 배너를 판별해 알린다 (실패해도 조용히 무시). 서버에 아무것도 보내지 않는다</summary>
-    public static void Report(HostEntry host, BaseClient client)
+    public static void Report(HostEntry host, BaseClient client) =>
+        Report(host, client, ProbeGeneration(host.Id), host.Address, host.Port, host.JumpHostId);
+
+    /// <summary>연결 시작 시점의 세대·접속 정보와 현재 호스트가 일치할 때만 배너를 판별해 알린다 (실패해도 조용히 무시)</summary>
+    public static void Report(HostEntry host, BaseClient client, int generation, string address, int port, Guid? jumpHostId)
     {
         try
         {
+            if (!ShouldApplyBanner(host, address, port, jumpHostId, generation)) return;
             var banner = client.ConnectionInfo?.ServerVersion;
-            if (!string.IsNullOrEmpty(banner)) Detected?.Invoke(host.Id, Classify(banner));
-            if (ServerOsKind.FromBanner(banner) is { } distro) DistroDetected?.Invoke(host.Id, host.Address, host.Port, distro, false, ProbeGeneration(host.Id));
+            if (!string.IsNullOrEmpty(banner)) Detected?.Invoke(host.Id, Classify(banner), address, port, jumpHostId, generation);
+            if (ServerOsKind.FromBanner(banner) is { } distro) DistroDetected?.Invoke(host.Id, address, port, distro, false, generation);
         }
         catch { }
     }

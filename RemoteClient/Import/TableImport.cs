@@ -20,6 +20,12 @@ public static partial class TableImport
 {
     /// <summary>가져올 최대 호스트 수</summary>
     public const int MaxHosts = 10_000;
+    /// <summary>받아들이는 최대 입력 길이 (8M자)</summary>
+    public const int MaxChars = 8 * 1024 * 1024;
+    /// <summary>읽을 최대 행 수</summary>
+    public const int MaxRows = 50_000;
+    /// <summary>행당 저장할 최대 열 수</summary>
+    public const int MaxColumns = 128;
 
     private enum Field { Name, Address, Port, Protocol, Group, User, Os, Note, Jump, Password }
 
@@ -65,9 +71,14 @@ public static partial class TableImport
         var result = ImportResult.Empty();
         if (string.IsNullOrWhiteSpace(text)) return result;
 
-        text = text.TrimStart('﻿').Replace("\r\n", "\n").Replace('\r', '\n');
+        if (text.Length > MaxChars)
+        {
+            result.Warnings.Add(L.F("표 데이터가 너무 큽니다 ({0}자 이하).", MaxChars));
+            return result;
+        }
+        text = text.TrimStart('\uFEFF');
         var delim = DetectDelimiter(text);
-        var rows = ReadRows(text, delim, out var unclosedQuote);
+        var rows = ReadRows(text, delim, out var unclosedQuote, out var rowLimitHit);
 
         int first = rows.FindIndex(r => !IsBlank(r));
         if (first < 0) return result;
@@ -104,7 +115,7 @@ public static partial class TableImport
             bool portBad = false;
             var host = map != null ? FromHeader(cells, map, noAddressColumn, ref portBad) : FromCells(cells);
             if (portBad) badPort.Add(rowNo);
-            if (fillGroups && NormalizeGroup(Cell(cells, map!, Field.Group)) is { } rowGroup) lastGroup = rowGroup;
+            if (fillGroups && CapMeta(NormalizeGroup(CapMeta(Cell(cells, map!, Field.Group)))) is { } rowGroup) lastGroup = rowGroup;
             if (host == null) { missing.Add(rowNo); continue; }
             if (result.Hosts.Count >= MaxHosts) { hostLimitHit = true; break; }
             if (fillGroups && host.Group == null && lastGroup != null) { host = host with { Group = lastGroup }; filledGroups++; }
@@ -119,6 +130,8 @@ public static partial class TableImport
             result.Warnings.Add(L.F("주소가 없어 건너뛴 줄 ({0}개): {1}", missing.Count, FormatRows(missing)));
         if (badPort.Count > 0)
             result.Warnings.Add(L.F("포트 값이 올바르지 않아 무시한 줄 ({0}개): {1}", badPort.Count, FormatRows(badPort)));
+        if (rowLimitHit)
+            result.Warnings.Add(L.F("표 행 수가 {0}행을 넘어 나머지는 가져오지 않았습니다.", MaxRows));
         if (unclosedQuote)
             result.Warnings.Add(L.T("닫히지 않은 따옴표가 있습니다. 마지막 줄의 내용을 확인하세요."));
         return result;
@@ -133,9 +146,11 @@ public static partial class TableImport
         var sample = new List<string>(5);
         for (int pos = 0; sample.Count < 5 && pos < text.Length;)
         {
-            int nl = text.IndexOf('\n', pos);
+            int nl = text.IndexOfAny(new[] { '\r', '\n' }, pos);
             var line = nl < 0 ? text[pos..] : text[pos..nl];
-            pos = nl < 0 ? text.Length : nl + 1;
+            if (nl < 0) pos = text.Length;
+            else if (text[nl] == '\r' && nl + 1 < text.Length && text[nl + 1] == '\n') pos = nl + 2;
+            else pos = nl + 1;
             if (line.Trim().Length > 0) sample.Add(line);
         }
         if (sample.Count == 0) return ',';
@@ -161,16 +176,17 @@ public static partial class TableImport
     }
 
     /// <summary>RFC4180 방식으로 행 · 칸을 나눈다 (따옴표 칸 안의 구분자 · 줄바꿈 · "" 처리). 빈 줄도 행으로 남겨 행 번호를 맞춘다</summary>
-    private static List<List<string>> ReadRows(string text, char delim, out bool unclosedQuote)
+    private static List<List<string>> ReadRows(string text, char delim, out bool unclosedQuote, out bool rowLimitHit)
     {
         var rows = new List<List<string>>();
         var row = new List<string>();
         var cell = new StringBuilder();
         bool inQuotes = false, quoted = false, hasText = false;
+        rowLimitHit = false;
 
         void EndCell()
         {
-            row.Add(cell.ToString());
+            if (row.Count < MaxColumns) row.Add(cell.ToString());
             cell.Clear();
             quoted = false;
             hasText = false;
@@ -183,10 +199,19 @@ public static partial class TableImport
             {
                 if (c == '"')
                 {
-                    if (i + 1 < text.Length && text[i + 1] == '"') { cell.Append('"'); i++; }
+                    if (i + 1 < text.Length && text[i + 1] == '"')
+                    {
+                        if (row.Count < MaxColumns) cell.Append('"');
+                        i++;
+                    }
                     else inQuotes = false;
                 }
-                else cell.Append(c);
+                else if (c == '\r')
+                {
+                    if (i + 1 < text.Length && text[i + 1] == '\n') i++;
+                    if (row.Count < MaxColumns) cell.Append('\n');
+                }
+                else if (row.Count < MaxColumns) cell.Append(c);
                 continue;
             }
             if (c == '"' && !hasText && !quoted)
@@ -198,14 +223,21 @@ public static partial class TableImport
                 continue;
             }
             if (c == delim) { EndCell(); continue; }
-            if (c == '\n')
+            if (c == '\r' || c == '\n')
             {
+                if (c == '\r' && i + 1 < text.Length && text[i + 1] == '\n') i++;
                 EndCell();
                 rows.Add(row);
+                if (rows.Count >= MaxRows)
+                {
+                    rowLimitHit = i + 1 < text.Length;
+                    unclosedQuote = false;
+                    return rows;
+                }
                 row = new List<string>();
                 continue;
             }
-            cell.Append(c);
+            if (row.Count < MaxColumns) cell.Append(c);
             if (!char.IsWhiteSpace(c)) hasText = true;
         }
 
@@ -213,11 +245,21 @@ public static partial class TableImport
         // 마지막 줄 (텍스트가 줄바꿈으로 끝나면 빈 행을 더하지 않는다)
         if (cell.Length > 0 || row.Count > 0 || quoted)
         {
-            EndCell();
-            rows.Add(row);
+            if (rows.Count < MaxRows)
+            {
+                EndCell();
+                rows.Add(row);
+            }
+            else
+            {
+                rowLimitHit = true;
+            }
         }
         return rows;
     }
+
+    private static string? CapMeta(string? s) =>
+        s != null && s.Length > ImportMerge.MaxMetadataLength ? s.Substring(0, ImportMerge.MaxMetadataLength) : s;
 
     private static bool IsBlank(List<string> row) => row.All(c => c.Trim().Length == 0);
 }

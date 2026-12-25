@@ -87,6 +87,8 @@ public partial class SftpPanel
     private async Task UploadAsync(string[] localPaths, string target)
     {
         if (_busy || target.Length == 0) return;
+        await RunTrackedTransferAsync(async () =>
+        {
         // 준비(폴더 훑기·서버에 같은 이름이 있는지 확인)도 오래 걸릴 수 있어 처음부터 전송 중으로 표시한다 —
         // 화면이 멈춘 것처럼 보이지 않게, 그 사이 두 번째 업로드·사용자 전환이 끼어들지 않게
         var ct = BeginTransfer(L.T("업로드 목록 확인 중..."), 0);
@@ -184,7 +186,8 @@ public partial class SftpPanel
         }
         catch (OperationCanceledException) { EndTransfer(L.T("업로드를 취소했습니다.")); }
         catch (Exception ex) { EndTransfer(L.F("업로드 실패: {0}", ex.Message), ToastKind.Error); }
-        await NavigateAsync(_cwd);
+        });
+        if (!_closed) await NavigateAsync(_cwd);
     }
 
     /// <summary>업로드 덮어쓰기 정책: 사용자가 덮어쓰기(choice==0)를 승인하고 사전에 존재하던 파일만 fallback 덮어쓰기를 허용한다</summary>
@@ -378,9 +381,11 @@ public partial class SftpPanel
     /// (원격 항목, 받을 로컬 경로) 목록을 받는다. 폴더는 하위까지. 성공하면 받은 로컬 파일 목록, 실패·취소면 null.
     /// 모든 로컬 경로는 <paramref name="localDir"/> 안이어야 한다.
     /// </summary>
-    private async Task<List<string>?> DownloadCoreAsync(List<(SftpItem Item, string Local)> plan, string localDir, string destLabel)
+    private Task<List<string>?> DownloadCoreAsync(List<(SftpItem Item, string Local)> plan, string localDir, string destLabel)
     {
-        if (_busy) return null;
+        if (_busy) return Task.FromResult<List<string>?>(null);
+        return RunTrackedTransferAsync<List<string>?>(async () =>
+        {
         // 연결을 기다리기 전에 전송 중으로 표시 — 그 사이 다른 전송이 끼어들어 서로의 상태(_busy·_cts)를 지우지 않게
         var ct = BeginTransfer(L.T("다운로드 목록 확인 중..."), 0);
         var tseq = _statusSeq;   // 늦게 도착한 진행 보고가 끝난 뒤의 결과 문구를 덮지 않게
@@ -461,6 +466,7 @@ public partial class SftpPanel
         catch (OperationCanceledException) { EndTransfer(L.T("다운로드를 취소했습니다.")); }
         catch (Exception ex) { EndTransfer(L.F("다운로드 실패: {0}", ex.Message), ToastKind.Error); }
         return null;
+        });
     }
 
     /// <summary>안내를 띄우기 전 문구 — 안내가 떠 있는 동안 또 누르면 안내 문구를 "원래 문구"로 잡아 그대로 남는 일이 없게</summary>
