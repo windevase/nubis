@@ -57,8 +57,8 @@ public class OpenSshKnownHostsTests
         Assert.Equal(OpenSshKnownHosts.Verdict.Mismatch, OpenSshKnownHosts.Check([$"10.0.0.5 ssh-rsa {OtherB64}"], "10.0.0.5", 22, Key));
 
     [Fact]
-    public void 다른_형식의_키만_있으면_판단하지_않는다() =>
-        Assert.Equal(OpenSshKnownHosts.Verdict.Unknown,
+    public void 다른_형식의_키만_있으면_알고리즘_교체를_경고한다() =>
+        Assert.Equal(OpenSshKnownHosts.Verdict.OtherType,
             OpenSshKnownHosts.Check(["10.0.0.5 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDlNHCWbzj7Fy6b/lfpzgzS8V9pD1vU0zlS2I5bZ8x1Z"], "10.0.0.5", 22, Key));
 
     [Fact]

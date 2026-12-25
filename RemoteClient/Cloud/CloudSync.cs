@@ -41,6 +41,15 @@ public static class CloudStore
     public static List<CloudProfile> Load()
     {
         var profiles = SafeFile.LoadProtected(FilePath, s => JsonSerializer.Deserialize<List<CloudProfile>>(s, Options), () => new List<CloudProfile>(), out var failed);
+        profiles = profiles.Where(p => p != null).ToList();
+        foreach (var p in profiles)
+        {
+            p.Name ??= "";
+            p.DisplayName ??= "";
+            p.DefaultUsername ??= "";
+            p.HiddenInstances = (p.HiddenInstances ?? new()).Where(x => !string.IsNullOrEmpty(x)).ToList();
+            p.MissCounts ??= new();
+        }
         LoadFailed = failed;
         return profiles;
     }

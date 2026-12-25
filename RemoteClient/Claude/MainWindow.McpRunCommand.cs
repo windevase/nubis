@@ -105,7 +105,7 @@ public partial class MainWindow
         // 단 OS 가 Windows 로 보이거나 OS 를 모르는(직접 추가한 호스트 등) SSH 대상은 Windows OpenSSH 서버(기본 셸 cmd/PowerShell)일 수 있어
         // sh 기준 판정이 맞지 않으므로 항상 승인 (echo 'x & net user a P1 /add & ' 는 sh 에선 문자열이지만 cmd 에선 net user 가 실행된다)
         var autoApproved = SettingsStore.Current.AutoApproveReadOnly
-            && !linux.Any(h => McpHelpers.ShellNotKnownSh(h.Os, h.SshBannerOs))
+            && !linux.Any(h => McpHelpers.ShellNotKnownSh(McpHelpers.EffectiveOsForShellCheck(h.IsCloud, h.Os), h.SshBannerOs))
             && (linux.Count == 0 || ReadOnlyCommands.IsReadOnly(command, CommandShell.Sh))
             && (windows.Count == 0 || ReadOnlyCommands.IsReadOnly(command, useCmd ? CommandShell.Cmd : CommandShell.PowerShell));
         if (!autoApproved)

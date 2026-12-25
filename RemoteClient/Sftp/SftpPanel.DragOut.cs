@@ -123,10 +123,10 @@ public partial class SftpPanel
     {
         try
         {
-            if (!Directory.Exists(DragTempRoot)) return;
+            if (!IsSafeTempTree(DragTempRoot)) return;
             foreach (var d in Directory.GetDirectories(DragTempRoot))
-                if (Directory.GetCreationTimeUtc(d) < DateTime.UtcNow.AddDays(-1))
-                    try { Directory.Delete(d, true); } catch { }
+                if (IsSafeTempDir(d) && Directory.GetCreationTimeUtc(d) < DateTime.UtcNow.AddDays(-1))
+                    ForceDeleteDir(d);
         }
         catch { }
     }

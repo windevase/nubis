@@ -35,12 +35,15 @@ public sealed class CloudProfile : INotifyPropertyChanged
     public Guid Id { get; set; } = Guid.NewGuid();
     public CloudProvider Provider { get; set; }
     /// <summary>AWS/Tencent/OCI: 프로필 이름, GCP: 프로젝트 ID, Azure: 구독 ID</summary>
-    public string Name { get; set; } = "";
-    public string DisplayName { get; set; } = "";
+    public string Name { get => _name; set => _name = value ?? ""; }
+    private string _name = "";
+    public string DisplayName { get => _displayName; set => _displayName = value ?? ""; }
+    private string _displayName = "";
     /// <summary>Azure 구독의 테넌트 ID</summary>
     public string? TenantId { get; set; }
 
-    public string DefaultUsername { get; set; } = "";
+    public string DefaultUsername { get => _defaultUsername; set => _defaultUsername = value ?? ""; }
+    private string _defaultUsername = "";
     public string? ProtectedDefaultPassword { get; set; }
     /// <summary>이 프로필 서버들의 기본 Vault 계정 (Linux/SSH · Windows/RDP 따로). 호스트에 직접 고른 계정이 우선</summary>
     public Guid? SshVaultId { get; set; }
@@ -57,7 +60,8 @@ public sealed class CloudProfile : INotifyPropertyChanged
     public bool SyncClusters { get; set; }
     public DateTime? LastSync { get; set; }
     /// <summary>사용자가 목록에서 삭제한 인스턴스 (동기화해도 다시 추가하지 않음)</summary>
-    public List<string> HiddenInstances { get; set; } = new();
+    public List<string> HiddenInstances { get => _hiddenInstances; set => _hiddenInstances = value?.Where(x => !string.IsNullOrEmpty(x)).ToList() ?? new(); }
+    private List<string> _hiddenInstances = new();
 
     /// <summary>
     /// 빠짐없는 동기화에서 연속으로 보이지 않은 횟수 (인스턴스 ID → 횟수). 클라우드 목록 API 가 잠깐 항목을 빠뜨려도

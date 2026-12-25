@@ -17,9 +17,14 @@ public static class KubeFileGuard
     /// <summary>환경 변수 표기: %X% · $X · ${X} · $(X). 풀지 않고 거부한다 (검사한 경로와 실제로 읽는 경로가 어긋나지 않게)</summary>
     private static readonly Regex EnvNotation = new(@"%[^%\\/\s]+%|\$[A-Za-z_{(]", RegexOptions.CultureInvariant);
 
-    private static readonly HashSet<string> SecretDirs = new(StringComparer.OrdinalIgnoreCase) { ".ssh", ".aws", ".azure", ".oci", ".tccli" };
+    private static readonly HashSet<string> SecretDirs = new(StringComparer.OrdinalIgnoreCase) { ".ssh", ".aws", ".azure", ".oci", ".tccli", ".gnupg" };
     private static readonly HashSet<string> KeyFileNames = new(StringComparer.OrdinalIgnoreCase) { "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "id_ed25519_sk", "id_ecdsa_sk" };
-    private static readonly HashSet<string> SecretFileNames = new(StringComparer.OrdinalIgnoreCase) { ".vault-token", ".git-credentials", ".netrc", "_netrc" };
+    private static readonly HashSet<string> SecretFileNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".vault-token", ".git-credentials", ".netrc", "_netrc", ".npmrc", ".pypirc", ".pgpass", ".my.cnf", "credentials.tfrc.json",
+    };
+    private static readonly string[] SecretExtensions = { ".ppk", ".kdbx", ".tfstate", ".tfvars", ".jks", ".keystore", ".keytab" };
+    private static readonly string[] TokenOnlySecretExtensions = { ".pem", ".key", ".pfx", ".p12" };
 
     public static bool HasEnvNotation(string path) => EnvNotation.IsMatch(path);
 
@@ -45,16 +50,17 @@ public static class KubeFileGuard
         try { full = Path.GetFullPath(tPath); }
         catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { return L.T("잘못된 경로입니다."); }
         var final = McpHelpers.FinalPath(full);
-        var reason = SegmentReason(full) ?? (final.Equals(full, StringComparison.OrdinalIgnoreCase) ? null : SegmentReason(final));
+        var isTokenFile = field == "tokenFile";
+        var reason = SegmentReason(full, isTokenFile) ?? (final.Equals(full, StringComparison.OrdinalIgnoreCase) ? null : SegmentReason(final, isTokenFile));
         if (reason != null) return reason;
-        var customCloudReason = CustomCloudPathReason(full) ?? (final.Equals(full, StringComparison.OrdinalIgnoreCase) ? null : CustomCloudPathReason(final));
+        var customCloudReason = CustomCloudPathReason(full, final);
         if (customCloudReason != null) return customCloudReason;
-        if (field == "tokenFile" && !TokenFileAllowed(full, final, baseDir, allowedDirs))
+        if (isTokenFile && !TokenFileAllowed(full, final, baseDir, allowedDirs))
             return L.T("tokenFile 은 kubeconfig 파일이 있는 폴더, ~/.kube, ~/.minikube 안의 파일만 읽습니다.");
         return null;
     }
 
-    /// <summary>tokenFile 허용 폴더: kubeconfig 파일이 있는 폴더(드라이브 루트는 제외) · 다중 KUBECONFIG 폴더 · ~/.kube · ~/.minikube</summary>
+    /// <summary>tokenFile 허용 폴더: kubeconfig 파일이 있는 폴더(드라이브 루트·사용자 프로필 등 넓은 폴더 제외) · 다중 KUBECONFIG 폴더 · ~/.kube · ~/.minikube</summary>
     private static bool TokenFileAllowed(string full, string final, string? baseDir, IReadOnlyCollection<string>? allowedDirs = null)
     {
         var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
@@ -68,12 +74,52 @@ public static class KubeFileGuard
             string d;
             try { d = Path.GetFullPath(root); }
             catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { continue; }
-            if (Path.GetPathRoot(d) is { } pr && pr.TrimEnd('\\', '/').Equals(d.TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase)) continue;   // C:\ 전체를 허용하지 않는다
+            if (IsBroadContainerDir(d)) continue;
             var dFinal = McpHelpers.FinalPath(d);
+            if (IsBroadContainerDir(dFinal)) continue;
             // 이름 경로와 최종 경로(링크를 푼 실제 위치)가 모두 허용 폴더 안이어야 한다 — 폴더 안 링크로 밖의 파일을 가리키는 것을 막는다
             if ((IsUnder(full, d) || IsUnder(full, dFinal)) && (IsUnder(final, d) || IsUnder(final, dFinal))) return true;
         }
         return false;
+    }
+
+    private static bool IsBroadContainerDir(string dir)
+    {
+        var d = dir.TrimEnd('\\', '/');
+        if (d.Length == 0) return true;
+        if (Path.GetPathRoot(dir) is { } pr && string.Equals(pr.TrimEnd('\\', '/'), d, StringComparison.OrdinalIgnoreCase)) return true;
+        var temp = Path.GetTempPath().TrimEnd('\\', '/');
+        if (temp.Length > 0 && string.Equals(d, temp, StringComparison.OrdinalIgnoreCase)) return true;
+        foreach (var special in new[]
+                 {
+                     Environment.SpecialFolder.UserProfile,
+                     Environment.SpecialFolder.ApplicationData,
+                     Environment.SpecialFolder.LocalApplicationData,
+                     Environment.SpecialFolder.CommonApplicationData,
+                     Environment.SpecialFolder.Windows,
+                     Environment.SpecialFolder.ProgramFiles,
+                     Environment.SpecialFolder.ProgramFilesX86,
+                 })
+        {
+            var s = Environment.GetFolderPath(special).TrimEnd('\\', '/');
+            if (s.Length > 0 && MatchesOrUnder(s, d)) return true;
+        }
+        return false;
+    }
+
+    private static string? ExpandLocalCloudPath(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return null;
+        var p = raw.Trim().Trim('"').Trim();
+        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        if (p == "~") p = home;
+        else if (p.StartsWith("~/", StringComparison.Ordinal) || p.StartsWith("~\\", StringComparison.Ordinal))
+            p = Path.Combine(home, p[2..].TrimStart('/', '\\'));
+        p = Environment.ExpandEnvironmentVariables(p).Trim();
+        if (p.Length == 0 || !Path.IsPathFullyQualified(p)) return null;
+        if (McpImport.IsUncLike(p) || McpHelpers.IsDevicePathPrefix(p)) return null;
+        try { return Path.GetFullPath(p); }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { return null; }
     }
 
     private static bool IsUnder(string p, string dir)
@@ -85,9 +131,88 @@ public static class KubeFileGuard
     private static bool MatchesOrUnder(string p, string target) =>
         p.TrimEnd('\\', '/').Equals(target.TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase) || IsUnder(p, target);
 
-    /// <summary>설정의 사용자 지정 CloudPaths 항목 · 유효 기본 경로 · AWS_SHARED_CREDENTIALS_FILE(및 AWS 설정 파일 옆 credentials)과 같거나 그 아래 경로인지 검사</summary>
-    private static string? CustomCloudPathReason(string p)
+    /// <summary>
+    /// 사용자 지정 OCI 설정 폴더(기본 ~/.oci 가 아닌 부모 폴더) 또는 설정 파일의 key_file/security_token_file 경로인지 검사.
+    /// live OCI_CLI_CONFIG_FILE · CloudPaths["Oci"] · ~/.oci/config 를 확인하며, UNC·장치 경로·넓은 폴더는 건너뛴다.
+    /// </summary>
+    internal static bool IsCustomOciSecretPath(string full, string final)
     {
+        try
+        {
+            var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            var defaultOciDir = Path.Combine(home, ".oci").TrimEnd('\\', '/');
+            var candidates = new List<string?>
+            {
+                Environment.GetEnvironmentVariable("OCI_CLI_CONFIG_FILE"),
+                Path.Combine(home, ".oci", "config"),
+            };
+            try
+            {
+                if (SettingsStore.Current.CloudPaths.TryGetValue(nameof(CloudProvider.Oci), out var ociSetting))
+                    candidates.Insert(1, ociSetting);
+            }
+            catch { }
+
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var raw in candidates)
+            {
+                var cfgFull = ExpandLocalCloudPath(raw);
+                if (cfgFull == null || IsBroadContainerDir(cfgFull) || !seen.Add(cfgFull)) continue;
+                var cfgFinal = McpHelpers.FinalPath(cfgFull);
+                if (McpImport.IsUncLike(cfgFinal) || McpHelpers.IsDevicePathPrefix(cfgFinal)) continue;
+
+                if (MatchesOrUnder(full, cfgFull) || MatchesOrUnder(final, cfgFull) ||
+                    MatchesOrUnder(full, cfgFinal) || MatchesOrUnder(final, cfgFinal))
+                    return true;
+
+                var cfgDir = Path.GetDirectoryName(cfgFull);
+                if (!string.IsNullOrEmpty(cfgDir) && !IsBroadContainerDir(cfgDir) &&
+                    !string.Equals(cfgDir.TrimEnd('\\', '/'), defaultOciDir, StringComparison.OrdinalIgnoreCase))
+                {
+                    if (MatchesOrUnder(full, cfgDir) || MatchesOrUnder(final, cfgDir)) return true;
+                }
+                var cfgFinalDir = Path.GetDirectoryName(cfgFinal);
+                if (!string.IsNullOrEmpty(cfgFinalDir) && !IsBroadContainerDir(cfgFinalDir) &&
+                    !string.Equals(cfgFinalDir.TrimEnd('\\', '/'), defaultOciDir, StringComparison.OrdinalIgnoreCase))
+                {
+                    if (MatchesOrUnder(full, cfgFinalDir) || MatchesOrUnder(final, cfgFinalDir)) return true;
+                }
+
+                try
+                {
+                    if (!File.Exists(cfgFinal)) continue;
+                    if (new FileInfo(cfgFinal).Length > 2 * 1024 * 1024) continue;
+                    var baseDir = cfgDir ?? Path.GetDirectoryName(cfgFinal) ?? home;
+                    var sections = OciConfig.ParseIniOrdered(File.ReadAllLines(cfgFinal));
+                    foreach (var (_, map) in sections)
+                    {
+                        foreach (var key in new[] { "key_file", "security_token_file" })
+                        {
+                            if (!map.TryGetValue(key, out var val) || string.IsNullOrWhiteSpace(val)) continue;
+                            var trimmedVal = val.Trim().Trim('"', '\'').Trim();
+                            if (trimmedVal.Length == 0 || McpImport.IsUncLike(trimmedVal) || McpHelpers.IsDevicePathPrefix(trimmedVal)) continue;
+                            var expanded = OciConfig.ExpandPath(trimmedVal, baseDir);
+                            var secretFull = ExpandLocalCloudPath(expanded);
+                            if (secretFull == null || IsBroadContainerDir(secretFull)) continue;
+                            var secretFinal = McpHelpers.FinalPath(secretFull);
+                            if (MatchesOrUnder(full, secretFull) || MatchesOrUnder(final, secretFull) ||
+                                MatchesOrUnder(full, secretFinal) || MatchesOrUnder(final, secretFinal))
+                                return true;
+                        }
+                    }
+                }
+                catch { }
+            }
+        }
+        catch { }
+        return false;
+    }
+
+    /// <summary>설정의 사용자 지정 CloudPaths 항목 · 유효 기본 경로 · live 클라우드 환경변수(및 AWS 설정 파일 옆 credentials · OCI key_file/security_token_file)와 같거나 그 아래 경로인지 검사</summary>
+    private static string? CustomCloudPathReason(string full, string final)
+    {
+        if (IsCustomOciSecretPath(full, final))
+            return L.T("클라우드 자격 증명 경로의 파일은 인증 파일로 읽지 않습니다.");
         try
         {
             var candidates = new List<(bool IsAws, string? Value)>();
@@ -95,29 +220,30 @@ public static class KubeFileGuard
                 candidates.Add((key.Equals(nameof(CloudProvider.Aws), StringComparison.OrdinalIgnoreCase), val));
             foreach (var provider in Enum.GetValues<CloudProvider>())
                 candidates.Add((provider == CloudProvider.Aws, CloudPaths.Effective(provider)));
+            candidates.Add((true, Environment.GetEnvironmentVariable("AWS_CONFIG_FILE")));
             candidates.Add((false, Environment.GetEnvironmentVariable("AWS_SHARED_CREDENTIALS_FILE")));
+            candidates.Add((false, Environment.GetEnvironmentVariable("GOOGLE_APPLICATION_CREDENTIALS")));
+            candidates.Add((false, Environment.GetEnvironmentVariable("CLOUDSDK_CONFIG")));
+            candidates.Add((false, Environment.GetEnvironmentVariable("AZURE_CONFIG_DIR")));
+            candidates.Add((false, Environment.GetEnvironmentVariable("OCI_CLI_CONFIG_FILE")));
 
             foreach (var (isAws, val) in candidates)
             {
-                if (string.IsNullOrWhiteSpace(val)) continue;
-                var trimmed = val.Trim();
-                if (!Path.IsPathFullyQualified(trimmed)) continue;
-                if (McpImport.IsUncLike(trimmed) || McpHelpers.IsDevicePathPrefix(trimmed)) continue;
-                string cp;
-                try { cp = Path.GetFullPath(trimmed); }
-                catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { continue; }
-                if (Path.GetPathRoot(cp) is { } pr && string.Equals(pr.TrimEnd('\\', '/'), cp.TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase)) continue;
+                var cp = ExpandLocalCloudPath(val);
+                if (cp == null || IsBroadContainerDir(cp)) continue;
                 var cpFinal = McpHelpers.FinalPath(cp);
-                if (MatchesOrUnder(p, cp) || MatchesOrUnder(p, cpFinal))
+                if (MatchesOrUnder(full, cp) || MatchesOrUnder(final, cp) ||
+                    MatchesOrUnder(full, cpFinal) || MatchesOrUnder(final, cpFinal))
                     return L.T("클라우드 자격 증명 경로의 파일은 인증 파일로 읽지 않습니다.");
                 if (isAws)
                 {
                     foreach (var dir in new[] { Path.GetDirectoryName(cp), Path.GetDirectoryName(cpFinal) })
                     {
-                        if (string.IsNullOrEmpty(dir) || McpImport.IsUncLike(dir) || McpHelpers.IsDevicePathPrefix(dir)) continue;
+                        if (string.IsNullOrEmpty(dir) || IsBroadContainerDir(dir) || McpImport.IsUncLike(dir) || McpHelpers.IsDevicePathPrefix(dir)) continue;
                         var creds = Path.Combine(dir, "credentials");
                         var credsFinal = McpHelpers.FinalPath(creds);
-                        if (MatchesOrUnder(p, creds) || MatchesOrUnder(p, credsFinal))
+                        if (MatchesOrUnder(full, creds) || MatchesOrUnder(final, creds) ||
+                            MatchesOrUnder(full, credsFinal) || MatchesOrUnder(final, credsFinal))
                             return L.T("클라우드 자격 증명 경로의 파일은 인증 파일로 읽지 않습니다.");
                     }
                 }
@@ -127,8 +253,8 @@ public static class KubeFileGuard
         return null;
     }
 
-    /// <summary>경로 조각으로 보는 민감 위치 검사 (디렉터리 · 파일 이름 · 연속 조각)</summary>
-    private static string? SegmentReason(string p)
+    /// <summary>경로 조각으로 보는 민감 위치 검사 (디렉터리 · 파일 이름 · 확장자 · 연속 조각)</summary>
+    private static string? SegmentReason(string p, bool isTokenFile = false)
     {
         // Windows 는 조각 끝의 점·공백을 무시한다 (".ssh." 도 .ssh)
         var seg = p.Split(new[] { '\\', '/' }, StringSplitOptions.RemoveEmptyEntries).Select(s => s.TrimEnd(' ', '.')).ToArray();
@@ -138,12 +264,18 @@ public static class KubeFileGuard
             if (SecretDirs.Contains(s)) return L.F("{0} 폴더의 파일은 인증 파일로 읽지 않습니다.", s);
         if (KeyFileNames.Contains(name)) return L.T("SSH 개인키 파일은 인증 파일로 읽지 않습니다.");
         if (SecretFileNames.Contains(name)) return L.F("{0} 파일은 인증 파일로 읽지 않습니다.", name);
+        var lowerName = name.ToLowerInvariant();
+        if (SecretExtensions.Any(ext => lowerName.EndsWith(ext, StringComparison.Ordinal)) ||
+            (isTokenFile && TokenOnlySecretExtensions.Any(ext => lowerName.EndsWith(ext, StringComparison.Ordinal))))
+            return L.F("{0} 파일은 인증 파일로 읽지 않습니다.", name);
         for (var i = 0; i + 1 < seg.Length; i++)
         {
             var a = seg[i];
             var b = seg[i + 1];
             if (a.Equals(".config", StringComparison.OrdinalIgnoreCase) && b.Equals("gcloud", StringComparison.OrdinalIgnoreCase))
                 return L.T(".config\\gcloud 폴더(클라우드 자격 증명)의 파일은 인증 파일로 읽지 않습니다.");
+            if (a.Equals(".config", StringComparison.OrdinalIgnoreCase) && b.Equals("gh", StringComparison.OrdinalIgnoreCase))
+                return L.F("{0} 폴더의 파일은 인증 파일로 읽지 않습니다.", @".config\gh");
             if (a.Equals("roaming", StringComparison.OrdinalIgnoreCase) && b.Equals("gcloud", StringComparison.OrdinalIgnoreCase) &&
                 i > 0 && seg[i - 1].Equals("appdata", StringComparison.OrdinalIgnoreCase))
                 return L.T(".config\\gcloud 폴더(클라우드 자격 증명)의 파일은 인증 파일로 읽지 않습니다.");

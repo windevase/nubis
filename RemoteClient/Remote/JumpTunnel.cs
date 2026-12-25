@@ -87,7 +87,7 @@ public sealed class JumpTunnel : IDisposable
 
         try
         {
-            var forward = new ForwardedPortLocal("127.0.0.1", 0, targetHost, (uint)targetPort);
+            var forward = new ForwardedPortLocal("127.0.0.1", 0, PortForwards.NormalizeHost(targetHost), (uint)targetPort);
             // 터널마다 연결은 하나(대상 서버로 가는 SSH 연결)뿐 — 첫 연결을 받으면 바로 리스너를 닫는다.
             // 열어 두면 세션 내내 다른 로컬 프로세스도 이 포트로 점프 서버를 거쳐 대상 서버에 붙을 수 있다
             forward.RequestReceived += (_, _) => CloseListener(forward);

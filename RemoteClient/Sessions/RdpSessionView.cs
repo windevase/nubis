@@ -89,7 +89,7 @@ public sealed partial class RdpSessionView : UserControl, ISessionView
                 _saveCredentials?.Invoke(_user, _password);
             }
         };
-        _rdp.Disconnected += OnDisconnected;
+        _rdp.Disconnected += reason => OnSessionEnded(reason, fatal: false);
         // 전체 화면을 나오면 탭 크기로 되돌린다. 나온 직후에는 세션이 해상도 변경을 거부할 때가 있어 실패하면 한 번 더 시도
         _rdp.LeftFullScreen += () =>
         {
@@ -97,7 +97,7 @@ public sealed partial class RdpSessionView : UserControl, ISessionView
             _appliedDisplay = default;
             Dispatcher.BeginInvoke(() => { if (!TryUpdateDisplay()) { _displayRetryTimer.Stop(); _displayRetryTimer.Start(); } }, DispatcherPriority.Background);
         };
-        _rdp.FatalError += code => OnDisconnected(-code);
+        _rdp.FatalError += code => OnSessionEnded(code, fatal: true);
         // 네트워크 순단 때 컨트롤이 스스로 다시 연결하는 동안(컨트롤이 자체 안내 화면을 그린다) 탭 상태만 "연결 중" 으로 보여 준다
         _rdp.AutoReconnecting += (_, _) => { if (!_closed && _status == SessionStatus.Connected) SetStatus(SessionStatus.Connecting); };
         _rdp.AutoReconnected += () =>
@@ -382,6 +382,7 @@ public sealed partial class RdpSessionView : UserControl, ISessionView
             }
             catch (Exception ex)
             {
+                _rdp.CancelSession();
                 SetStatus(SessionStatus.Disconnected);
                 ShowOverlay(L.T("연결 실패"), ex.Message, OverlayKind.Error);
             }
@@ -475,7 +476,7 @@ public sealed partial class RdpSessionView : UserControl, ISessionView
         catch { return false; /* 지원하지 않는 서버는 SmartSizing 으로 대체 */ }
     }
 
-    private void OnDisconnected(int reason)
+    private void OnSessionEnded(int code, bool fatal)
     {
         if (_closed) return;
         _loggedIn = false;
@@ -486,34 +487,44 @@ public sealed partial class RdpSessionView : UserControl, ISessionView
         try { hadFocus = _rdp.ContainsFocus || _wfh.IsKeyboardFocusWithin; } catch { hadFocus = false; }
         SetStatus(SessionStatus.Disconnected);
 
+        var info = ClassifySessionEnd(code, fatal);
         string text;
-        if (reason < 0) text = L.F("RDP 컨트롤 오류 (코드 {0})", -reason);
+        if (info.IsFatal) text = L.F("RDP 컨트롤 오류 (코드 {0})", info.Code);
         else
         {
             try
             {
                 var ocx = _rdp.Ocx;
-                text = (string)ocx.GetErrorDescription((uint)reason, (uint)ocx.ExtendedDisconnectReason);
+                text = (string)ocx.GetErrorDescription((uint)info.Code, (uint)ocx.ExtendedDisconnectReason);
             }
             catch { text = ""; }
-            if (string.IsNullOrWhiteSpace(text)) text = L.F("연결이 끊어졌습니다. (사유 코드 {0})", reason);
-            else text += L.F("\n(사유 코드 {0})", reason);
+            if (string.IsNullOrWhiteSpace(text)) text = L.F("연결이 끊어졌습니다. (사유 코드 {0})", info.Code);
+            else text += L.F("\n(사유 코드 {0})", info.Code);
         }
         // 인증 실패로 끊긴 경우 다음 연결 때 저장된 비밀번호가 있어도 다시 묻는다 (같은 비밀번호 재시도 → 계정 잠김 방지)
         // 2055 비밀번호 오류 · 2567 사용자 없음 · 2823 계정 사용 안 함 · 3335 계정 잠김 · 3591 계정 만료 · 3847 비밀번호 만료 · 4615 비밀번호 변경 필요
-        if (IsAuthFailureReason(reason))
+        if (info.IsAuthFailure)
         {
             _forcePrompt = true;
             _pendingSave = false;   // 실패한 계정은 저장하지 않는다
         }
 
         // 로그오프·원격에서 연결 끊기·관리자가 끊음(사유 1·2·3)은 오류가 아니므로 제목을 구분한다
-        ShowOverlay(IsNormalDisconnectReason(reason)
+        ShowOverlay(info.IsNormal
             ? L.F("{0} 세션 정상 종료", _host.DisplayName)
             : L.F("{0} 연결 종료", _host.DisplayName), text,
-            IsNormalDisconnectReason(reason) ? OverlayKind.Neutral : OverlayKind.Error);
+            info.IsNormal ? OverlayKind.Neutral : OverlayKind.Error);
         if (hadFocus && IsVisible) Dispatcher.BeginInvoke(FocusSession, DispatcherPriority.Input);
     }
+
+    /// <summary>세션 종료 분류 결과 (FatalError 의 부호 반전 없이 원래 코드와 치명 여부를 분리 보관)</summary>
+    internal readonly record struct SessionEndInfo(bool IsFatal, bool IsNormal, bool IsAuthFailure, int Code);
+
+    /// <summary>세션 종료 이벤트(Disconnected / FatalError)를 분류한다. 치명적 오류는 항상 오류·비정상·비인증실패로 처리한다.</summary>
+    internal static SessionEndInfo ClassifySessionEnd(int code, bool fatal) =>
+        fatal
+            ? new SessionEndInfo(IsFatal: true, IsNormal: false, IsAuthFailure: false, Code: code)
+            : new SessionEndInfo(IsFatal: false, IsNormal: IsNormalDisconnectReason(code), IsAuthFailure: IsAuthFailureReason(code), Code: code);
 
     /// <summary>
     /// 오류가 아닌 끊김인가: 1 = 이 쪽에서 끊음, 2 = 원격에서 사용자가 끊음·로그오프, 3 = 서버가 끊음(관리자·유휴 시간 정책).
@@ -533,6 +544,7 @@ public sealed partial class RdpSessionView : UserControl, ISessionView
 
     public System.Threading.Tasks.Task ReconnectPromptAsync()
     {
+        LastConnectCancelled = false;
         if (_closed || _connecting || _status != SessionStatus.Disconnected)
             return System.Threading.Tasks.Task.CompletedTask;
         var promptDone = new System.Threading.Tasks.TaskCompletionSource(System.Threading.Tasks.TaskCreationOptions.RunContinuationsAsynchronously);

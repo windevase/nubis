@@ -21,19 +21,25 @@ public sealed class K8sCluster
 {
     public Guid Id { get; set; } = Guid.NewGuid();
     /// <summary>화면 이름 (사용자가 바꿀 수 있음)</summary>
-    public string Name { get; set; } = "";
+    public string Name { get => _name; set => _name = value ?? ""; }
+    private string _name = "";
     /// <summary>직접 등록한 클러스터의 그룹 ("" = 그룹 없음). 클라우드 클러스터는 프로필 그룹</summary>
-    public string Group { get; set; } = "";
+    public string Group { get => _group; set => _group = value ?? ""; }
+    private string _group = "";
     public K8sSource Source { get; set; } = K8sSource.Imported;
     public K8sAuthKind AuthKind { get; set; } = K8sAuthKind.Kubeconfig;
 
     /// <summary>kubeconfig 안의 context 이름 (kubectl --context 로 고정)</summary>
-    public string ContextName { get; set; } = "";
+    public string ContextName { get => _contextName; set => _contextName = value ?? ""; }
+    private string _contextName = "";
     /// <summary>API 서버 주소 (표시용)</summary>
-    public string Endpoint { get; set; } = "";
+    public string Endpoint { get => _endpoint; set => _endpoint = value ?? ""; }
+    private string _endpoint = "";
     /// <summary>기본 네임스페이스 ("" = kubeconfig 의 값 / default)</summary>
-    public string DefaultNamespace { get; set; } = "";
-    public string Version { get; set; } = "";
+    public string DefaultNamespace { get => _defaultNamespace; set => _defaultNamespace = value ?? ""; }
+    private string _defaultNamespace = "";
+    public string Version { get => _version; set => _version = value ?? ""; }
+    private string _version = "";
 
     // ----- 클라우드에서 가져온 클러스터 -----
     public Guid? CloudProfileId { get; set; }
@@ -79,7 +85,7 @@ public sealed class K8sCluster
                 var key = ProtectedKubeconfig + "|" + ContextName;
                 if (_cachedNsKey != key)
                 {
-                    _cachedNsValue = Nubis.Kubeconfig.ContextNamespace(Kubeconfig, ContextName);
+                    _cachedNsValue = ImportedNamespace(Nubis.Kubeconfig.ContextNamespace(Kubeconfig, ContextName));
                     _cachedNsKey = key;
                 }
                 if (!string.IsNullOrWhiteSpace(_cachedNsValue)) return _cachedNsValue!;
@@ -142,7 +148,17 @@ public static class K8sStore
             lock (Gate)
             {
                 if (_clusters != null) return _clusters;
-                _clusters = SafeFile.LoadProtected(FilePath, s => JsonSerializer.Deserialize<List<K8sCluster>>(s, Options), () => new List<K8sCluster>(), out var failed);
+                var loaded = SafeFile.LoadProtected(FilePath, s => JsonSerializer.Deserialize<List<K8sCluster>>(s, Options), () => new List<K8sCluster>(), out var failed);
+                _clusters = loaded.Where(c => c != null).ToList();
+                foreach (var c in _clusters)
+                {
+                    c.Name ??= "";
+                    c.Group ??= "";
+                    c.ContextName ??= "";
+                    c.Endpoint ??= "";
+                    c.DefaultNamespace ??= "";
+                    c.Version ??= "";
+                }
                 LoadFailed = failed;
                 return _clusters;
             }

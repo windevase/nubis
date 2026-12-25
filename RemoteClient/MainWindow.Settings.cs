@@ -402,8 +402,8 @@ public partial class MainWindow
     /// <summary>지금 쓰는 프로필 이름 (로그인을 쓰지 않아 공통 폴더면 null). ClaimOwner 실패로 이전 폴더를 써도 인증된 키를 유지</summary>
     private static string? CurrentProfileKey => Profiles.ActiveKey ?? (AppPaths.UsingProfile ? Path.GetFileName(AppPaths.DataDir) : null);
 
-    /// <summary>로그인 설정은 소유자만 바꿀 수 있다 (다른 계정이 로그인을 꺼서 소유자 데이터를 보는 우회 방지)</summary>
-    private static bool CanEditLogin => CurrentProfileKey == null || string.Equals(CurrentProfileKey, SettingsStore.Global.Login.OwnerKey, StringComparison.OrdinalIgnoreCase);
+    /// <summary>로그인 설정은 소유자만 바꿀 수 있다 (다른 계정이 로그인을 꺼서 소유자 데이터를 보는 우회 방지). 로그인이 꺼져 있으면 항상 편집 가능</summary>
+    private static bool CanEditLogin => !SettingsStore.Global.Login.Enabled || CurrentProfileKey == null || string.Equals(CurrentProfileKey, SettingsStore.Global.Login.OwnerKey, StringComparison.OrdinalIgnoreCase);
 
     private void LoadLoginSettings()
     {
@@ -536,7 +536,7 @@ public partial class MainWindow
                 LoginStatusText.Text = L.T("소유자를 바꾸지 않아 저장하지 않았습니다. 소유자 계정으로 테스트 로그인하세요.");
                 return;
             }
-            draft.PreviousOwnerKey = draft.OwnerKey;
+            draft.PreviousOwnerKey = Profiles.NextPreviousOwnerKey(draft.OwnerKey, draft.PreviousOwnerKey, k => Profiles.HasUserData(Profiles.Dir(k)));
             draft.OwnerKey = who.ProfileKey;
         }
         if (!SettingsStore.UpdateGlobal(s => s.Login = draft, s => s.Login = current))
@@ -547,6 +547,8 @@ public partial class MainWindow
             LoginStatusText.Text = L.T("저장하지 못했습니다. 설정은 바뀌지 않았습니다.");
             return;
         }
+        // 프로필 실행 중 소유자를 바꾼 경우 재시작 전 설정 화면에서 즉시 잠기지 않게 활성 키도 맞춘다
+        if (Profiles.ActiveKey != null || AppPaths.UsingProfile) Profiles.ActiveKey = draft.OwnerKey;
         // 로그인 기록은 설정을 실제로 저장할 때만 남긴다 (테스트 로그인 자체는 기록하지 않음).
         // 저장한 설정·소유자가 된 계정 기준으로 새로 써서, 예전 설정(다른 앱·테넌트·계정)으로 남은 기록이 쓰이지 않게 한다
         try { LoginState.Save(who, draft, orgMember); } catch { LoginState.Clear(); }

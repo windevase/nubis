@@ -14,9 +14,13 @@ public static partial class TableImport
 {
     // ───────── 값 해석 ─────────
 
-    /// <summary>"[scheme://][user@]host[:port]" 분해. IPv6 는 [::1]:22 처럼 대괄호일 때만 포트를 뗀다</summary>
-    private static (string Host, int? Port, string? User, Protocol? Scheme) SplitAddress(string raw)
+    /// <summary>"[scheme://][user[:pass]@]host[:port][/path]" 분해. IPv6 는 [::1]:22 처럼 대괄호일 때만 포트를 뗀다. 비밀번호는 버리고 hadPassword 로 알린다</summary>
+    private static (string Host, int? Port, string? User, Protocol? Scheme) SplitAddress(string raw) =>
+        SplitAddress(raw, out _);
+
+    private static (string Host, int? Port, string? User, Protocol? Scheme) SplitAddress(string raw, out bool hadPassword)
     {
+        hadPassword = false;
         var s = raw.Trim();
         Protocol? scheme = null;
         int sep = s.IndexOf("://", StringComparison.Ordinal);
@@ -28,7 +32,31 @@ public static partial class TableImport
                 "rdp" => Nubis.Protocol.Rdp,
                 _ => null,
             };
-            s = s[(sep + 3)..].TrimEnd('/');
+            s = s[(sep + 3)..];
+        }
+
+        int cut = s.IndexOfAny(new[] { '/', '?', '#' });
+        if (cut >= 0)
+        {
+            int lastAt = s.LastIndexOf('@');
+            bool preservePasswordCut = false;
+            if (lastAt > cut)
+            {
+                var prefix = s[..cut];
+                int bAt = prefix.IndexOf('@');
+                if (bAt >= 0)
+                {
+                    preservePasswordCut = prefix[..bAt].Contains(':');
+                }
+                else if (!prefix.StartsWith('[') && !IsIpLiteral(prefix))
+                {
+                    int colon = prefix.IndexOf(':');
+                    if (colon >= 0)
+                        preservePasswordCut = s[cut] != '/' || ParsePort(prefix[(colon + 1)..]) == null;
+                }
+            }
+            if (!preservePasswordCut)
+                s = s[..cut];
         }
 
         string? user = null;
@@ -36,9 +64,18 @@ public static partial class TableImport
         if (at >= 0)
         {
             var u = s[..at].Trim();
+            int userColon = u.IndexOf(':');
+            if (userColon >= 0)
+            {
+                hadPassword = true;
+                u = u[..userColon].Trim();
+            }
             user = u.Length > 0 ? u : null;
             s = s[(at + 1)..].Trim();
         }
+
+        int hostCut = s.IndexOfAny(new[] { '/', '?', '#' });
+        if (hostCut >= 0) s = s[..hostCut];
 
         int? port = null;
         if (s.StartsWith('['))

@@ -846,6 +846,8 @@ public static class SshAuth
             // 처음 보는 서버: 같은 키면 신뢰, 다른 키면 거부 (비대화형이라 묻지 않는다)
             if (openSsh == OpenSshKnownHosts.Verdict.Mismatch)
                 return L.F("호스트키가 OpenSSH known_hosts 에 저장된 값과 다릅니다 ({0}). 앱에서 직접 접속해 키를 확인·신뢰한 뒤 다시 시도하세요.", fp);
+            if (openSsh == OpenSshKnownHosts.Verdict.OtherType)
+                return L.F("OpenSSH known_hosts 에 이미 다른 형식의 호스트키가 등록돼 있어({0}) 같은 서버인지 확인할 수 없습니다. 중간자 공격일 수 있어 자동으로 신뢰하지 않았습니다. 앱에서 직접 접속해 키를 확인·신뢰한 뒤 다시 시도하세요.", fp);
             var (sibling, siblingId, siblingKnown) = CheckSiblingKeys(h, fp, originalAddresses);
             if (sibling == SiblingVerdict.Rejected)
                 return L.F("같은 서버의 다른 주소({0})에서 사용자가 거부한 호스트키입니다. 앱에서 직접 접속해 키를 확인·신뢰한 뒤 다시 시도하세요.", siblingId!);

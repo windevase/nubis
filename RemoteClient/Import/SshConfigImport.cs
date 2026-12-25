@@ -233,6 +233,7 @@ public static class SshConfigImport
                     st.Blocks.Add(st.Current);
                     break;
                 case "include":
+                    if (st.Current.Ignored) break;
                     foreach (var a in args) Include(a, depth, st);
                     break;
                 default:

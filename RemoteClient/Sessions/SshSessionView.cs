@@ -173,10 +173,24 @@ public sealed partial class SshSessionView : UserControl, ISessionView
             }, System.Threading.Tasks.TaskScheduler.Default);
     }
 
+    internal static void DispatchLatestStatus(object statusLock, Func<bool> isClosed, Func<SessionStatus> getStatus, Action<SessionStatus>? handler)
+    {
+        SessionStatus s;
+        lock (statusLock)
+        {
+            if (isClosed()) return;
+            s = getStatus();
+        }
+        handler?.Invoke(s);
+    }
+
+    private void NotifyStatusChanged() =>
+        DispatchLatestStatus(_statusLock, () => _closed, () => _status, StatusChanged);
+
     private void SetStatus(SessionStatus s)
     {
         lock (_statusLock) _status = s;
-        Dispatcher.BeginInvoke(() => StatusChanged?.Invoke(s));
+        Dispatcher.BeginInvoke(NotifyStatusChanged);
     }
 
     /// <summary>연결 완료 → 연결됨. 그사이 셸이 이미 닫혀 끊김으로 바뀌었으면 false (확인과 전환 사이에 끊김이 끼어들지 않게)</summary>
@@ -187,7 +201,7 @@ public sealed partial class SshSessionView : UserControl, ISessionView
             if (_status == SessionStatus.Disconnected || _closed) return false;
             _status = SessionStatus.Connected;
         }
-        Dispatcher.BeginInvoke(() => StatusChanged?.Invoke(SessionStatus.Connected));
+        Dispatcher.BeginInvoke(NotifyStatusChanged);
         return true;
     }
 
@@ -242,7 +256,7 @@ public sealed partial class SshSessionView : UserControl, ISessionView
             if (_status == SessionStatus.Disconnected || _closed) return;
             _status = SessionStatus.Disconnected;
         }
-        Dispatcher.BeginInvoke(() => StatusChanged?.Invoke(SessionStatus.Disconnected));
+        Dispatcher.BeginInvoke(NotifyStatusChanged);
         _forwards.Detach();   // 셸만 닫혀(exit) 연결이 남아 있어도 포워딩은 닫는다 — 다시 연결되면 다시 연다
         _term.Write("\r\n");
         if (reason != null) _term.Info(L.F("오류: {0}", reason), "31");

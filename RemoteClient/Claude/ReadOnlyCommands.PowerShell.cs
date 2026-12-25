@@ -427,7 +427,11 @@ public static partial class ReadOnlyCommands
                 // -이름:값 형태도 이름으로 본다 (-Path:C:\x · -LiteralPath:값 이 위치 인자로 오인돼 통과하던 우회)
                 var colon = a.Text.IndexOf(':');
                 var attached = colon >= 0 && colon < a.Text.Length - 1;   // 값이 콜론 뒤에 붙어 있다
-                if (switches.Contains(p)) continue;
+                if (switches.Contains(p))
+                {
+                    if (colon >= 0) { reason = $"Select-String 스위치 매개변수 -{p} 에 콜론 값 지정 불가"; return false; }
+                    continue;
+                }
                 if (p is "pattern" or "context")
                 {
                     if (attached)

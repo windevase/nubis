@@ -171,6 +171,13 @@ public static class McpHelpers
     public static bool ShellNotKnownSh(string? os) => !IsKnownPosixOs(os);
 
     /// <summary>
+    /// 셸 판별(ShellNotKnownSh)에 넘길 OS 값. 클라우드 호스트(API 동기화)만 POSIX OS 표기를 신뢰하고,
+    /// 비클라우드 호스트는 Windows 표기만 유지(자동 승인 차단용)하고 POSIX 표기는 null 로 처리해 SSH 배너 판별(SshBannerOs)에 맡긴다.
+    /// </summary>
+    internal static string? EffectiveOsForShellCheck(bool isCloud, string? os) =>
+        isCloud ? os : (IsWindowsOs(os) ? os : null);
+
+    /// <summary>
     /// 클라우드 Os 와 SSH 배너 판별(SshServerOs)을 함께 본다. 어느 쪽이든 Windows 면 sh 가 아님(승인),
     /// 둘 다 모르면 승인, 클라우드 Os 가 알려진 POSIX 이거나 배너가 unix 면 sh 로 본다.
     /// 배너는 새 토큰(SshServerOs.Unix = "unix-sh")만 인정한다 — 예전 버전이 Bitvise 등 비 OpenSSH 서버까지 넓게 저장한 "unix" 는
@@ -503,6 +510,8 @@ public static class McpHelpers
             foreach (var cp in cloudPaths)
                 if (!string.IsNullOrWhiteSpace(cp) && PathIsUnderAny(full, final, cp.Trim()))
                     return $"클라우드 자격 증명 경로의 파일은 {verb} 수 없습니다.";
+        if (KubeFileGuard.IsCustomOciSecretPath(full, final))
+            return $"클라우드 자격 증명 경로의 파일은 {verb} 수 없습니다.";
 
         foreach (var p in new[] { full, final })
         {
@@ -567,16 +576,38 @@ public static class McpHelpers
         if (parts.Length == 0) return true;   // "\\" 만 있으면 거부
         var host = parts[0].TrimEnd('.').ToLowerInvariant();
         if (parts.Length > 1 && parts[1].EndsWith('$')) return true;
+        // WebDAV 포트·SSL 접미사(@80, @SSL, @SSL@443 등) 제거
+        var at = host.IndexOf('@');
+        if (at >= 0) host = host[..at].TrimEnd('.');
+        if (host.Length == 0) return true;
+        // ipv6-literal.net 디코딩 (--1.ipv6-literal.net → ::1, fe80--1s4.ipv6-literal.net → fe80::1)
+        var ipCandidate = host.Trim('[', ']');
+        if (ipCandidate.EndsWith(".ipv6-literal.net", StringComparison.Ordinal))
+        {
+            var lit = ipCandidate[..^".ipv6-literal.net".Length];
+            var zone = lit.IndexOf('s');
+            if (zone >= 0) lit = lit[..zone];
+            ipCandidate = lit.Replace('-', ':');
+        }
         if (host is "localhost" or "." or "?" or "::1" or "0.0.0.0" || host.StartsWith("127.") || host.EndsWith(".localhost")) return true;
         var machine = Environment.MachineName.ToLowerInvariant();
         if (host == machine || host.StartsWith(machine + ".")) return true;
         try
         {
             // 이 PC 의 IP 로 가리키는 경우 (DNS 조회 없이 로컬 인터페이스 주소만 비교)
-            if (System.Net.IPAddress.TryParse(host.Trim('[', ']'), out var ip))
+            if (System.Net.IPAddress.TryParse(ipCandidate, out var ip))
+            {
+                if (ip.IsIPv4MappedToIPv6) ip = ip.MapToIPv4();
+                if (System.Net.IPAddress.IsLoopback(ip) || ip.Equals(System.Net.IPAddress.Any) || ip.Equals(System.Net.IPAddress.IPv6Any))
+                    return true;
+                var ipBytes = ip.GetAddressBytes();
                 foreach (var ni in System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces())
                     foreach (var ua in ni.GetIPProperties().UnicastAddresses)
-                        if (ua.Address.Equals(ip)) return true;
+                    {
+                        var local = ua.Address.IsIPv4MappedToIPv6 ? ua.Address.MapToIPv4() : ua.Address;
+                        if (local.GetAddressBytes().AsSpan().SequenceEqual(ipBytes)) return true;
+                    }
+            }
         }
         catch { return true; }   // 판단할 수 없으면 막는다
         return false;

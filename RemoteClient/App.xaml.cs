@@ -102,6 +102,12 @@ public partial class App : Application
             if (Profiles.Choose(cfg, signedIn, Profiles.Exists) is { } key)
             {
                 Profiles.ActiveKey = key;
+                // 로그인이 꺼진 상태에서 OwnerKey 가 비어 있거나 잘못돼 PreviousOwnerKey 로 들어왔으면 소유자 설정을 복구한다
+                if (!cfg.Enabled && !Profiles.IsValidKey(cfg.OwnerKey))
+                {
+                    SettingsStore.UpdateGlobal(s => { s.Login.OwnerKey = key; s.Login.PreviousOwnerKey = ""; });
+                    cfg = SettingsStore.Global.Login;
+                }
                 var dir = Profiles.Dir(key);
                 var owner = string.Equals(key, cfg.OwnerKey, StringComparison.OrdinalIgnoreCase);
                 // 예전 소유자 프로필을 옮기지 못했으면 이번 실행은 예전 폴더를 그대로 쓴다 (빈 새 폴더로 시작해 데이터가 가려지지 않게).

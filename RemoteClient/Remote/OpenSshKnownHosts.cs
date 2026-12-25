@@ -24,6 +24,8 @@ public static class OpenSshKnownHosts
         Match,
         /// <summary>같은 형식의 다른 키만 있음 (키가 바뀜)</summary>
         Mismatch,
+        /// <summary>같은 호스트에 다른 형식의 키만 있음 (알고리즘 교체 의심)</summary>
+        OtherType,
         /// <summary>@revoked 로 폐기된 키</summary>
         Revoked,
     }
@@ -44,11 +46,13 @@ public static class OpenSshKnownHosts
 
     public static Verdict Check(IEnumerable<string> lines, string host, int port, byte[] keyBlob)
     {
-        var cleanHost = host.StartsWith('[') && host.EndsWith(']') && host.Length >= 2 ? host[1..^1] : host;
-        var token = port == 22 ? cleanHost : $"[{cleanHost}]:{port}";
+        var t = (host ?? "").Trim();
+        var rawHost = t.Length >= 2 && t[0] == '[' && t[^1] == ']' && !t[1..^1].Contains('[') && !t[1..^1].Contains(']')
+            ? t[1..^1].Trim() : t;
+        var token = port == 22 ? rawHost : $"[{rawHost}]:{port}";
         var type = BlobType(keyBlob);
-        // 순서와 상관없이 전체를 본다 — 같은 키의 일반 줄이 @revoked 줄보다 앞에 있어도 폐기가 우선 (Revoked > Match > Mismatch > Unknown)
-        bool sawOther = false, sawMatch = false;
+        // 순서와 상관없이 전체를 본다 — 같은 키의 일반 줄이 @revoked 줄보다 앞에 있어도 폐기가 우선 (Revoked > Match > Mismatch > OtherType > Unknown)
+        bool sawOther = false, sawMatch = false, sawOtherType = false;
         foreach (var raw in lines)
         {
             var line = raw.Trim();
@@ -61,13 +65,13 @@ public static class OpenSshKnownHosts
             byte[] blob;
             try { blob = Convert.FromBase64String(f[2]); }
             catch (FormatException) { continue; }
-            if (BlobType(blob) != type) continue;   // 다른 형식의 키 (ed25519 와 rsa 등) — 판단하지 않음
+            if (BlobType(blob) != type) { if (marker != "@revoked") sawOtherType = true; continue; }   // 다른 형식의 키 (ed25519 와 rsa 등) — 알고리즘 교체 의심
             var same = blob.AsSpan().SequenceEqual(keyBlob);
             if (marker == "@revoked") { if (same) return Verdict.Revoked; continue; }
             if (same) sawMatch = true;
             else sawOther = true;
         }
-        return sawMatch ? Verdict.Match : sawOther ? Verdict.Mismatch : Verdict.Unknown;
+        return sawMatch ? Verdict.Match : sawOther ? Verdict.Mismatch : sawOtherType ? Verdict.OtherType : Verdict.Unknown;
     }
 
     /// <summary>호스트 목록(쉼표 구분)이 token 과 맞는가. 부정(!) 패턴이 맞으면 그 줄은 해당하지 않는다</summary>
@@ -82,8 +86,25 @@ public static class OpenSshKnownHosts
         return matched;
     }
 
+    /// <summary>호스트 또는 [호스트]:포트 토큰을 정규화 (끝 점·괄호 안팎 공백·IPv6 표기·IPv4 매핑 IPv6·기본 포트 22)</summary>
+    private static string CanonicalToken(string raw)
+    {
+        var s = raw.Trim();
+        if (s.StartsWith('['))
+        {
+            var idx = s.IndexOf("]:", StringComparison.Ordinal);
+            if (idx > 0 && int.TryParse(s[(idx + 2)..].Trim(), out var port) && port is > 0 and <= 65535)
+            {
+                var inner = SshAuth.CanonicalHost(s[1..idx]);
+                return port == 22 ? inner : $"[{inner}]:{port}";
+            }
+        }
+        return SshAuth.CanonicalHost(s);
+    }
+
     private static bool PatternMatch(string pattern, string token)
     {
+        var canonToken = CanonicalToken(token);
         if (pattern.StartsWith("|1|", StringComparison.Ordinal))
         {
             // 해시된 호스트: |1|base64(salt)|base64(HMAC-SHA1(salt, 호스트))
@@ -91,15 +112,42 @@ public static class OpenSshKnownHosts
             if (s.Length != 4) return false;
             try
             {
-                var mac = HMACSHA1.HashData(Convert.FromBase64String(s[2]), Encoding.UTF8.GetBytes(token.ToLowerInvariant()));
-                return mac.AsSpan().SequenceEqual(Convert.FromBase64String(s[3]));
+                var salt = Convert.FromBase64String(s[2]);
+                var expected = Convert.FromBase64String(s[3]);
+                if (HMACSHA1.HashData(salt, Encoding.UTF8.GetBytes(canonToken)).AsSpan().SequenceEqual(expected))
+                    return true;
+                var lowerRaw = token.Trim().ToLowerInvariant();
+                if (lowerRaw != canonToken)
+                    return HMACSHA1.HashData(salt, Encoding.UTF8.GetBytes(lowerRaw)).AsSpan().SequenceEqual(expected);
+                return false;
             }
             catch (FormatException) { return false; }
         }
-        if (pattern.IndexOfAny(['*', '?']) < 0) return string.Equals(pattern, token, StringComparison.OrdinalIgnoreCase);
-        var rx = "^" + Regex.Escape(pattern).Replace(@"\*", ".*").Replace(@"\?", ".") + "$";
-        try { return Regex.IsMatch(token, rx, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100)); }
+        if (pattern.IndexOfAny(['*', '?']) < 0)
+            return string.Equals(CanonicalToken(pattern), canonToken, StringComparison.OrdinalIgnoreCase);
+        var pat = NormalizeWildcardPattern(pattern);
+        var rx = "^" + Regex.Escape(pat).Replace(@"\*", ".*").Replace(@"\?", ".") + "$";
+        try { return Regex.IsMatch(canonToken, rx, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100)); }
         catch (RegexMatchTimeoutException) { return false; }
+    }
+
+    /// <summary>와일드카드 패턴의 끝 점·[...]:22 표기를 정규화한다</summary>
+    private static string NormalizeWildcardPattern(string pattern)
+    {
+        var pat = pattern.Trim();
+        if (pat.StartsWith('['))
+        {
+            var idx = pat.IndexOf("]:", StringComparison.Ordinal);
+            if (idx > 0 && int.TryParse(pat[(idx + 2)..].Trim(), out var port) && port is > 0 and <= 65535)
+            {
+                var inner = pat[1..idx].Trim();
+                var innerTrimmed = inner.TrimEnd('.');
+                if (innerTrimmed.Length > 0) inner = innerTrimmed;
+                return port == 22 ? inner : $"[{inner}]:{port}";
+            }
+        }
+        var trimmed = pat.TrimEnd('.');
+        return trimmed.Length > 0 ? trimmed : pat;
     }
 
     /// <summary>공개키 blob 의 첫 필드(키 형식 이름)</summary>

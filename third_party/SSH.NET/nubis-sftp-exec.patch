@@ -17,7 +17,7 @@ index 947139f..51872b1 100644
              try
              {
                  sftpSession.Connect();
-@@ -2656,11 +2664,34 @@ private ISftpSession CreateAndConnectToSftpSession()
+@@ -2656,11 +2664,38 @@ private ISftpSession CreateAndConnectToSftpSession()
              }
              catch
              {
@@ -25,6 +25,10 @@ index 947139f..51872b1 100644
                  sftpSession.Dispose();
                  throw;
              }
++            finally
++            {
++                SftpServerPreamble = null;
++            }
          }
  
 +        /// <summary>
@@ -97,7 +101,7 @@ index 3185cf5..bee8ca6 100644
          /// <summary>
          /// Occurs when an error occurred.
          /// </summary>
-@@ -126,9 +154,17 @@ public void Connect()
+@@ -126,17 +154,42 @@ public void Connect()
              _channel.DataReceived += Channel_DataReceived;
              _channel.Exception += Channel_Exception;
              _channel.Closed += Channel_Closed;
@@ -106,38 +110,51 @@ index 3185cf5..bee8ca6 100644
 +                _channel.ExtendedDataReceived += Channel_ExtendedDataReceived;
 +            }
 +
-             _channel.Open();
++            try
++            {
+-            _channel.Open();
++                _channel.Open();
  
 -            if (!_channel.SendSubsystemRequest(_subsystemName))
-+            var started = ExecCommand is null
-+                ? _channel.SendSubsystemRequest(_subsystemName)
-+                : _channel.SendExecRequest(ExecCommand);
-+            if (!started)
-             {
-                 // close channel session
-                 Disconnect();
-@@ -136,7 +172,19 @@ public void Connect()
-                 // signal subsystem failure
-                 throw new SshException(string.Format(CultureInfo.InvariantCulture,
-                                                      "Subsystem '{0}' could not be executed.",
+-            {
+-                // close channel session
+-                Disconnect();
+-
+-                // signal subsystem failure
+-                throw new SshException(string.Format(CultureInfo.InvariantCulture,
+-                                                     "Subsystem '{0}' could not be executed.",
 -                                                     _subsystemName));
-+                                                     ExecCommand ?? _subsystemName));
-+            }
++                var started = ExecCommand is null
++                    ? _channel.SendSubsystemRequest(_subsystemName)
++                    : _channel.SendExecRequest(ExecCommand);
++                if (!started)
++                {
++                    // close channel session
++                    Disconnect();
 +
-+            if (ExecCommand is not null && ExecPreamble is { Length: > 0 })
-+            {
-+                try
++                    // signal subsystem failure
++                    throw new SshException(string.Format(CultureInfo.InvariantCulture,
++                                                         "Subsystem '{0}' could not be executed.",
++                                                         ExecCommand ?? _subsystemName));
++                }
++
++                if (ExecCommand is not null && ExecPreamble is { Length: > 0 })
 +                {
 +                    _channel.SendData(ExecPreamble);
 +                }
-+                finally
++            }
++            finally
++            {
++                if (ExecPreamble is { Length: > 0 })
 +                {
-+                    System.Array.Clear(ExecPreamble, 0, ExecPreamble.Length);
++                    System.Security.Cryptography.CryptographicOperations.ZeroMemory(ExecPreamble);
 +                }
++
++                ExecPreamble = null;
              }
  
              OnChannelOpen();
-@@ -156,6 +204,7 @@ public void Disconnect()
+@@ -156,6 +209,7 @@ public void Disconnect()
                  channel.DataReceived -= Channel_DataReceived;
                  channel.Exception -= Channel_Exception;
                  channel.Closed -= Channel_Closed;
@@ -145,7 +162,7 @@ index 3185cf5..bee8ca6 100644
                  channel.Dispose();
              }
          }
-@@ -221,6 +270,23 @@ private void Channel_DataReceived(object sender, ChannelDataEventArgs e)
+@@ -221,6 +274,23 @@ private void Channel_DataReceived(object sender, ChannelDataEventArgs e)
              }
          }
  

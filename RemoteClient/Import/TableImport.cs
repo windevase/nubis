@@ -86,11 +86,15 @@ public static partial class TableImport
         var map = TryHeader(rows[first]);
         int start = first;
         bool noAddressColumn = false;
+        bool passwordWarned = false;
         if (map != null)
         {
             start = first + 1;
             if (map.ContainsKey(Field.Password))
+            {
                 result.Warnings.Add(L.T("비밀번호 열은 가져오지 않습니다. 계정은 등록할 때 Vault 로 지정하세요."));
+                passwordWarned = true;
+            }
             if (!map.ContainsKey(Field.Address))
             {
                 noAddressColumn = true;
@@ -100,6 +104,7 @@ public static partial class TableImport
 
         var missing = new List<int>();
         var badPort = new List<int>();
+        bool hadUrlPassword = false;
         // 엑셀에서 병합한 그룹 칸은 복사하면 첫 줄에만 값이 있고 나머지는 빈 칸 → 위 줄의 그룹으로 채운다
         // 병합 셀은 붙어 있는 줄에만 걸치므로 빈 줄을 만나면 끊는다 (빈 줄로 나눈 다음 묶음은 그룹이 없는 게 의도일 수 있음).
         // 주소가 없어 건너뛴 줄이라도 그룹 칸에 값이 있으면 그 값부터 아래로 채운다
@@ -113,7 +118,7 @@ public static partial class TableImport
             var cells = rows[i].Select(c => Narrow(c).Trim()).ToList();
             int rowNo = i + 1;   // 표의 행 번호 (머리글 · 빈 줄 포함, 1부터)
             bool portBad = false;
-            var host = map != null ? FromHeader(cells, map, noAddressColumn, ref portBad) : FromCells(cells);
+            var host = map != null ? FromHeader(cells, map, noAddressColumn, ref portBad, ref hadUrlPassword) : FromCells(cells, ref hadUrlPassword);
             if (portBad) badPort.Add(rowNo);
             if (fillGroups && CapMeta(NormalizeGroup(CapMeta(Cell(cells, map!, Field.Group)))) is { } rowGroup) lastGroup = rowGroup;
             if (host == null) { missing.Add(rowNo); continue; }
@@ -121,6 +126,8 @@ public static partial class TableImport
             if (fillGroups && host.Group == null && lastGroup != null) { host = host with { Group = lastGroup }; filledGroups++; }
             result.Hosts.Add(host);
         }
+        if (hadUrlPassword && !passwordWarned)
+            result.Warnings.Add(L.T("비밀번호 열은 가져오지 않습니다. 계정은 등록할 때 Vault 로 지정하세요."));
         if (hostLimitHit)
             result.Warnings.Add(L.F("호스트가 {0}개를 넘어 나머지는 가져오지 않았습니다.", MaxHosts));
         if (filledGroups > 0)

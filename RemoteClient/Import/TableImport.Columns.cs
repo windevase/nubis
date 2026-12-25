@@ -126,7 +126,7 @@ public static partial class TableImport
 
     // ───────── 행 → 서버 ─────────
 
-    private static ImportedHost? FromHeader(List<string> cells, Dictionary<Field, List<int>> map, bool noAddressColumn, ref bool portBad)
+    private static ImportedHost? FromHeader(List<string> cells, Dictionary<Field, List<int>> map, bool noAddressColumn, ref bool portBad, ref bool hadPassword)
     {
         string? Get(Field f) => Cell(cells, map, f);
 
@@ -135,7 +135,7 @@ public static partial class TableImport
         if (noAddressColumn && name != null && LooksLikeAddress(name)) address = name;
 
         return Build(name, address, Get(Field.Port), Get(Field.Protocol), Get(Field.Group), Get(Field.User),
-                     Get(Field.Os), Get(Field.Note), Get(Field.Jump), ref portBad);
+                     Get(Field.Os), Get(Field.Note), Get(Field.Jump), ref portBad, ref hadPassword);
     }
 
     /// <summary>열 값. 같은 종류 열이 여러 개면 (예: 사설 IP · 공인 IP) 앞에서부터 처음 값이 있는 칸. 비밀번호 열은 읽지 않는다</summary>
@@ -151,7 +151,7 @@ public static partial class TableImport
     }
 
     /// <summary>머리글 없는 행: IP → 호스트명 순으로 주소를 고르고, 1~65535 정수 → 포트, ssh/rdp → 프로토콜, OS 이름 → OS, 남은 첫 글자 칸 → 이름</summary>
-    private static ImportedHost? FromCells(List<string> cells)
+    private static ImportedHost? FromCells(List<string> cells, ref bool hadPassword)
     {
         int addrIdx = cells.FindIndex(c => c.Length > 0 && !c.Any(char.IsWhiteSpace) && IsIpLiteral(SplitAddress(c).Host));
         if (addrIdx < 0) addrIdx = cells.FindIndex(c => c.Length > 0 && LooksLikeAddress(c));
@@ -171,7 +171,7 @@ public static partial class TableImport
             // 나머지 칸은 버린다 (머리글이 없으면 비밀번호 칸인지 알 수 없으므로 메모에도 넣지 않는다)
         }
         bool ignored = false;
-        return Build(name, cells[addrIdx], port, proto, null, null, os, null, null, ref ignored);
+        return Build(name, cells[addrIdx], port, proto, null, null, os, null, null, ref ignored, ref hadPassword);
     }
 
     /// <summary>
@@ -185,7 +185,7 @@ public static partial class TableImport
     }
 
     private static ImportedHost? Build(string? name, string? addressRaw, string? portRaw, string? protoRaw, string? group,
-                                       string? user, string? os, string? note, string? jump, ref bool portBad)
+                                       string? user, string? os, string? note, string? jump, ref bool portBad, ref bool hadPassword)
     {
         if (string.IsNullOrWhiteSpace(addressRaw)) return null;
         // "10. 0. 0. 1" · "10.0.0.1 (VIP)" 처럼 IP 에 공백·설명이 섞인 칸: 공백을 빼서 IP 가 되면 그것, 아니면 첫 토큰이 IP 면 그것
@@ -196,7 +196,8 @@ public static partial class TableImport
             if (IsIpLiteral(SplitAddress(squeezed).Host)) addressRaw = squeezed;
             else if (IsIpLiteral(SplitAddress(firstToken).Host)) addressRaw = firstToken;
         }
-        var addr = SplitAddress(addressRaw);
+        var addr = SplitAddress(addressRaw, out var pwInAddr);
+        if (pwInAddr) hadPassword = true;
         if (addr.Host.Length == 0) return null;
 
         int? port = null;

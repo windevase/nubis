@@ -175,6 +175,10 @@ public static partial class ReadOnlyCommands
             // 예외: nslookup 의 -옵션=값 (-type=mx · -q=a — 값은 영숫자). 다른 명령의 = 는 PsCheckStage 가 거부하고 cmdlet 은 매개변수 문법에서 거부된다
             if (word.IndexOfAny(new[] { '=', '+', '!', '#' }) >= 0 && !PsOptEqValueRx.IsMatch(word)) { reason = $"대입·연산·주석 글자가 든 낱말: {word}"; return false; }
             if (word.Contains("::")) { reason = ".NET 정적 멤버 접근(::)"; return false; }
+            // 콜론으로 끝나는 매개변수(-Unique: · -SimpleMatch: · -Delimiter:)는 바로 뒤에 따옴표 값('…' · "…")이 붙은 경우만 허용
+            if (word.Length >= 3 && word[0] == '-' && char.IsAsciiLetter(word[1]) && word.EndsWith(':')
+                && (k >= n || s[k] is not ('\'' or '"')))
+            { reason = $"콜론으로 끝나는 매개변수 뒤에 값이 바로 붙어 있지 않음: {word}"; return false; }
             stage.Add(new PsTok { Kind = PsKind.Word, Text = word });
             i = k;
         }

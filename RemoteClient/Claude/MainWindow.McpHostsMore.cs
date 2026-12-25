@@ -300,7 +300,8 @@ public partial class MainWindow
                       || copy.Port != src.Port
                       || copy.Protocol != src.Protocol
                       || copy.JumpHostId != src.JumpHostId
-                      || !string.Equals(copy.PublicIp, src.PublicIp, StringComparison.OrdinalIgnoreCase);
+                      || !string.Equals(copy.PublicIp, src.PublicIp, StringComparison.OrdinalIgnoreCase)
+                      || copy.UsePublicIp != src.UsePublicIp;
         if (!changed) return;
         copy.SshBannerOs = null;
         copy.OsDistro = null;

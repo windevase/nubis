@@ -45,6 +45,20 @@ public sealed class RdpAxHost : AxHost
     /// <summary>Connect() 직전에 부른다 (이 뒤의 OnDisconnected 만 탭에 전달)</summary>
     public void BeginSession() => _sessionActive = true;
 
+    /// <summary>Connect() 가 동기 예외로 실패했을 때 세션 활성 플래그를 내린다 (반납 시 늦은 끊김 대기에 걸리지 않게)</summary>
+    public void CancelSession() => _sessionActive = false;
+
+    internal bool SessionActive => _sessionActive;
+    internal bool StaleDisconnectPending => _staleDisconnectPending;
+
+    /// <summary>반납 시 세션 활성 상태를 끄고, 활성 세션이었으면 Connected 값과 무관하게 늦은 OnDisconnected 대기 플래그를 세운다</summary>
+    internal void MarkReleased()
+    {
+        var wasActive = _sessionActive;
+        _sessionActive = false;   // 이제부터 오는 OnDisconnected 는 이전 세션 것 — 다음 탭에 전달하지 않는다
+        if (wasActive) _staleDisconnectPending = true;   // Connected 가 먼저 0 이 된 경우에도 이벤트가 올 때까지 다른 탭에 내주지 않는다
+    }
+
     public RdpAxHost() : base(Clsid)
     {
         _sink = new EventSink(this);
@@ -185,7 +199,7 @@ public sealed class RdpAxHost : AxHost
         // 같은 컨트롤을 두 번 반납하면 풀에 두 번 들어가 두 탭이 한 컨트롤을 나눠 갖는다 — 이미 풀에 있으면 무시
         if (Pool.Contains(ax)) return;
         ax.ClearHandlers();
-        ax._sessionActive = false;   // 이제부터 오는 OnDisconnected 는 이전 세션 것 — 다음 탭에 전달하지 않는다
+        ax.MarkReleased();
         try { if ((bool)ax.Ocx.FullScreen) ax.Ocx.FullScreen = false; } catch { }
         ax._releasedAt = DateTime.UtcNow;
         var ocxFailed = false;   // Ocx 접근 예외 — 상태를 알 수 없는 컨트롤은 풀에 넣지 않고 해제한다
@@ -193,7 +207,6 @@ public sealed class RdpAxHost : AxHost
         {
             if ((int)ax.Ocx.Connected != 0)
             {
-                ax._staleDisconnectPending = true;   // 이 Disconnect 의 OnDisconnected 가 올 때까지 다른 탭에 내주지 않는다
                 ax.Ocx.Disconnect();
             }
         }
@@ -251,9 +264,9 @@ public sealed class RdpAxHost : AxHost
     {
         private readonly RdpAxHost _owner;
         public EventSink(RdpAxHost owner) => _owner = owner;
-        public void OnConnecting() => _owner.Connecting?.Invoke();
-        public void OnConnected() => _owner.Connected?.Invoke();
-        public void OnLoginComplete() => _owner.LoginComplete?.Invoke();
+        public void OnConnecting() { if (_owner._sessionActive) _owner.Connecting?.Invoke(); }
+        public void OnConnected() { if (_owner._sessionActive) _owner.Connected?.Invoke(); }
+        public void OnLoginComplete() { if (_owner._sessionActive) _owner.LoginComplete?.Invoke(); }
         public void OnDisconnected(int discReason)
         {
             if (!_owner._sessionActive)

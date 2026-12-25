@@ -88,6 +88,7 @@ public static partial class ReadOnlyCommands
                 if (!ShGlobOk.Contains(cmd) && StripQuoted(seg).IndexOfAny(new[] { '*', '?', '[' }) >= 0)
                 { reason = $"따옴표 밖 와일드카드 (펼쳐진 파일명이 옵션이 될 수 있음): {seg}"; return false; }
                 if (!ShArgsOk(cmd, args)) { reason = $"쓰기 가능한 옵션/하위 명령: {seg}"; return false; }
+                if (cmd is "zgrep" or "zegrep" or "zfgrep" && !ShZgrepArgsOk(args)) { reason = $"zgrep 에서 공백으로 분리된 미지원 옵션: {seg}"; return false; }
                 // 파이프의 첫 구간에서 파일 인자 없는 필터 명령(cat · grep x · wc -l …)은 표준 입력을 기다리며 끝나지 않는다
                 if (sep != "|" && ShWaitsStdin(cmd, args)) { reason = $"표준 입력을 기다림 (파일 인자 없음): {seg}"; return false; }
                 if (sep != "&&") chainCwd = null;
@@ -98,6 +99,31 @@ public static partial class ReadOnlyCommands
             }
         }
         finally { _shCwd = null; _shInDev = false; }
+        return true;
+    }
+
+    /// <summary>
+    /// GNU zgrep 래퍼는 정확한 철자의 --binary-files · --file · --label · --max-count · --regexp 만 공백 분리 값 옵션으로 소비한다.
+    /// 약어(--lab · --reg)나 그 외 grep 긴 값/경로/패턴/모호 옵션(--group-separator · --after-context · --exclude-from 등)을
+    /// '=' 없이 쓰면 zgrep 과 grep 의 인자 해석이 어긋나므로 거부한다.
+    /// </summary>
+    private static readonly HashSet<string> ZgrepShiftLong = new(StringComparer.Ordinal)
+    {
+        "binary-files", "file", "label", "max-count", "regexp",
+    };
+
+    private static bool ShZgrepArgsOk(List<string> a)
+    {
+        foreach (var x in a)
+        {
+            if (x == "--") break;
+            if (!x.StartsWith("--", StringComparison.Ordinal) || x.Contains('=')) continue;
+            var name = x[2..];
+            if (name.Length == 0) continue;
+            if (ResolveLong(GrepSpec, name, out _) is LongKind.Value or LongKind.Pattern or LongKind.PathPattern or LongKind.Path or LongKind.Ambiguous
+                && !ZgrepShiftLong.Contains(name))
+                return false;
+        }
         return true;
     }
 

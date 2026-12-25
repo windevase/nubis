@@ -103,8 +103,18 @@ public static partial class ReadOnlyCommands
             if (exe == "sort")
             {
                 var sw = x[1..].ToLowerInvariant();
-                if (sw is "m" or "memory" or "l" or "locale" or "t" or "temporary" or "rec" or "record_maximum") i++;
-                continue;
+                if ("memory".StartsWith(sw, StringComparison.Ordinal)
+                    || "locale".StartsWith(sw, StringComparison.Ordinal)
+                    || "temporary".StartsWith(sw, StringComparison.Ordinal)
+                    || (sw.Length >= 3 && "record_maximum".StartsWith(sw, StringComparison.Ordinal)))
+                {
+                    i++;
+                    continue;
+                }
+                if (sw is "r" or "reverse" or "u" or "unique" or "c" or "case_sensitive"
+                    || (sw.Length >= 2 && sw[0] == '+' && sw[1..].All(char.IsAsciiDigit)))
+                    continue;
+                return null;
             }
             if (exe == "find") bareSwitch = true;
         }

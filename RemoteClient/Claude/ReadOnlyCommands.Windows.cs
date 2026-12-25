@@ -226,7 +226,7 @@ public static partial class ReadOnlyCommands
         // 원격 컴퓨터 지정은 그 서버로 NTLM 인증을 보낸다 (공격자 서버면 해시 유출): /node: (wmic), /server: (query·quser),
         // /computer: (w32tm), /s 서버 (tasklist·systeminfo·schtasks·getmac·driverquery — findstr 의 /s 는 하위 폴더라 제외)
         if (HasRx(@"^[-/](node|server|computer)(:|$)")) return false;
-        if (exe.ToLowerInvariant() is "tasklist" or "systeminfo" or "schtasks" or "getmac" or "driverquery" && HasRx(@"^[-/]s$")) return false;
+        if (exe.ToLowerInvariant() is "tasklist" or "systeminfo" or "schtasks" or "getmac" or "driverquery" && HasRx(@"^[-/](?:s|u|p)(:|$)")) return false;
         // 옵션 모양(-… · /…) 낱말에 . 이 있으면 -s.host 처럼 옵션 이름 뒤에 값이 붙은 원격 호스트·경로일 수 있다 (tasklist -s.host)
         if (a.Any(x => x.Length > 1 && x[0] is '-' or '/' && x.Contains('.'))) return false;
         switch (exe.ToLowerInvariant())

@@ -69,7 +69,24 @@ public static class Profiles
     public static string? Choose(LoginConfig cfg, string? signedInKey, Func<string, bool> profileExists)
     {
         if (cfg.Enabled) return IsValidKey(signedInKey) ? signedInKey : null;
-        return IsValidKey(cfg.OwnerKey) && profileExists(cfg.OwnerKey) ? cfg.OwnerKey : null;
+        var hasOwner = IsValidKey(cfg.OwnerKey) && profileExists(cfg.OwnerKey);
+        var hasPrev = IsValidKey(cfg.PreviousOwnerKey) && profileExists(cfg.PreviousOwnerKey);
+        if (hasOwner || (IsValidKey(cfg.OwnerKey) && hasPrev)) return cfg.OwnerKey;
+        return hasPrev ? cfg.PreviousOwnerKey : null;
+    }
+
+    /// <summary>
+    /// 소유자 변경 시 PreviousOwnerKey 를 갱신한다.
+    /// 아직 옮겨지지 않은 이전 소유자(PreviousOwnerKey)에 데이터가 있고 현재 소유자(OwnerKey)에 데이터가 없으면
+    /// A→B→C 연쇄 변경에서 A 의 데이터를 잃지 않도록 기존 PreviousOwnerKey 를 유지한다.
+    /// </summary>
+    internal static string NextPreviousOwnerKey(string currentOwnerKey, string previousOwnerKey, Func<string, bool> hasUserData)
+    {
+        var currentValid = IsValidKey(currentOwnerKey);
+        if (previousOwnerKey.Length > 0 && IsValidKey(previousOwnerKey)
+            && !(currentValid && hasUserData(currentOwnerKey)) && hasUserData(previousOwnerKey))
+            return previousOwnerKey;
+        return currentValid ? currentOwnerKey : "";
     }
 
     /// <summary>
@@ -225,9 +242,12 @@ public static class Profiles
     }
 
     /// <summary>프로필 폴더가 있고 데이터가 하나라도 있는지</summary>
-    public static bool Exists(string key)
-    {
-        var dir = Dir(key);
-        return Directory.Exists(dir) && (DataFiles.Any(f => File.Exists(Path.Combine(dir, f))) || File.Exists(Path.Combine(dir, "settings.json")));
-    }
+    public static bool Exists(string key) => ExistsIn(Dir(key));
+
+    internal static bool ExistsIn(string dir) =>
+        Directory.Exists(dir) && (DataFiles.Any(f =>
+        {
+            var p = Path.Combine(dir, f);
+            return File.Exists(p) || File.Exists(SafeFile.BackupPath(p));
+        }) || File.Exists(Path.Combine(dir, "settings.json")));
 }

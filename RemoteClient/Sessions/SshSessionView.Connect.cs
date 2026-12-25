@@ -465,17 +465,21 @@ public sealed partial class SshSessionView
         return true;
     }
 
+    internal static bool CanReconnect(bool closed, bool connecting, SessionStatus status) =>
+        !closed && !connecting && status == SessionStatus.Disconnected;
+
     /// <summary>탭 우클릭 "다시 연결"</summary>
     public void Reconnect()
     {
-        if (_closed || _connecting) return;
+        if (!CanReconnect(_closed, _connecting, _status)) return;
         _autoAttempts = 0;
         _ = ConnectAsync();
     }
 
     public Task ReconnectPromptAsync()
     {
-        if (_closed || _connecting || _status != SessionStatus.Disconnected)
+        LastConnectCancelled = false;
+        if (!CanReconnect(_closed, _connecting, _status))
             return Task.CompletedTask;
         _autoAttempts = 0;
         var promptDone = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

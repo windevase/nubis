@@ -606,7 +606,8 @@ public partial class SftpPanel
             var owner = new DirectoryInfo(path).GetAccessControl(System.Security.AccessControl.AccessControlSections.Owner)
                 .GetOwner(typeof(System.Security.Principal.SecurityIdentifier))
                 as System.Security.Principal.SecurityIdentifier;
-            var currentUser = System.Security.Principal.WindowsIdentity.GetCurrent().User;
+            using var identity = System.Security.Principal.WindowsIdentity.GetCurrent();
+            var currentUser = identity.User;
             if (!IsTrustedTempOwner(owner, currentUser))
                 throw new IOException(L.T("임시 폴더의 소유자가 신뢰할 수 없는 계정이라 중단했습니다."));
         }
@@ -635,7 +636,8 @@ public partial class SftpPanel
             var sec = new System.Security.AccessControl.DirectorySecurity();
             sec.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
             var flags = System.Security.AccessControl.InheritanceFlags.ContainerInherit | System.Security.AccessControl.InheritanceFlags.ObjectInherit;
-            var user = System.Security.Principal.WindowsIdentity.GetCurrent().User;
+            using var identity = System.Security.Principal.WindowsIdentity.GetCurrent();
+            var user = identity.User;
             if (user != null)
                 sec.AddAccessRule(new System.Security.AccessControl.FileSystemAccessRule(user,
                     System.Security.AccessControl.FileSystemRights.FullControl, flags,
@@ -732,15 +734,55 @@ public partial class SftpPanel
             if (!string.IsNullOrEmpty(d)) ForceDeleteDir(d);
     }
 
-    /// <summary>폴더 삭제 — 읽기 전용 사본(읽기 전용 속성)이 있으면 속성을 풀고 다시. 다른 프로그램이 열고 있으면 다음 정리 때</summary>
+    /// <summary>임시 폴더가 존재하고 재분석 지점(심볼릭 링크·정션)이 아니며 소유자가 신뢰할 수 있는 계정인가</summary>
+    internal static bool IsSafeTempDir(string path)
+    {
+        try
+        {
+            if (!Directory.Exists(path)) return false;
+            if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) return false;
+            if (!IsNtfsDrive(path)) return true;
+            var owner = new DirectoryInfo(path).GetAccessControl(System.Security.AccessControl.AccessControlSections.Owner)
+                .GetOwner(typeof(System.Security.Principal.SecurityIdentifier))
+                as System.Security.Principal.SecurityIdentifier;
+            using var identity = System.Security.Principal.WindowsIdentity.GetCurrent();
+            return IsTrustedTempOwner(owner, identity.User);
+        }
+        catch (PlatformNotSupportedException) { return true; }
+        catch { return false; }
+    }
+
+    private static bool IsSafeTempTree(string root)
+    {
+        var nubisRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.Combine(Path.GetTempPath(), "Nubis")));
+        if (IsUnder(root, nubisRoot) && !IsSafeTempDir(nubisRoot)) return false;
+        return IsSafeTempDir(root);
+    }
+
+    /// <summary>폴더 삭제 — 읽기 전용 사본(읽기 전용 속성)이 있으면 속성을 풀고 다시. 재분석 지점은 따라가지 않고 링크만 제거</summary>
     private static void ForceDeleteDir(string d)
     {
-        try { if (Directory.Exists(d)) Directory.Delete(d, true); }
+        try
+        {
+            if (!Directory.Exists(d)) return;
+            if ((File.GetAttributes(d) & FileAttributes.ReparsePoint) != 0)
+            {
+                Directory.Delete(d, false);
+                return;
+            }
+            Directory.Delete(d, true);
+        }
         catch (UnauthorizedAccessException)
         {
             try
             {
-                foreach (var f in Directory.EnumerateFiles(d, "*", SearchOption.AllDirectories))
+                if ((File.GetAttributes(d) & FileAttributes.ReparsePoint) != 0)
+                {
+                    Directory.Delete(d, false);
+                    return;
+                }
+                var opts = new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint, IgnoreInaccessible = true };
+                foreach (var f in Directory.EnumerateFiles(d, "*", opts))
                     try { File.SetAttributes(f, FileAttributes.Normal); } catch { }
                 Directory.Delete(d, true);
             }
@@ -772,12 +814,14 @@ public partial class SftpPanel
     {
         try
         {
-            if (!Directory.Exists(OpenTempRoot)) return;
+            if (!IsSafeTempTree(OpenTempRoot)) return;
             var now = DateTime.UtcNow;
             foreach (var hostDir in Directory.GetDirectories(OpenTempRoot))
             {
+                if (!IsSafeTempDir(hostDir)) continue;
                 foreach (var d in Directory.GetDirectories(hostDir))
                 {
+                    if (!IsSafeTempDir(d)) continue;
                     var latest = LatestFileWriteUtc(d);
                     var dirTime = Directory.GetLastWriteTimeUtc(d);
                     if (IsStaleOpenCopy(d, OpenTempRoot, dirTime > latest ? dirTime : latest, now, OpenCopyMaxAge))
@@ -823,11 +867,14 @@ public partial class SftpPanel
     {
         try
         {
-            if (!Directory.Exists(root)) return;
+            if (!IsSafeTempTree(root)) return;
             foreach (var hostDir in Directory.GetDirectories(root))
-            foreach (var d in Directory.GetDirectories(hostDir))
-                if (!IsEditDirHeld(d) && Directory.GetLastWriteTimeUtc(d) < cutoff && LatestFileWriteUtc(d) < cutoff && !IsEditDirLocked(d))
-                    ForceDeleteDir(d);
+            {
+                if (!IsSafeTempDir(hostDir)) continue;
+                foreach (var d in Directory.GetDirectories(hostDir))
+                    if (IsSafeTempDir(d) && !IsEditDirHeld(d) && Directory.GetLastWriteTimeUtc(d) < cutoff && LatestFileWriteUtc(d) < cutoff && !IsEditDirLocked(d))
+                        ForceDeleteDir(d);
+            }
         }
         catch { }
     }
@@ -836,7 +883,10 @@ public partial class SftpPanel
     {
         try
         {
-            return Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories)
+            if (!Directory.Exists(dir) || (File.GetAttributes(dir) & FileAttributes.ReparsePoint) != 0)
+                return DateTime.MaxValue;
+            var opts = new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint, IgnoreInaccessible = true };
+            return Directory.EnumerateFiles(dir, "*", opts)
                 .Select(File.GetLastWriteTimeUtc).DefaultIfEmpty(DateTime.MinValue).Max();
         }
         catch { return DateTime.MaxValue; }   // 못 읽으면 지우지 않는다

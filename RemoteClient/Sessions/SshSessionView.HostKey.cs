@@ -74,8 +74,9 @@ public sealed partial class SshSessionView
         }
         if (sibling.Verdict == SshAuth.SiblingVerdict.Rejected) known = KnownHostStore.RejectedMark(fp);   // 전에 거부한 키 — 다시 묻는다
 
-        // 다른 주소에 신뢰한 키가 있는데 형식만 다름 — 같은 서버인지 확인할 수 없으므로 설정(SshHostKeyPrompt)과 무관하게 항상 묻는다
-        var otherType = sibling.Verdict == SshAuth.SiblingVerdict.OtherType;
+        // 다른 주소에 신뢰한 키가 있는데 형식만 다름 · OpenSSH known_hosts 에 다른 형식의 키가 있음 — 같은 서버인지 확인할 수 없으므로 설정(SshHostKeyPrompt)과 무관하게 항상 묻는다
+        var openSshOtherType = openSsh == OpenSshKnownHosts.Verdict.OtherType;
+        var otherType = sibling.Verdict == SshAuth.SiblingVerdict.OtherType || openSshOtherType;
 
         // 처음 보는 서버: 설정이 꺼져 있으면(기본) 확인 없이 저장하고 접속 (ssh 의 StrictHostKeyChecking=accept-new)
         // 저장된 키와 다른 경우(중간자 공격 가능)·다른 주소의 키와 형식이 다른 경우와 사용자가 전에 거부한 키는 아래에서 항상 묻는다
@@ -91,6 +92,10 @@ public sealed partial class SshSessionView
         var (title, msg, detail, icon) = openSsh == OpenSshKnownHosts.Verdict.Mismatch
             ? (L.T("호스트키가 바뀌었습니다"),
                L.T("OpenSSH(known_hosts)에 저장된 이 서버의 키와 다릅니다. 서버를 다시 설치했거나 IP 가 다른 서버로 바뀐 경우가 아니라면 중간자 공격일 수 있습니다.\n그래도 이 키를 신뢰하고 접속할까요?"),
+               $"{key}\n{fp}", MessageBoxImage.Warning)
+            : openSshOtherType
+            ? (L.T("호스트키 형식이 다릅니다"),
+               L.T("OpenSSH(known_hosts)에 이미 다른 형식의 호스트키가 등록돼 있어 같은 서버인지 확인할 수 없습니다. 서버의 키 종류가 바뀌었거나 다른 서버(중간자 공격)일 수 있습니다.\n그래도 이 키를 신뢰하고 접속할까요?"),
                $"{key}\n{fp}", MessageBoxImage.Warning)
             : otherType
             ? (L.T("호스트키 형식이 다릅니다"),

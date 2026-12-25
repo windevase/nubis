@@ -173,7 +173,11 @@ public static partial class ReadOnlyCommands
             {
                 name = PsWmiResolveParam(p, names);
                 if (name == null) { reason = $"알 수 없거나 모호한 WMI 매개변수 {a.Text}"; return false; }
-                if (PsWmiSwitches.Contains(name)) continue;
+                if (PsWmiSwitches.Contains(name))
+                {
+                    if (a.Text.IndexOf(':') >= 0) { reason = $"WMI 스위치 매개변수에 콜론 값({a.Text})"; return false; }
+                    continue;
+                }
                 var colon = a.Text.IndexOf(':');
                 if (colon >= 0 && colon < a.Text.Length - 1) values.Add(new PsTok { Kind = PsKind.Str, Text = a.Text[(colon + 1)..] });
                 else
@@ -285,6 +289,7 @@ public static partial class ReadOnlyCommands
                 }
                 if (!isWinEvent && "list".StartsWith(p, StringComparison.Ordinal))
                 {
+                    if (colon >= 0) { reason = $"Get-EventLog -List 스위치에 콜론 값({a.Text})"; return false; }
                     hasList = true;
                     continue;
                 }
@@ -462,7 +467,11 @@ public static partial class ReadOnlyCommands
             {
                 var m = names.Contains(p) ? p : names.Where(n => n.StartsWith(p, StringComparison.Ordinal)).Take(2).ToList() is { Count: 1 } one ? one[0] : null;
                 if (m == null || m is "expandproperty" or "inputobject") return false;
-                if (m is "unique" or "wait") continue;
+                if (m is "unique" or "wait")
+                {
+                    if (a.Text.IndexOf(':') >= 0) return false;
+                    continue;
+                }
                 var colon = a.Text.IndexOf(':');
                 var attached = colon >= 0 && colon < a.Text.Length - 1;
                 if (attached)

@@ -492,12 +492,41 @@ public static class KubectlArgs
             Path.Combine(home, ".kube"), Path.Combine(home, ".aws"), Path.Combine(home, ".azure"), Path.Combine(home, ".oci"),
             Path.Combine(home, ".tccli"), Path.Combine(home, ".docker"), Path.Combine(home, ".config", "gcloud"), Path.Combine(appData, "gcloud"),
         };
+        void AddIfValid(string? raw, bool isAws = false)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) return;
+            var p = raw.Trim().Trim('"').Trim();
+            if (p == "~") p = home;
+            else if (p.StartsWith("~/", StringComparison.Ordinal) || p.StartsWith("~\\", StringComparison.Ordinal))
+                p = Path.Combine(home, p[2..].TrimStart('/', '\\'));
+            p = Environment.ExpandEnvironmentVariables(p).Trim();
+            if (p.Length == 0 || !Path.IsPathFullyQualified(p) || McpImport.IsUncLike(p) || McpHelpers.IsDevicePathPrefix(p)) return;
+            string full;
+            try { full = Path.GetFullPath(p); } catch { return; }
+            if (Path.GetPathRoot(full) is { } pr && string.Equals(pr.TrimEnd('\\', '/'), full.TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase)) return;
+            dirs.Add(full);
+            if (isAws)
+            {
+                var parent = Path.GetDirectoryName(full);
+                if (!string.IsNullOrEmpty(parent) && !McpImport.IsUncLike(parent) && !McpHelpers.IsDevicePathPrefix(parent) &&
+                    !(Path.GetPathRoot(parent) is { } ppr && string.Equals(ppr.TrimEnd('\\', '/'), parent.TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase)))
+                    dirs.Add(Path.Combine(parent, "credentials"));
+            }
+        }
         try
         {
-            foreach (var v in SettingsStore.Current.CloudPaths.Values)
-                if (!string.IsNullOrWhiteSpace(v)) dirs.Add(v.Trim());
+            foreach (var (key, val) in SettingsStore.Current.CloudPaths)
+                AddIfValid(val, isAws: key.Equals(nameof(CloudProvider.Aws), StringComparison.OrdinalIgnoreCase));
+            foreach (var provider in Enum.GetValues<CloudProvider>())
+                AddIfValid(CloudPaths.Effective(provider), isAws: provider == CloudProvider.Aws);
         }
         catch { }
+        AddIfValid(Environment.GetEnvironmentVariable("AWS_CONFIG_FILE"), isAws: true);
+        AddIfValid(Environment.GetEnvironmentVariable("AWS_SHARED_CREDENTIALS_FILE"));
+        AddIfValid(Environment.GetEnvironmentVariable("GOOGLE_APPLICATION_CREDENTIALS"));
+        AddIfValid(Environment.GetEnvironmentVariable("CLOUDSDK_CONFIG"));
+        AddIfValid(Environment.GetEnvironmentVariable("AZURE_CONFIG_DIR"));
+        AddIfValid(Environment.GetEnvironmentVariable("OCI_CLI_CONFIG_FILE"));
         return dirs;
     }
 
@@ -508,14 +537,20 @@ public static class KubectlArgs
     private static bool IsProtectedPath(string path, IReadOnlyList<string> protectedDirs)
     {
         static bool Sep(char c) => c is '\\' or '/';
-        if (path.Length >= 2 && Sep(path[0]) && Sep(path[1])) return true;                          // \\srv\share · \\?\ · //
-        if (path.StartsWith(@"\??\", StringComparison.Ordinal) || path.StartsWith("/??/", StringComparison.Ordinal)) return true; // \??\ NT device path
-        if (path.Length >= 2 && path[1] == ':' && (path.Length == 2 || !Sep(path[2]))) return true; // C: · C:상대
-        if (path.IndexOf(':', Math.Min(2, path.Length)) >= 0) return true;                          // file:stream
+        var t = path.Trim();
+        if (McpHelpers.IsDevicePathPrefix(t) || McpImport.IsUncLike(t)) return true;
+        if (t.Length >= 2 && Sep(t[0]) && Sep(t[1])) return true;                                  // \\srv\share · \\?\ · //
+        if (t.StartsWith(@"\??\", StringComparison.Ordinal) || t.StartsWith("/??/", StringComparison.Ordinal)) return true; // \??\ NT device path
+        if (t.Length >= 2 && t[1] == ':' && (t.Length == 2 || !Sep(t[2]))) return true;             // C: · C:상대
+        if (t.IndexOf(':', Math.Min(2, t.Length)) >= 0) return true;                                // file:stream
         string full;
-        try { full = Path.GetFullPath(path, Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)); }
+        try { full = Path.GetFullPath(t, Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)); }
         catch { return true; }
+        if (McpImport.IsUncLike(full) || McpHelpers.IsDevicePathPrefix(full)) return true;
         var final = McpHelpers.FinalPath(full);
+        if (McpImport.IsUncLike(final) || McpHelpers.IsDevicePathPrefix(final)) return true;
+        if (McpHelpers.BlockedLocalCredentialReason(full, final, sshDir: null, allowSshDir: false, allowKubeDir: false, verb: "읽을") != null)
+            return true;
         static bool Under(string p, string dir)
         {
             var d = dir.TrimEnd('\\', '/') + Path.DirectorySeparatorChar;
@@ -524,8 +559,11 @@ public static class KubectlArgs
         }
         foreach (var dir in protectedDirs)
         {
+            var trimmed = dir?.Trim() ?? "";
+            if (trimmed.Length == 0 || !Path.IsPathFullyQualified(trimmed) || McpImport.IsUncLike(trimmed) || McpHelpers.IsDevicePathPrefix(trimmed)) continue;
             string d;
-            try { d = Path.GetFullPath(dir); } catch { continue; }
+            try { d = Path.GetFullPath(trimmed); } catch { continue; }
+            if (Path.GetPathRoot(d) is { } pr && string.Equals(pr.TrimEnd('\\', '/'), d.TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase)) continue;
             var dFinal = McpHelpers.FinalPath(d);
             foreach (var p in new[] { full, final })
                 foreach (var q in new[] { d, dFinal })
@@ -629,16 +667,18 @@ public static class Kubectl
     {
         if (!string.IsNullOrWhiteSpace(configured))
         {
-            var p = Environment.ExpandEnvironmentVariables(configured.Trim().Trim('"'));
-            if (McpImport.IsUncLike(p) || p.StartsWith(@"\??\", StringComparison.Ordinal) || p.StartsWith("/??/", StringComparison.Ordinal)) return null;
+            var p = Environment.ExpandEnvironmentVariables(configured.Trim().Trim('"').Trim()).Trim().Trim('"').Trim();
+            if (p.Length == 0 || !Path.IsPathFullyQualified(p) || McpImport.IsUncLike(p) || McpHelpers.IsDevicePathPrefix(p) || p.StartsWith("file:", StringComparison.OrdinalIgnoreCase))
+                return null;
             return File.Exists(p) ? p : null;
         }
         foreach (var dir in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(';', StringSplitOptions.RemoveEmptyEntries))
         {
             try
             {
-                var d = dir.Trim().Trim('"');
-                if (McpImport.IsUncLike(d) || d.StartsWith(@"\??\", StringComparison.Ordinal) || d.StartsWith("/??/", StringComparison.Ordinal)) continue;
+                var d = dir.Trim().Trim('"').Trim();
+                if (d.Length == 0 || !Path.IsPathFullyQualified(d) || McpImport.IsUncLike(d) || McpHelpers.IsDevicePathPrefix(d) || d.StartsWith("file:", StringComparison.OrdinalIgnoreCase))
+                    continue;
                 var p = Path.Combine(d, "kubectl.exe");
                 if (File.Exists(p)) return p;
             }

@@ -385,13 +385,13 @@ public partial class MainWindow
                       $"add={adds} update={updates}" +
                       (args.Group != null ? $" group=\"{McpHelpers.VisibleControlChars(args.Group)}\"" : args.GroupPrefix != null ? $" group_prefix=\"{McpHelpers.VisibleControlChars(args.GroupPrefix)}\"" : "") +
                       $" ssh_vault={sshVault?.Name ?? "-"} rdp_vault={rdpVault?.Name ?? "-"}";
-        var auditTargets = selected.Select(r => $"{McpHelpers.VisibleControlChars(r.NameText)} ({r.ProtocolText} {McpHelpers.VisibleControlChars(r.AddressText)}:{r.PortText})" + McpImport.RdpExtras(r, translate: false)).ToList();
+        var auditTargets = selected.Select(r => $"{McpHelpers.VisibleControlChars(r.NameText)} ({r.ProtocolText} {McpHelpers.VisibleControlChars(r.AddressText)}:{r.PortText})" + McpImport.RdpExtras(r, translate: false) + McpImport.JumpExtras(r, translate: false)).ToList();
 
         var description = L.T("가져온 서버를 Nubis 호스트 목록에 등록합니다. 비밀번호는 가져오지 않으며, 계정은 지정한 Vault 계정으로만 연결됩니다. 주소와 Vault 계정이 맞는지 확인하세요.") +
                           "\n" + L.F("출처: {0}", label) +
                           "\n" + L.F("새 호스트 {0}개 추가 · 기존 호스트 {1}개 갱신 (이름·그룹·사용자명)", adds, updates) +
-                          // .rdp 의 RD 게이트웨이 — 로그인이 그 서버를 지나간다 (add_host rdp_gateway 승인과 같은 안내)
-                          (McpImport.AnyGateway(selected) ? L.T("\n점프 서버·RD 게이트웨이를 거쳐 접속하면 로그인이 그 서버를 지나갑니다. 믿을 수 있는 서버인지 확인하세요.") : "");
+                          // .rdp 의 RD 게이트웨이 · ssh_config 의 점프 서버 — 로그인이 그 서버를 지나간다 (add_host rdp_gateway 승인과 같은 안내)
+                          (McpImport.AnyRoutingHost(selected) ? L.T("\n점프 서버·RD 게이트웨이를 거쳐 접속하면 로그인이 그 서버를 지나갑니다. 믿을 수 있는 서버인지 확인하세요.") : "");
         if (!await AskApprovalAsync("import_hosts", L.F("Claude 가 호스트 {0}개 가져오기를 요청합니다", selected.Count),
                 description, McpImport.ApprovalTargets(selected), command))
         {

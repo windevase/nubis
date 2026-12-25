@@ -562,7 +562,9 @@ public static class WinRm
             // WinRM 이 아닌 응답(다른 서비스·프록시 오류 페이지 등)은 연결 실패처럼 다음 포트로 넘어갈 수 있게 Fatal 이 아닌 예외로
             catch { throw new InvalidOperationException($"HTTP {(int)code}: 응답을 해석할 수 없습니다. {CloudProviders_FirstLine(body)}"); }
             // SOAP 봉투로 답한 경우만 WinRM 으로 확인 — XML 을 돌려주는 다른 TLS 서비스의 인증서를 고정해 5985 를 영구히 막지 않게
-            if (doc.Root?.Name == S + "Envelope") OnWsManVerified();
+            if (doc.Root?.Name != S + "Envelope")
+                throw new InvalidOperationException($"HTTP {(int)code}: WinRM SOAP 응답이 아닙니다. {CloudProviders_FirstLine(body)}");
+            OnWsManVerified();
             var fault = doc.Descendants(S + "Fault").FirstOrDefault();
             if (fault != null) throw new WinRmFaultException(fault);
             return doc;

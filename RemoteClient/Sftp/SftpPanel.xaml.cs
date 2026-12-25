@@ -578,16 +578,26 @@ public partial class SftpPanel : UserControl
         // 두 번 불려도(탭 닫기 + 창 닫기 등) 같은 정리를 기다리게 — 두 번째가 바로 끝나 SSH 연결을 먼저 닫지 않게
         if (_closeTask != null) return _closeTask;
         _closed = true;   // 지금 연결 중인 ClientCoreAsync 는 연결이 끝나면 스스로 닫는다
-        _sudoPassword = null;
-        _sudoLoginPasswordUsed = null;
         // 여기서 예외가 나가면 부르는 쪽(CloseSession)의 SSH 정리가 통째로 빠진다 — 동기 부분은 무엇도 던지지 않게
         List<EditSession> sessions = [];
         var uploading = false;
         List<string> temps = [];
         Window? owner = null;
         SftpClient? c = null;
+        SshClient? shell = null;
+        string? runAs = null;
+        (HostEntry Host, string User, string Password)? auth = null;
+        var loginPw = "";
+        string? sudoPw = null;
         try
         {
+            shell = _getShell?.Invoke();
+            runAs = _runAs;
+            auth = _getAuth();
+            loginPw = SudoLoginPassword?.Invoke() ?? auth?.Password ?? "";
+            sudoPw = _sudoPassword;
+            _sudoPassword = null;
+            _sudoLoginPasswordUsed = null;
             sessions = _edits.Values.ToList();
             uploading = sessions.Any(ed => ed.Uploading);
             foreach (var ed in sessions)
@@ -634,8 +644,45 @@ public partial class SftpPanel : UserControl
                     try { locked = await _clientLock.WaitAsync(Timeout.InfiniteTimeSpan, budget.Token); }
                     catch (OperationCanceledException) { }
                 }
-                foreach (var s in sessions)
-                    if (await FlushEditOnCloseAsync(locked ? c : null, s, locked, budget.Token) is { } err) failures.Add(err);
+                SftpClient? reopened = null;
+                try
+                {
+                    if (locked && c is not { IsConnected: true } && shell is { IsConnected: true } && !budget.IsCancellationRequested)
+                    {
+                        var hasDirty = sessions.Any(s =>
+                        {
+                            try { return ReadEditFile(s.Local) is { } read && read.Hash != s.Hash; }
+                            catch { return false; }
+                        });
+                        try
+                        {
+                            reopened = TryReopenClientForClose(c, hasDirty, shell is { IsConnected: true }, () =>
+                            {
+                                var nc = runAs != null && auth != null
+                                    ? SudoSftp.Open(shell, runAs, loginPw, sudoPw, _ => null).Client
+                                    : SharedSftpClient.TryOpen(shell);
+                                if (nc != null) nc.OperationTimeout = SftpOperationTimeout;
+                                return nc;
+                            });
+                        }
+                        catch (Exception ex)
+                        {
+                            Debug.WriteLine($"SFTP 패널 닫기 중 편집 업로드용 재연결 실패: {ex.Message}");
+                        }
+                        finally
+                        {
+                            loginPw = "";
+                            sudoPw = null;
+                        }
+                    }
+                    var flushClient = locked ? (reopened ?? c) : null;
+                    foreach (var s in sessions)
+                        if (await FlushEditOnCloseAsync(flushClient, s, locked, budget.Token) is { } err) failures.Add(err);
+                }
+                finally
+                {
+                    SshAuth.DisposeClient(reopened);
+                }
             }
             catch (Exception ex) { Debug.WriteLine($"SFTP 패널 닫기 중 편집 업로드 실패: {ex.Message}"); }
             finally
@@ -672,6 +719,20 @@ public partial class SftpPanel : UserControl
     }
 
     private Task? _closeTask;
+
+    /// <summary>
+    /// 닫을 때 기존 SFTP 클라이언트가 끊겼거나 비어 있고 저장된 미업로드 편집본이 있으면,
+    /// 살아 있는 터미널 연결 위에서 비대화형으로 새 클라이언트를 열어 올릴 수 있게 한다.
+    /// </summary>
+    internal static SftpClient? TryReopenClientForClose(
+        SftpClient? existing,
+        bool hasDirtyEdits,
+        bool shellConnected,
+        Func<SftpClient?> reopen)
+    {
+        if (existing is { IsConnected: true } || !hasDirtyEdits || !shellConnected) return null;
+        return reopen();
+    }
 
     /// <summary>탭을 닫을 때 연결 잠금 대기 + 마지막 편집 업로드에 쓰는 전체 시간 (SshSessionView 는 이 안에 SSH 연결을 닫는다)</summary>
     public static readonly TimeSpan CloseBudget = TimeSpan.FromMinutes(2);

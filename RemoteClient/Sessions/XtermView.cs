@@ -188,11 +188,15 @@ public sealed class XtermView : UserControl
         catch { }
     }
 
+    internal static bool ShouldInitWeb(bool closed, bool failed, bool initializing, bool hasCore) =>
+        !closed && !failed && !initializing && !hasCore;
+
     private async Task InitWebAsync()
     {
         // _closed 먼저 — Dispose 된 WebView2 의 CoreWebView2 속성은 예외를 낸다
+        // 초기화 실패(_failed) 후 다시 Loaded 가 와도 재진입해 정적 _env 를 덮어쓰지 않게 막는다
         // 초기화 중에 Loaded 가 또 오면(탭이 트리에서 빠졌다 다시 들어옴) 처리기를 두 번 달지 않게 — 두 번 달면 키 입력이 두 번 간다
-        if (_closed || _initializing || _web.CoreWebView2 != null) return;
+        if (_closed || _failed || _initializing || !ShouldInitWeb(_closed, _failed, _initializing, _web.CoreWebView2 != null)) return;
         _initializing = true;
         try { await InitWebCoreAsync(); }
         finally { _initializing = false; }
@@ -200,49 +204,69 @@ public sealed class XtermView : UserControl
 
     private bool _initializing;
 
-    private async Task InitWebCoreAsync()
+    internal static async Task<Exception?> RunWebInitGuardAsync(
+        Func<Task> init,
+        Func<bool> isClosed,
+        Action onFailure)
     {
-        _env ??= CoreWebView2Environment.CreateAsync(null, AppPaths.WebViewDir, new CoreWebView2EnvironmentOptions(
-            // 터미널 화면은 같은 로컬 페이지라 렌더러 하나를 공유하고, 브라우저 부가 기능(동기화·번역·SmartScreen 등)은 끈다
-            "--renderer-process-limit=1 --disable-background-networking --disable-component-update --disable-sync " +
-            "--disable-features=msSmartScreenProtection,Translate,SpareRendererForSitePerProcess,AutofillServerCommunication,msEdgeTranslate," +
-            // Windows 11 스타일 오버레이 스크롤바는 마우스가 없으면 막대를 완전히 숨긴다 — terminal.html 의 "평소엔 옅게" 스크롤바가
-            // 보이지 않아 SSH 탭에 스크롤바가 없는 것처럼 보였다
-            "msOverlayScrollbarWinStyle,msOverlayScrollbarWinStyleAnimation" +
-            // 글자 위주 화면이라 GPU 없이도 충분 — 기본은 꺼서 GPU 프로세스 메모리 절약 (Settings 에서 켤 수 있음)
-            (SettingsStore.Current.TerminalGpu ? "" : " --disable-gpu --disable-gpu-compositing")));
         try
         {
-            await _web.EnsureCoreWebView2Async(await _env);
+            await init();
+            return null;
         }
-        catch (Exception) when (_closed)
+        catch (Exception) when (isClosed())
         {
             // 초기화 중에 탭이 닫혀 WebView2 가 Dispose 됨 — 환경은 멀쩡하므로 버리지 않는다
             // (버리면 다음 탭이 새 환경·브라우저 프로세스를 또 만든다)
-            return;
+            return null;
         }
         catch (Exception ex)
         {
+            onFailure();
+            return ex;
+        }
+    }
+
+    private async Task InitWebCoreAsync()
+    {
+        var ex = await RunWebInitGuardAsync(async () =>
+        {
+            _env ??= CoreWebView2Environment.CreateAsync(null, AppPaths.WebViewDir, new CoreWebView2EnvironmentOptions(
+                // 터미널 화면은 같은 로컬 페이지라 렌더러 하나를 공유하고, 브라우저 부가 기능(동기화·번역·SmartScreen 등)은 끈다
+                "--renderer-process-limit=1 --disable-background-networking --disable-component-update --disable-sync " +
+                "--disable-features=msSmartScreenProtection,Translate,SpareRendererForSitePerProcess,AutofillServerCommunication,msEdgeTranslate," +
+                // Windows 11 스타일 오버레이 스크롤바는 마우스가 없으면 막대를 완전히 숨긴다 — terminal.html 의 "평소엔 옅게" 스크롤바가
+                // 보이지 않아 SSH 탭에 스크롤바가 없는 것처럼 보였다
+                "msOverlayScrollbarWinStyle,msOverlayScrollbarWinStyleAnimation" +
+                // 글자 위주 화면이라 GPU 없이도 충분 — 기본은 꺼서 GPU 프로세스 메모리 절약 (Settings 에서 켤 수 있음)
+                (SettingsStore.Current.TerminalGpu ? "" : " --disable-gpu --disable-gpu-compositing")));
+            await _web.EnsureCoreWebView2Async(await _env);
+            if (_closed) return;
+
+            var core = _web.CoreWebView2!;
+            core.Settings.AreDefaultContextMenusEnabled = false;
+            core.Settings.AreBrowserAcceleratorKeysEnabled = false;
+            core.Settings.IsZoomControlEnabled = false;
+            core.Settings.IsStatusBarEnabled = false;
+            core.Settings.AreDevToolsEnabled = false;
+            core.SetVirtualHostNameToFolderMapping(PageHost,
+                Path.Combine(AppContext.BaseDirectory, "wwwroot"), CoreWebView2HostResourceAccessKind.DenyCors);
+            core.WebMessageReceived += OnWebMessage;
+            core.ProcessFailed += OnProcessFailed;
+            core.NewWindowRequested += OnNewWindowRequested;
+            core.NavigationStarting += OnNavigationStarting;
+            core.Navigate(PageUrl);
+        }, () => _closed, () =>
+        {
             // 실패한 환경을 붙들고 있으면 앱을 다시 켤 때까지 모든 터미널이 안 열리므로 다음 시도에서 새로 만든다
             _env = null;
-            ShowNotice(L.F("터미널 화면(WebView2)을 초기화하지 못했습니다.\n{0}\n\nMicrosoft Edge WebView2 런타임 설치 여부를 확인한 뒤 탭을 다시 여세요.", ex.Message));
-            return;
-        }
-        if (_closed) return;
+            _failed = true;
+            _room.Set();
+            IsReady = false;
+        });
 
-        var core = _web.CoreWebView2!;
-        core.Settings.AreDefaultContextMenusEnabled = false;
-        core.Settings.AreBrowserAcceleratorKeysEnabled = false;
-        core.Settings.IsZoomControlEnabled = false;
-        core.Settings.IsStatusBarEnabled = false;
-        core.Settings.AreDevToolsEnabled = false;
-        core.SetVirtualHostNameToFolderMapping(PageHost,
-            Path.Combine(AppContext.BaseDirectory, "wwwroot"), CoreWebView2HostResourceAccessKind.DenyCors);
-        core.WebMessageReceived += OnWebMessage;
-        core.ProcessFailed += OnProcessFailed;
-        core.NewWindowRequested += OnNewWindowRequested;
-        core.NavigationStarting += OnNavigationStarting;
-        core.Navigate(PageUrl);
+        if (ex != null)
+            ShowNotice(L.F("터미널 화면(WebView2)을 초기화하지 못했습니다.\n{0}\n\nMicrosoft Edge WebView2 런타임 설치 여부를 확인한 뒤 탭을 다시 여세요.", ex.Message));
     }
 
     /// <summary>앱의 터미널 페이지(https://app.local/...)인지. 다른 출처의 메시지·이동은 받지 않는다</summary>

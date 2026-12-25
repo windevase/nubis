@@ -194,7 +194,8 @@ public sealed class GcpProvider : ICloudProvider
                 if (warn.Str("code") == "UNREACHABLE") errors.Add($"{scope.Name}: {warn.Str("message")}");
             }
             foreach (var scope in items.EnumerateObject()) AddInstances(scope.Value, result, errors);
-            foreach (var u in r.Arr("unreachables")) errors.Add($"{u.GetString()}: unreachable");
+            foreach (var u in r.Arr("unreachables"))
+                errors.Add(u.ValueKind == JsonValueKind.String ? $"{u.GetString()}: unreachable" : "GCP: unreachable zone");
             page = r.Str("nextPageToken");
             if (page.Length == 0) page = null;
             else if (!seenPages.Add(page))
@@ -217,8 +218,8 @@ public sealed class GcpProvider : ICloudProvider
             }
             var nic = inst.Arr("networkInterfaces").FirstOrDefault();
             var pub = nic.Arr("accessConfigs").Select(a => a.Str("natIP")).FirstOrDefault(x => x.Length > 0) ?? "";
-            var boot = inst.Arr("disks").FirstOrDefault(d => d.TryGetProperty("boot", out var b) && b.GetBoolean());
-            var licenses = boot.Arr("licenses").Select(l => Last(l.GetString())).ToList();
+            var boot = inst.Arr("disks").FirstOrDefault(d => d.ValueKind == JsonValueKind.Object && d.TryGetProperty("boot", out var b) && b.ValueKind == JsonValueKind.True);
+            var licenses = boot.Arr("licenses").Where(l => l.ValueKind == JsonValueKind.String).Select(l => Last(l.GetString())).ToList();
             var os = licenses.FirstOrDefault(l => l.Contains("windows", StringComparison.OrdinalIgnoreCase)) ?? licenses.FirstOrDefault() ?? "";
             var win = os.Contains("windows", StringComparison.OrdinalIgnoreCase) ||
                       boot.Arr("guestOsFeatures").Any(g => g.Str("type") == "WINDOWS");
@@ -308,33 +309,51 @@ public sealed class GcpProvider : ICloudProvider
     /// </summary>
     internal static ClusterFetchResult ParseGkeClusters(JsonElement r, string project)
     {
+        if (r.ValueKind != JsonValueKind.Object)
+            throw new InvalidOperationException("GKE clusters list: unexpected response (not an object)");
+        JsonElement clustersProp = default;
+        if (r.TryGetProperty("clusters", out clustersProp) && clustersProp.ValueKind != JsonValueKind.Array)
+            throw new InvalidOperationException("GKE clusters list: unexpected 'clusters' value");
+        JsonElement missingProp = default;
+        if (r.TryGetProperty("missingZones", out missingProp) && missingProp.ValueKind != JsonValueKind.Array)
+            throw new InvalidOperationException("GKE clusters list: unexpected 'missingZones' value");
+
         var items = new List<CloudCluster>();
-        var errors = r.Arr("missingZones").Select(z => $"{z.GetString()}: unreachable").ToList();
+        var errors = new List<string>();
+        if (missingProp.ValueKind == JsonValueKind.Array)
+            foreach (var z in missingProp.EnumerateArray())
+                errors.Add(z.ValueKind == JsonValueKind.String ? $"{z.GetString()}: unreachable" : "GKE: unreachable zone");
         var protectedIds = new List<string>();
-        foreach (var c in r.Arr("clusters"))
-        {
-            var name = c.Str("name");
-            var location = c.Str("location");
-            if (name.Length == 0)
+        if (clustersProp.ValueKind == JsonValueKind.Array)
+            foreach (var c in clustersProp.EnumerateArray())
             {
-                errors.Add(L.T("GKE: 클러스터 이름이 비어 있어 동기화에서 제외했습니다 (삭제 판단 안 함)"));
-                continue;
+                if (c.ValueKind != JsonValueKind.Object)
+                {
+                    errors.Add(L.T("GKE: 잘못된 클러스터 항목을 건너뛰었습니다 (삭제 판단 안 함)"));
+                    continue;
+                }
+                var name = c.Str("name");
+                var location = c.Str("location");
+                if (name.Length == 0)
+                {
+                    errors.Add(L.T("GKE: 클러스터 이름이 비어 있어 동기화에서 제외했습니다 (삭제 판단 안 함)"));
+                    continue;
+                }
+                var selfLink = c.Str("selfLink");
+                var id = "gke:" + (selfLink.Length > 0 ? selfLink : $"projects/{project}/locations/{location}/clusters/{name}");
+                var (host, ca) = GkeEndpoint(c);
+                if (host.Length == 0)
+                {
+                    protectedIds.Add(id);
+                    errors.Add($"{location} · {name}: no usable control plane endpoint (status {c.Str("status")})");
+                    continue;
+                }
+                var server = "https://" + host;
+                var ctx = $"gke_{project}_{location}_{name}";
+                var kubeconfig = Kubeconfig.BuildExec(ctx, server, ca, "gke-gcloud-auth-plugin", GkeAuthPluginArgs);
+                items.Add(new CloudCluster(id, name, location, server, c.Str("currentMasterVersion"),
+                    CloudCluster.NormalizeState(c.Str("status")), K8sAuthKind.Gcp, kubeconfig, ctx));
             }
-            var selfLink = c.Str("selfLink");
-            var id = "gke:" + (selfLink.Length > 0 ? selfLink : $"projects/{project}/locations/{location}/clusters/{name}");
-            var (host, ca) = GkeEndpoint(c);
-            if (host.Length == 0)
-            {
-                protectedIds.Add(id);
-                errors.Add($"{location} · {name}: no usable control plane endpoint (status {c.Str("status")})");
-                continue;
-            }
-            var server = "https://" + host;
-            var ctx = $"gke_{project}_{location}_{name}";
-            var kubeconfig = Kubeconfig.BuildExec(ctx, server, ca, "gke-gcloud-auth-plugin", GkeAuthPluginArgs);
-            items.Add(new CloudCluster(id, name, location, server, c.Str("currentMasterVersion"),
-                CloudCluster.NormalizeState(c.Str("status")), K8sAuthKind.Gcp, kubeconfig, ctx));
-        }
         return new ClusterFetchResult(items, errors) { ProtectedIds = protectedIds };
     }
 }

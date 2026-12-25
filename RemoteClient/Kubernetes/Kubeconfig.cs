@@ -465,13 +465,21 @@ public static partial class Kubeconfig
         return copy;
     }
 
-    /// <summary>context 맵 사본 — cluster·user·namespace 는 문자열이므로 plain 으로 적혀 있으면(예: cluster: 456) 큰따옴표로 바꾼다</summary>
+    /// <summary>context 맵 사본 — cluster·user 는 문자열이므로 plain 으로 적혀 있으면(예: cluster: 456) 큰따옴표로 바꾸고, namespace 는 RFC 1123 규칙에 맞을 때만 남긴다</summary>
     private static YamlMappingNode CopyContext(YamlMappingNode ctx)
     {
         var copy = new YamlMappingNode();
         foreach (var (k, v) in ctx.Children)
-            copy.Add(k, k is YamlScalarNode { Value: "cluster" or "user" or "namespace" } && v is YamlScalarNode { Style: ScalarStyle.Plain or ScalarStyle.Any, Value: { } s }
+        {
+            if (k is YamlScalarNode { Value: "namespace" })
+            {
+                if (v is YamlScalarNode { Value: { } ns } && K8sCluster.IsValidNamespace(ns.Trim()))
+                    copy.Add(k, Q(ns.Trim()));
+                continue;
+            }
+            copy.Add(k, k is YamlScalarNode { Value: "cluster" or "user" } && v is YamlScalarNode { Style: ScalarStyle.Plain or ScalarStyle.Any, Value: { } s }
                 ? Q(s) : v);
+        }
         return copy;
     }
 

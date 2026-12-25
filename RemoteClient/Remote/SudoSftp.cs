@@ -19,11 +19,20 @@ namespace Nubis;
 /// </summary>
 public static class SudoSftp
 {
+    internal const string ServerTag = "NUBIS_SFTP=";
+    internal const string HomeTag = "NUBIS_HOME=";
+
     /// <summary>sftp-server 위치 찾기: sshd_config 의 Subsystem 경로 → 배포판별 기본 경로</summary>
     public const string FindServerScript =
         "/bin/sh -c 'p=$(awk '\''$1==\"Subsystem\" && $2==\"sftp\" {print $3; exit}'\'' /etc/ssh/sshd_config 2>/dev/null); " +
         "for c in \"$p\" /usr/lib/openssh/sftp-server /usr/libexec/openssh/sftp-server /usr/lib/ssh/sftp-server /usr/libexec/sftp-server /usr/lib/sftp-server; do " +
-        "case \"$c\" in /*) [ -f \"$c\" ] && [ -x \"$c\" ] && { echo \"$c\"; exit 0; };; esac; done; exit 1'";
+        "case \"$c\" in /*) [ -f \"$c\" ] && [ -x \"$c\" ] && { printf \"\\nNUBIS_SFTP=%s\\n\" \"$c\"; exit 0; };; esac; done; exit 1'";
+
+    internal static string FindServerCommand(string tag = ServerTag) =>
+        tag == ServerTag ? FindServerScript
+        : "/bin/sh -c 'p=$(awk '\''$1==\"Subsystem\" && $2==\"sftp\" {print $3; exit}'\'' /etc/ssh/sshd_config 2>/dev/null); " +
+          "for c in \"$p\" /usr/lib/openssh/sftp-server /usr/libexec/openssh/sftp-server /usr/lib/ssh/sftp-server /usr/libexec/sftp-server /usr/lib/sftp-server; do " +
+          $"case \"$c\" in /*) [ -f \"$c\" ] && [ -x \"$c\" ] && {{ printf \"\\n{tag}%s\\n\" \"$c\"; exit 0; }};; esac; done; exit 1'";
 
     /// <summary>sh 작은따옴표 인용</summary>
     public static string Quote(string s) => "'" + s.Replace("'", "'\\''") + "'";
@@ -38,7 +47,10 @@ public static class SudoSftp
     public static string ProbeCommand(string user, string server) => $"sudo -n -u {Quote(user)} {Quote(server)} </dev/null";
     /// <summary>표준 입력: 비밀번호 한 줄 + EOF — 맞으면 sftp-server 가 EOF 를 읽고 0 으로 끝난다</summary>
     public static string CheckPasswordCommand(string user, string server) => $"sudo -k -S -p '' -u {Quote(user)} {Quote(server)}";
-    public static string HomeCommand(string user) => $"getent passwd {Quote(user)} | cut -d: -f6";
+    public static string HomeCommand(string user) => HomeCommand(user, HomeTag);
+
+    internal static string HomeCommand(string user, string tag) =>
+        $"h=$(getent passwd {Quote(user)} | cut -d: -f6) && printf '\\n{tag}%s\\n' \"$h\"";
 
     public static string ServerCommand(string server, string user, bool withPassword) =>
         withPassword ? $"sudo -k -S -p '' -u {Quote(user)} {Quote(server)}" : $"sudo -n -u {Quote(user)} {Quote(server)}";
@@ -103,14 +115,14 @@ public static class SudoSftp
         if (!SharedSftpClient.Supported || shell is not { IsConnected: true })
             throw new SudoException(L.T("터미널 연결을 공유할 수 없어 다른 사용자 권한으로 열 수 없습니다."));
 
-        var server = Run(shell, FindServerScript).Output
-            .Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries)
-            .Select(l => l.Trim())
-            .LastOrDefault(l => l.Length > 0) ?? "";
-        if (server.Length == 0 || !server.StartsWith('/') || server.Any(char.IsControl))
-            throw new SudoException(L.T("서버에서 sftp-server 를 찾지 못했습니다."));
-        var home = Run(shell, HomeCommand(user)).Output.Trim();
-        if (!home.StartsWith('/')) home = user == "root" ? "/root" : "/home/" + user;
+        var nonce = Convert.ToHexString(RandomNumberGenerator.GetBytes(8));
+        var serverTag = $"NUBIS_SFTP_{nonce}=";
+        var homeTag = $"NUBIS_HOME_{nonce}=";
+        var serverRun = Run(shell, FindServerCommand(serverTag));
+        var server = ParseServerPath(serverRun.Exit, serverRun.Output, serverTag)
+            ?? throw new SudoException(L.T("서버에서 sftp-server 를 찾지 못했습니다."));
+        var homeRun = Run(shell, HomeCommand(user, homeTag));
+        var home = ParseHomePath(homeRun.Exit, homeRun.Output, user, homeTag);
 
         // 1) 비밀번호 없이
         var probe = Run(shell, WithNeutralLocale(ProbeCommand(user, server)));
@@ -157,8 +169,35 @@ public static class SudoSftp
         }
     }
 
+    /// <summary>EOF 직전의 마지막 비어 있지 않은 줄만 태그로 파싱해 배너 스푸핑을 막는다</summary>
+    internal static string? ParseTaggedLine(int exit, string output, string tag)
+    {
+        if (exit != 0) return null;
+        var last = output.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries)
+            .Select(l => l.Trim())
+            .LastOrDefault(l => l.Length > 0);
+        if (last == null || !last.StartsWith(tag, StringComparison.Ordinal)) return null;
+        var value = last[tag.Length..].Trim();
+        if (value.Any(char.IsControl)) return null;
+        return value;
+    }
+
+    internal static string? ParseServerPath(int exit, string output, string tag = ServerTag)
+    {
+        var server = ParseTaggedLine(exit, output, tag);
+        if (string.IsNullOrEmpty(server) || !server.StartsWith('/')) return null;
+        return server;
+    }
+
+    internal static string ParseHomePath(int exit, string output, string user, string tag = HomeTag)
+    {
+        var home = ParseTaggedLine(exit, output, tag);
+        if (!string.IsNullOrEmpty(home) && home.StartsWith('/')) return home;
+        return user == "root" ? "/root" : "/home/" + user;
+    }
+
     private const long MaxCommandOutputBytes = 64 * 1024;
-    private const int RetainOutputBytes = 4096;
+    private const int RetainOutputBytes = (int)MaxCommandOutputBytes;
 
     private static (int Exit, string Output, string Error) ExecCapped(SshCommand cmd, IAsyncResult ar)
     {

@@ -376,6 +376,8 @@ public static class SafeFile
         // 다음 저장이 .bak 을 새 내용으로 바꾸므로, 읽지 못한 .bak(다른 PC 의 DPAPI 파일일 수도 있다)도 사본을 남겨 둔다
         string? bakCopy = null;
         try { bakCopy = KeepCorruptCopy(bak); } catch { }
+        if (bakCopy == null) TrackUnpreserved(key, bak);
+        else ClearUnpreserved(key, bak);
         lock (CorruptCopied) CorruptCopied[key] = bakCopy != null;
         if (first)
             lock (LoadWarnings)
@@ -443,6 +445,29 @@ public static class SafeFile
     // 읽기 실패로 원본 사본(.corrupt)을 만들었는지 (경로 → 성공 여부). 만들지 못했으면 원본 위에 저장하면 내용이 영영 사라진다
     private static readonly Dictionary<string, bool> CorruptCopied = new(StringComparer.OrdinalIgnoreCase);
 
+    // 읽기 실패로 아직 .corrupt 사본을 만들지 못한 파일 목록 (원본 키 → 사본을 만들어야 할 실제 경로들: 원본 및/또는 .bak)
+    private static readonly Dictionary<string, HashSet<string>> CorruptUnpreserved = new(StringComparer.OrdinalIgnoreCase);
+
+    private static void TrackUnpreserved(string key, string target)
+    {
+        lock (CorruptUnpreserved)
+        {
+            if (!CorruptUnpreserved.TryGetValue(key, out var set))
+                CorruptUnpreserved[key] = set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            set.Add(target);
+        }
+    }
+
+    private static void ClearUnpreserved(string key, string target)
+    {
+        lock (CorruptUnpreserved)
+        {
+            if (!CorruptUnpreserved.TryGetValue(key, out var set)) return;
+            set.Remove(target);
+            if (set.Count == 0) CorruptUnpreserved.Remove(key);
+        }
+    }
+
     /// <summary>
     /// 이 파일을 덮어써도 원본을 잃지 않는지: 읽기 실패가 없었거나, 실패했을 때 .corrupt 사본을 만들었으면 true.
     /// 사본을 만들지 못했으면 false — 호출하는 쪽은 저장을 막는다.
@@ -468,6 +493,7 @@ public static class SafeFile
         var key = KeyOf(path);
         lock (LockedUnread) LockedUnread.Remove(key);
         lock (CorruptCopied) CorruptCopied.Remove(key);
+        lock (CorruptUnpreserved) CorruptUnpreserved.Remove(key);
         lock (ReportedCorrupt) ReportedCorrupt.Remove(key);
         lock (ReportedMissing) ReportedMissing.Remove(key);
     }
@@ -518,12 +544,25 @@ public static class SafeFile
         var key = KeyOf(path);
         // 잠겨 읽지 못한 파일: 원본(또는 그 .bak)이 남아 있는 동안은 계속 막는다. 둘 다 없어졌으면(사용자가 옮기거나 지움) 잃을 것이 없다
         lock (LockedUnread) if (LockedUnread.Contains(key)) return !File.Exists(path) && !File.Exists(BackupPath(path));
-        if (!File.Exists(path)) return true;
-        try
+
+        List<string> targets;
+        lock (CorruptUnpreserved)
         {
-            KeepCorruptCopy(path);
+            targets = CorruptUnpreserved.TryGetValue(key, out var set) && set.Count > 0
+                ? new List<string>(set)
+                : new List<string> { path };
         }
-        catch { return false; }
+
+        foreach (var target in targets)
+        {
+            if (File.Exists(target))
+            {
+                try { KeepCorruptCopy(target); }
+                catch { return false; }
+            }
+            ClearUnpreserved(key, target);
+        }
+
         lock (CorruptCopied) CorruptCopied[key] = true;
         return true;
     }
@@ -610,11 +649,13 @@ public static class SafeFile
         var first = FirstReport(path);
         var backup = $"{path}.corrupt-{DateTime.Now:yyyyMMdd-HHmmss}";
         string? copyError = null;
+        var key = KeyOf(path);
         if (first)
         {
             try { backup = KeepCorruptCopy(path); }
             catch (Exception ex) { copyError = ex.Message.Split('\n')[0]; }
-            var key = KeyOf(path);
+            if (copyError != null) TrackUnpreserved(key, path);
+            else ClearUnpreserved(key, path);
             lock (CorruptCopied) CorruptCopied[key] = copyError == null;
         }
         // 사본을 만들지 못했으면 "보관했습니다" 라고 하지 않는다
@@ -624,26 +665,46 @@ public static class SafeFile
         var bak = BackupPath(path);
         if (restoreBackup)
         {
+            var bakRead = false;
             try
             {
-                if (File.Exists(bak) && parseBytes(ReadAllBytesRetry(bak)) is { } recovered)
+                if (File.Exists(bak))
                 {
-                    // 손상된 원본의 사본을 만들지 못했으면 그 위에 .bak 을 되돌려 쓰지 않는다 (원본이 영영 사라지지 않게)
-                    if (OriginalPreserved(path))
-                        try { File.Copy(bak, path, overwrite: true); } catch { /* 되돌려 쓰지 못함 — 다음 읽기도 여기로 오지만 FirstReport 로 사본·경고는 한 번만 */ }
-                    if (first)
-                        lock (LoadWarnings)
-                            LoadWarnings.Add(L.F("{0} 을(를) 읽지 못해 직전 저장본({1})으로 복구했습니다.\n{2}\n({3})",
-                                Path.GetFileName(path), bak, kept, why));
-                    failed = false;
-                    restored = true;
-                    return recovered;
+                    bakRead = true;
+                    if (parseBytes(ReadAllBytesRetry(bak)) is { } recovered)
+                    {
+                        // 손상된 원본의 사본을 만들지 못했으면 그 위에 .bak 을 되돌려 쓰지 않는다 (원본이 영영 사라지지 않게)
+                        if (OriginalPreserved(path))
+                            try { File.Copy(bak, path, overwrite: true); } catch { /* 되돌려 쓰지 못함 — 다음 읽기도 여기로 오지만 FirstReport 로 사본·경고는 한 번만 */ }
+                        if (first)
+                            lock (LoadWarnings)
+                                LoadWarnings.Add(L.F("{0} 을(를) 읽지 못해 직전 저장본({1})으로 복구했습니다.\n{2}\n({3})",
+                                    Path.GetFileName(path), bak, kept, why));
+                        failed = false;
+                        restored = true;
+                        return recovered;
+                    }
                 }
             }
             // .bak 이 잠겨 있어 읽지 못한 것은 손상이 아니다 — 빈 목록으로 시작해 저장을 허용하면 첫 저장의 File.Replace 가
             // 손상된 원본을 .bak 에 덮어 유일한 정상 사본이 사라진다. LoadMissing 과 같게 이 파일의 저장을 이번 실행 동안 막는다
             catch (Exception ex) when (IsTransientReadError(ex)) { return Unreadable(bak, ex, fallback, out failed, blockPath: path); }
-            catch { /* .bak 도 읽지 못함 — 빈 값으로 */ }
+            catch { /* .bak 도 읽지 못함 — 아래에서 사본을 남기고 빈 값으로 */ }
+
+            if (first && bakRead && File.Exists(bak))
+            {
+                string? bakCopy = null;
+                try { bakCopy = KeepCorruptCopy(bak); } catch { }
+                if (bakCopy == null)
+                {
+                    TrackUnpreserved(key, bak);
+                    lock (CorruptCopied) CorruptCopied[key] = false;
+                }
+                else
+                {
+                    ClearUnpreserved(key, bak);
+                }
+            }
         }
         if (first)
             lock (LoadWarnings)
@@ -1127,8 +1188,15 @@ public static class KnownHostStore
             var all = TryLoad() ?? SessionTrust;
             var result = new Dictionary<string, string>(all.Count + SessionRejected.Count);
             // 손으로 고친 파일 등의 null 값은 건너뛴다 (Normalize 에서 예외가 나 설정 화면이 열리지 않게)
+            // FindEntry 와 같게 대소문자 무시로 중복을 합치되, 하나라도 REJECTED 이면 REJECTED 를 우선한다
             foreach (var kv in all)
-                if (kv.Value != null) result[kv.Key] = Normalize(kv.Value);
+            {
+                if (kv.Value == null) continue;
+                var norm = Normalize(kv.Value);
+                if (FindEntry(result, kv.Key) is { } existing && IsRejected(existing) && !IsRejected(norm)) continue;
+                RemoveMatchingKeys(result, kv.Key);
+                result[kv.Key] = norm;
+            }
             foreach (var kv in SessionRejected)
                 if (kv.Value != null)
                 {

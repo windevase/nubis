@@ -178,9 +178,10 @@ public partial class MainWindow
                             : (null, tab.Host?.Os)
                         : (storedHost != null ? storedHost.SshBannerOs : tab.Host?.SshBannerOs,
                            storedHost != null ? storedHost.Os : tab.Host?.Os);
+                    var isCloud = (storedHost ?? tab.Host)?.IsCloud ?? false;
                     var auto = McpHelpers.CanAutoApproveTerminalInput(SettingsStore.Current.AutoApproveReadOnly, text, enter,
                         atPromptBefore, t => ReadOnlyCommands.IsReadOnly(t, shell), localTerminal: tab.Protocol == Protocol.Local,
-                        windowsHost: McpHelpers.ShellNotKnownSh(sessionOs, bannerOs));
+                        windowsHost: McpHelpers.ShellNotKnownSh(McpHelpers.EffectiveOsForShellCheck(isCloud, sessionOs), bannerOs));
                     // 승인 창은 제어 문자를 \xNN 으로 보여 준다 (ApprovalDialog). 탭은 창에서 공백처럼 보이므로 설명에 따로 알린다
                     var description = L.T("아래 세션의 터미널에 텍스트를 입력합니다.");
                     if (text.Contains('\t'))
