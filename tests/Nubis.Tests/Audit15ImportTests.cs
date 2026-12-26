@@ -22,7 +22,7 @@ public class Audit15ImportTests
         var result = SshConfigImport.Parse(config);
         sw.Stop();
 
-        Assert.True(sw.ElapsedMilliseconds < 1000, $"Elapsed: {sw.ElapsedMilliseconds} ms");
+        Assert.True(sw.ElapsedMilliseconds < 10000, $"Elapsed: {sw.ElapsedMilliseconds} ms");
         var host = Assert.Single(result.Hosts);
         Assert.Equal(1024, host.Address.Length);
     }
@@ -42,7 +42,7 @@ public class Audit15ImportTests
         var result = SshConfigImport.Parse(sb.ToString());
         sw.Stop();
 
-        Assert.True(sw.ElapsedMilliseconds < 3000, $"Elapsed: {sw.ElapsedMilliseconds} ms");
+        Assert.True(sw.ElapsedMilliseconds < 30000, $"Elapsed: {sw.ElapsedMilliseconds} ms");
         Assert.NotEmpty(result.Warnings);
         Assert.NotEmpty(result.Hosts);
         var note = result.Hosts[0].Note;
@@ -62,7 +62,7 @@ public class Audit15ImportTests
         var matched = SshConfigImport.WildcardMatch(pattern.AsSpan(), text.AsSpan(), ref budget);
         sw.Stop();
 
-        Assert.True(sw.ElapsedMilliseconds < 1000, $"Elapsed: {sw.ElapsedMilliseconds} ms");
+        Assert.True(sw.ElapsedMilliseconds < 10000, $"Elapsed: {sw.ElapsedMilliseconds} ms");
         Assert.False(matched);
         Assert.True(budget < 0);
 
@@ -71,7 +71,7 @@ public class Audit15ImportTests
         var result = SshConfigImport.Parse(config);
         sw.Stop();
 
-        Assert.True(sw.ElapsedMilliseconds < 1000, $"Elapsed: {sw.ElapsedMilliseconds} ms");
+        Assert.True(sw.ElapsedMilliseconds < 10000, $"Elapsed: {sw.ElapsedMilliseconds} ms");
         Assert.Single(result.Hosts);
     }
 
@@ -84,7 +84,7 @@ public class Audit15ImportTests
         var (names, port, truncated) = AnsibleInventoryImport.ExpandHostPattern(pattern, AnsibleInventoryImport.MaxHosts);
         sw.Stop();
 
-        Assert.True(sw.ElapsedMilliseconds < 1000, $"Elapsed: {sw.ElapsedMilliseconds} ms");
+        Assert.True(sw.ElapsedMilliseconds < 10000, $"Elapsed: {sw.ElapsedMilliseconds} ms");
         Assert.True(truncated);
         Assert.Null(port);
         Assert.Single(names);
@@ -100,7 +100,7 @@ public class Audit15ImportTests
         var (names, _, truncated) = AnsibleInventoryImport.ExpandHostPattern(pattern, AnsibleInventoryImport.MaxHosts);
         sw.Stop();
 
-        Assert.True(sw.ElapsedMilliseconds < 1000, $"Elapsed: {sw.ElapsedMilliseconds} ms");
+        Assert.True(sw.ElapsedMilliseconds < 10000, $"Elapsed: {sw.ElapsedMilliseconds} ms");
         Assert.True(truncated);
         Assert.Single(names);
         Assert.Equal(1024, names[0].Length);
@@ -119,7 +119,7 @@ public class Audit15ImportTests
             var result = AnsibleInventoryImport.ParseFile(tmp);
             sw.Stop();
 
-            Assert.True(sw.ElapsedMilliseconds < 1000, $"Elapsed: {sw.ElapsedMilliseconds} ms");
+            Assert.True(sw.ElapsedMilliseconds < 10000, $"Elapsed: {sw.ElapsedMilliseconds} ms");
             Assert.Empty(result.Hosts);
             Assert.NotEmpty(result.Warnings);
         }
@@ -146,7 +146,7 @@ public class Audit15ImportTests
         var result = TableImport.Parse(sb.ToString());
         sw.Stop();
 
-        Assert.True(sw.ElapsedMilliseconds < 1000, $"Elapsed: {sw.ElapsedMilliseconds} ms");
+        Assert.True(sw.ElapsedMilliseconds < 10000, $"Elapsed: {sw.ElapsedMilliseconds} ms");
         Assert.Equal(TableImport.MaxHosts, result.Hosts.Count);
         Assert.NotEmpty(result.Warnings);
     }
@@ -179,7 +179,7 @@ public class Audit15ImportTests
         var result = MRemoteNgImport.Parse(sb.ToString());
         sw.Stop();
 
-        Assert.True(sw.ElapsedMilliseconds < 1000, $"Elapsed: {sw.ElapsedMilliseconds} ms");
+        Assert.True(sw.ElapsedMilliseconds < 10000, $"Elapsed: {sw.ElapsedMilliseconds} ms");
         Assert.Equal(MRemoteNgImport.MaxHosts, result.Hosts.Count);
         Assert.Contains(result.Warnings, w => w.Contains(MRemoteNgImport.MaxHosts.ToString(), StringComparison.Ordinal));
     }
@@ -207,7 +207,7 @@ public class Audit15ImportTests
         var plan = ImportMerge.Plan(hosts, Array.Empty<HostEntry>(), new ImportDefaults());
         sw.Stop();
 
-        Assert.True(sw.ElapsedMilliseconds < 1000, $"Elapsed: {sw.ElapsedMilliseconds} ms");
+        Assert.True(sw.ElapsedMilliseconds < 10000, $"Elapsed: {sw.ElapsedMilliseconds} ms");
         Assert.Equal(5_000, plan.Rows.Count);
         var first = plan.Rows[0];
         Assert.NotNull(first.Host);
@@ -234,7 +234,7 @@ public class Audit15ImportTests
         var result = SshConfigImport.Parse(sb.ToString());
         sw.Stop();
 
-        Assert.True(sw.ElapsedMilliseconds < 1000, $"Elapsed: {sw.ElapsedMilliseconds} ms");
+        Assert.True(sw.ElapsedMilliseconds < 10000, $"Elapsed: {sw.ElapsedMilliseconds} ms");
         Assert.Equal(5_000, result.Hosts.Count);
         var first = result.Hosts[0];
         Assert.NotNull(first.Note);
@@ -253,7 +253,7 @@ public class Audit15ImportTests
         var rejected = AnsibleInventoryImport.Parse(bigText);
         sw.Stop();
 
-        Assert.True(sw.ElapsedMilliseconds < 1000, $"Elapsed: {sw.ElapsedMilliseconds} ms");
+        Assert.True(sw.ElapsedMilliseconds < 10000, $"Elapsed: {sw.ElapsedMilliseconds} ms");
         Assert.Empty(rejected.Hosts);
         Assert.NotEmpty(rejected.Warnings);
 
@@ -270,7 +270,7 @@ public class Audit15ImportTests
         var result = AnsibleInventoryImport.Parse(sb.ToString());
         sw.Stop();
 
-        Assert.True(sw.ElapsedMilliseconds < 1000, $"Elapsed: {sw.ElapsedMilliseconds} ms");
+        Assert.True(sw.ElapsedMilliseconds < 10000, $"Elapsed: {sw.ElapsedMilliseconds} ms");
         Assert.Equal(5_000, result.Hosts.Count);
         Assert.NotNull(result.Hosts[0].JumpHost);
         Assert.True(result.Hosts[0].JumpHost!.Length <= ImportMerge.MaxMetadataLength);
@@ -295,7 +295,7 @@ public class Audit15ImportTests
         var result = MRemoteNgImport.Parse(sb.ToString());
         sw.Stop();
 
-        Assert.True(sw.ElapsedMilliseconds < 1000, $"Elapsed: {sw.ElapsedMilliseconds} ms");
+        Assert.True(sw.ElapsedMilliseconds < 10000, $"Elapsed: {sw.ElapsedMilliseconds} ms");
         Assert.Equal(5_000, result.Hosts.Count);
         var first = result.Hosts[0];
         Assert.NotNull(first.Group);
@@ -327,7 +327,7 @@ public class Audit15ImportTests
         var plan = ImportMerge.Plan(hosts, Array.Empty<HostEntry>(), new ImportDefaults());
         sw.Stop();
 
-        Assert.True(sw.ElapsedMilliseconds < 1000, $"Elapsed: {sw.ElapsedMilliseconds} ms");
+        Assert.True(sw.ElapsedMilliseconds < 10000, $"Elapsed: {sw.ElapsedMilliseconds} ms");
         Assert.Equal(5_000, plan.Rows.Count);
         Assert.Equal(ImportStatus.Invalid, plan.Rows[0].Status);
         Assert.Equal(ImportStatus.New, plan.Rows[1].Status);

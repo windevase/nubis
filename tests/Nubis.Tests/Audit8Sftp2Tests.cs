@@ -185,7 +185,7 @@ public class Audit8Sftp2Tests
             var secret = Path.Combine(outside, "secret.txt");
             File.WriteAllText(secret, "s");
             try { File.CreateSymbolicLink(Path.Combine(root, "link.txt"), secret); }
-            catch (Exception ex) when (ex is UnauthorizedAccessException or IOException) { return; }   // 심볼릭 링크 권한이 없는 환경은 건너뜀
+            catch (Exception ex) when (ex is UnauthorizedAccessException or IOException) { TestEnvironment.CannotRun("심볼릭 링크 권한 없음"); return; }
             Assert.True(SftpPanel.IsLocalLink(new FileInfo(Path.Combine(root, "link.txt"))));
             Assert.False(SftpPanel.IsLocalLink(new FileInfo(Path.Combine(root, "a.txt"))));
             var scan = SftpPanel.ScanLocalFolder(root);

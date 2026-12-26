@@ -25,7 +25,7 @@ Linux 와 Windows 서버가 섞여 있고 여러 클라우드에 흩어져 있�
 ## 이런 걸 합니다
 
 **🖥️ 모든 접속을 한 창에서**
-SSH 터미널, RDP 데스크톱, 로컬 PowerShell 을 탭으로 나란히 엽니다. 검색창에 `user@host` 만 입력하면 바로 접속되고, `Ctrl+K` 를 누르고 이름·IP·열린 탭·동작 이름 일부를 입력해 방향키로 고른 뒤 Enter 로 실행합니다. 즐겨찾기와 최근 접속 호스트가 맨 위에 있고, 카드·탭·팔레트에는 서버 OS 로고(Ubuntu, Debian, Red Hat, CentOS, Rocky, Alma, Fedora, Amazon Linux, SUSE, Arch, Alpine, Windows)가 보입니다 — 클라우드 이미지·가져오기 정보로, 또는 처음 접속할 때 `/etc/os-release` 를 읽어 알아냅니다. 탭은 순서 바꾸기·이름 바꾸기·다시 연결·한꺼번에 닫기가 되고, 방금 닫은 탭은 `Ctrl+Shift+R` 로 다시 엽니다. 서버 두 대의 로그를 같이 보거나 같은 서버에 셸 두 개를 띄우려면 탭 우클릭 → **오른쪽에 나란히 보기** 로 다른 탭을 고르면 한 화면에 나란히 보이고, 가운데 경계선을 끌어 크기를 바꾸며, 클릭한 쪽에 입력됩니다. 복사·붙여넣기는 Windows Terminal 방식(`Ctrl+C`/`Ctrl+V`)이나 PuTTY · mRemoteNG 방식(선택하면 복사, 우클릭으로 붙여넣기) 중 익숙한 쪽으로 고를 수 있습니다. 화면의 `http(s)` 주소는 `Ctrl`+클릭하면 기본 브라우저로 바로 열리고(`aws sso login` 이 출력하는 로그인 URL 처럼 여러 줄에 걸친 긴 주소도 하나로 인식), `Ctrl+Shift`+클릭하면 주소가 복사되며, 마우스를 올리면 도메인과 사용법이 툴팁으로 보입니다. 서버가 보낸 OSC 8 하이퍼링크도 `Ctrl`+클릭으로 열지만, 보이는 글자와 실제 주소가 다를 수 있어 열기 전에 확인을 받습니다. SSH 탭에서는 화면의 절대 경로(`/var/log/nginx/error.log`, 컴파일 오류의 `/src/app.c:42` 처럼 줄 번호가 붙은 것 포함)를 `Ctrl`+클릭하면 SFTP 패널이 그 폴더로 이동해 파일을 선택합니다(폴더면 그 폴더를 엽니다). ssh-agent 와 `~/.ssh` 기본 키, `known_hosts`, OTP·Push 2단계 인증(답 기억하기), 점프 서버(ProxyJump)까지 OpenSSH 처럼 동작하고, RDP 는 RD 게이트웨이를 포함해 mstsc 기본 설정을 따릅니다. Entra ID(Azure AD) 가입 PC 도 `AzureAD\사용자@도메인` 으로 로그인하고 그 호스트만 NLA 를 끄면 접속됩니다. SSH 호스트에 포트 포워딩(`ssh -L`)을 저장해 두면 탭이 연결될 때마다 서버 뒤의 DB·관리 페이지가 이 PC 의 `127.0.0.1` 포트로 열리고(탭의 SSH 연결을 그대로 써서 다시 로그인·OTP 없음) 탭을 닫으면 닫힙니다. 탭의 ⇄ 버튼에서 열린 포워딩을 보고, 주소를 복사하고, 웹 포트는 브라우저로 열고, 그 탭에만 임시 포워딩을 추가합니다. 옆의 차트 버튼을 누르면 그 탭에 실시간 서버 모니터가 켜져 터미널 위에 CPU · 메모리 · 네트워크 수신/송신이 짧은 그래프와 함께 보입니다 — 탭이 보이는 동안 같은 연결로 2초마다 읽고, 기록은 남기지 않습니다(OpenSSH·Dropbear 서버만 해당). 연속 3번 읽기에 실패하면 멈추고 "다시 시도" 버튼이 보입니다.
+SSH 터미널, RDP 데스크톱, 로컬 PowerShell 을 탭으로 나란히 엽니다. 검색창에 `user@host` 만 입력하면 바로 접속되고, `Ctrl+K` 를 누르고 이름·IP·열린 탭·동작 이름 일부를 입력해 방향키로 고른 뒤 Enter 로 실행합니다. 즐겨찾기와 최근 접속 호스트가 맨 위에 있고, 카드·탭·팔레트에는 서버 OS 로고(Ubuntu, Debian, Red Hat, CentOS, Rocky, Alma, Fedora, Amazon Linux, SUSE, Arch, Alpine, Windows)가 보입니다 — 클라우드 이미지·가져오기 정보로, 또는 처음 접속할 때 `/etc/os-release` 를 읽어 알아냅니다. 탭은 순서 바꾸기·이름 바꾸기·다시 연결·한꺼번에 닫기가 되고, 방금 닫은 탭은 `Ctrl+Shift+R` 로 다시 엽니다. 서버 두 대의 로그를 같이 보거나 같은 서버에 셸 두 개를 띄우려면 탭 우클릭 → **오른쪽에 나란히 보기** 로 다른 탭을 고르면 한 화면에 나란히 보이고, 가운데 경계선을 끌어 크기를 바꾸며, 클릭한 쪽에 입력됩니다. 복사·붙여넣기는 Windows Terminal 방식(`Ctrl+C`/`Ctrl+V`)이나 PuTTY · mRemoteNG 방식(선택하면 복사, 우클릭으로 붙여넣기) 중 익숙한 쪽으로 고를 수 있습니다. 화면의 `http(s)` 주소는 `Ctrl`+클릭하면 기본 브라우저로 바로 열리고(`aws sso login` 이 출력하는 로그인 URL 처럼 여러 줄에 걸친 긴 주소도 하나로 인식), `Ctrl+Shift`+클릭하면 주소가 복사되며, 마우스를 올리면 도메인과 사용법이 툴팁으로 보입니다. 서버가 보낸 OSC 8 하이퍼링크도 `Ctrl`+클릭으로 열지만, 보이는 글자와 실제 주소가 다를 수 있어 열기 전에 확인을 받습니다. SSH 탭에서는 화면의 절대 경로(`/var/log/nginx/error.log`, 컴파일 오류의 `/src/app.c:42` 처럼 줄 번호가 붙은 것 포함)를 `Ctrl`+클릭하면 SFTP 패널이 그 폴더로 이동해 파일을 선택합니다(폴더면 그 폴더를 엽니다). ssh-agent 와 `~/.ssh` 기본 키, `known_hosts`, OTP·Push 2단계 인증(답 기억하기), 점프 서버(ProxyJump)까지 OpenSSH 처럼 동작하고, RDP 는 mstsc 기본 설정을 따릅니다 (RD 게이트웨이는 `Default.rdp` 가 아니라 호스트마다 지정합니다). Entra ID(Azure AD) 가입 PC 도 `AzureAD\사용자@도메인` 으로 로그인하고 그 호스트만 NLA 를 끄면 접속됩니다. SSH 호스트에 포트 포워딩(`ssh -L`)을 저장해 두면 탭이 연결될 때마다 서버 뒤의 DB·관리 페이지가 이 PC 의 `127.0.0.1` 포트로 열리고(탭의 SSH 연결을 그대로 써서 다시 로그인·OTP 없음) 탭을 닫으면 닫힙니다. 탭의 ⇄ 버튼에서 열린 포워딩을 보고, 주소를 복사하고, 웹 포트는 브라우저로 열고, 그 탭에만 임시 포워딩을 추가합니다. 옆의 차트 버튼을 누르면 그 탭에 실시간 서버 모니터가 켜져 터미널 위에 CPU · 메모리 · 네트워크 수신/송신이 짧은 그래프와 함께 보입니다 — 탭이 보이는 동안 같은 연결로 2초마다 읽고, 기록은 남기지 않습니다(OpenSSH·Dropbear 서버만 해당). 연속 3번 읽기에 실패하면 멈추고 "다시 시도" 버튼이 보입니다.
 
 <img src="docs/media/palette-connect.gif" alt="Ctrl+K 로 호스트를 찾아 SSH 접속, 같은 연결로 SFTP 패널이 열림" width="100%">
 
@@ -104,11 +104,14 @@ WPF (.NET 10) · [SSH.NET](https://github.com/sshnet/SSH.NET) (조금 고친 빌
 
 ## 다운로드 확인
 
-배포 파일은 당분간 코드 서명을 하지 않습니다 (무료 서명 프로그램은 어느 정도 알려진 프로젝트가 대상이고, 유료 인증서는 아직 부담이 큽니다). 그래서 처음 실행할 때 Windows SmartScreen 경고가 뜰 수 있습니다. 대신 받은 zip 이 GitHub Actions 가 만든 바로 그 파일인지 확인하세요 — SHA256 값이 [릴리스 페이지](https://github.com/windevase/nubis/releases/latest)의 `SHA256SUMS.txt` 와 같아야 합니다:
+배포 파일은 당분간 코드 서명을 하지 않습니다 (무료 서명 프로그램은 어느 정도 알려진 프로젝트가 대상이고, 유료 인증서는 아직 부담이 큽니다). 그래서 처음 실행할 때 Windows SmartScreen 경고가 뜰 수 있습니다. 대신 받은 zip 을 확인하세요. SHA256 값이 [릴리스 페이지](https://github.com/windevase/nubis/releases/latest)의 `SHA256SUMS.txt` 와 같아야 합니다 — 이것은 다운로드가 깨지거나 잘린 것을 잡아 줄 뿐이고, `SHA256SUMS.txt` 가 zip 과 같은 릴리스에 있어 누가 만든 파일인지는 증명하지 못합니다. 그것은 빌드 출처 증명(GitHub CLI)으로 확인합니다 — 이 저장소의 GitHub Actions 워크플로에서 만들어진 파일임을 증명합니다:
 
 ```powershell
 Get-FileHash .\Nubis-<버전>-portable-win-x64.zip -Algorithm SHA256
+gh attestation verify .\Nubis-<버전>-portable-win-x64.zip -R windevase/nubis
 ```
+
+릴리스에 증명이 없다고 나오면 그 파일은 검증되지 않은 것으로 보세요 — 릴리스 워크플로의 증명 단계는 실패해도 릴리스를 막지 않아 가끔 증명이 없는 릴리스가 있을 수 있습니다.
 
 - 배포 파일은 이 저장소의 소스로 [GitHub Actions](.github/workflows/build.yml) 만 만든다 (`v*` 태그를 푸시하면 테스트·빌드 후 릴리스). 로컬에서 만든 파일은 배포하지 않는다.
 - 릴리스 설명마다 `Nubis.exe` 와 포터블 `.zip` 의 VirusTotal 검사 결과 링크가 있다.

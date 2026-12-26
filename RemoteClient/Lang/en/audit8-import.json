@@ -6,6 +6,5 @@
   "네트워크·장치 경로는 따라 읽지 않습니다.": "Network and device paths are not followed.",
   "Include 의 * ? 를 펼치다 항목 {0}개 또는 {1}초 한도를 넘어 나머지 와일드카드 Include 는 건너뛰었습니다. 더 좁은 경로를 쓰세요.": "Expanding * ? in Include exceeded the limit of {0} entries or {1} seconds, so the remaining wildcard Include lines were skipped. Use a narrower path.",
   "XML 요소 중첩이 {0}단계를 넘습니다.": "XML elements are nested deeper than {0} levels.",
-  "YAML 중첩이 {0}단계를 넘습니다.": "YAML is nested deeper than {0} levels.",
   "호스트 범위 패턴을 펼친 횟수가 {0}개를 넘어 나머지 범위는 건너뛰었습니다.": "Host range patterns expanded more than {0} names, so the remaining ranges were skipped."
 }

@@ -118,7 +118,7 @@ public class Review3SshAuthTests
     [Fact]
     public void 암호_걸린_OpenSSH_형식_기본_키도_건너뛴_것으로_센다() => WithKeyDir(dir =>
     {
-        if (TestKeys.Ed25519(TestKeys.Passphrase) is not { } k) return;   // ssh-keygen 이 없는 환경
+        if (TestKeys.Ed25519(TestKeys.Passphrase) is not { } k) { TestEnvironment.CannotRun("ssh-keygen 없음"); return; }
         File.WriteAllText(Path.Combine(dir, "id_ed25519"), k.Private);
         var encrypted = new List<string>();
         Assert.Empty(SshAuth.LoadDefaultKeys(encrypted));

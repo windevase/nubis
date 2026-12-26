@@ -21,7 +21,6 @@
   "가져온 SSH 호스트가 이 계정으로 로그인합니다.": "Imported SSH hosts will sign in with this account.",
   "가져온 RDP 호스트가 이 계정으로 로그인합니다.": "Imported RDP hosts will sign in with this account.",
   "지정 안 함 (기본 계정)": "Not set (default account)",
-  "엑셀·CSV · ~/.ssh/config · mRemoteNG · Ansible 인벤토리 · Active Directory 에서 서버를 한꺼번에 가져옵니다": "Import servers in bulk from Excel·CSV · ~/.ssh/config · mRemoteNG · Ansible inventory · Active Directory",
   "호스트 가져오기": "Import hosts",
   "다른 도구나 목록에서 서버를 읽어 미리 본 뒤 등록합니다. 비밀번호는 가져오지 않으니 계정은 Vault 로 지정하세요.": "Read servers from another tool or list, preview them, then add them. Passwords are not imported, so set accounts with Vault.",
   "엑셀·CSV 붙여넣기": "Paste Excel·CSV",

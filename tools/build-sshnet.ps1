@@ -11,12 +11,17 @@
 #   → Nubis.csproj 의 버전 변경.
 # -ExpectedSha: 업스트림 태그가 가리키는 커밋 — 태그가 재푸시됐으면 중단한다. -Tag 를 올릴 때 함께 바꾼다
 #   (git ls-remote https://github.com/sshnet/SSH.NET "refs/tags/<태그>*" — 주석 태그면 ^{} 줄의 값)
+# -Verify: 저장소의 nupkg 를 건드리지 않고 임시 폴더에 다시 만들어 Renci.SshNet.dll 이 커밋된 nupkg 와 같은지 대조한다
+#   (CI 의 sshnet-verify 잡이 쓴다 — 다르면 실패). 같은 버전의 다른 내용 nupkg 를 덮어쓰는 것은 -Overwrite 가 있어야 한다:
+#   내용이 바뀌면 버전도 올려야 한다 (NuGet 전역 캐시는 같은 버전이면 원본을 다시 읽지 않아 옛 DLL 로 조용히 빌드된다)
 param(
     [string]$Tag = '2026.0.1',
     [string]$ExpectedSha = 'eaa52dba9555ca1ce57972557277c46733987dc5',   # 2026.0.1 태그의 커밋
     # 업스트림 태그보다 높아야 한다 — '2026.0.1-nubis' 처럼 쓰면 NuGet 이 2026.0.1 보다 낮은 버전으로 보고
     # 그 버전에서 고친 취약점(GHSA-fpgr-j7rx-jw2p · GHSA-h4g8-5qcx-7ccw, < 2026.0.1) 경고를 낸다
-    [string]$Version = '2026.0.1.1-nubis'
+    [string]$Version = '2026.0.1.1-nubis',
+    [switch]$Verify,
+    [switch]$Overwrite
 )
 $ErrorActionPreference = 'Stop'
 if ($Version -notmatch '^\d+\.\d+\.\d+(\.\d+)?(-[0-9A-Za-z.-]+)?$') { throw "버전 형식이 올바르지 않습니다: $Version" }
@@ -24,6 +29,18 @@ $root = Split-Path -Parent $PSScriptRoot
 $patch = Join-Path $root 'third_party\SSH.NET\nubis-sftp-exec.patch'
 $outDir = Join-Path $root 'third_party\SSH.NET\packages'
 $work = Join-Path ([IO.Path]::GetTempPath()) "nubis-sshnet-$Tag"
+
+# nupkg 안의 Renci.SshNet.dll 해시 — zip 의 시간 정보와 무관하게 내용만 비교한다
+function Get-NupkgDllHash([string]$nupkg) {
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $zip = [IO.Compression.ZipFile]::OpenRead($nupkg)
+    try {
+        $entry = $zip.Entries | Where-Object { $_.FullName -like 'lib/*/Renci.SshNet.dll' } | Select-Object -First 1
+        if (-not $entry) { throw "nupkg 에 Renci.SshNet.dll 이 없습니다: $nupkg" }
+        $stream = $entry.Open()
+        try { return [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($stream)) } finally { $stream.Dispose() }
+    } finally { $zip.Dispose() }
+}
 
 $dotnet = Join-Path $env:LOCALAPPDATA 'Microsoft\dotnet\dotnet.exe'
 if (-not (Test-Path $dotnet)) { $dotnet = 'dotnet' } else { $env:DOTNET_ROOT = Split-Path $dotnet }
@@ -50,8 +67,21 @@ try {
         -p:TargetFrameworks=net10.0 -p:EnablePackageValidation=false -p:IncludeSymbols=false -p:PublicRelease=true
     if ($LASTEXITCODE) { throw 'SSH.NET 빌드 실패' }
 
+    $built = Join-Path $work "out\SSH.NET.$Version.nupkg"
+    $committed = Join-Path $outDir "SSH.NET.$Version.nupkg"
+    if ($Verify) {
+        if (-not (Test-Path $committed)) { throw "대조할 nupkg 가 없습니다: $committed" }
+        $a = Get-NupkgDllHash $committed
+        $b = Get-NupkgDllHash $built
+        if ($a -ne $b) { throw "커밋된 nupkg 의 Renci.SshNet.dll 이 패치로 다시 만든 것과 다릅니다.`n  커밋된 것: $a`n  다시 만든 것: $b" }
+        Write-Host "일치: $committed (Renci.SshNet.dll SHA256 $a)"
+        return
+    }
+    if ((Test-Path $committed) -and -not $Overwrite -and ((Get-NupkgDllHash $committed) -ne (Get-NupkgDllHash $built))) {
+        throw "같은 버전($Version)의 다른 내용 nupkg 가 이미 있습니다. 내용이 바뀌었으면 -Version 을 올리세요 (덮어쓰려면 -Overwrite)."
+    }
     New-Item -ItemType Directory -Force $outDir | Out-Null
-    Copy-Item (Join-Path $work "out\SSH.NET.$Version.nupkg") $outDir -Force
+    Copy-Item $built $outDir -Force
     Write-Host "만듦: $outDir\SSH.NET.$Version.nupkg"
     # 같은 버전으로 다시 만들었으면 NuGet 캐시의 예전 것을 지워야 반영된다
     Write-Host "같은 버전을 다시 만든 경우: Remove-Item -Recurse `"$env:USERPROFILE\.nuget\packages\ssh.net\$($Version.ToLower())`""
