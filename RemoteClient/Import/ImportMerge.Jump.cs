@@ -72,7 +72,8 @@ public static partial class ImportMerge
         if (target is not ImportedHost h) return null;
         var (address, addrPort) = SplitHostPort(h.Address);
         var port = h.Port ?? addrPort ?? d.SshPort;
-        return index.Find(Protocol.Ssh, address, port)?.Id.ToString("N") ?? "new:" + Key(Protocol.Ssh, address, port);
+        var site = SiteOf(h);
+        return index.Find(Protocol.Ssh, address, port, site, CleanText(h.Name))?.Id.ToString("N") ?? "new:" + Key(Protocol.Ssh, address, port) + "|" + site;
     }
 
     /// <summary>미리보기 · 승인 창에 보일 점프 서버 "이름 (주소:포트)" — 이름만으로는 어떤 서버를 거치는지 알 수 없다</summary>
@@ -118,7 +119,7 @@ public static partial class ImportMerge
     }
 
     /// <summary>점프 서버로 쓸 호스트(가져온 ImportedHost · 기존 HostEntry)를 찾는다 — 미리보기 안내용. 못 찾으면 null</summary>
-    private static object? ResolveJumpTarget(string spec, Dictionary<string, ImportedHost> imported, ref SshLookup? existingSsh, IReadOnlyList<HostEntry> existing)
+    private static object? ResolveJumpTarget(string spec, Dictionary<string, ImportedHost> imported, ref SshLookup? existingSsh, IReadOnlyList<HostEntry> existing, IReadOnlySet<string> sharedIps)
     {
         spec = spec.Trim();
         ImportedHost? t = null;
@@ -132,7 +133,7 @@ public static partial class ImportMerge
             }
         }
         if (t != null) return t;
-        existingSsh ??= new SshLookup(existing);
+        existingSsh ??= new SshLookup(existing, sharedIps);
         return ResolveJump(spec, existingSsh);
     }
 

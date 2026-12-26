@@ -203,10 +203,11 @@ public static partial class TableImport
     {
         var starts = new List<(int Row, List<string> Header, Dictionary<Field, List<int>> Map)>();
         var header = rows[headerRow];
-        if (MergeUpperHeader(rows, headerRow, map) is { } merged) (header, map) = merged;
+        if (MergeLowerHeader(rows, headerRow, map) is { } lower) (headerRow, header, map) = (headerRow + 1, lower.Header, lower.Map);
+        else if (MergeUpperHeader(rows, headerRow, map) is { } merged) (header, map) = merged;
         starts.Add((headerRow, header, map));
         for (int r = headerRow + 1; r < rows.Count; r++)
-            if (IsNextHeader(rows[r], out var next)) starts.Add((r, rows[r], next!));
+            if (IsNextHeader(rows, r, starts[^1].Header, starts[^1].Map, out var next)) starts.Add((r, rows[r], next!));
 
         var sections = new List<Section>(starts.Count);
         for (int i = 0; i < starts.Count; i++)
@@ -223,10 +224,15 @@ public static partial class TableImport
     private static readonly SearchValues<string> AddressHeaderWords =
         SearchValues.Create(["ip", "addr", "host", "fqdn", "dns", "주소", "아이피", "호스트"], StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>데이터 사이에 다시 나온 머리글인가: 주소 열 이름을 포함해 아는 열이 둘 이상이고 주소 · 숫자 값이 없는 줄</summary>
-    private static bool IsNextHeader(List<string> row, out Dictionary<Field, List<int>>? map)
+    /// <summary>
+    /// 데이터 사이에 다시 나온 머리글인가: 주소 열 이름을 포함해 아는 열이 둘 이상이고 주소 · 숫자 값이 없는 줄.
+    /// "서버 | ns01 | (빈 칸) | DNS" 처럼 IP 가 빈 데이터 줄도 이 모양이라 근거를 더 본다 — 지금 머리글과 같은 열 이름이 둘 이상이거나,
+    /// 아래 줄의 주소가 새 열에 맞거나, 거의 모든 칸이 아는 열 이름일 때만 머리글이다
+    /// </summary>
+    private static bool IsNextHeader(List<List<string>> rows, int r, List<string> header, Dictionary<Field, List<int>> current, out Dictionary<Field, List<int>>? map)
     {
         map = null;
+        var row = rows[r];
         bool addressWord = false;
         foreach (var c in row)
         {
@@ -236,7 +242,74 @@ public static partial class TableImport
         }
         if (!addressWord) return false;
         map = TryHeader(row, out _);
-        return map is { Count: > 1 } && map.ContainsKey(Field.Address) && !row.Any(c => LooksLikeAddress(c));
+        if (map is not { Count: > 1 } next || !next.TryGetValue(Field.Address, out var address) || row.Any(c => LooksLikeAddress(c))) return false;
+
+        var cells = row.Select(c => Narrow(c).Trim()).Where(c => c.Length > 0).ToList();
+        var known = cells.Where(c => MapHeader(c) != null).ToList();
+        var names = header.Select(h => NormHeader(Narrow(h))).Where(n => n.Length > 0).ToHashSet(StringComparer.Ordinal);
+        if (known.Select(NormHeader).Distinct().Count(names.Contains) >= 2) return true;
+        // 이름 · 주소 열의 자리가 그대로인 다른 이름의 머리글 ("서버명 · IP" 아래의 "호스트명 · IP주소")
+        if (SameColumn(Field.Name) && SameColumn(Field.Address)) return true;
+
+        bool most = known.Count * 2 > cells.Count && !cells.Any(IsPlaceholder);
+        bool weak = address.All(i => MapHeader(Narrow(row[i]).Trim()) == Field.WeakAddress);   // DNS 열만으로는 주소 열이 있다고 보지 않는다
+        var (fitsCurrent, fitsNext) = AddressBelow(rows, r, current, next);
+        if (fitsNext && !fitsCurrent) return most || !weak;
+        return !weak && most && (fitsNext || (!fitsCurrent && (known.Count >= 3 || (known.Count == cells.Count && rows.Skip(r + 1).Any(x => !IsBlank(x))))));
+
+        bool SameColumn(Field f) => current.TryGetValue(f, out var a) && next.TryGetValue(f, out var b) && a.Intersect(b).Any();
+    }
+
+    /// <summary>아래 줄 중 주소가 있는 첫 줄이 지금 머리글 · 새 머리글 가운데 어느 쪽의 주소 열에 맞는가 (앞쪽 몇 줄만 본다)</summary>
+    private static (bool Current, bool Next) AddressBelow(List<List<string>> rows, int r, Dictionary<Field, List<int>> current, Dictionary<Field, List<int>> next)
+    {
+        for (int i = r + 1, seen = 0; i < rows.Count && seen < HeaderSearchRows; i++)
+        {
+            if (IsBlank(rows[i])) continue;
+            seen++;
+            var (a, b) = (Fits(rows[i], current), Fits(rows[i], next));
+            if (a || b) return (a, b);
+        }
+        return (false, false);
+
+        static bool Fits(List<string> row, Dictionary<Field, List<int>> map) =>
+            new[] { Field.Address, Field.Host }.Any(f => map.TryGetValue(f, out var idx) && idx.Any(i => NarrowValue(row, i) is { } v && (IpOf(v) != null || LooksLikeAddress(v))));
+    }
+
+    /// <summary>두 단 머리글의 아랫줄에서 "IP" 를 둘로 나누는 낱말 (정규화한 형태)</summary>
+    private static readonly HashSet<string> IpSideWords = new(StringComparer.Ordinal)
+        { "사설", "공인", "내부", "외부", "내부망", "외부망", "사설망", "공인망", "private", "public", "internal", "external" };
+
+    /// <summary>
+    /// 두 단 머리글(윗줄 "서버명 · IP주소 · (빈 칸) · 계정", 아랫줄 "(빈 칸) · 내부 · 외부 · ID"): 윗줄이 머리글로 뽑혔을 때 아랫줄을 합친다.
+    /// 아랫줄의 모든 칸이 아는 열 이름이나 내부 · 외부 같은 낱말이고 그중 하나가 주소 열 아래에 있을 때만. 아니면 null
+    /// </summary>
+    private static (List<string> Header, Dictionary<Field, List<int>> Map)? MergeLowerHeader(List<List<string>> rows, int headerRow, Dictionary<Field, List<int>> map)
+    {
+        if (headerRow + 1 >= rows.Count || !map.ContainsKey(Field.Address)) return null;
+        var (upper, lower) = (rows[headerRow], rows[headerRow + 1]);
+        var merged = new List<string>();
+        var group = "";   // 병합된 윗줄 칸은 첫 칸에만 값이 있다
+        bool split = false;
+        for (int i = 0; i < Math.Max(upper.Count, lower.Count); i++)
+        {
+            var top = i < upper.Count ? Narrow(upper[i]).Trim() : "";
+            var sub = i < lower.Count ? Narrow(lower[i]).Trim() : "";
+            if (top.Length > 0) group = top;
+            if (sub.Length == 0) { merged.Add(top); continue; }
+            var (above, own) = (MapHeader(group), MapHeader(sub));
+            if (IpSideWords.Contains(NormHeader(sub)))
+            {
+                if (above != Field.Address) return null;
+                split = true;
+                merged.Add(MapHeader(group + " " + sub) == Field.Address ? group + " " + sub : "IP " + sub);
+                continue;
+            }
+            if (own == null) return null;
+            split |= own == Field.Address && above == Field.Address;
+            merged.Add(own == Field.Id && above == Field.User ? group : sub);
+        }
+        return split && TryHeader(merged, out _) is { } both && map.Keys.All(both.ContainsKey) ? (merged, both) : null;
     }
 
     /// <summary>

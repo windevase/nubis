@@ -149,7 +149,11 @@ public sealed class ImportRow : INotifyPropertyChanged
 }
 
 /// <summary>미리보기 결과 (줄 목록 + 만들 때 쓴 옵션)</summary>
-public sealed record ImportPlan(List<ImportRow> Rows, ImportDefaults Defaults);
+public sealed record ImportPlan(List<ImportRow> Rows, ImportDefaults Defaults)
+{
+    /// <summary>여러 서버가 함께 쓰는 공인 IP — 등록할 때도 미리보기와 같이 같은 호스트인지 볼 때 쓰지 않는다</summary>
+    internal IReadOnlySet<string> SharedIps { get; init; } = new HashSet<string>();
+}
 
 /// <summary>등록 결과</summary>
 public sealed record ImportApplyResult(int Added, int Updated, int Skipped, List<string> Warnings)
