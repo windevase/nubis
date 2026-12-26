@@ -53,15 +53,6 @@ public sealed class RdpDefaults
     public static bool IsEntraUser(string? user) =>
         user?.Trim().StartsWith(@"AzureAD\", StringComparison.OrdinalIgnoreCase) == true;
 
-    /// <summary>
-    /// 이 호스트에 쓸 RD 게이트웨이: 호스트에 적은 값이 있으면 그 값(항상 사용), 없으면 Default.rdp 설정(사용 방식이 0 이 아닐 때).
-    /// (게이트웨이 주소, 사용 방식) — 쓰지 않으면 null
-    /// </summary>
-    public (string Host, int Usage)? GatewayFor(string? hostGateway) =>
-        !string.IsNullOrWhiteSpace(hostGateway) ? (hostGateway.Trim(), 1)
-        : !string.IsNullOrWhiteSpace(GatewayHost) && GatewayUsage != 0 ? (GatewayHost!, GatewayUsage)
-        : null;
-
     public static string DefaultPath =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "Default.rdp");
 

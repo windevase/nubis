@@ -26,7 +26,6 @@
   "호스트 {0}개를 삭제했습니다": "Deleted {0} hosts",
   "호스트 {0}개에 직접 적은 사용자명·비밀번호·키 파일을 지웁니다. 지운 비밀번호는 되돌릴 수 없습니다.": "This clears the username, password and key file saved on {0} hosts. Cleared passwords cannot be restored.",
   "이 중 {0}개는 Vault 계정을 직접 고르지 않아, 기본 계정이 없으면 접속할 때 계정을 묻습니다.": "{0} of them have no Vault account picked, so without a default account you will be asked for credentials when connecting.",
-  "↑↓ 줄 이동 · Tab 한 장씩 · Enter 연결 · F2 편집 · Esc 지우기 · vault:이름 으로 그 계정을 쓰는 호스트 (Ctrl+K)": "↑↓ move by row · Tab one card · Enter connect · F2 edit · Esc clear · vault:name finds hosts using that account (Ctrl+K)",
   "호스트 검색": "Search hosts",
   "새 호스트 추가 (Ctrl+N)": "Add new host (Ctrl+N)",
   "새 호스트 추가": "Add new host",

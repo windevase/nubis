@@ -404,9 +404,9 @@ public sealed partial class RdpSessionView : UserControl, ISessionView
         try
         {
             var ts = ocx.TransportSettings2;
-            if (!string.IsNullOrWhiteSpace(_host.RdpGateway))
+            if (HostGateway(_host.RdpGateway) is { } gateway)
             {
-                ts.GatewayHostname = _host.RdpGateway.Trim();
+                ts.GatewayHostname = gateway;
                 ts.GatewayUsageMethod = 1u;
                 ts.GatewayProfileUsageMethod = 1u;                      // 이 설정을 쓴다 (explicit)
                 ts.GatewayCredsSource = (uint)d.GatewayCredsSource;
@@ -439,8 +439,8 @@ public sealed partial class RdpSessionView : UserControl, ISessionView
     internal static bool ShouldSendClearTextPassword(bool credSspOff, int authLevel, string? password) =>
         !string.IsNullOrEmpty(password) && (!credSspOff || authLevel != 0);
 
-    /// <summary>게이트웨이를 쓰기로 한 연결(호스트 게이트웨이, 또는 Default.rdp 게이트웨이 + 사용 방식 0 아님)에서 적용 실패는 연결 중단 사유</summary>
-    internal static bool GatewayFailureIsFatal(RdpDefaults d, string? hostGateway) => d.GatewayFor(hostGateway) != null;
+    /// <summary>이 호스트에 쓸 RD 게이트웨이 주소: 호스트에 적은 값만 쓴다(공백 제거). 비어 있으면 Default.rdp 에 게이트웨이가 있어도 쓰지 않는다 — null</summary>
+    internal static string? HostGateway(string? hostGateway) => string.IsNullOrWhiteSpace(hostGateway) ? null : hostGateway.Trim();
 
     /// <summary>연결 완료 때 RDP 컨트롤로 포커스를 옮길지: 보이는 탭이고, 이미 이 탭에 포커스가 있었거나 키보드 포커스 소유자가 없을 때만 (다른 곳에서 입력 중이면 빼앗지 않는다)</summary>
     internal static bool ShouldFocusOnConnected(bool visible, bool hadOwnFocus, bool noFocusOwner) => visible && (hadOwnFocus || noFocusOwner);

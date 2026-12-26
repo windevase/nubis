@@ -107,7 +107,7 @@ public class McpFix2Tests
     // 다른 서버의 일반 공유(네트워크 드라이브)는 업로드할 수 있어야 한다
     [Fact]
     public void 다른_서버의_일반_공유는_허용() =>
-        Assert.Null(McpHelpers.BlockedUploadReason(@"\\fileserver\team\report.txt", @"C:\Users\a\AppData\Roaming\Nubis"));
+        Assert.Null(McpHelpers.BlockedUploadReason(@"\\nubis-test-share.invalid\team\report.txt", @"C:\Users\a\AppData\Roaming\Nubis"));
 
     [Fact]
     public void 짧은_이름_8_3_으로_데이터_폴더를_돌아가지_못한다()
@@ -150,7 +150,7 @@ public class McpFix2Tests
             File.WriteAllText(secret, "{}");
             var link = Path.Combine(outside, "notes.txt");
             try { File.CreateSymbolicLink(link, secret); }
-            catch (Exception) { return; }   // 개발자 모드·관리자 권한이 없으면 링크를 만들 수 없다 — 확인 생략
+            catch (Exception) { TestEnvironment.CannotRun("심볼릭 링크 권한 없음 (개발자 모드·관리자 권한)"); return; }
             Assert.NotNull(McpHelpers.BlockedUploadReason(link, dir));
         }
         finally
@@ -175,7 +175,7 @@ public class McpFix2Tests
             using (var p = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd.exe", $"/c mklink /J \"{junction}\" \"{dir}\"")
                    { CreateNoWindow = true, UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true }))
                 p!.WaitForExit(10000);
-            if (!Directory.Exists(junction)) return;
+            if (!Directory.Exists(junction)) { TestEnvironment.CannotRun("정션을 만들 수 없음"); return; }
             Assert.NotNull(McpHelpers.BlockedUploadReason(Path.Combine(junction, "vault.json"), dir));
             Assert.NotNull(McpHelpers.BlockedUploadReason(junction, dir));
         }

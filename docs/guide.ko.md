@@ -79,7 +79,7 @@ Nubis 는 한 번에 하나만 실행됩니다. 이미 떠 있을 때 다시 실
 - **Windows 11** — 타이틀바·사이드바·배경에 Mica 재질을 쓰고, 창 버튼은 Windows 기본 버튼(스냅 레이아웃 지원)입니다. 이전 Windows 에서는 단색 배경입니다.
 - **토스트 알림** — 호스트 일괄 변경, 공개키 복사, SFTP 경고·오류 같은 짧은 결과는 오른쪽 아래에 잠깐 떴다 사라집니다. 누르면 닫히고, 마우스를 올리면 머뭅니다.
 - **명령 팔레트** — `Ctrl+K` 로 호스트 · 열린 탭 · 동작을 한 곳에서 찾습니다 ([14](#14-단축키)).
-- **닫은 탭 기록** — `Ctrl+Shift+R`(또는 탭 우클릭 → **닫은 탭 다시 열기**)로 마지막에 닫은 탭을 다시 엽니다. 최근 것부터 10개까지 기억합니다. 저장된 호스트와 로컬 PowerShell 탭만 기억하고(빠른 접속 탭은 제외), Nubis 를 닫으면 기록도 사라집니다.
+- **닫은 탭 기록** — `Ctrl+Shift+R`(또는 탭 우클릭 → **닫은 탭 다시 열기**)로 마지막에 닫은 탭을 다시 엽니다. 최근 것부터 10개까지 기억합니다. 저장된 호스트·로컬 PowerShell·Kubernetes 클러스터 탭만 기억하고(빠른 접속 탭과 파드 셸·로그 탭은 제외), Nubis 를 닫으면 기록도 사라집니다.
 - **나란히 보기** — 탭 우클릭 → **오른쪽에 나란히 보기** 에서 다른 열린 탭을 고르면 두 탭이 한 화면에 나란히 보입니다(우클릭한 탭이 왼쪽, 고른 탭이 오른쪽). 서버 두 대의 로그, 같은 서버의 셸 두 개, SSH 옆에 RDP 나 쿠버네티스 탭을 함께 볼 때 씁니다. 두 탭은 탭 줄에 그대로 있고, 둘 중 하나를 고르면 다시 나란히, 다른 탭을 고르면 그 탭만 보입니다. 가운데 경계선을 끌어 크기를 바꿉니다. 클릭한 쪽이 키보드 입력을 받고(머리줄에 밑줄), 단축키(`Ctrl+Shift+W` 는 그쪽 탭을 닫음)와 Claude 패널의 "현재 화면" 도 그쪽 탭을 가리킵니다 — Claude 에게는 다른 쪽에 보이는 탭도 함께 알려 줍니다. 오른쪽 머리줄의 **좌우 바꾸기**(⇄) · **나란히 보기 해제**(✕)는 탭 우클릭 메뉴에도 있습니다. 둘 중 한 탭을 닫으면 남은 탭이 화면을 채웁니다. 나란히 보기는 한 번에 한 쌍이고, 새로 짝을 지으면 바뀝니다.
 
 ---
@@ -157,6 +157,7 @@ Nubis 는 한 번에 하나만 실행됩니다. 이미 떠 있을 때 다시 실
 | 그룹 | 직접 등록한 호스트만 (클라우드 호스트는 프로필 그룹). ▾ 로 기존 그룹 선택 |
 | 접속 IP | 사설 / 공인 — 공인 IP 가 있는 호스트만 |
 | 즐겨찾기 | 추가 / 해제 |
+| 태그 | 한 줄에 하나씩 `키=값`. 적은 키만 바뀌고 호스트마다 다른 태그는 그대로이며, 값을 비우면(`키=`) 그 태그를 지웁니다 |
 
 로컬 PowerShell 항목에는 계정·포트·접속 IP 를 적용하지 않습니다. 클라우드 호스트에 지정한 계정은 그 호스트에만 적용되며, 프로필 전체(새로 동기화되는 서버 포함)에 지정하려면 그룹 우클릭을 씁니다.
 
@@ -179,7 +180,7 @@ Nubis 는 한 번에 하나만 실행됩니다. 이미 떠 있을 때 다시 실
 | 화면 내용 찾기 | `Ctrl+Shift+F` (한 줄을 선택해 두었으면 그 글자가 들어감) → 입력 후 `Enter`(다음) · `Shift+Enter`(이전) · `Esc` |
 | 글자 크기 (이 탭만) | `Ctrl+휠`, `Ctrl+=` / `Ctrl+-`, `Ctrl+0` = 원래 크기 |
 | 재연결 | 끊긴 탭에서 Enter, 또는 탭 우클릭 → 다시 연결 / 끊긴 탭 모두 다시 연결. Settings 에서 자동 재연결(2·4·8·16·32초, 5번)을 켤 수 있음 — `exit` 로 정상 종료했거나 호스트키를 거부한 경우는 다시 붙지 않음 |
-| 닫은 탭 다시 열기 | `Ctrl+Shift+R` 로 방금 닫은 SSH · RDP · Kubernetes 클러스터 탭 다시 열기 |
+| 닫은 탭 다시 열기 | `Ctrl+Shift+R` 로 방금 닫은 SSH · RDP · 로컬 PowerShell · Kubernetes 클러스터 탭 다시 열기 |
 | 링크 열기 · SFTP 이동 | `http(s)` URL 은 `Ctrl+클릭` 으로 브라우저에서 열기 (`Ctrl+Shift+클릭` 은 복사). OSC 8 하이퍼링크 · userinfo(`user@host`) · IDN/퓨니코드 호스트 · 루프백 주소는 먼저 확인. 원격 경로는 `Ctrl+클릭` 으로 SFTP 패널 이동 |
 | 탭 전환 | `Ctrl+Tab` / `Ctrl+Shift+Tab` (끝을 넘어가면 Hosts), `Ctrl+1~8`(그 번호), `Ctrl+9`(마지막) — 터미널에 포커스가 있어도 동작 |
 
@@ -658,7 +659,7 @@ Claude 는 `capture_screen` 으로 화면을 보고 사람처럼 조작합니다
 | 구분 | 승인 없이 실행 (예) | 승인 창이 뜸 (예) |
 |---|---|---|
 | Linux | `ls` `cat` (로그 위치) `grep` `df` `ps` `ss` `journalctl` `systemctl status` `docker ps` `kubectl get` | `systemctl restart`, `find -delete`, 파일 리디렉션 `>`, 명령 치환 `$( )`·백틱, 비ASCII/제어 문자, Secret 조회(`kubectl get secret -o yaml`), `kubectl config view --raw` |
-| PowerShell | `Get-*`, `Select-/Where-/Sort-/Format-*`, `Test-*` | `Invoke-*`, 메서드·.NET 호출, 모르는 명령 |
+| PowerShell | `Get-Service`, `Get-Process`, `Get-EventLog`, `Test-Path` 같은 조회 cmdlet, 파이프 뒤의 `Select-/Where-/Sort-/Format-*` | `Invoke-*`, 메서드·.NET 호출, 모르는 명령 — 그리고 `Test-NetConnection`, `Test-Connection`, 파일 읽기(`Get-Content`), 레지스트리(`HKLM:`), `Env:`, `Get-Credential` |
 | cmd · 공통 | `ipconfig` `sc query` `netstat` `tasklist` | `reg query` (레지스트리 조회는 항상 승인), `ipconfig /release` 같은 쓰기 옵션 |
 
 위험한 명령은 설정과 상관없이 항상 승인을 묻고, 자동 실행한 명령도 감사 로그에 "자동 승인(읽기 전용)" 으로 남습니다.
@@ -703,7 +704,7 @@ Claude 는 `capture_screen` 으로 화면을 보고 사람처럼 조작합니다
 
 | 따로 저장 | 공통 |
 |---|---|
-| 호스트, Vault, 클라우드 프로필, known_hosts, Claude 작업 폴더, 감사 로그, 화면 설정(테마·글꼴·SFTP 등) | 언어, 시작 화면 로그인 설정, 마지막 로그인 기록 |
+| 호스트, Vault, 클라우드 프로필, Kubernetes 클러스터, known_hosts, Claude 작업 폴더, 감사 로그, 화면 설정(테마·글꼴·SFTP 등) | 언어, 시작 화면 로그인 설정, 새 버전 알림 설정(켜기/끄기·마지막 확인·건너뛴 버전), 마지막 로그인 기록 |
 
 - 다른 계정으로 로그인하면 빈 상태로 시작하고, 서로의 데이터가 보이지 않습니다
 - 계정 ID 는 바뀌지 않는 값(GitHub 사용자 번호, Google `sub`, Microsoft `oid`)이라 아이디를 바꿔도 같은 프로필이 열립니다
@@ -831,7 +832,7 @@ Settings 페이지가 아니라 Cloud 페이지의 섹션마다 **경로 변경*
 
 | 위치 | 내용 |
 |---|---|
-| `%APPDATA%\Nubis\settings.json` | 언어 · 시작 화면 로그인 설정 (로그인을 쓰지 않으면 모든 설정). 평문 |
+| `%APPDATA%\Nubis\settings.json` | 언어 · 시작 화면 로그인 · 새 버전 알림 설정 (로그인을 쓰지 않으면 모든 설정). 평문 |
 | `%APPDATA%\Nubis\login.json` | 마지막 로그인 기록 (암호화) |
 | `%APPDATA%\Nubis\users\<계정>\` | 계정별 프로필 (로그인을 쓸 때) |
 | `hosts.json` · `vault.json` · `cloud_profiles.json` · `known_hosts.json` | 호스트 · Vault · 클라우드 프로필 · 호스트키 (**파일 전체 암호화**) |

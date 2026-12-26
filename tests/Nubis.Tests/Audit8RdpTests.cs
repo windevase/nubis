@@ -27,18 +27,6 @@ public class Audit8RdpTests
     }
 
     [Fact]
-    public void GatewayFailure_FatalWhenGatewayInUse()
-    {
-        var none = new RdpDefaults();
-        Assert.False(RdpSessionView.GatewayFailureIsFatal(none, null));
-        Assert.True(RdpSessionView.GatewayFailureIsFatal(none, "gw.example.com"));
-        var withDefault = RdpDefaults.Parse("gatewayhostname:s:gw.example.com\ngatewayusagemethod:i:1");
-        Assert.True(RdpSessionView.GatewayFailureIsFatal(withDefault, null));
-        var unused = RdpDefaults.Parse("gatewayhostname:s:gw.example.com\ngatewayusagemethod:i:0");
-        Assert.False(RdpSessionView.GatewayFailureIsFatal(unused, null));
-    }
-
-    [Fact]
     public void RdpRiskLines_ListsGatewayAndNlaOffOnly()
     {
         ImportRow Row(string name, string? gw, bool noNla, ImportStatus st = ImportStatus.New, Protocol p = Protocol.Rdp)

@@ -16,7 +16,8 @@ reviews:
 
   # 리뷰하지 않을 것: 패치한 외부 라이브러리, 바이너리·미디어, 빌드 결과
   path_filters:
-    - "!third_party/**"
+    # 패치 파일은 리뷰한다 — 바이너리(.nupkg)만 뺀다. nupkg 변경은 사람이 확인한다 (CONTRIBUTING.md · build.yml 의 sshnet-verify)
+    - "!third_party/**/*.nupkg"
     - "!docs/media/**"
     - "!**/*.png"
     - "!**/*.ico"
@@ -68,6 +69,13 @@ reviews:
     - path: "tests/**"
       instructions: |
         테스트는 사용자 데이터(%APPDATA%\Nubis)를 건드리면 안 되고 `NUBIS_DATA_DIR` 임시 폴더를 써야 한다.
+    - path: "third_party/**"
+      instructions: |
+        SSH.NET 포크다. 패치(`nubis-sftp-exec.patch`)가 바뀌면 같은 PR 에서 nupkg 와 포크 버전(`x.y.z.N-nubis`, 업스트림보다 높게)이 함께 올라갔는지 본다.
+        `.nupkg`(Renci.SshNet.dll 은 SSH 비밀번호·키를 다룬다)는 바이너리라 리뷰할 수 없다 — nupkg 가 바뀐 PR 은 `tools/build-sshnet.ps1 -Verify` 로 사람이 대조해야 한다고 알린다.
+    - path: ".github/workflows/**"
+      instructions: |
+        권한은 기본 `contents: read`, 쓰기 권한은 태그 전용 release 잡에만. `${{ }}` 를 `run:` 본문에 직접 넣지 말고 `env:` 로 넘긴다. 릴리스 첨부 정리는 현재 태그보다 낮은 버전만 대상이어야 한다(`tools/release-prune.ps1`).
     - path: "**/*.ps1"
       instructions: |
         PowerShell 이 실행하는 .ps1 은 한글이 깨지지 않게 UTF-8 BOM 으로 저장해야 한다. PowerShell 5.1 의 Get-Content/Set-Content 로 소스 파일을 쓰면 한글이 깨진다.

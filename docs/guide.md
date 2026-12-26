@@ -79,7 +79,7 @@ Not sure where to start? If you use a cloud provider, begin with [importing clou
 - **Windows 11** — the title bar, sidebar and background use the Mica material, and the window buttons are the native Windows ones (Snap Layouts work). On older Windows the backgrounds are solid.
 - **Toasts** — short results, such as bulk host changes, a copied public key, or SFTP warnings and errors, appear briefly at the bottom right. Click one to close it; hover to keep it open.
 - **Command palette** — `Ctrl+K` searches hosts, open tabs and actions in one box ([14](#14-keyboard-shortcuts)).
-- **Closed-tab history** — `Ctrl+Shift+R` (or right-click a tab → **Reopen closed tab**) reopens the last closed tab. Up to 10 tabs are remembered, newest first. Only saved hosts and local PowerShell tabs are remembered (quick-connect tabs are not), and the history is not kept after Nubis closes.
+- **Closed-tab history** — `Ctrl+Shift+R` (or right-click a tab → **Reopen closed tab**) reopens the last closed tab. Up to 10 tabs are remembered, newest first. Only saved hosts, local PowerShell and Kubernetes cluster tabs are remembered (quick-connect tabs and pod shell / log tabs are not), and the history is not kept after Nubis closes.
 - **Side by side** — right-click a tab → **View side by side on the right** and pick another open tab: the two show next to each other (that tab on the left, the picked one on the right) — two servers' logs, two shells on one server, SSH next to RDP or a Kubernetes tab. Both stay ordinary tabs in the tab strip; choosing either one shows the pair again, and choosing any other tab shows that tab alone. Drag the divider to resize. The side you click gets the keyboard, its header is underlined, and its tab is the current tab for shortcuts (`Ctrl+Shift+W` closes that side) and for the Claude panel, which is also told which tab is visible on the other side. The right pane's header has **Swap sides** (⇄) and **Stop side-by-side view** (✕), also in the tab right-click menu. Closing one of the two tabs lets the other fill the window. Only one pair at a time — pairing a new tab replaces it.
 
 ---
@@ -157,6 +157,7 @@ Pick exactly the hosts you want, regardless of group, and change them in one go.
 | Group | Manually added hosts only (cloud hosts are grouped by profile). ▾ picks an existing group |
 | Connect via | Private / public IP — hosts that have a public IP only |
 | Favorite | Add / remove |
+| Tags | One `key=value` per line. Only the keys you write change and other tags stay as they are on each host; an empty value (`key=`) removes that tag |
 
 Accounts, ports and IP choice are not applied to local PowerShell entries. An account assigned to cloud hosts here applies to those hosts only; to set it for the whole profile (including servers synced later), use the group right-click.
 
@@ -179,7 +180,7 @@ Multi-line text asks first with a preview (not when the server has bracketed pas
 | Find in output | `Ctrl+Shift+F` (a selected single line is filled in) → type, then `Enter` (next) · `Shift+Enter` (previous) · `Esc` |
 | Font size (this tab only) | `Ctrl+wheel`, `Ctrl+=` / `Ctrl+-`, `Ctrl+0` to reset |
 | Reconnect | Press Enter in a disconnected tab, or right-click the tab → Reconnect / Reconnect all disconnected tabs. Automatic reconnect (2·4·8·16·32 s, 5 tries) can be turned on in Settings — it does not reconnect after a clean `exit` or a rejected host key |
-| Reopen closed tab | `Ctrl+Shift+R` reopens the most recently closed SSH, RDP, or Kubernetes cluster tab |
+| Reopen closed tab | `Ctrl+Shift+R` reopens the most recently closed SSH, RDP, local PowerShell, or Kubernetes cluster tab |
 | Open link / jump SFTP | `Ctrl+click` an `http(s)` URL to open it in the browser (`Ctrl+Shift+click` copies the URL). Links from OSC 8 escape sequences, URLs with userinfo (`user@host`), IDN/punycode hosts, or loopback addresses ask for confirmation first. `Ctrl+click` a remote path jumps the SFTP panel to that location |
 | Switch tabs | `Ctrl+Tab` / `Ctrl+Shift+Tab` (past either end you land on Hosts), `Ctrl+1~8` (that tab), `Ctrl+9` (last) — works even when the terminal has focus |
 
@@ -658,7 +659,7 @@ Claude looks at the screen with `capture_screen` and works it like a person woul
 | Kind | Runs without approval (examples) | Asks for approval (examples) |
 |---|---|---|
 | Linux | `ls` `cat` (log locations) `grep` `df` `ps` `ss` `journalctl` `systemctl status` `docker ps` `kubectl get` | `systemctl restart`, `find -delete`, file redirection `>`, command substitution `$( )` or backticks, non-printable/non-ASCII characters, reading Secrets (`kubectl get secret -o yaml`), `kubectl config view --raw` |
-| PowerShell | `Get-*`, `Select-/Where-/Sort-/Format-*`, `Test-*` | `Invoke-*`, method or .NET calls, unknown commands |
+| PowerShell | Query cmdlets such as `Get-Service`, `Get-Process`, `Get-EventLog`, `Test-Path`, then `Select-/Where-/Sort-/Format-*` after a pipe | `Invoke-*`, method or .NET calls, unknown commands — and also `Test-NetConnection`, `Test-Connection`, reading files (`Get-Content`), the registry (`HKLM:`), `Env:` and `Get-Credential` |
 | cmd · common | `ipconfig` `sc query` `netstat` `tasklist` | `reg query` (registry reads always require approval), write options such as `ipconfig /release` |
 
 Dangerous commands always ask, whatever the setting, and commands that run automatically are still written to the audit log as "auto-approved (read-only)".
@@ -703,7 +704,7 @@ With sign-in turned on, each account keeps its own data in `%APPDATA%\Nubis\user
 
 | Stored per account | Shared |
 |---|---|
-| Hosts, Vault, cloud profiles, known_hosts, Claude working folder, audit log, display settings (theme, font, SFTP and so on) | Language, sign-in screen settings, last sign-in record |
+| Hosts, Vault, cloud profiles, Kubernetes clusters, known_hosts, Claude working folder, audit log, display settings (theme, font, SFTP and so on) | Language, sign-in screen settings, new-version notice settings (on/off, last check, skipped version), last sign-in record |
 
 - When a different account signs in, it starts empty, and no account can see another's data.
 - The account ID never changes (GitHub user number, Google `sub`, Microsoft `oid`), so renaming your account still opens the same profile.
@@ -831,7 +832,7 @@ Not on the Settings page either. The Kubernetes page shows where `kubectl` was f
 
 | Location | Contents |
 |---|---|
-| `%APPDATA%\Nubis\settings.json` | Language and sign-in screen settings (all settings when sign-in is not used). Plain text |
+| `%APPDATA%\Nubis\settings.json` | Language, sign-in screen and new-version notice settings (all settings when sign-in is not used). Plain text |
 | `%APPDATA%\Nubis\login.json` | Last sign-in record (encrypted) |
 | `%APPDATA%\Nubis\users\<account>\` | Per-account profiles (when sign-in is used) |
 | `hosts.json` · `vault.json` · `cloud_profiles.json` · `known_hosts.json` | Hosts, Vault, cloud profiles, host keys (**whole file encrypted**) |

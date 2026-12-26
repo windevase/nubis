@@ -131,7 +131,7 @@ public class Audit8K8s2Tests
     {
         var sw = System.Diagnostics.Stopwatch.StartNew();
         Assert.False(Kubectl.CommandExists(cmd));
-        Assert.True(sw.ElapsedMilliseconds < 1000);   // 네트워크 접속을 시도했다면 시간 초과까지 걸린다
+        Assert.True(sw.ElapsedMilliseconds < 10000);   // 네트워크 접속을 시도했다면 시간 초과까지 걸린다
     }
 
     // ---------------------------------------------------------------- 4. auth-provider

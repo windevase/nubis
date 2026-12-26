@@ -12,9 +12,35 @@ internal static class TestDataDir
     [ModuleInitializer]
     internal static void Init()
     {
-        var dir = Path.Combine(Path.GetTempPath(), "Nubis.Tests", Guid.NewGuid().ToString("N")[..8]);
+        var parent = Path.Combine(Path.GetTempPath(), "Nubis.Tests");
+        PruneOldDirs(parent);
+        var dir = Path.Combine(parent, Guid.NewGuid().ToString("N")[..8]);
         Directory.CreateDirectory(dir);
         Environment.SetEnvironmentVariable("NUBIS_DATA_DIR", dir);
+    }
+
+    /// <summary>
+    /// 실행할 때마다 쌓이는 이전 실행의 임시 데이터 폴더를 치운다. 지금 돌고 있는 다른 테스트 실행(동시 실행 · 다른 worktree)의
+    /// 폴더를 지우지 않도록 하루 넘게 손대지 않은 것만 지운다. 이 폴더 밖은 건드리지 않는다
+    /// </summary>
+    internal static void PruneOldDirs(string parent, TimeSpan? olderThan = null)
+    {
+        try
+        {
+            if (!Directory.Exists(parent)) return;
+            var limit = DateTime.UtcNow - (olderThan ?? TimeSpan.FromDays(1));
+            foreach (var d in new DirectoryInfo(parent).EnumerateDirectories())
+            {
+                try
+                {
+                    // 링크는 따라가지 않는다 (링크 대상이 지워지지 않게)
+                    if (d.Attributes.HasFlag(FileAttributes.ReparsePoint) || d.LastWriteTimeUtc > limit) continue;
+                    d.Delete(recursive: true);
+                }
+                catch { }   // 쓰는 중이거나 권한이 없으면 남겨 둔다
+            }
+        }
+        catch { }
     }
 }
 
@@ -43,9 +69,9 @@ public class VaultTests
     public void Ed25519_키도_ssh_keygen_과_같은_공개키를_만든다()
     {
         // ssh-keygen 이 없는 PC 에서는 건너뜀
-        if (TestKeys.Ed25519() is not { } plain) return;
+        if (TestKeys.Ed25519() is not { } plain) { TestEnvironment.CannotRun("ssh-keygen 없음"); return; }
         Assert.Equal(plain.Public, VaultStore.ReadPublicKey(plain.Private, null));
-        if (TestKeys.Ed25519("pw-123") is not { } enc) return;
+        if (TestKeys.Ed25519("pw-123") is not { } enc) { TestEnvironment.CannotRun("ssh-keygen 없음"); return; }
         Assert.Equal(enc.Public, VaultStore.ReadPublicKey(enc.Private, "pw-123"));
         Assert.ThrowsAny<Exception>(() => VaultStore.ReadPublicKey(enc.Private, null));
         Assert.Equal("ssh-ed25519", VaultStore.BlobType(Convert.FromBase64String(plain.Public.Split(' ')[1])));
