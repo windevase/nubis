@@ -381,7 +381,7 @@ You can also ask Claude to find and add them for you ([10.2](#102-what-you-can-a
 | Tab | How to load | What is read |
 |---|---|---|
 | **Paste Excel·CSV** | Copy a table in Excel and paste it (`Ctrl+V`). Pasting into the empty box, or over the whole previous table, previews right away; otherwise click **Preview** | Name, address, port, type, group, user, OS, note and jump host. Tab, `;` and `,` separators are detected. The header row is looked up in the first 10 rows, so title rows above it are fine. Known column names are Korean or English, such as `이름`/`name`, `주소`/`IP`/`host`, `포트`/`port`, `그룹`/`group`, `사용자`/`user`, and columns that are not imported are listed in the warnings. When a table has both an IP and a `Host` column, the IP column is the address (in a vCenter export, `Host` is the ESXi server). Cells such as `-`, `N/A` or `없음` count as empty. Without a header, columns are guessed by value shape — IP or host name, a port number after the address, `ssh`/`rdp`, OS words, and the text before the address as the name (text after the address is not used, because it could be a password). A cell like `user@host:port` or `rdp://host` also works. Merged group cells are filled from the row above. Password columns are ignored, and a password written next to the username (`root/…`, `root:…`) is dropped |
-| **`~/.ssh/config`** | The path is filled in (`%USERPROFILE%\.ssh\config`). **Browse** · **Load** (or Enter) | `HostName` · `Port` · `User` · `ProxyJump` of each `Host`. `Include` is followed (UNC paths are blocked). Wildcard (`*`) Hosts are used only as defaults for other Hosts. `ProxyCommand ssh -W %h:%p bastion` counts as a jump server too. For multi-hop ProxyJump only the first jump server is used. `IdentityFile` is not imported (its path goes into the note). Hosts go into the `SSH config` group |
+| **`~/.ssh/config`** | The path is filled in (`%USERPROFILE%\.ssh\config`). **Browse** · **Load** (or Enter) | `HostName` · `Port` · `User` · `ProxyJump` of each `Host`. `Include` is followed (UNC paths are blocked). Wildcard (`*`) Hosts are used only as defaults for other Hosts. `ProxyCommand ssh -W %h:%p bastion` counts as a jump host too. For multi-hop ProxyJump only the first jump host is used. `IdentityFile` is not imported (its path goes into the note). Hosts go into the `SSH config` group |
 | **mRemoteNG** | `confCons.xml` (default `%APPDATA%\mRemoteNG\confCons.xml`). **Browse** · **Load** | SSH and RDP connections. Folders become groups (`A / B`), and inherited user, port, protocol and RD Gateway are resolved. A fully encrypted file must be re-exported without full-file encryption |
 | **Ansible inventory** | An INI or YAML file, or paste the inventory text (pasted text takes priority). For a dynamic inventory, paste the JSON output of `ansible-inventory --list` | Groups, `children`, ranges such as `web[01:10]`, `ansible_host` · `ansible_port` · `ansible_user`, and the jump host in `ansible_ssh_common_args` (`-J` / ProxyJump). When loaded from a file, `group_vars/` and `host_vars/` next to it are read too. `ansible_connection: winrm` hosts come in as RDP. Password variables, `!vault` and Jinja values are skipped with a warning |
 | **Active Directory** | Domain and options, then **Import** ([9.2](#92-active-directory)) | Computer accounts: name, DNS name, OS, OU path as the group |
@@ -414,15 +414,15 @@ Windows computers come in as RDP and everything else as SSH. The OU path becomes
 | Filters | **All** · **New host** · **Exists** · **Duplicates·errors** |
 | Search | `Ctrl+F` focuses the search box (name, address, group, user, note). `Esc` clears it |
 | Picking rows | Click the check box, or press `Space` on a row. **Select all** checks only the rows currently shown (after filter and search); **Clear selection** unchecks all |
-| Status | New host · Exists · Duplicate · Error. Rows with the same address, port and type as an earlier row are duplicates and can't be checked (SSH hosts behind different jump servers are different hosts) |
-| Jump server | The note column shows which server (name and address) the host will be reached through |
+| Status | New host · Exists · Duplicate · Error. Rows with the same address, port and type as an earlier row are duplicates and can't be checked (SSH hosts behind different jump hosts are different hosts) |
+| Jump host | The note column shows which server (name and address) the host will be reached through |
 | Warnings | The yellow `N warnings` bar expands or collapses the list (click, or `Enter` / `Space`) |
 
 The bottom of the window shows how many new hosts will be added, how many existing hosts will be updated or skipped, and how many duplicates or errors are excluded.
 
 ### 9.4 Existing hosts
 
-A row counts as an existing host when its **address, port and type** match a host you already have (for cloud hosts, the private and public IP are both compared). The name does not matter. SSH hosts with the same private IP behind different jump servers count as different hosts, unless the name is the same.
+A row counts as an existing host when its **address, port and type** match a host you already have (for cloud hosts, the private and public IP are both compared). The name does not matter. SSH hosts with the same private IP behind different jump hosts count as different hosts, unless the name is the same.
 
 | Existing hosts | Behavior |
 |---|---|

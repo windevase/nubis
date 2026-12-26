@@ -180,6 +180,13 @@ public class Audit8SshTests
         Assert.Equal(hosts, results.Select(r => r.Host));   // 입력 순서
     }
 
+    /// <summary>조건이 참이 될 때까지 최대 10초 기다린다 (부하 때 스레드 풀이 밀려 고정 지연이 모자라는 것을 막는다)</summary>
+    private static async Task WaitUntil(Func<bool> condition)
+    {
+        var end = DateTime.UtcNow.AddSeconds(10);
+        while (!condition() && DateTime.UtcNow < end) await Task.Delay(10);
+    }
+
     [Fact]
     public async Task 첫_서버가_성공하면_나머지는_첫_서버가_끝난_뒤_병렬로_실행한다()
     {
@@ -192,7 +199,8 @@ public class Audit8SshTests
             if (n == 1) await pilotGate.Task;
             return (Res(h), SshExec.AuthVerdict.Accepted);
         }));
-        await Task.Delay(100);
+        await WaitUntil(() => Volatile.Read(ref started) >= 1);
+        await Task.Delay(100);   // 더 늘지 않는지 짧게 본다
         Assert.Equal(1, Volatile.Read(ref started));   // 한 대만 먼저 — 나머지는 인증 결과를 기다린다
         pilotGate.SetResult();
         var r = await results;
@@ -246,7 +254,7 @@ public class Audit8SshTests
             await gate.Task;
             return (Res(h), SshExec.AuthVerdict.Rejected);   // 묶지 않으므로 Rejected 여도 건너뛰지 않는다
         }));
-        await Task.Delay(100);
+        await WaitUntil(() => Volatile.Read(ref started) >= 4);   // 스레드 풀이 밀려도 기다린다
         Assert.Equal(4, Volatile.Read(ref started));
         gate.SetResult();
         Assert.All(await task, r => Assert.True(r.Ok));

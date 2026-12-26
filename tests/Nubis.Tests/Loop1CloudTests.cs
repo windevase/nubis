@@ -243,6 +243,14 @@ public class Loop1CloudTests
     {
         var result = new CloudFetchResult(new(), new() { "a: denied", "b: timeout" }) { DeniedScopes = new() { "r|c" } };
         Assert.True(result.HasUnexpectedErrors);
+        // 실제 동기화에서도 유예 횟수를 넘겨 여러 번 안 보여도 호스트가 지워지지 않는다 (HasUnexpectedErrors → removeMissing: false)
+        var p = Profile();
+        var hosts = new List<HostEntry>();
+        CloudSync.ApplyResult(p, new CloudFetchResult(new() { Linux("i-a"), Linux("i-b", ip: "10.0.0.2") }, new()), hosts);
+        Assert.Equal(2, hosts.Count);
+        for (var i = 0; i < CloudSync.SyncMissGrace + 2; i++)
+            CloudSync.ApplyResult(p, new CloudFetchResult(new() { Linux("i-a") }, new() { "a: denied", "b: timeout" }) { DeniedScopes = new() { "r|c" } }, hosts);
+        Assert.Contains(hosts, h => h.CloudInstanceId == "i-b");
     }
 
     [Fact]

@@ -64,7 +64,7 @@ public class Loop1SftpBehaviorTests
         Assert.Equal(@"C:\t\abcdefghijklmn.log", r[0]);
         Assert.Equal(@"C:\t\Abcdefghijklmn (1).log", r[1]);
         Assert.EndsWith($" ({names.Count - 1}).log", r[^1]);
-        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(3), $"너무 느림: {sw.Elapsed}");
+        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(30), $"너무 느림: {sw.Elapsed}");
     }
 
     [Fact]

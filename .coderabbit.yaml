@@ -56,7 +56,7 @@ reviews:
         계정·비밀을 담는 새 데이터 파일은 `SafeFile.WriteProtected` 로 쓰고 `ClaudeGuard.SecretFiles` 에 추가해야 한다.
     - path: "RemoteClient/Cloud/**"
       instructions: |
-        클라우드 동기화: 일부 리전·영역 조회가 실패하면(`IsPartial`) 아무것도 삭제하면 안 된다. 사용자가 바꾼 프로토콜·포트·계정·UsePublicIp 는 유지하고 이름·주소·상태만 갱신한다. 조회 API 만 쓰고 클라우드 리소스를 바꾸는 호출이 있으면 지적.
+        클라우드 동기화: 권한이 거부된 리전·컴파트먼트(`DeniedRegions`/`DeniedScopes`)의 호스트는 남기고, 그 밖의 조회 오류가 하나라도 있으면(`HasUnexpectedErrors`) 아무것도 삭제하면 안 된다. 사라진 서버는 빠짐없는 조회에서 연속 2번 안 보였을 때만 지운다(`SyncMissGrace`). 사용자가 바꾼 프로토콜·포트·계정·UsePublicIp 는 유지하고 이름·주소·상태만 갱신한다. 조회 API 만 쓰고 클라우드 리소스를 바꾸는 호출이 있으면 지적.
     - path: "RemoteClient/Kubernetes/**"
       instructions: |
         kubeconfig 는 비밀이다. 복호화된 kubeconfig 는 소유자 전용 ACL 임시 파일(`SecureTempFile`)로만 존재해야 하고, 결과·로그에 나오면 안 된다.
@@ -68,9 +68,12 @@ reviews:
         가상화 목록 항목에 DropShadow/Blur, 상시·반복 애니메이션을 넣으면 안 된다.
         ListBox 등은 `Foreground="{StaticResource Text}"` 를 명시해야 다크 테마에서 글자가 검게 나오지 않는다.
         사용자에게 보이는 문구는 `{l:Tr '한국어 원문'}` 으로 감싼다.
+        새 대화상자(Window)에는 `l:DialogFit.Enabled="True"` 를 붙이고, 버튼 줄은 ScrollViewer 밖(행 높이 Auto)에 둔다 — 작은 화면에서 버튼이 화면 밖으로 나간다(`Loop1UiTests` 가 확인).
     - path: "tests/**"
       instructions: |
-        테스트는 사용자 데이터(%APPDATA%\Nubis)를 건드리면 안 되고 `NUBIS_DATA_DIR` 임시 폴더를 써야 한다.
+        테스트는 사용자 데이터(`%APPDATA%\Nubis` · `%LOCALAPPDATA%\Nubis` · `%TEMP%\Nubis`)를 읽거나 쓰거나 지우면 안 된다. `NUBIS_DATA_DIR` 은 `%TEMP%\Nubis` 를 옮기지 않으므로 `Path.GetTempPath()`·`LOCALAPPDATA`·`APPDATA` 를 쓰는 코드는 `TEMP`/`TMP` 등도 테스트 전용 폴더로 바꾼 상태(`TestDataDir`)에서 돌리거나 경로를 인자로 받아야 한다. 실제 `~/.ssh` · ssh-agent 에 기대는 테스트도 안 된다.
+        짧은 벽시계 한도(수 초 이하)를 새로 넣으면 지적한다(부하에서 불안정) — 입력을 키우거나 횟수·크기를 단언한다. 프로세스 전체 환경 변수를 바꾸는 테스트는 병렬 실행이 꺼진 collection 안에 있어야 한다.
+        공격 페이로드처럼 생긴 문자열은 명령줄·heredoc 에 두지 않고 C# 상수나 파일로 둔다(Windows Defender 오탐).
     - path: "third_party/**"
       instructions: |
         SSH.NET 포크다. 패치(`nubis-sftp-exec.patch`)가 바뀌면 같은 PR 에서 nupkg 와 포크 버전(`x.y.z.N-nubis`, 업스트림보다 높게)이 함께 올라갔는지 본다.
