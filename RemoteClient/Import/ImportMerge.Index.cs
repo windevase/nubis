@@ -45,7 +45,7 @@ public static partial class ImportMerge
             {
                 var key = IndexKey(h.Protocol, a, h.Port);
                 Put(_map, key, h);
-                if (h.HasPublicIp) Put(_bySite, SiteKey(key, h.PublicIp), h);
+                if (SiteOf(h) is { Ip.Length: > 0 } site) Put(_bySite, SiteKey(key, site), h);
             }
 
             static void Put(Dictionary<string, List<HostEntry>> map, string key, HostEntry h)
@@ -55,21 +55,21 @@ public static partial class ImportMerge
             }
         }
 
-        /// <summary>종류 · 포트 · 주소가 같은 첫 호스트. 공인 IP 도 적힌 줄이면 그것까지 같은 호스트가 먼저이고, 공인 IP 가 다른 곳의 서버는 뺀다</summary>
-        public HostEntry? Find(Protocol protocol, string address, int port, string? publicIp, string name) =>
+        /// <summary>종류 · 포트 · 주소가 같은 첫 호스트. 공인 IP 도 적힌 줄이면 그것까지 같은 호스트가 먼저이고, 다른 곳의 서버(IsOtherSite)는 뺀다</summary>
+        public HostEntry? Find(Protocol protocol, string address, int port, Site site, string name) =>
             !_map.TryGetValue(IndexKey(protocol, address.Trim(), port), out var list) ? null
-            : string.IsNullOrWhiteSpace(publicIp) ? list[0]
-            : _bySite.TryGetValue(SiteKey(IndexKey(protocol, address.Trim(), port), publicIp), out var same) ? same[0]
-            : list.Find(e => !IsOtherSite(publicIp, name, e));
+            : site.Ip.Length == 0 ? list[0]
+            : _bySite.TryGetValue(SiteKey(IndexKey(protocol, address.Trim(), port), site), out var same) ? same[0]
+            : list.Find(e => !IsOtherSite(site, name, address, e));
 
         /// <summary>종류 · 포트 · 주소가 같은 호스트 모두 (목록 순서). samePublic 이면 공인 IP 까지 같은 호스트만</summary>
         public IReadOnlyList<HostEntry> Candidates(HostEntry h, bool samePublic)
         {
             var key = IndexKey(h.Protocol, h.EffectiveAddress.Trim(), h.Port);
-            return (samePublic ? _bySite.TryGetValue(SiteKey(key, h.PublicIp), out var list) : _map.TryGetValue(key, out list)) ? list! : Array.Empty<HostEntry>();
+            return (samePublic ? _bySite.TryGetValue(SiteKey(key, SiteOf(h)), out var list) : _map.TryGetValue(key, out list)) ? list! : Array.Empty<HostEntry>();
         }
 
-        private static string SiteKey(string key, string? publicIp) => key + "|" + IpKey(publicIp);
+        private static string SiteKey(string key, Site site) => key + "|" + site.Ip;
 
         private static string IndexKey(Protocol p, string address, int port) =>
             ((int)p).ToString(System.Globalization.CultureInfo.InvariantCulture) + "|" + port.ToString(System.Globalization.CultureInfo.InvariantCulture) + "|" + address;
@@ -81,7 +81,7 @@ public static partial class ImportMerge
     /// <summary>
     /// 가져온 줄들을 목록의 같은 호스트와 짝짓는다 (미리보기와 Apply 가 같이 쓴다). 사이트마다 사설 IP 가 겹칠 수 있으므로
     /// 점프 서버와 이름이 모두 같은 것 → 점프 서버가 같은 것 → 이름이 같은 것 → 둘 중 한쪽에 점프 서버가 없는 것 순으로 고르고,
-    /// 공인 IP 까지 같은 호스트를 먼저 보고, 공인 IP 가 서로 다른 곳의 서버는 맞추지 않는다.
+    /// 공인 IP 까지 같은 호스트를 먼저 보고, 다른 곳의 서버(IsOtherSite)는 맞추지 않는다.
     /// 한 호스트는 한 줄에만 맞춘다 — 두 줄이 같은 호스트를 갱신해 다른 서버의 이름으로 바꾸지 않게.
     /// 점프 서버가 서로 다른 같은 주소의 앞 줄이 차지했으면 남은 줄은 새 서버다
     /// </summary>
@@ -95,10 +95,11 @@ public static partial class ImportMerge
             {
                 if (result[i].Match != null) continue;
                 var (host, jumpId) = rows[i];
-                if (samePublic && !host.HasPublicIp) continue;
+                var site = SiteOf(host);
+                if (samePublic && site.Ip.Length == 0) continue;
                 foreach (var c in index.Candidates(host, samePublic))
                 {
-                    if (!samePublic && IsOtherSite(host.PublicIp, host.Label, c)) continue;
+                    if (!samePublic && IsOtherSite(site, host.Label, host.Address, c)) continue;
                     var jump = c.JumpHostId?.ToString("N");
                     var sameJump = jumpId != null && jump == jumpId;
                     var sameName = host.Label.Length > 0 && c.Label.Trim().Equals(host.Label, StringComparison.OrdinalIgnoreCase);
@@ -117,13 +118,43 @@ public static partial class ImportMerge
         return result;
     }
 
-    /// <summary>점프 서버 찾기: 목록의 이름 → 주소(·포트). SSH 호스트만</summary>
-    private static HostEntry? ResolveJump(string spec, SshLookup ssh)
+    /// <summary>점프 서버 찾기: 목록의 이름 → 주소(·포트). SSH 호스트만. site = 이 점프 서버를 거칠 줄의 공인 IP ("" = 모름)</summary>
+    private static HostEntry? ResolveJump(string spec, string site, SshLookup ssh)
     {
-        if (ssh.ByLabel(spec) is { } byLabel) return byLabel;
+        if (ssh.ByLabel(spec, site, out var found)) return found;
         var (host, port) = ParseJumpSpec(spec);
-        if (host.Length == 0) return null;
-        return ssh.ByLabel(host) ?? ssh.ByAddress(host, port);
+        return host.Length == 0 ? null : ssh.ByLabel(host, site, out found) ? found : ssh.ByAddress(host, port, site);
+    }
+
+    /// <summary>
+    /// 이름 · 주소 → 처음 넣은 값 (대소문자 무시). 같은 이름 · 주소가 공인 IP 가 다른 여러 곳에 있으면 찾는 쪽과 같은 곳의 값을 고르고,
+    /// 그중 여러 서버가 함께 쓰는 공인 IP 가 있는데 어느 곳인지 모르면 고르지 않는다 (다른 곳의 점프 서버로 연결하지 않게)
+    /// </summary>
+    private sealed class SiteMap<T> where T : class
+    {
+        private readonly Dictionary<string, (T Value, Site Site, bool Ambiguous)> _first = new(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, T> _bySite = new(StringComparer.OrdinalIgnoreCase);
+
+        public void Add(string key, Site site, T value)
+        {
+            if (!_first.TryGetValue(key, out var f)) _first[key] = (value, site, false);
+            else if (!f.Ambiguous && site.Ip.Length > 0)
+            {
+                // 처음 값의 공인 IP 를 모르면 다음에 나온 공인 IP 를 기억해 뒤의 값과 비교한다
+                if (f.Site.Ip.Length == 0) _first[key] = f with { Site = site };
+                else if (f.Site.Ip != site.Ip && (f.Site.Shared || site.Shared)) _first[key] = f with { Ambiguous = true };
+            }
+            if (site.Ip.Length > 0) _bySite.TryAdd(key + "\n" + site.Ip, value);
+        }
+
+        /// <summary>key 가 있으면 true — 어느 곳의 것인지 정할 수 없으면 value 는 null</summary>
+        public bool TryFind(string key, string site, out T? value)
+        {
+            value = null;
+            if (!_first.TryGetValue(key, out var f)) return false;
+            if (site.Length == 0 || !_bySite.TryGetValue(key + "\n" + site, out value)) value = f.Ambiguous ? null : f.Value;
+            return true;
+        }
     }
 
     /// <summary>
@@ -131,29 +162,26 @@ public static partial class ImportMerge
     /// </summary>
     private sealed class SshLookup
     {
-        private readonly Dictionary<string, HostEntry> _label = new(StringComparer.OrdinalIgnoreCase);
-        private readonly Dictionary<string, HostEntry> _addr = new(StringComparer.OrdinalIgnoreCase);
-        private readonly Dictionary<string, HostEntry> _addrPort = new(StringComparer.OrdinalIgnoreCase);
+        private readonly SiteMap<HostEntry> _label = new(), _addr = new();
 
         public SshLookup(IEnumerable<HostEntry> hosts, IReadOnlySet<string> sharedIps)
         {
             foreach (var e in hosts)
             {
                 if (e.Protocol != Protocol.Ssh) continue;
-                _label.TryAdd(e.Label.Trim(), e);
+                var site = SiteOf(e);
+                _label.Add(e.Label.Trim(), site, e);
                 foreach (var a in Addresses(e, sharedIps))
                 {
-                    _addr.TryAdd(a, e);
-                    _addrPort.TryAdd(a + "|" + e.Port.ToString(System.Globalization.CultureInfo.InvariantCulture), e);
+                    _addr.Add(a, site, e);
+                    _addr.Add(PortKey(a, e.Port), site, e);
                 }
             }
         }
 
-        public HostEntry? ByLabel(string label) => _label.TryGetValue(label.Trim(), out var h) ? h : null;
+        public bool ByLabel(string label, string site, out HostEntry? host) => _label.TryFind(label.Trim(), site, out host);
 
-        public HostEntry? ByAddress(string host, int? port) =>
-            (port == null
-                ? _addr.TryGetValue(host, out var h)
-                : _addrPort.TryGetValue(host + "|" + port.Value.ToString(System.Globalization.CultureInfo.InvariantCulture), out h)) ? h : null;
+        public HostEntry? ByAddress(string host, int? port, string site) =>
+            _addr.TryFind(port is { } p ? PortKey(host, p) : host, site, out var h) ? h : null;
     }
 }

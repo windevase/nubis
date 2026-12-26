@@ -80,6 +80,8 @@ public sealed record ImportedHost
     public string? PrivateIp { get; init; }
     /// <summary>Address 가 사설 IP 이고 공인 IP 도 적혀 있을 때 그 공인 IP (표)</summary>
     public string? PublicIp { get; init; }
+    /// <summary>여러 서버가 함께 써서 접속에는 쓰지 않는 공인 IP (ImportMerge 가 채움) — 사설 IP 가 겹치는 다른 곳의 서버와 구별할 때만 쓴다</summary>
+    public string? SharedPublicIp { get; init; }
     /// <summary>포트 (없으면 프로토콜 기본 포트)</summary>
     public int? Port { get; init; }
     /// <summary>SSH / RDP. null = 출처에 정보가 없음 (미리보기에서 포트·OS 로 추정, 기본 SSH)</summary>

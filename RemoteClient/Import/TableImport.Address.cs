@@ -17,6 +17,8 @@ public static partial class TableImport
     /// <summary>머리글 하나가 다스리는 범위 (한 번에 붙인 표가 여러 개면 표마다 하나)</summary>
     private sealed class Section
     {
+        /// <summary>머리글의 첫 줄 (두 단 머리글이면 HeaderRow 의 윗줄)</summary>
+        public required int FirstRow { get; init; }
         public required int HeaderRow { get; init; }
         /// <summary>이 표의 마지막 줄 다음 번호</summary>
         public required int End { get; init; }

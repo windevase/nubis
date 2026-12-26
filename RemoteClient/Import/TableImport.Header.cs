@@ -57,7 +57,8 @@ public static partial class TableImport
             return IsWeakAddressHeader(n) ? Field.WeakAddress : Field.Address;
         // "IP(사설)" · "IP 공인" 처럼 IP 가 앞에 오는 형태
         if (n.StartsWith("ip", StringComparison.Ordinal) && (n.Contains("사설") || n.Contains("공인") || n.Contains("내부") || n.Contains("외부")
-            || n.EndsWith("private", StringComparison.Ordinal) || n.EndsWith("public", StringComparison.Ordinal)))
+            || n.EndsWith("private", StringComparison.Ordinal) || n.EndsWith("public", StringComparison.Ordinal)
+            || n.EndsWith("internal", StringComparison.Ordinal) || n.EndsWith("external", StringComparison.Ordinal)))
             return Field.Address;
         if (SuffixWithQualifiers(n, "port", "포트") || SuffixLoose(header, "port", "포트") || PrefixWithQualifiers(n, "port", "포트")) return Field.Port;
         if (SuffixWithQualifiers(n, "username", "계정", "계정명") || SuffixLoose(header, "username", "계정", "계정명")
@@ -201,18 +202,26 @@ public static partial class TableImport
     /// </summary>
     private static List<Section> SplitSections(List<List<string>> rows, int headerRow, Dictionary<Field, List<int>> map)
     {
-        var starts = new List<(int Row, List<string> Header, Dictionary<Field, List<int>> Map)>();
-        var header = rows[headerRow];
-        if (MergeLowerHeader(rows, headerRow, map) is { } lower) (headerRow, header, map) = (headerRow + 1, lower.Header, lower.Map);
-        else if (MergeUpperHeader(rows, headerRow, map) is { } merged) (header, map) = merged;
-        starts.Add((headerRow, header, map));
-        for (int r = headerRow + 1; r < rows.Count; r++)
-            if (IsNextHeader(rows, r, starts[^1].Header, starts[^1].Map, out var next)) starts.Add((r, rows[r], next!));
+        // First = 머리글의 첫 줄 (두 단 머리글이면 윗줄), Row = 마지막 줄
+        var starts = new List<(int First, int Row, List<string> Header, Dictionary<Field, List<int>> Map)>();
+        void Add(int r, Dictionary<Field, List<int>> found)
+        {
+            if (MergeLowerHeader(rows, r, found) is { } lower) starts.Add((r, r + 1, lower.Header, lower.Map));
+            else if (starts.Count == 0 && MergeUpperHeader(rows, r, found) is { } merged) starts.Add((r, r, merged.Header, merged.Map));
+            else starts.Add((r, r, rows[r], found));
+        }
+        Add(headerRow, map);
+        for (int r = starts[0].Row + 1; r < rows.Count; r++)
+            if (IsNextHeader(rows, r, starts[^1].Header, starts[^1].Map, out var next))
+            {
+                Add(r, next!);
+                r = starts[^1].Row;
+            }
 
         var sections = new List<Section>(starts.Count);
         for (int i = 0; i < starts.Count; i++)
         {
-            var s = new Section { HeaderRow = starts[i].Row, End = i + 1 < starts.Count ? starts[i + 1].Row : rows.Count, Header = starts[i].Header, Map = starts[i].Map };
+            var s = new Section { FirstRow = starts[i].First, HeaderRow = starts[i].Row, End = i + 1 < starts.Count ? starts[i + 1].First : rows.Count, Header = starts[i].Header, Map = starts[i].Map };
             s.NoAddressColumn = !s.Map.ContainsKey(Field.Address);
             ResolveHostUse(rows, s);
             sections.Add(s);
