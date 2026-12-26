@@ -3,7 +3,6 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using Renci.SshNet;
-using Renci.SshNet.Common;
 
 namespace Nubis;
 
@@ -27,7 +26,13 @@ public sealed partial class SshSessionView
         // 터미널이 다른 서버·컨테이너에 들어가 있으면 그 폴더·사용자를 따라가지 않는다 (SshSessionView.Follow.cs)
         if (CheckOtherHost(screen)) return;
         if (TerminalCwd.CursorLineHasText(screen) && FollowPromptUser(screen, _userSwitch.Ever)) return;
-        if ((_lastCwd ?? _promptCwd ?? await TerminalCwdAsync()) is { } cwd) await panel.FollowAsync(cwd);
+        var known = _lastCwd ?? _promptCwd;
+        if (OtherShellUser(screen) is { } user)
+        {
+            NotifyOtherUser(user);   // 다른 사용자의 셸 — 그 사용자의 ~ 는 패널의 홈이 아니다 (SshSessionView.User.cs)
+            known = null;
+        }
+        if ((known ?? await TerminalCwdAsync()) is { } cwd) await panel.FollowAsync(cwd);
     }
 
     /// <summary>
@@ -58,9 +63,16 @@ public sealed partial class SshSessionView
     {
         if (!panel.IsOpen || TerminalLinks.NormalizeRemotePath(clicked, panel.Home) is not { } path) return;
         // 다른 서버에 들어간 터미널의 경로를 이 서버에서 열지 않는다 (같은 경로의 다른 파일을 고치게 된다)
-        if (CheckOtherHost(await _term.ReadPromptScreenAsync(8)))
+        var screen = await _term.ReadPromptScreenAsync(8);
+        if (CheckOtherHost(screen))
         {
             if (!_closed) ShowOtherHostNotice(_otherHost ?? "");
+            return;
+        }
+        // 다른 사용자(root)의 셸에 보이는 ~ 를 패널 사용자의 홈으로 열지 않는다
+        if (clicked.TrimStart().StartsWith('~') && OtherShellUser(screen) is { } user)
+        {
+            NotifyOtherUser(user, always: true);
             return;
         }
         await panel.RevealAsync(path);
@@ -71,10 +83,14 @@ public sealed partial class SshSessionView
     {
         var screen = await _term.ReadPromptScreenAsync(8);
         if (CheckOtherHost(screen)) return null;   // 다른 서버의 폴더
-        if (_lastCwd != null) return _lastCwd;
-        if (_sftp is not { IsOpen: true }) return _promptCwd;   // 홈 폴더를 아직 모름
+        var otherUser = OtherShellUser(screen);
+        if (_lastCwd != null && (otherUser == null || _cwdSinceEnter)) return _lastCwd;
+        if (otherUser != null) return TerminalCwd.AbsoluteFolder(screen);
+        if (_sftp is not { IsOpen: true } panel) return _promptCwd;   // 홈 폴더를 아직 모름
         if (!TerminalCwd.CursorLineHasText(screen)) return _promptCwd;
-        return CwdFromPrompt(screen, _sftp.Home, _promptCwd ?? _sftp.Home, _promptCwd);
+        return await CheckedFolderAsync(screen, panel) is { } checkedFolder
+            ? checkedFolder.Folder
+            : CwdFromPrompt(screen, panel.Home, _promptCwd ?? panel.Home, _promptCwd);
     }
 
     /// <summary>
@@ -94,89 +110,6 @@ public sealed partial class SshSessionView
     }
 
     /// <summary>
-    /// 프롬프트의 사용자가 바뀌었으면(sudo su - → root, exit → 로그인 계정) SFTP 도 그 사용자 권한으로 바꾼다.
-    /// 바꾸는 중이면 true — 폴더 따라가기는 전환이 끝난 뒤 새 홈 기준으로 한다.
-    /// </summary>
-    /// <summary>로그인 계정의 프롬프트일 때만 그 호스트 이름을 돌려준다</summary>
-    internal static string? MatchingLoginPromptHost(string screen, string? authUser) =>
-        !string.IsNullOrEmpty(authUser) && TerminalCwd.CursorLineHasText(screen) && TerminalCwd.PromptUser(screen) == authUser
-            ? TerminalCwd.PromptHost(screen) : null;
-
-    /// <summary>
-    /// 감시 화면의 첫 줄(명령을 친 줄)에 있던 로그인 계정 프롬프트의 호스트. 새 프롬프트는 방금 친 ssh 로 들어간 다른 서버의 것일 수 있어(같은 계정 이름)
-    /// 명령을 친 줄을 먼저 본다
-    /// </summary>
-    internal static string? LoginHostFromScreen(string screen, string? authUser)
-    {
-        if (string.IsNullOrEmpty(authUser)) return null;
-        var first = screen.Replace("\r", "").Split('\n')[0];
-        return TerminalCwd.LeadingPrompt(first) is { } p
-            ? p.User == authUser ? p.Host : null
-            : MatchingLoginPromptHost(screen, authUser);
-    }
-
-    /// <param name="switchTyped">사용자가 사용자 전환 명령을 쳤는가 (UserSwitchWatch) — 아니면 다른 사용자 권한으로 바꾸지 않는다.
-    /// 화면의 프롬프트는 서버 출력(tail -f 로 보는 로그 등)이 흉내 낼 수 있다. 로그인 계정으로 돌아가는 것은 언제나 따라간다</param>
-    private bool FollowPromptUser(string screen, bool switchTyped)
-    {
-        if (_sftp == null || _authUser == null || TerminalCwd.PromptUser(screen) is not { } user) return false;
-        // 로그인한 서버의 프롬프트일 때만 — 터미널에서 ssh 로 다른 서버에, docker exec 로 컨테이너에 들어간 프롬프트(root@abc123)를
-        // 이 서버의 사용자 전환으로 보고 sudo -u 를 시도하지 않게. 로그인 직후 프롬프트의 호스트를 아직 모르면 따라가지 않는다
-        var host = TerminalCwd.PromptHost(screen);
-        _loginPromptHost ??= LoginHostFromScreen(screen, _authUser);
-        if (_loginPromptHost == null || !string.Equals(host, _loginPromptHost, StringComparison.OrdinalIgnoreCase)) return false;
-        var want = user == _authUser ? null : user;
-        if (want != null && !switchTyped) return false;
-        if (want == _sftp.RunAs || _sftp.RunAsFailed(want) || _switchingUser) return false;
-        _userSwitch.Done();
-        _ = SwitchSftpUserAsync(want, screen);
-        return true;
-    }
-
-    private bool _switchingUser;
-
-    /// <summary>로그인 직후 첫 프롬프트의 호스트 이름 (사용자 전환을 이 서버 안에서만 따라가기 위해). 다시 연결하면 새로 읽는다</summary>
-    private string? _loginPromptHost;
-
-    /// <summary>연결 직후 첫 프롬프트가 그려지길 기다려 그 호스트 이름을 기억한다 (최대 약 15초)</summary>
-    private async Task CaptureLoginPromptHostAsync(int gen)
-    {
-        for (var i = 0; i < 30 && _loginPromptHost == null; i++)
-        {
-            await Task.Delay(500);
-            if (_closed || gen != _gen || _status != SessionStatus.Connected) return;
-            string screen;
-            try { screen = await _term.ReadPromptScreenAsync(4); }
-            catch { return; }
-            // 이미 명령을 쳤으면 이 프롬프트는 ssh 로 들어간 다른 서버의 것일 수 있다 — 그 뒤는 명령을 친 줄로 판단한다 (LoginHostFromScreen)
-            if (_commandEntered) return;
-            if (TerminalCwd.CursorLineHasText(screen)) _firstPromptHost ??= TerminalCwd.PromptHost(screen);
-            if (_loginPromptHost == null && MatchingLoginPromptHost(screen, _authUser) is { } host) _loginPromptHost = host;
-        }
-    }
-
-    private async System.Threading.Tasks.Task SwitchSftpUserAsync(string? user, string screen)
-    {
-        _switchingUser = true;
-        try
-        {
-            // 새 셸 — 앞 셸이 OSC 7 로 알려준 폴더는 더 이상 맞지 않는다
-            _lastCwd = null;
-            _promptCwd = null;
-            _lastPromptScreen = null;
-            if (_sftp == null || !await _sftp.RunAsAsync(user)) return;
-            // 홈이 바뀌었으니(~ = /root 등) 새 홈 기준으로 프롬프트의 폴더를 다시 계산
-            if (TerminalCwd.Resolve(screen, _sftp.Home, _sftp.Home) is { } cwd)
-            {
-                _promptCwd = cwd;
-                await _sftp.FollowAsync(cwd);
-            }
-            else await _sftp.FollowAsync(_sftp.Home);
-        }
-        finally { _switchingUser = false; }
-    }
-
-    /// <summary>
     /// 출력이 그려질 때마다 (첫 Enter 줄 ~ 커서 줄). 새 프롬프트가 보이면 그 폴더로 따라간다.
     /// 감시는 마지막 Enter 뒤 일정 시간 이어진다 — 앞 명령의 프롬프트가 오기 전에 다음 cd 를 친 경우도 마지막 프롬프트까지 따라간다.
     /// </summary>
@@ -188,14 +121,53 @@ public sealed partial class SshSessionView
         _lastPromptScreen = screen;
         // 커서가 빈 줄(명령 출력 뒤)이면 아직 새 프롬프트가 아니다 — 출력에 섞인 "root@db:~#" 를 사용자 전환·폴더 이동으로 오해하지 않게
         if (!TerminalCwd.CursorLineHasText(screen)) return;
-        _loginPromptHost ??= LoginHostFromScreen(screen, _authUser);
+        // 패널의 사용자를 바꾸는 중 — 홈이 아직 앞 사용자의 것이다. 전환이 끝나면 이어서 본다 (SwitchSftpUserAsync)
+        if (_switchingUser) { _screenWhileSwitching = screen; return; }
         if (CheckOtherHost(screen)) return;   // ssh 로 들어간 다른 서버 · 컨테이너의 프롬프트
         if (FollowPromptUser(screen, _userSwitch.Armed)) return;
+        if (FollowOtherUser(screen)) return;   // 패널과 다른 사용자의 셸
+        // 명령을 치는 중·출력 중인 화면으로 "돌아왔다"고 보지 않는다 (OSC 7 만 쓰는 셸은 폴더를 셸이 알려 준다)
+        if (TerminalCwd.PromptUser(screen) == null) return;
+        var back = LeaveOtherUser();
         if (_lastCwd != null) return;   // 셸이 OSC 7 로 폴더를 알려줌 — 프롬프트로 계산하지 않는다
-        if (TerminalCwd.Resolve(screen, _sftp.Home, _promptCwd ?? _sftp.Home) is not { } cwd) return;   // 아직 명령 실행 중
-        if (cwd == _promptCwd) return;   // 폴더 그대로 (패널에서 직접 옮겨 둔 위치는 건드리지 않음)
+        _ = FollowPromptFolderAsync(screen, _sftp, back);
+    }
+
+    /// <param name="back">다른 사용자의 셸에서 돌아왔다 — 폴더가 전과 같아도 패널을 다시 그 폴더로</param>
+    private async Task FollowPromptFolderAsync(string screen, SftpPanel panel, bool back)
+    {
+        string? cwd;
+        if (await CheckedFolderAsync(screen, panel) is { } checkedFolder)
+        {
+            // 서버에 물어보는 사이 새 프롬프트가 왔거나 다시 연결됐으면 그쪽이 맞다
+            if (_closed || screen != _lastPromptScreen) return;
+            cwd = checkedFolder.Folder;
+        }
+        else cwd = TerminalCwd.Resolve(screen, panel.Home, _promptCwd ?? panel.Home);
+        if (cwd == null) return;   // 아직 명령 실행 중 · 폴더를 알 수 없음
+        if (cwd == _promptCwd && !back) return;   // 폴더 그대로 (패널에서 직접 옮겨 둔 위치는 건드리지 않음)
         _promptCwd = cwd;
-        if (_lastCwd == null && SettingsStore.Current.SftpFollowTerminal && _sftp.IsVisible) _ = _sftp.FollowAsync(cwd);
+        if (_lastCwd == null && SettingsStore.Current.SftpFollowTerminal && panel.IsVisible) await panel.FollowAsync(cwd);
+    }
+
+    /// <param name="Folder">고른 폴더 (알 수 없으면 null)</param>
+    private readonly record struct PickedFolder(string? Folder);
+
+    /// <summary>서버에 물어 고른 폴더 — 같은 프롬프트가 Enter 마다 다시 그려져도 다시 묻지 않게 (첫째 후보 · 패널 사용자 → 폴더)</summary>
+    private (string First, string? RunAs, string Folder)? _pickedFolder;
+
+    /// <summary>
+    /// "u@web:~/repo (main)$" 처럼 폴더 이름과 git 브랜치 같은 꼬리를 글자만으로 구별할 수 없는 프롬프트: 서버에 실제로 있는 폴더로 정한다.
+    /// 그런 프롬프트가 아니면 null, 물어봐도 알 수 없으면 Folder = null (따라가지 않음)
+    /// </summary>
+    private async Task<PickedFolder?> CheckedFolderAsync(string screen, SftpPanel panel)
+    {
+        if (TerminalCwd.Ambiguous(screen, panel.Home) is not { } candidates) return null;
+        var runAs = panel.RunAs;
+        if (_pickedFolder is { } known && known.First == candidates.Paths[0] && known.RunAs == runAs) return new(known.Folder);
+        var folder = await panel.PickFolderAsync(candidates);
+        if (folder != null) _pickedFolder = (candidates.Paths[0], runAs, folder);
+        return new(folder);
     }
 
     private FrameworkElement BuildToolStrip()

@@ -131,19 +131,17 @@ public class Loop1SessionsTests
     [InlineData("me@a:~$ docker exec -it x bash\nroot@3f2a:/# ", "a", "3f2a")]
     [InlineData("me@a:~$ cd /etc\nme@a:/etc$ ", "a", null)]
     [InlineData("me@a:~$ sudo su -\n[root@a ~]# ", "a.corp", null)]
-    [InlineData("me@b:/etc$ ", null, null)]          // 로그인한 서버 이름을 모르면 판단하지 않는다
     [InlineData("me@b:/etc$\n", "a", null)]          // 출력 줄의 프롬프트 모양 글자
     public void 다른_서버의_프롬프트를_알아본다(string screen, string? login, string? expected) =>
-        Assert.Equal(expected, TerminalCwd.OtherHost(screen, login));
+        Assert.Equal(expected, TerminalCwd.OtherHost(screen, login, mayHaveLeft: false));
 
     [Theory]
     [InlineData("web01", "web01", false, true)]
     [InlineData("ip-10-0-0-1", "prod", false, true)]     // 사용자 정의 프롬프트 이름 — 명령을 치기 전이면 로그인 셸이 보낸 것
     [InlineData("db01", "web01", true, false)]           // ssh 로 들어간 뒤 처음 온 OSC 7
     [InlineData("web01.corp", "web01", true, true)]
-    [InlineData("db01", null, true, true)]               // 모르면 예전처럼
     public void 처음_온_OSC7_호스트를_로그인_서버로_기억할지(string host, string? login, bool entered, bool expected) =>
-        Assert.Equal(expected, SshSessionView.IsLoginOsc7Host(host, login, entered));
+        Assert.Equal(expected, SshSessionView.IsLoginOsc7Host(host, login, entered, mayHaveLeft: true));
 
     [Theory]
     [InlineData("ubuntu@a:~$ ssh b", "ubuntu", "a")]
@@ -157,14 +155,6 @@ public class Loop1SessionsTests
         Assert.Equal(user, p?.User);
         Assert.Equal(host, p?.Host);
     }
-
-    [Theory]
-    [InlineData("ubuntu@a:~$ ssh b\nubuntu@b:~$ ", "a")]      // 계정 이름이 같아도 명령을 친 줄의 서버
-    [InlineData("[ubuntu@a ~]$ ssh b\n[ubuntu@b ~]$ ", "a")]
-    [InlineData("root@a:~# ls\nubuntu@b:~$ ", null)]
-    [InlineData("ls\nubuntu@a:~$ ", "a")]
-    public void 로그인_서버_이름은_명령을_친_줄에서_먼저_읽는다(string screen, string? expected) =>
-        Assert.Equal(expected, SshSessionView.LoginHostFromScreen(screen, "ubuntu"));
 
     // ---------- sessions-09: 공백이 든 폴더 ----------
 

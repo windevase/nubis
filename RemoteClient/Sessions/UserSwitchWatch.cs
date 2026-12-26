@@ -26,6 +26,12 @@ internal sealed class UserSwitchWatch
     /// <summary>이 로그인에서 전환 명령을 친 적이 있다 (SFTP 패널을 나중에 연 경우)</summary>
     public bool Ever { get; private set; }
 
+    /// <summary>
+    /// 이 로그인에서 다른 서버·컨테이너로 갔을 수 있는 명령을 쳤다 — 이 서버에 머무는 것이 분명한 명령(cd·ls·sudo -i …)이 아닌 모든 것.
+    /// 로그인한 서버의 이름을 아직 모를 때, 처음 보이는 프롬프트를 그 서버의 것으로 믿어도 되는지에만 쓴다 (SshSessionView.Follow.cs)
+    /// </summary>
+    public bool MayHaveLeft { get; private set; }
+
     /// <summary>전환을 따라갔다 — 다음 전환은 다시 명령을 쳐야 한다</summary>
     public void Done() => _left = 0;
 
@@ -35,6 +41,7 @@ internal sealed class UserSwitchWatch
         _edited = false;
         _left = 0;
         Ever = false;
+        MayHaveLeft = false;
     }
 
     /// <param name="input">터미널에 들어간 글자</param>
@@ -48,6 +55,7 @@ internal sealed class UserSwitchWatch
             {
                 case '\r' or '\n':
                     var line = _edited ? AfterPrompt(enterLine ?? "") : _typed.ToString();
+                    if (_edited && string.IsNullOrWhiteSpace(enterLine) || !StaysHere(line)) MayHaveLeft = true;   // 무엇을 실행했는지 모르면 갔을 수 있다
                     ClearLine();
                     if (IsSwitchCommand(line)) Arm();
                     else if (_left > 0) _left--;
@@ -92,6 +100,21 @@ internal sealed class UserSwitchWatch
     internal static bool IsSwitchCommand(string line) =>
         line.Split([';', '|', '&'], StringSplitOptions.RemoveEmptyEntries)
             .Any(s => IsSwitch(s.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)));
+
+    private static readonly string[] LocalCommands =
+        ["cd", "pushd", "popd", "ls", "ll", "la", "l", "pwd", "clear", "echo", "export", "whoami", "id", "hostname", "uname", "uptime", "date",
+         "w", "df", "du", "free", "ps", "history", "cat", "head", "tail", "grep", "mkdir", "touch"];
+
+    /// <summary>
+    /// 실행해도 터미널이 이 서버에 머무는 것이 분명한 명령 줄인가 (빈 줄 포함). ssh·docker exec·kubectl exec 뿐 아니라
+    /// 별칭·스크립트처럼 무엇을 하는지 모르는 것도 false
+    /// </summary>
+    internal static bool StaysHere(string line) =>
+        line.Split([';', '|', '&'], StringSplitOptions.RemoveEmptyEntries)
+            .Select(s => s.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
+            .All(w => w.Length == 0 || LocalCommands.Contains(w[0]) || IsSwitch(w)
+                      || Shells.Contains(Name(w[0])) && w.Skip(1).All(a => a is "-l" or "-i" or "--login")
+                      || w.Length == 2 && w[0] == "exec" && Shells.Contains(Name(w[1])));
 
     private static bool IsSwitch(ReadOnlySpan<string> w)
     {

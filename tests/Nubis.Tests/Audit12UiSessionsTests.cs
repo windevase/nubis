@@ -24,15 +24,16 @@ public class Audit12UiSessionsTests
         Assert.EndsWith(" -NoLogo", cmd, StringComparison.Ordinal);
     }
 
-    [Fact]
-    public void SshSessionView_MatchingLoginPromptHost_RequiresMatchingAuthUser()
-    {
-        Assert.Equal("web01", SshSessionView.MatchingLoginPromptHost("ubuntu@web01:~$", "ubuntu"));
-        Assert.Null(SshSessionView.MatchingLoginPromptHost("root@container:/#", "ubuntu"));
-        Assert.Null(SshSessionView.MatchingLoginPromptHost("ubuntu@web01:~$", null));
-        Assert.Null(SshSessionView.MatchingLoginPromptHost("ubuntu@web01:~$", ""));
-        Assert.Null(SshSessionView.MatchingLoginPromptHost("plain output line", "ubuntu"));
-    }
+    [Theory]
+    [InlineData("ubuntu", "ubuntu", true)]
+    [InlineData("me", "CORP\\me", true)]
+    [InlineData("me", "me@corp.local", true)]
+    [InlineData("root", "ubuntu", false)]
+    [InlineData("e", "CORP\\me", false)]
+    [InlineData("", "ubuntu", false)]
+    [InlineData(null, "ubuntu", false)]
+    public void SshSessionView_IsLoginAccount_RequiresMatchingAuthUser(string? promptUser, string authUser, bool expected) =>
+        Assert.Equal(expected, SshSessionView.IsLoginAccount(promptUser, authUser));
 
     [Fact]
     public void XtermView_ParseOsc7_RejectsControlAndInvisibleChars()
