@@ -371,7 +371,7 @@ internal static class McpHostParity
 
     /// <summary>빠른 연결 승인 창·감사 로그의 대상 표시: "SSH user@host:port"</summary>
     public static string QuickTargetLabel(HostEntry h) =>
-        $"{h.ProtocolText} {(h.Username.Length > 0 ? McpHelpers.VisibleControlChars(h.Username) + "@" : "")}{h.Address}:{h.Port}";
+        $"{h.ProtocolText} {(h.Username.Length > 0 ? McpHelpers.VisibleControlChars(h.Username) + "@" : "")}{PortForwards.TargetAddress(h.Address, h.Port)}";
 
     /// <summary>JSON 객체에서 몇 개 속성을 뺀 사본 (duplicate_host 가 원본 지정·이름·그룹을 빼고 update_host 인자 처리에 넘길 때)</summary>
     public static JsonElement Without(JsonElement a, params string[] names)

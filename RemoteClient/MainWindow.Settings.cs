@@ -449,7 +449,7 @@ public partial class MainWindow
         if (!SettingsStore.Global.Login.Enabled) { LoadLoginSettings(); return; }
         if (Dialog.Show(this, L.T("로그아웃할까요?\n다음 실행 때 다시 온라인으로 로그인해야 합니다. 로그인 기록이 지워지므로 인터넷이 없을 때의 오프라인 진입도 다시 로그인하기 전까지는 할 수 없습니다.\n\n열린 탭을 모두 닫고 Nubis 를 다시 시작합니다."),
                 L.T("로그아웃"), MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
-        if (RestartBlockedBySftpEdits()) return;   // 로그인 기록을 지우기 전에 확인 (지운 뒤 다시 시작하지 못하면 로그아웃만 된다)
+        if (RestartBlockedByEdits()) return;   // 로그인 기록을 지우기 전에 확인 (지운 뒤 다시 시작하지 못하면 로그아웃만 된다)
         if (LoginState.SignOut()) App.Restart();
         else Dialog.Show(this, L.T("로그인 기록(login.json)을 지우지 못해 로그아웃하지 못했습니다. 다른 프로그램이 파일을 쓰고 있지 않은지 확인한 뒤 다시 시도하세요."),
                 L.T("로그아웃"), MessageBoxButton.OK, MessageBoxImage.Warning);

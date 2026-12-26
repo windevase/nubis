@@ -27,8 +27,21 @@ public partial class MainWindow : Window
 
     // 포트는 [0-9] — \d 는 전각 숫자(２２)도 받아 int.Parse 가 예외를 낸다
     internal static readonly Regex QuickRegex = new(
-        @"^(?:(?<proto>ssh|rdp)\s+)?(?:(?<user>[^@\s]+)@)?(?<host>[A-Za-z0-9._\-]+)(?::(?<port>[0-9]{1,5}))?$",
+        @"^(?:(?<proto>ssh|rdp)\s+)?(?:(?<user>[^@\s]+)@)?" +
+        // IPv6 는 [주소] · [주소]:포트 · 주소만 (콜론 2개 이상 — "host:22" 와 구별). 올바른 주소인지는 MatchQuick 이 확인한다
+        @"(?:\[(?<host>" + V6 + @")\](?::(?<port>[0-9]{1,5}))?|(?<host>" + V6 + @")|(?<host>[A-Za-z0-9._\-]+)(?::(?<port>[0-9]{1,5}))?)$",
         RegexOptions.IgnoreCase);
+
+    private const string V6 = @"[0-9A-Fa-f]*:[0-9A-Fa-f]*:[0-9A-Fa-f:.]*(?:%[A-Za-z0-9._\-]+)?";
+
+    /// <summary>빠른 접속 형식(QuickRegex)이면 그 결과, 아니면 null. IPv6 모양이면 실제 주소인지까지 확인한다 ("1:2:3" 같은 값 거부)</summary>
+    internal static Match? MatchQuick(string text)
+    {
+        var m = QuickRegex.Match(text);
+        if (!m.Success) return null;
+        var host = m.Groups["host"].Value;
+        return !host.Contains(':') || System.Net.IPAddress.TryParse(host, out _) ? m : null;
+    }
 
     public MainWindow()
     {
@@ -235,6 +248,8 @@ public partial class MainWindow : Window
         // 재시작(App.Restart) 중에는 종료 확인 창을 띄우지 않고 정리(SaveWindowState·Flush·CloseSession·ShutdownClaude)만 실행한다
         if (!_restarting)
         {
+            // 저장하지 않은 호스트 편집 (Windows 종료 · 로그오프 때는 묻지 않는다 — 확인 창에서 멈추면 강제 종료된다)
+            if (!_sessionEnding && !ConfirmDiscardEditor()) { e.Cancel = true; return; }
             // SFTP 로 편집 중인 파일이 있으면 설정과 상관없이 묻는다 (닫은 뒤 저장분은 올라가지 않음) — 이 확인이 세션 확인을 대신한다
             if (ConfirmCloseWithSftpEdits(_tabs, closingApp: true) is { } ok)
             {

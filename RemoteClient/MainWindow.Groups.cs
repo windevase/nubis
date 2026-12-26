@@ -20,7 +20,7 @@ public partial class MainWindow
     private void OnSharedMenuClosed(object sender, RoutedEventArgs e)
     {
         if (sender is not ContextMenu menu) return;
-        Dispatcher.BeginInvoke(() => { if (!menu.IsOpen) menu.PlacementTarget = null; }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+        Dispatcher.BeginInvoke(() => { if (!menu.IsOpen) { menu.PlacementTarget = null; menu.Tag = null; } }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
     }
 
     /// <summary>그룹 메뉴가 닫힌 뒤 동적 항목(HostGroup 람다 캡처)과 PlacementTarget 을 놓는다</summary>

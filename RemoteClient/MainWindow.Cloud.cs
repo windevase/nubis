@@ -46,7 +46,12 @@ public partial class MainWindow
     private void OnGroupHeaderClick(object sender, MouseButtonEventArgs e)
     {
         if ((sender as FrameworkElement)?.DataContext is not HostGroup g) return;
-        if (e.ChangedButton != MouseButton.Left) return;
+        if (e.ChangedButton == MouseButton.Left) ToggleGroup(g);
+    }
+
+    /// <summary>그룹 접기·펼치기 (머리글 클릭 · 키보드 공통)</summary>
+    private void ToggleGroup(HostGroup g)
+    {
         var searching = SearchBox.Text.Trim().Length > 0;
         // 검색 중에는 그룹이 전부 펼쳐 보이므로, 접기는 이 화면에서만 반영하고 저장된 접힘 상태는 건드리지 않는다
         if (searching) g.IsCollapsed = !g.IsCollapsed;

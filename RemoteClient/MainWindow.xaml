@@ -3,6 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:l="clr-namespace:Nubis"
         xmlns:local="clr-namespace:Nubis"
+        xmlns:sys="clr-namespace:System;assembly=System.Runtime"
         Title="Nubis" Icon="Assets/nubis.ico" Width="1280" Height="800" MinWidth="900" MinHeight="560"
         WindowStartupLocation="CenterScreen"
         Background="{StaticResource TitleBg}" Foreground="{StaticResource Text}"
@@ -20,7 +21,7 @@
         <!-- 세션 탭 (Windows Terminal · Edge 형태: 위쪽만 둥근 탭, 선택된 탭은 본문 바탕(Layer2)과 이어진다)
              성능: 항목 템플릿은 얕게 — 상태가 바뀌면 점 색 트리거만 돈다(항목을 다시 만들지 않음). 상시 애니메이션 없음 -->
         <DataTemplate x:Key="TabTemplate">
-            <Border x:Name="bd" Height="34" Margin="2,6,0,0" VerticalAlignment="Bottom" CornerRadius="8,8,0,0" Padding="12,0,5,0"
+            <l:PeerBorder x:Name="bd" Height="34" ControlType="TabItem" Margin="2,6,0,0" VerticalAlignment="Bottom" CornerRadius="8,8,0,0" Padding="12,0,5,0"
                     Background="Transparent" Cursor="Hand" MinWidth="120" MaxWidth="230"
                     WindowChrome.IsHitTestVisibleInChrome="True" ToolTip="{Binding Title}"
                     AutomationProperties.Name="{Binding Title}"
@@ -59,7 +60,7 @@
                             Content="&#xE8BB;" Click="OnTabClose" Visibility="Hidden"
                             ToolTip="{l:Tr '탭 닫기 (Ctrl+Shift+W)'}" AutomationProperties.Name="{l:Tr '탭 닫기'}"/>
                 </Grid>
-            </Border>
+            </l:PeerBorder>
             <DataTemplate.Triggers>
                 <DataTrigger Binding="{Binding Status}" Value="Connected">
                     <Setter TargetName="dot" Property="Fill" Value="{StaticResource Success}"/>
@@ -115,10 +116,11 @@
         <local:RelativeTimeConverter x:Key="RelTime"/>
 
         <!-- 호스트 카드 (가상화 목록 · 1000장 이상 — 요소 수를 늘리지 말 것, 상시 그림자 금지)
+             폭은 HostRows.Resources 의 HostCardWidth (290, 목록이 더 좁으면 그 폭 — OnHostRowsSizeChanged)
              요소: card > Grid > [타일 > 글리프] [OS 로고 Image (타일 위)] [StackPanel > (DockPanel > 별 · 이름) · 부제] [시간] [동작 버튼 2개] [체크]
              동작 버튼은 평소 Collapsed 라 템플릿이 펼쳐지지 않는다 (마우스가 올라간 카드 1장만). 그림자는 HoverLift 로 그 1장만 -->
         <DataTemplate x:Key="HostCardTemplate">
-            <Border x:Name="card" Width="290" Height="68" Margin="0,0,12,12" CornerRadius="{StaticResource RadiusLg}"
+            <l:PeerBorder x:Name="card" ControlType="ListItem" Width="{DynamicResource HostCardWidth}" Height="68" Margin="0,0,12,12" CornerRadius="{StaticResource RadiusLg}"
                     BorderThickness="1" BorderBrush="{StaticResource StrokeSubtle}"
                     Background="{StaticResource Layer3Bg}" Cursor="Hand" MouseLeftButtonDown="OnCardMouseDown"
                     l:Anim.HoverLift="True"
@@ -167,7 +169,7 @@
                                    HorizontalAlignment="Center" VerticalAlignment="Center"/>
                     </Border>
                 </Grid>
-            </Border>
+            </l:PeerBorder>
             <DataTemplate.Triggers>
                 <DataTrigger Binding="{Binding ProtocolText, Mode=OneTime}" Value="RDP">
                     <Setter TargetName="tile" Property="Background" Value="{StaticResource HostTileRdp}"/>
@@ -446,6 +448,10 @@
 
                     <Grid Grid.Row="1" Margin="28,16,28,10">
                         <Grid x:Name="HostToolbar">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
                             <StackPanel Orientation="Horizontal" HorizontalAlignment="Left">
                                 <Button Style="{StaticResource GhostButton}" Click="OnNewHost" Padding="12,7"
                                         ToolTip="{l:Tr '새 호스트 추가 (Ctrl+N)'}" AutomationProperties.Name="{l:Tr '새 호스트 추가'}">
@@ -466,7 +472,8 @@
                                     </StackPanel>
                                 </Button>
                             </StackPanel>
-                            <TextBlock x:Name="CountText" HorizontalAlignment="Right" VerticalAlignment="Center" FontSize="12"
+                            <TextBlock x:Name="CountText" Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Center" FontSize="12"
+                                       Margin="12,0,0,0" TextTrimming="CharacterEllipsis"
                                        Foreground="{StaticResource TextTertiary}"
                                        ToolTip="{l:Tr 'Ctrl+클릭 · Shift+클릭으로 카드를 여러 개 골라 한 번에 편집할 수 있습니다 (Ctrl+A 전체 선택)'}"/>
                         </Grid>
@@ -508,7 +515,7 @@
                                  FocusVisualStyle="{x:Null}" SizeChanged="OnHostRowsSizeChanged"
                                  ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.CanContentScroll="True"
                                  VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling"
-                                 VirtualizingPanel.ScrollUnit="Pixel">
+                                 VirtualizingPanel.ScrollUnit="Pixel" KeyboardNavigation.TabNavigation="Continue">
                             <ListBox.Template>
                                 <ControlTemplate TargetType="ListBox">
                                     <ScrollViewer Padding="28,6,16,28" Focusable="False" CanContentScroll="True">
@@ -530,25 +537,36 @@
                                 </Style>
                             </ListBox.ItemContainerStyle>
                             <ListBox.Resources>
-                                <!-- 그룹 헤더 행: 클릭하면 접기/펼치기 -->
+                                <sys:Double x:Key="HostCardWidth">290</sys:Double>
+                                <!-- 그룹 헤더 행: 클릭하면 접기/펼치기. Tab 으로도 들어갈 수 있다 (Enter · Space · ←→ 접기·펼치기, ↑↓ 이동 — HandleGroupHeaderKey) -->
                                 <!-- 그룹 머리글: 접힘 화살표 · (클라우드 배지 | 즐겨찾기·최근 아이콘) · 이름 · 개수 알약 · 동기화 상태 · 동기화 버튼 -->
                                 <DataTemplate DataType="{x:Type local:HostGroup}">
-                                            <Border x:Name="header" Background="Transparent" Cursor="Hand" CornerRadius="{StaticResource RadiusMd}"
+                                            <l:PeerBorder x:Name="header" Background="Transparent" ControlType="Button" Focusable="True" FocusVisualStyle="{StaticResource FocusRing}"
+                                                    AutomationProperties.Name="{Binding AccessibleName}" Cursor="Hand" CornerRadius="{StaticResource RadiusMd}"
                                                     Padding="6,5,6,5" Margin="-6,6,12,8" MouseLeftButtonUp="OnGroupHeaderClick"
-                                                    ContextMenu="{StaticResource GroupMenu}" ToolTip="{l:Tr '클릭: 접기·펼치기 · 우클릭: 그룹 전체에 Vault 계정·공인/사설 IP 적용, 모두 연결'}">
-                                                <Grid>
-                                                    <Grid.ColumnDefinitions>
-                                                        <ColumnDefinition Width="Auto"/>
-                                                        <ColumnDefinition Width="Auto"/>
-                                                        <ColumnDefinition Width="Auto"/>
-                                                        <ColumnDefinition Width="Auto"/>
-                                                        <ColumnDefinition Width="*"/>
-                                                        <ColumnDefinition Width="Auto"/>
-                                                    </Grid.ColumnDefinitions>
-                                                    <TextBlock Text="{Binding Chevron}" FontFamily="{StaticResource IconFont}" FontSize="9"
+                                                    ContextMenu="{StaticResource GroupMenu}">
+                                                <l:PeerBorder.ToolTip>
+                                                    <StackPanel MaxWidth="520">
+                                                        <TextBlock Text="{Binding Name}" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                                                        <TextBlock Text="{l:Tr '클릭: 접기·펼치기 · 우클릭: 그룹 전체에 Vault 계정·공인/사설 IP 적용, 모두 연결'}" TextWrapping="Wrap"/>
+                                                    </StackPanel>
+                                                </l:PeerBorder.ToolTip>
+                                                <!-- 배치 순서 = 자리를 갖는 순서: 동기화 버튼 · 화살표 · 배지 → 이름(남는 폭에서 말줄임) + 개수 → 상태 문구(나머지).
+                                                     좁은 창에서 이름이 길어도 버튼이 화면 밖으로 밀리지 않는다 -->
+                                                <DockPanel>
+                                                    <Button x:Name="syncBtn" DockPanel.Dock="Right" Style="{StaticResource SubtleButton}" Padding="8,4"
+                                                            FontSize="12" Foreground="{StaticResource TextSecondary}"
+                                                            Click="OnGroupSync" Visibility="Collapsed" AutomationProperties.Name="{Binding Profile.SyncButtonText}" ToolTip="{l:Tr '이 프로필의 서버 목록을 다시 가져옵니다 (동기화 중에 누르면 취소)'}">
+                                                        <StackPanel Orientation="Horizontal">
+                                                            <TextBlock Text="&#xE72C;" FontFamily="{StaticResource IconFont}" FontSize="11"
+                                                                       VerticalAlignment="Center" Foreground="{StaticResource AccentText}"/>
+                                                            <TextBlock Text="{Binding Profile.SyncButtonText}" Margin="6,0,0,0" VerticalAlignment="Center"/>
+                                                        </StackPanel>
+                                                    </Button>
+                                                    <TextBlock DockPanel.Dock="Left" Text="{Binding Chevron}" FontFamily="{StaticResource IconFont}" FontSize="9"
                                                                Foreground="{StaticResource TextTertiary}" VerticalAlignment="Center" Width="16" TextAlignment="Center"/>
                                                     <!-- 클라우드: 공급자 색 점 + 이름 (진한 색 덩어리 대신 옅은 알약) -->
-                                                    <Border x:Name="badge" Grid.Column="1" Background="{StaticResource ControlFill}" CornerRadius="{StaticResource RadiusSm}"
+                                                    <Border x:Name="badge" DockPanel.Dock="Left" Background="{StaticResource ControlFill}" CornerRadius="{StaticResource RadiusSm}"
                                                             BorderBrush="{StaticResource StrokeSubtle}" BorderThickness="1"
                                                             Padding="6,1,7,2" Margin="6,0,0,0" VerticalAlignment="Center" Visibility="Collapsed">
                                                         <StackPanel Orientation="Horizontal">
@@ -556,18 +574,24 @@
                                                             <TextBlock Text="{Binding BadgeText}" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource TextSecondary}"/>
                                                         </StackPanel>
                                                     </Border>
-                                                    <TextBlock x:Name="glyph" Grid.Column="1" Text="{Binding Glyph}" FontFamily="{StaticResource IconFont}"
+                                                    <TextBlock x:Name="glyph" DockPanel.Dock="Left" Text="{Binding Glyph}" FontFamily="{StaticResource IconFont}"
                                                                FontSize="12" Foreground="{StaticResource Warning}" Margin="6,0,0,0" VerticalAlignment="Center"
                                                                Visibility="Collapsed"/>
-                                                    <TextBlock Grid.Column="2" Text="{Binding Name}" Style="{StaticResource TextBodyStrong}"
-                                                               Margin="8,0,0,0" VerticalAlignment="Center"/>
-                                                    <Border Grid.Column="3" Background="{StaticResource ControlFill}" CornerRadius="9" Padding="7,0,7,1"
-                                                            Margin="8,0,0,0" VerticalAlignment="Center" MinWidth="20">
-                                                        <TextBlock Text="{Binding CountText}" FontSize="11" Foreground="{StaticResource TextSecondary}"
-                                                                   HorizontalAlignment="Center"/>
-                                                    </Border>
+                                                    <Grid DockPanel.Dock="Left">
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="*"/>
+                                                            <ColumnDefinition Width="Auto"/>
+                                                        </Grid.ColumnDefinitions>
+                                                        <TextBlock Text="{Binding Name}" Style="{StaticResource TextBodyStrong}"
+                                                                   Margin="8,0,0,0" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                                                        <Border Grid.Column="1" Background="{StaticResource ControlFill}" CornerRadius="9" Padding="7,0,7,1"
+                                                                Margin="8,0,0,0" VerticalAlignment="Center" MinWidth="20">
+                                                            <TextBlock Text="{Binding CountText}" FontSize="11" Foreground="{StaticResource TextSecondary}"
+                                                                       HorizontalAlignment="Center"/>
+                                                        </Border>
+                                                    </Grid>
                                                     <!-- 동기화 상태: 헤더에서는 잘리므로 툴팁으로 전체(실패한 리전 · 제거된 호스트 등)를 보여 준다 -->
-                                                    <TextBlock Grid.Column="4" Text="{Binding Profile.StatusText}" FontSize="12" Margin="12,0,8,0"
+                                                    <TextBlock Text="{Binding Profile.StatusText}" FontSize="12" Margin="12,0,8,0"
                                                                Foreground="{StaticResource TextTertiary}" VerticalAlignment="Center" HorizontalAlignment="Left"
                                                                TextTrimming="CharacterEllipsis">
                                                         <TextBlock.ToolTip>
@@ -583,17 +607,8 @@
                                                             </Style>
                                                         </TextBlock.Style>
                                                     </TextBlock>
-                                                    <Button x:Name="syncBtn" Grid.Column="5" Style="{StaticResource SubtleButton}" Padding="8,4"
-                                                            FontSize="12" Foreground="{StaticResource TextSecondary}"
-                                                            Click="OnGroupSync" Visibility="Collapsed" AutomationProperties.Name="{Binding Profile.SyncButtonText}" ToolTip="{l:Tr '이 프로필의 서버 목록을 다시 가져옵니다 (동기화 중에 누르면 취소)'}">
-                                                        <StackPanel Orientation="Horizontal">
-                                                            <TextBlock Text="&#xE72C;" FontFamily="{StaticResource IconFont}" FontSize="11"
-                                                                       VerticalAlignment="Center" Foreground="{StaticResource AccentText}"/>
-                                                            <TextBlock Text="{Binding Profile.SyncButtonText}" Margin="6,0,0,0" VerticalAlignment="Center"/>
-                                                        </StackPanel>
-                                                    </Button>
-                                                </Grid>
-                                            </Border>
+                                                </DockPanel>
+                                            </l:PeerBorder>
                                     <DataTemplate.Triggers>
                                         <Trigger SourceName="header" Property="IsMouseOver" Value="True">
                                             <Setter TargetName="header" Property="Background" Value="{StaticResource SubtleFillHover}"/>
@@ -1967,21 +1982,21 @@
                                 <Border Style="{StaticResource SetRow}" Padding="16,4,16,14" Visibility="{Binding Visibility, ElementName=LoginFields}">
                                     <StackPanel x:Name="LoginFields" MaxWidth="560" HorizontalAlignment="Left">
                                         <TextBlock x:Name="LoginHelpText" Style="{StaticResource SetDesc}" Margin="0,10,0,0" LineHeight="18"/>
-                                        <TextBlock Text="Client ID" Style="{StaticResource FieldLabel}"/>
-                                        <TextBox x:Name="LoginClientIdBox"/>
+                                        <TextBlock x:Name="LoginClientIdBoxLabel" Text="Client ID" Style="{StaticResource FieldLabel}"/>
+                                        <TextBox x:Name="LoginClientIdBox" AutomationProperties.LabeledBy="{Binding ElementName=LoginClientIdBoxLabel}"/>
                                         <StackPanel x:Name="LoginSecretPanel">
-                                            <TextBlock Text="{l:Tr 'Client Secret (Google 만 — 비워 두면 저장된 값 유지)'}" Style="{StaticResource FieldLabel}"/>
-                                            <PasswordBox x:Name="LoginSecretBox"/>
+                                            <TextBlock x:Name="LoginSecretBoxLabel" Text="{l:Tr 'Client Secret (Google 만 — 비워 두면 저장된 값 유지)'}" Style="{StaticResource FieldLabel}"/>
+                                            <PasswordBox x:Name="LoginSecretBox" AutomationProperties.LabeledBy="{Binding ElementName=LoginSecretBoxLabel}"/>
                                         </StackPanel>
                                         <StackPanel x:Name="LoginTenantPanel">
-                                            <TextBlock Text="{l:Tr '테넌트 (회사·학교 계정은 organizations, 특정 회사만이면 테넌트 ID 또는 도메인)'}" Style="{StaticResource FieldLabel}" TextWrapping="Wrap"/>
-                                            <TextBox x:Name="LoginTenantBox" Tag="organizations"/>
+                                            <TextBlock x:Name="LoginTenantBoxLabel" Text="{l:Tr '테넌트 (회사·학교 계정은 organizations, 특정 회사만이면 테넌트 ID 또는 도메인)'}" Style="{StaticResource FieldLabel}" TextWrapping="Wrap"/>
+                                            <TextBox x:Name="LoginTenantBox" AutomationProperties.LabeledBy="{Binding ElementName=LoginTenantBoxLabel}" Tag="organizations"/>
                                         </StackPanel>
                                         <TextBlock x:Name="LoginAllowedLabel" Text="{l:Tr '허용 계정'}" Style="{StaticResource FieldLabel}" TextWrapping="Wrap"/>
-                                        <TextBox x:Name="LoginAllowedBox"/>
+                                        <TextBox x:Name="LoginAllowedBox" AutomationProperties.LabeledBy="{Binding ElementName=LoginAllowedLabel}"/>
                                         <StackPanel x:Name="LoginOrgPanel">
-                                            <TextBlock Text="{l:Tr 'GitHub Organization (이 조직 멤버면 허용 — 선택)'}" Style="{StaticResource FieldLabel}"/>
-                                            <TextBox x:Name="LoginOrgBox" Tag="{l:Tr '예: my-org'}"/>
+                                            <TextBlock x:Name="LoginOrgBoxLabel" Text="{l:Tr 'GitHub Organization (이 조직 멤버면 허용 — 선택)'}" Style="{StaticResource FieldLabel}"/>
+                                            <TextBox x:Name="LoginOrgBox" AutomationProperties.LabeledBy="{Binding ElementName=LoginOrgBoxLabel}" Tag="{l:Tr '예: my-org'}"/>
                                         </StackPanel>
                                         <Grid Margin="0,4,0,0">
                                             <Grid.ColumnDefinitions>
@@ -1990,12 +2005,12 @@
                                                 <ColumnDefinition/>
                                             </Grid.ColumnDefinitions>
                                             <StackPanel>
-                                                <TextBlock Text="{l:Tr '로그인 유지 (시간, 0 = 실행할 때마다)'}" Style="{StaticResource FieldLabel}" TextWrapping="Wrap"/>
-                                                <TextBox x:Name="LoginRememberBox" Tag="0"/>
+                                                <TextBlock x:Name="LoginRememberBoxLabel" Text="{l:Tr '로그인 유지 (시간, 0 = 실행할 때마다)'}" Style="{StaticResource FieldLabel}" TextWrapping="Wrap"/>
+                                                <TextBox x:Name="LoginRememberBox" AutomationProperties.LabeledBy="{Binding ElementName=LoginRememberBoxLabel}" Tag="0"/>
                                             </StackPanel>
                                             <StackPanel Grid.Column="2">
-                                                <TextBlock Text="{l:Tr '오프라인 허용 (일, 0 = 막음)'}" Style="{StaticResource FieldLabel}" TextWrapping="Wrap"/>
-                                                <TextBox x:Name="LoginOfflineBox" Tag="0"/>
+                                                <TextBlock x:Name="LoginOfflineBoxLabel" Text="{l:Tr '오프라인 허용 (일, 0 = 막음)'}" Style="{StaticResource FieldLabel}" TextWrapping="Wrap"/>
+                                                <TextBox x:Name="LoginOfflineBox" AutomationProperties.LabeledBy="{Binding ElementName=LoginOfflineBoxLabel}" Tag="0"/>
                                             </StackPanel>
                                         </Grid>
                                     </StackPanel>
@@ -2128,16 +2143,16 @@
                                         </Grid.ColumnDefinitions>
                                         <StackPanel>
                                             <TextBlock x:Name="EdAddressLabel" Text="{l:Tr '주소'}" Style="{StaticResource FieldLabel}"/>
-                                            <TextBox x:Name="EdAddress" Tag="{l:Tr 'IP 또는 호스트명'}"/>
+                                            <TextBox x:Name="EdAddress" AutomationProperties.LabeledBy="{Binding ElementName=EdAddressLabel}" Tag="{l:Tr 'IP 또는 호스트명'}"/>
                                         </StackPanel>
                                         <StackPanel Grid.Column="2">
-                                            <TextBlock Text="{l:Tr '포트'}" Style="{StaticResource FieldLabel}"/>
-                                            <TextBox x:Name="EdPort"/>
+                                            <TextBlock x:Name="EdPortLabel" Text="{l:Tr '포트'}" Style="{StaticResource FieldLabel}"/>
+                                            <TextBox x:Name="EdPort" AutomationProperties.LabeledBy="{Binding ElementName=EdPortLabel}"/>
                                         </StackPanel>
                                     </Grid>
 
-                                    <TextBlock Text="{l:Tr '공인 IP (선택)'}" Style="{StaticResource FieldLabel}"/>
-                                    <TextBox x:Name="EdPublicIp" Tag="{l:Tr 'EIP 등 — 클라우드 호스트는 동기화 때 자동으로 채워짐'}"/>
+                                    <TextBlock x:Name="EdPublicIpLabel" Text="{l:Tr '공인 IP (선택)'}" Style="{StaticResource FieldLabel}"/>
+                                    <TextBox x:Name="EdPublicIp" AutomationProperties.LabeledBy="{Binding ElementName=EdPublicIpLabel}" Tag="{l:Tr 'EIP 등 — 클라우드 호스트는 동기화 때 자동으로 채워짐'}"/>
                                     <CheckBox x:Name="EdUsePublic" Content="{l:Tr '공인 IP로 접속 (끄면 사설 IP / 위 주소)'}" Margin="0,10,0,0"/>
 
                                     <!-- SSH 전용: 점프 서버 (ProxyJump) -->
@@ -2163,8 +2178,8 @@
 
                                     <!-- RDP 전용: RD 게이트웨이 -->
                                     <StackPanel x:Name="GatewayPanel" Visibility="Collapsed">
-                                        <TextBlock Text="{l:Tr 'RD 게이트웨이 (선택)'}" Style="{StaticResource FieldLabel}"/>
-                                        <TextBox x:Name="EdGateway" Tag="{l:Tr '예: rdgw.example.com  /  rdgw.example.com:443'}"/>
+                                        <TextBlock x:Name="EdGatewayLabel" Text="{l:Tr 'RD 게이트웨이 (선택)'}" Style="{StaticResource FieldLabel}"/>
+                                        <TextBox x:Name="EdGateway" AutomationProperties.LabeledBy="{Binding ElementName=EdGatewayLabel}" Tag="{l:Tr '예: rdgw.example.com  /  rdgw.example.com:443'}"/>
                                         <TextBlock x:Name="GatewayHint" FontSize="11" Foreground="{StaticResource SubText}" Margin="2,6,0,0" TextWrapping="Wrap"/>
                                         <!-- Entra ID(Azure AD) 가입 PC: NLA(CredSSP) 끄기 (.rdp 의 enablecredsspsupport:i:0) -->
                                         <CheckBox x:Name="EdNoNla" Margin="0,12,0,0" Foreground="{StaticResource TextPrimary}" Checked="OnEdNlaChanged" Unchecked="OnEdNlaChanged"
@@ -2175,16 +2190,16 @@
                                     </StackPanel>
 
                                     <TextBlock Text="{l:Tr '이름 · 그룹'}" Style="{StaticResource EdSection}"/>
-                                    <TextBlock Text="{l:Tr '이름'}" Style="{StaticResource FieldLabel}"/>
-                                    <TextBox x:Name="EdLabel" Tag="{l:Tr '비워두면 주소가 표시됩니다'}"/>
+                                    <TextBlock x:Name="EdLabelLabel" Text="{l:Tr '이름'}" Style="{StaticResource FieldLabel}"/>
+                                    <TextBox x:Name="EdLabel" AutomationProperties.LabeledBy="{Binding ElementName=EdLabelLabel}" Tag="{l:Tr '비워두면 주소가 표시됩니다'}"/>
 
-                                    <TextBlock Text="{l:Tr '그룹'}" Style="{StaticResource FieldLabel}"/>
+                                    <TextBlock x:Name="EdGroupLabel" Text="{l:Tr '그룹'}" Style="{StaticResource FieldLabel}"/>
                                     <Grid>
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="*"/>
                                             <ColumnDefinition Width="Auto"/>
                                         </Grid.ColumnDefinitions>
-                                        <TextBox x:Name="EdGroup" Tag="{l:Tr '예: Production, Staging, Web'}"/>
+                                        <TextBox x:Name="EdGroup" AutomationProperties.LabeledBy="{Binding ElementName=EdGroupLabel}" Tag="{l:Tr '예: Production, Staging, Web'}"/>
                                         <Button Grid.Column="1" Style="{StaticResource GhostButton}" Content="&#xE70D;" FontFamily="{StaticResource IconFont}"
                                                 FontSize="10" Width="38" Height="38" Padding="0" Margin="8,0,0,0" Click="OnPickGroup"
                                                 ToolTip="{l:Tr '기존 그룹에서 고르기'}" AutomationProperties.Name="{l:Tr '기존 그룹에서 고르기'}"/>
@@ -2237,12 +2252,12 @@
 
                                     <StackPanel x:Name="HostUserPanel">
                                         <TextBlock x:Name="EdUserLabel" Text="{l:Tr '사용자명'}" Style="{StaticResource FieldLabel}"/>
-                                        <TextBox x:Name="EdUser" Tag="{l:Tr '예: ubuntu  /  DOMAIN\\user'}" TextChanged="OnEdUserChanged"/>
+                                        <TextBox x:Name="EdUser" AutomationProperties.LabeledBy="{Binding ElementName=EdUserLabel}" Tag="{l:Tr '예: ubuntu  /  DOMAIN\\user'}" TextChanged="OnEdUserChanged"/>
                                     </StackPanel>
 
                                     <StackPanel x:Name="HostSecretPanel">
                                     <TextBlock x:Name="EdPasswordLabel" Text="{l:Tr '비밀번호'}" Style="{StaticResource FieldLabel}"/>
-                                    <PasswordBox x:Name="EdPassword" PasswordChanged="OnEdCredentialChanged"/>
+                                    <PasswordBox x:Name="EdPassword" AutomationProperties.LabeledBy="{Binding ElementName=EdPasswordLabel}" PasswordChanged="OnEdCredentialChanged"/>
                                     <TextBlock x:Name="PwHint" FontSize="11" Foreground="{StaticResource SubText}" Margin="2,6,0,0" TextWrapping="Wrap"/>
 
                                     <StackPanel x:Name="KeyPanel">
@@ -2252,7 +2267,7 @@
                                                 <ColumnDefinition Width="*"/>
                                                 <ColumnDefinition Width="Auto"/>
                                             </Grid.ColumnDefinitions>
-                                            <TextBox x:Name="EdKey" Tag="{l:Tr 'OpenSSH / PuTTY(.ppk) 키 파일 경로'}" TextChanged="OnEdCredentialChanged"/>
+                                            <TextBox x:Name="EdKey" AutomationProperties.LabeledBy="{Binding ElementName=EdKeyLabel}" Tag="{l:Tr 'OpenSSH / PuTTY(.ppk) 키 파일 경로'}" TextChanged="OnEdCredentialChanged"/>
                                             <Button Grid.Column="1" Style="{StaticResource GhostButton}" Content="{l:Tr '찾기'}" Margin="8,0,0,0"
                                                     Height="38" Click="OnBrowseKey"/>
                                         </Grid>

@@ -101,7 +101,7 @@ Click **NEW HOST** (`Ctrl+N`) to open the editor panel.
 | Sign-in account | Pick a [Vault](#7-vault--shared-accounts) account to sign in with its username, password and key. If you don't pick one, the [default account](#73-default-accounts-and-group-assignment) is used (the editor shows which one) |
 | Username · Password | Entered directly. **When you pick a Vault account these fields are hidden and the Vault account takes priority** (the username field shows only if the Vault account has none). Hidden values are not deleted — clear the Vault account and they reappear and are used again |
 | Private key file (SSH) | OpenSSH, PuTTY (.ppk) or PEM key file. The key passphrase is taken from the password field. Without a key, Nubis tries keys in **ssh-agent** (the Windows OpenSSH agent, `SSH_AUTH_SOCK`) and then `id_ed25519` · `id_ecdsa` · `id_rsa` in `~/.ssh`, like OpenSSH (key files with a passphrase are skipped) |
-| Jump host (SSH) | The SSH host to go through when this server can't be reached directly (ssh's ProxyJump). The jump host's own account, Vault and OTP settings are used. One hop only |
+| Jump host (SSH) | The SSH host to go through when this server can't be reached directly (ssh's ProxyJump). The jump host's own account, Vault and OTP settings are used. One hop only. Pick it from a searchable list |
 | Port forwarding (SSH) | Local forwards (`ssh -L local:target:targetPort`) opened automatically on `127.0.0.1` while the tab is connected ([4.1](#41-port-forwarding-tunnels)) |
 | RD Gateway (RDP) | Only for servers reached through an RD Gateway. Leave blank to connect directly without an RD Gateway (`Default.rdp` gateway is not used). The same account signs in to the gateway |
 | Don't use NLA (RDP) | Disables CredSSP/NLA (`enablecredsspsupport:i:0`) for Entra ID (Azure AD) joined PCs when connecting from a PC outside that tenant. Connects directly to the remote sign-in screen without pre-authentication, so turn it on only when needed |
@@ -118,7 +118,7 @@ To add many servers at once, use **IMPORT** ([chapter 9](#9-importing-on-premise
 - **Search** — `Ctrl+F` jumps to the search box on the Hosts page (not while a terminal has focus — there `Ctrl+F` goes to the shell). It matches name, private/public IP, user, group, instance ID, region, OS, role and profile name; several words separated by spaces must all match. `vault:name` shows hosts that sign in with that Vault account.
 - **Keyboard selection** — in the search box, move the outline with `↑` `↓` (one row) or `Tab` (one card), press `Enter` to connect, `F2` to edit, and `Esc` to clear the search.
 - **Command palette** — `Ctrl+K` (`Ctrl+Shift+K` in a terminal) finds hosts, open tabs and actions from anywhere ([14](#14-keyboard-shortcuts)).
-- **Quick connect** — type `user@host[:port]` (SSH) or `rdp host[:port]` in the search box and press Enter or **CONNECT**. The host is not saved to the list. If the text matches a host's name or address exactly, or doesn't look like an address, Nubis connects to that host (or the outlined one) instead.
+- **Quick connect** — type `user@host[:port]` (SSH) or `rdp host[:port]` in the search box and press Enter or **CONNECT**. IPv6 works too — with a port, put the address in brackets: `[2001:db8::10]:2222`. The host is not saved to the list. If the text matches a host's name or address (private or public IP) exactly, or doesn't look like an address, Nubis connects to that host (or the outlined one) instead.
 - **Command line** — `Nubis.exe --connect "host name"` connects at startup (you can repeat the option). `--claude` starts with the Claude panel open.
 - If a host has no account, Nubis asks when you connect. If you tick "Save", only an account that signs in successfully is saved.
 
@@ -501,7 +501,7 @@ While Claude runs commands on servers, a **Running · Cancel** bar appears at th
 | Changing security settings (RDP certificate warning, host-key prompt, auto-approve), a default-port change that moves cloud hosts, or the app language (`set_language`, applied after restarting Nubis) | **Approval prompt.** Claude can never turn auto-approve on, only off |
 | Passwords, keys and key passphrases; sign-in screen settings (owner only); the SFTP editor path; cloud credential paths; turning read-only auto-approve on | **Claude can never do these.** For passwords, keys and sign-in, Claude only opens the right dialog or page (`open_app_page`) and you fill it in yourself |
 
-The approval prompt shows the target servers and the full command. It flags risky commands (`rm -rf`, `reboot`, `Stop-Service` and so on), and the run button stays locked for 1.5 seconds after the prompt appears. Only one prompt is shown at a time, and if Claude cancels the request the prompt closes as rejected. Esc rejects. Every request is written to the audit log (the document icon in the panel header).
+The approval prompt shows the target servers and the full command. It flags risky commands (`rm -rf`, `reboot`, `Stop-Service`, piping a download into a shell, changing `authorized_keys` and so on), and the run button stays locked for 1.5 seconds after the prompt appears. When the request is too long to fit, a **More below** bar shows how many lines are left and the run button stays locked until you scroll to the end. Only one prompt is shown at a time, and if Claude cancels the request the prompt closes as rejected. Esc rejects. Every request is written to the audit log (the document icon in the panel header).
 
 ### 10.4 What Claude cannot do
 
@@ -902,6 +902,7 @@ Actions: New host · Import hosts · New PowerShell tab · Reopen closed tab · 
 | `↑` `↓` · `Tab` / `Shift+Tab` (search box) | Move the outline one row · one card |
 | `Enter` · `F2` | Connect · edit the outlined host |
 | `Esc` (search box) | Clear the search (when it is empty, clear the host selection) |
+| `Tab` to a group header · `Enter` / `←` `→` · `↑` `↓` | Collapse or expand the group · move between headers |
 | `Ctrl+N` | New host |
 | `Ctrl+click` · `Shift+click` (card) · `Ctrl+A` | Select several hosts · a range · every visible host → bulk edit |
 | `Delete` | Delete the selected hosts (after confirming) |
@@ -930,7 +931,7 @@ Actions: New host · Import hosts · New PowerShell tab · Reopen closed tab · 
 
 **Import window** — `Ctrl+F` search, `Space` check or uncheck a row ([9.3](#93-preview)).
 
-**Approval prompt** — `Esc` rejects.
+**Approval prompt** — `Esc` rejects. `PageUp` `PageDown` · `Home` `End` scroll a long request.
 
 **Tab right-click menu** — Reconnect · New tab to same host · New PowerShell tab (local tabs) · Full screen (RDP) · End Claude screen control (RDP, while allowed) · Stop Claude's input (RDP, while Claude is typing) · Rename tab... · Edit Host · View side by side on the right (or Swap sides · Stop side-by-side view on a paired tab) · Close · Close other tabs · Close tabs to the right · Reconnect all disconnected tabs · Close all disconnected tabs · Reopen closed tab. Drag tabs to reorder them; when they overflow, scroll with the wheel or use ▾ (**Show all tabs**) for the full list.
 

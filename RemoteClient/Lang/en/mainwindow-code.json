@@ -41,7 +41,6 @@
   "{0} / {1}개": "{0} / {1}",
   "{0}개 호스트": "{0} hosts",
   "호스트 목록 저장 실패: {0}": "Failed to save host list: {0}",
-  "user@host[:port] 또는 rdp host[:port] 형식으로 입력하세요.": "Enter user@host[:port] or rdp host[:port].",
   "빠른 접속": "Quick connect",
   "공인 IP로 연결 ({0})": "Connect via public IP ({0})",
   "사설 IP로 연결 ({0})": "Connect via private IP ({0})",

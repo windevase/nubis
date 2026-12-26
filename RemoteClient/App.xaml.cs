@@ -220,10 +220,10 @@ public partial class App : Application
     }
 
     /// <summary>앱을 다시 시작 (언어·로그인 설정을 바꾼 뒤). 같은 환경변수(NUBIS_DATA_DIR 등)로 새로 띄우고 지금 것은 끈다</summary>
-    /// <returns>false = 다시 시작하지 않았다 (SFTP 로 편집 중인 탭이 있어 알렸다)</returns>
+    /// <returns>false = 다시 시작하지 않았다 (SFTP 로 편집 중인 탭이 있어 알렸거나, 저장하지 않은 호스트 편집을 버리지 않기로 함)</returns>
     public static bool Restart()
     {
-        if (Current.MainWindow is Nubis.MainWindow main && main.RestartBlockedBySftpEdits()) return false;
+        if (Current.MainWindow is Nubis.MainWindow main && main.RestartBlockedByEdits()) return false;
         try
         {
             var exe = Environment.ProcessPath;
