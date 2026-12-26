@@ -16,7 +16,7 @@ internal sealed class OverwriteTrace
     public Action<long>? OnStage { get; init; }
     /// <summary>덮어쓰기 전의 내용 (너무 크거나 못 읽었으면 null)</summary>
     public byte[]? Original { get; set; }
-    /// <summary>원본을 잘랐거나 잘랐을 수 있음</summary>
+    /// <summary>원본을 잘랐거나 잘랐을 수 있음 — 없던 파일을 만들다 멈췄고 지우지 못한 것도 (그때 <see cref="Original"/> 은 null)</summary>
     public bool Truncated { get; set; }
     /// <summary>실패한 뒤 <see cref="Original"/> 로 되돌리는 데 성공함</summary>
     public bool Restored { get; set; }

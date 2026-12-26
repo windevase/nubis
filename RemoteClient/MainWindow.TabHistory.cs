@@ -51,13 +51,18 @@ public partial class MainWindow
             if (!ConfirmDiscardEditor()) return false;
             if (_editorOpen) CloseEditor();
             return true;
-        });
+        },
+        // 닫은 탭의 마지막 업로드 · 원본에 바로 쓰는 전송 — 다시 시작하면 중간에 끊겨 서버 파일이 잘리거나 저장분이 올라가지 않는다
+        SftpPanel.PendingEditFlushes().Count > 0 || ServerWrites.Writing.Count > 0,
+        () => Dialog.Show(this, L.T("SFTP 로 서버에 파일을 올리는 중이라 다시 시작하지 않았습니다. 업로드가 끝난 뒤 다시 시작하세요."),
+            "Nubis", MessageBoxButton.OK, MessageBoxImage.Warning));
 
     /// <summary>SFTP 편집을 먼저 본다 — 그 때문에 어차피 다시 시작하지 않을 때 호스트 편집 내용을 묻거나 버리지 않게</summary>
-    internal static bool RestartBlocked(int sftpEditing, Action<int> tellEditing, Func<bool> discardHostEditor)
+    internal static bool RestartBlocked(int sftpEditing, Action<int> tellEditing, Func<bool> discardHostEditor, bool uploading = false, Action? tellUploading = null)
     {
-        if (sftpEditing == 0) return !discardHostEditor();
-        tellEditing(sftpEditing);
+        if (sftpEditing == 0 && !uploading) return !discardHostEditor();
+        if (sftpEditing > 0) tellEditing(sftpEditing);
+        else tellUploading?.Invoke();
         return true;
     }
 

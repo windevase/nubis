@@ -43,9 +43,14 @@ public partial class SftpPanel
     /// </param>
     /// <param name="onRestoring">바로 덮어쓰다 멈춰 원래 내용을 되돌리기 시작할 때 (백그라운드 스레드에서 불릴 수 있다)</param>
     /// <param name="trace">원본에 바로 덮어썼는지 · 되돌렸는지의 기록과 단계별 시간 제한 (편집 저장)</param>
-    internal static async Task UploadOneAsync(SftpClient c, Func<Stream> open, string remote, IProgress<Renci.SshNet.UploadFileProgressReport> progress, CancellationToken ct,
+    /// <remarks>처음부터 끝까지 백그라운드에서 돈다 — 앱이 끝날 때 UI 스레드가 하던 쓰기를 붙잡고 기다려도(<see cref="ServerWriteGuard.StopAndWait"/>) 멈추지 않게</remarks>
+    internal static Task UploadOneAsync(SftpClient c, Func<Stream> open, string remote, IProgress<Renci.SshNet.UploadFileProgressReport> progress, CancellationToken ct,
         bool knownMissing = false, bool rawReplace = false, Action<uint>? onSpecialBitsLost = null,
-        bool noFollowSymlink = false, bool allowFallbackOverwrite = true, Action? onRestoring = null, OverwriteTrace? trace = null)
+        bool noFollowSymlink = false, bool allowFallbackOverwrite = true, Action? onRestoring = null, OverwriteTrace? trace = null) =>
+        Task.Run(() => UploadOneCoreAsync(c, open, remote, progress, ct, knownMissing, rawReplace, onSpecialBitsLost, noFollowSymlink, allowFallbackOverwrite, onRestoring, trace));
+
+    private static async Task UploadOneCoreAsync(SftpClient c, Func<Stream> open, string remote, IProgress<Renci.SshNet.UploadFileProgressReport> progress, CancellationToken ct,
+        bool knownMissing, bool rawReplace, Action<uint>? onSpecialBitsLost, bool noFollowSymlink, bool allowFallbackOverwrite, Action? onRestoring, OverwriteTrace? trace)
     {
         if (rawReplace && !(SftpRaw.LStatSupported && SftpRaw.PosixRenameSupported && remote.StartsWith('/')))
             throw new McpToolException(McpSftpRules.RawReplaceUnavailableMessage(remote));
@@ -71,6 +76,7 @@ public partial class SftpPanel
             SftpException? existsEx = null;
             using (var local = open())
             {
+                using var writing = ServerWriteGuard.App.Begin(c, remote, newFile: true);   // 만들기부터 (멈췄으면) 지우기까지 앱이 끝나지 않게
                 try
                 {
                     ct.ThrowIfCancellationRequested();
@@ -141,7 +147,8 @@ public partial class SftpPanel
                 }
                 catch
                 {
-                    if (remoteCreated) await Task.Run(() => { RemoveQuietly(c, remote); });
+                    // 끊겨서 못 지웠으면 앞부분만 있는 내 파일이 남는다 — 다시 연결됐을 때 남이 만든 파일로 보지 않게 적어 둔다
+                    if (remoteCreated && !RemoveQuietly(c, remote) && trace != null) trace.Truncated = true;
                     throw;
                 }
             }
@@ -257,7 +264,7 @@ public partial class SftpPanel
         if (refuseLink)
         {
             try { await RefuseIfLinkNowAsync(c, remote, rawReplace, ct); }
-            catch { await Task.Run(() => RemoveQuietly(c, temp)); throw; }
+            catch { RemoveQuietly(c, temp); throw; }
         }
         await OverwriteAfterFailedSwapAsync(open, fs => OverwriteDirectAsync(c, fs, remote, old.Size, progress, ct, onRestoring, trace), () => Task.Run(() => RemoveQuietly(c, temp)), temp, ct,
             originalIntact: ex => ex is not SftpPartialOverwriteException);
@@ -342,14 +349,17 @@ public partial class SftpPanel
     /// 실패 · 취소 뒤 정리용 삭제 (오류 무시). 경로를 그대로 지운다(SftpRaw.Remove) — DeleteFile 은 REALPATH 로 링크를 따라가,
     /// 그사이 그 이름이 링크로 바뀌었으면 링크가 가리키는 다른 파일을 지운다. SftpRaw 를 못 쓰는 버전에서만 예전처럼 DeleteFile
     /// </summary>
-    private static void RemoveQuietly(SftpClient c, string path)
+    /// <returns>서버에 남지 않음 (지웠거나 이미 없음)</returns>
+    private static bool RemoveQuietly(SftpClient c, string path)
     {
         try
         {
             if (SftpRaw.Supported && path.StartsWith('/')) SftpRaw.Remove(c, path);
             else c.DeleteFile(path);
+            return true;
         }
-        catch { }
+        catch (SftpPathNotFoundException) { return true; }
+        catch { return false; }
     }
 
     private static async Task UploadToAsync(SftpClient c, Func<Stream> open, string path, IProgress<Renci.SshNet.UploadFileProgressReport> progress, CancellationToken ct, Action<long>? onStage)

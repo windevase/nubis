@@ -55,6 +55,7 @@ public partial class SftpPanel
             if (!s.Server.NeedsUpload(hash)) return;   // 내용이 같으면(저장만 누름) 올리지 않음
 
             uint lostSpecial = 0;   // 원래 파일의 특수 권한(setuid·setgid·sticky)을 새 파일에 못 건 경우
+            var asked = 0;
             while (true)
             {
                 // 1) 충돌 확인 — 연결 잠금은 서버에 묻는 동안만 잡는다 (확인 창을 띄운 채로 잡고 있지 않게)
@@ -67,7 +68,7 @@ public partial class SftpPanel
                 var ask = look.Conflict != EditConflictKind.None;
                 if (ask)
                 {
-                    var answer = Dialog.Show(Window.GetWindow(this)!, ConflictQuestion(s, look), L.T("편집 충돌"), MessageBoxButton.YesNo, MessageBoxImage.Warning);
+                    var answer = Dialog.Show(Window.GetWindow(this)!, (++asked > 1 ? L.T("확인하는 사이 서버의 파일이 또 바뀌었습니다. 이번에 '예' 를 누르면 그 뒤에 더 바뀌어도 다시 묻지 않고 덮어씁니다.") + "\n\n" : "") + ConflictQuestion(s, look), L.T("편집 충돌"), MessageBoxButton.YesNo, MessageBoxImage.Warning);
                     if (s.Disposed || _closed) return;
                     if (answer != MessageBoxResult.Yes)
                     {
@@ -86,31 +87,45 @@ public partial class SftpPanel
                     if (ask)
                     {
                         var (link, now) = await Task.Run(() => ReadEditRemoteState(c, s.Remote, s.OpenedAsLink));
-                        if (link != look.IsLink || now?.LastWriteTimeUtc != look.Attr?.LastWriteTimeUtc || now?.Size != look.Attr?.Size) return false;
+                        if (MustAskAgain(asked, link != look.IsLink, now?.LastWriteTimeUtc != look.Attr?.LastWriteTimeUtc || now?.Size != look.Attr?.Size)) return false;
                     }
                     await UploadEditAsync(c, s, data, hash, look, ask, bits => lostSpecial = bits, CancellationToken.None);
                     return true;
                 });
                 if (sent) break;
             }
+            s.ChannelRetried = false;
             var done = L.F("저장됨 → 서버에 올림: {0}  ({1:HH:mm:ss}, {2})", name, DateTime.Now, HumanSize(data.Length));
             ShowStatus(done, kind: ToastKind.Success);
             if (retried && !IsVisible) Toast.Show(done, ToastKind.Success);   // 숨긴 패널의 상태 줄은 보이지 않는다
             if (lostSpecial != 0)
                 ShowStatus(L.F("{0}: 원래 파일의 특수 권한({1})을 새 파일에 걸지 못했습니다. 필요하면 서버에서 chmod 로 다시 설정하세요.", name, SpecialBitsText(lostSpecial)), keepIfBusy: true, kind: ToastKind.Warning);
-            if (ParentPath(s.Remote) == _cwd && !_busy) await NavigateAsync(_cwd);   // 목록의 크기·시각 갱신
+            // 목록의 크기·시각 갱신 — 올리는 동안 사용자가 다른 폴더로 가는 중이면 그 이동을 버리지 않게 그만둔다
+            if (ParentPath(s.Remote) == _cwd && !_busy && _navTarget == null) await NavigateAsync(_cwd);
         }
         // 연결이 끊긴 동안의 저장 — 다시 연결되면 자동으로 올린다
         catch (Exception ex) when (!_closed && !IsShellOrClientAlive())
         {
+            // 터미널은 그대로인데 SFTP 쪽만 끊김 — 터미널이 다시 연결될 일이 없으므로 기다리지 않고 새 채널로 한 번 바로 다시 올린다
+            var terminalAlive = IsTerminalAlive();
+            if (terminalAlive && !s.ChannelRetried && s.Debounce is { } again && !s.Disposed)
+            {
+                s.ChannelRetried = s.Retrying = true;
+                again.Interval = EditDebounce;
+                again.Start();
+                ShowStatus(WithDamagedNote(s, ex, L.F("SFTP 연결이 끊겨 다시 열어 올립니다: {0}", name)));
+                return;
+            }
             s.WaitingForConnection = true;
-            ShowStatus(WithDamagedNote(s, ex, L.F("연결이 끊겨 올리지 못했습니다: {0} — {1} (다시 연결되면 자동으로 올립니다)", name, ex.Message)), keepIfBusy: true, kind: ToastKind.Warning);
+            ShowStatus(WithDamagedNote(s, ex, terminalAlive
+                ? L.F("SFTP 연결이 끊겨 올리지 못했습니다: {0} — {1} (SFTP 패널을 새로 고치거나 다시 저장하면 올립니다)", name, ex.Message)
+                : L.F("연결이 끊겨 올리지 못했습니다: {0} — {1} (다시 연결되면 자동으로 올립니다)", name, ex.Message)), keepIfBusy: true, kind: ToastKind.Warning);
         }
         // sudo 권한으로 연 파일을 지금은 다른 계정으로 열고 있음(다시 연결된 뒤의 로그인 계정 등) — 그 사용자로 다시 전환하면 올린다
         catch (SftpPermissionDeniedException ex) when (!_closed && s.RunAs is { } user && user != _runAs)
         {
             s.WaitingForUser = user;
-            ShowStatus(WithDamagedNote(s, ex, L.F("{0} 은(는) {1} 권한으로 연 파일이라 지금 계정으로는 올리지 못했습니다: {2} (터미널을 {1} 로 전환하면 자동으로 올립니다)", name, user, ex.Message)),
+            ShowStatus(WithDamagedNote(s, ex, WaitingForUserText(Visibility == Visibility.Visible, SettingsStore.Current.SftpFollowTerminal, name, user, ex.Message)),
                 keepIfBusy: true, kind: ToastKind.Warning);
         }
         // 실패는 전송 중이어도 버리지 않는다 — 전송이 끝날 때 결과 문구에 붙여 보인다 (저장이 서버에 안 갔는데 모르는 일이 없게)
@@ -125,6 +140,19 @@ public partial class SftpPanel
         }
         finally { s.Uploading = false; }
     }
+
+    /// <summary>
+    /// 덮어쓰기로 답한 뒤 서버 파일이 또 바뀌었을 때 다시 물을 것인가. 바뀐 것은 한 번만 다시 묻는다 —
+    /// 계속 바뀌는 파일(자라는 로그 등)에서 '예' 를 몇 번 눌러도 올라가지 않는 일이 없게. 링크로 바뀐 것은 언제나 다시 본다
+    /// </summary>
+    /// <param name="asked">지금까지 물은 횟수</param>
+    internal static bool MustAskAgain(int asked, bool linkChanged, bool contentChanged) => linkChanged || (contentChanged && asked < 2);
+
+    /// <summary>다른 사용자 권한으로 연 파일을 못 올렸을 때 — 패널이 숨겨졌거나 따라가기가 꺼져 있으면 터미널만 전환해서는 올라가지 않으므로 할 일을 다르게 알린다</summary>
+    internal static string WaitingForUserText(bool panelShown, bool follow, string name, string user, string reason) =>
+        !follow ? L.F("{0} 은(는) {1} 권한으로 연 파일이라 지금 계정으로는 올리지 못했습니다: {2} (SFTP 패널을 연 채 Settings 에서 '터미널 폴더 따라가기' 를 켜고 터미널을 {1} 로 전환하면 올립니다)", name, user, reason)
+        : !panelShown ? L.F("{0} 은(는) {1} 권한으로 연 파일이라 지금 계정으로는 올리지 못했습니다: {2} (SFTP 패널을 열고 터미널을 {1} 로 전환하면 올립니다)", name, user, reason)
+        : L.F("{0} 은(는) {1} 권한으로 연 파일이라 지금 계정으로는 올리지 못했습니다: {2} (터미널을 {1} 로 전환하면 자동으로 올립니다)", name, user, reason);
 
     /// <summary>덮어쓰기 전에 물을 문구</summary>
     private static string ConflictQuestion(EditSession s, RemoteLook look)
@@ -189,13 +217,15 @@ public partial class SftpPanel
     {
         // 채널이 멈추면 잠금을 영원히 잡고 있지 않게 시간 제한 — 전송 단계마다 새로 잰다
         // (원래 내용 받기 · 두 번째 전송이 한 제한을 나눠 쓰면 느린 회선에서 큰 파일이 늘 시간 초과로 끝난다)
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeout.CancelAfter(EditUploadTimeout(data.Length));
+        using var timeout = new CancellationTokenSource(EditUploadTimeout(data.Length));
         var trace = new OverwriteTrace
         {
             KnownOriginal = s.Server.Damaged && !approved ? s.Server.Original : null,
             OnStage = bytes => timeout.CancelAfter(EditUploadTimeout(bytes)),
         };
+        // 탭 닫기의 시간 제한(ct)이 지나면 멈춘다 — 다만 원본을 이미 자른 뒤면 끝까지 쓴다 (timeout 은 그대로 걸린다).
+        // 멈추면 되돌리는 데 그만큼 더 걸리고 저장분도 못 올라가며, 되돌릴 내용이 없으면 잘린 채 남는다
+        using var stop = ct.Register(() => { if (!trace.Truncated) timeout.Cancel(); });
         try
         {
             await UploadOneAsync(c, () => new MemoryStream(data, writable: false), s.Remote,
@@ -224,6 +254,13 @@ public partial class SftpPanel
             s.Server.Uploaded(a.LastWriteTimeUtc, a.Size, hash);
         }
         catch { s.Server.UploadedUnseen(data, hash); }   // 올리기는 끝났다 — 다음 저장 때 내용으로 가린다
+    }
+
+    /// <summary>터미널(SSH) 연결이 살아 있는가 — 터미널 없는 패널이면 false</summary>
+    private bool IsTerminalAlive()
+    {
+        try { return _getShell?.Invoke() is { IsConnected: true }; }
+        catch (ObjectDisposedException) { return false; }
     }
 
     /// <summary>SFTP 연결이 살아 있는가 — 터미널 연결을 쓰는 패널이면 터미널도 살아 있어야 한다</summary>

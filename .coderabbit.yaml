@@ -50,6 +50,12 @@ reviews:
         - 심볼릭 링크 삭제·이름 바꾸기는 `SftpRaw` 로(REALPATH 없이). `DeleteFile`/`RenameFile` 을 링크에 쓰면 안 된다.
         - 포트 포워딩 리스너는 127.0.0.1 에만 바인드해야 한다.
         - 스레드·잠금 순서, 연결·채널·포워딩의 수명(탭 닫기·재연결·앱 종료)에서 누수가 없는지 본다.
+    - path: "RemoteClient/Sftp/**"
+      instructions: |
+        SFTP 패널·업로드 코드다.
+        - 서버의 원본에 바로 덮어쓰거나 새 파일을 만드는 쓰기는 `ServerWriteGuard.Begin` 안에서(되돌리기·지우기까지) 해야 한다. 앱이 끝나는 경로는 `TryStop` 으로 새 쓰기를 막고 하던 쓰기를 기다린 뒤에만 끝내야 한다 — 이를 건너뛰면 서버 파일이 잘린 채 남는다.
+        - `UploadOneAsync` 는 UI 스레드에 기대지 않아야 한다(로그오프·다시 시작 때 UI 스레드가 기다린다). `Dispatcher.Invoke` 를 넣으면 지적한다.
+        - 올리지 못한 편집 사본은 지우면 안 된다(내용이 받은 그대로여도 서버에 없으면 남긴다).
     - path: "RemoteClient/Core/Storage.cs"
       instructions: |
         DPAPI 엔트로피 문자열 "RemoteClient.v1"(Secret)과 "Nubis.DataFile.v1"(SafeFile)은 바꾸면 기존 데이터를 복호화할 수 없다 — 바뀌면 반드시 지적.

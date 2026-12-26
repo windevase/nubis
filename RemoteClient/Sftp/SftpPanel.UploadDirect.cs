@@ -52,21 +52,23 @@ public partial class SftpPanel
                 var size = await Task.Run(() => c.GetAttributes(remote).Size);
                 if (size != original.Length) throw new IOException($"restored size {size} != {original.Length}");
             },
-            remote, onRestoring, ct, trace);
+            remote, onRestoring, ct, trace, c);
 
     /// <summary>되돌리기의 시간 제한 — 30초 + 64KB/s (올리기와 같은 속도 기준: 느린 회선에서 되돌리다 끊겨 잘린 파일이 남지 않게)</summary>
     internal static TimeSpan RestoreTimeout(long bytes) => TimeSpan.FromSeconds(30 + Math.Max(0, bytes) / (64 * 1024));
 
     /// <summary>
     /// 바로 덮어쓰기의 순서만 (UI·연결 독립): 원래 내용 받기 → 쓰기 → 원본을 건드린 뒤 실패하면 되돌리기.
-    /// 원본을 건드리기 전의 실패·취소, 그리고 되돌리기에 성공한 경우는 원래 예외를 그대로 던진다 (원래 파일은 그대로)
+    /// 원본을 건드리기 전의 실패·취소, 그리고 되돌리기에 성공한 경우는 원래 예외를 그대로 던진다 (원래 파일은 그대로).
+    /// 쓰기부터 되돌리기까지는 앱이 끝나지 않게 <see cref="ServerWriteGuard"/> 에 알린다 — 앱이 이미 끝나는 중이면 쓰기를 시작하지 않는다
     /// </summary>
     internal static async Task OverwriteWithRestoreAsync(Func<Task<byte[]?>> readOriginal, Func<Action, Task> write, Func<byte[], Task> restore,
-        string remote, Action? onRestoring, CancellationToken ct, OverwriteTrace? trace = null)
+        string remote, Action? onRestoring, CancellationToken ct, OverwriteTrace? trace = null, object? connection = null, ServerWriteGuard? guard = null)
     {
         var original = await readOriginal();
         if (trace != null) trace.Original = original;
         ct.ThrowIfCancellationRequested();
+        using var writing = (guard ?? ServerWriteGuard.App).Begin(connection, remote);
         var truncated = false;
         try
         {
