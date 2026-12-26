@@ -23,39 +23,59 @@ public partial class SftpPanel
     /// 취소·실패하면 되돌린다. 되돌렸으면 원래 예외를 그대로, 되돌리지 못했으면 <see cref="SftpPartialOverwriteException"/> 을 던진다
     /// </summary>
     private static async Task OverwriteDirectAsync(SftpClient c, Func<Stream> open, string remote, long oldSize, IProgress<Renci.SshNet.UploadFileProgressReport> progress,
-        CancellationToken ct, Action? onRestoring)
+        CancellationToken ct, Action? onRestoring, OverwriteTrace? trace)
     {
         await using var fs = open();   // 로컬 파일을 못 열면 서버 파일을 건드리기 전에 끝난다
-        await OverwriteDirectAsync(c, fs, remote, oldSize, progress, ct, onRestoring);
+        await OverwriteDirectAsync(c, fs, remote, oldSize, progress, ct, onRestoring, trace);
     }
 
     private static Task OverwriteDirectAsync(SftpClient c, Stream fs, string remote, long oldSize, IProgress<Renci.SshNet.UploadFileProgressReport> progress,
-        CancellationToken ct, Action? onRestoring) =>
+        CancellationToken ct, Action? onRestoring, OverwriteTrace? trace) =>
         OverwriteWithRestoreAsync(
-            () => ReadOriginalAsync(c, remote, oldSize, ct),
-            onTruncated => WriteOverAsync(c, fs, remote, progress, ct, onTruncated),
+            () =>
+            {
+                if (trace?.KnownOriginal is { } known) return Task.FromResult<byte[]?>(known);
+                trace?.OnStage?.Invoke(oldSize > OverwriteBackupMax ? 0 : oldSize);
+                return ReadOriginalAsync(c, remote, oldSize, ct);
+            },
+            onTruncated =>
+            {
+                trace?.OnStage?.Invoke(fs.CanSeek ? fs.Length : 0);
+                return WriteOverAsync(c, fs, remote, progress, ct, onTruncated);
+            },
             async original =>
             {
-                // 되돌리기는 사용자의 취소와 따로 — 다만 멈춘 채널에서 끝없이 기다리지 않게 30초 + 256KB/s
-                using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(30 + original.Length / (256 * 1024)));
+                // 되돌리기는 사용자의 취소와 따로 — 다만 멈춘 채널에서 끝없이 기다리지 않게
+                using var limit = new CancellationTokenSource(RestoreTimeout(original.Length));
                 using var ms = new MemoryStream(original, writable: false);
                 await WriteOverAsync(c, ms, remote, NoProgress<Renci.SshNet.UploadFileProgressReport>.Instance, limit.Token, null);
                 var size = await Task.Run(() => c.GetAttributes(remote).Size);
                 if (size != original.Length) throw new IOException($"restored size {size} != {original.Length}");
             },
-            remote, onRestoring, ct);
+            remote, onRestoring, ct, trace);
+
+    /// <summary>되돌리기의 시간 제한 — 30초 + 64KB/s (올리기와 같은 속도 기준: 느린 회선에서 되돌리다 끊겨 잘린 파일이 남지 않게)</summary>
+    internal static TimeSpan RestoreTimeout(long bytes) => TimeSpan.FromSeconds(30 + Math.Max(0, bytes) / (64 * 1024));
 
     /// <summary>
     /// 바로 덮어쓰기의 순서만 (UI·연결 독립): 원래 내용 받기 → 쓰기 → 원본을 건드린 뒤 실패하면 되돌리기.
     /// 원본을 건드리기 전의 실패·취소, 그리고 되돌리기에 성공한 경우는 원래 예외를 그대로 던진다 (원래 파일은 그대로)
     /// </summary>
     internal static async Task OverwriteWithRestoreAsync(Func<Task<byte[]?>> readOriginal, Func<Action, Task> write, Func<byte[], Task> restore,
-        string remote, Action? onRestoring, CancellationToken ct)
+        string remote, Action? onRestoring, CancellationToken ct, OverwriteTrace? trace = null)
     {
         var original = await readOriginal();
+        if (trace != null) trace.Original = original;
         ct.ThrowIfCancellationRequested();
         var truncated = false;
-        try { await write(() => truncated = true); }
+        try
+        {
+            await write(() =>
+            {
+                truncated = true;
+                if (trace != null) trace.Truncated = true;
+            });
+        }
         catch (Exception ex) when (truncated)
         {
             if (original == null) throw new SftpPartialOverwriteException(remote, ex);
@@ -63,6 +83,7 @@ public partial class SftpPanel
             {
                 onRestoring?.Invoke();
                 await restore(original);
+                if (trace != null) trace.Restored = true;
             }
             catch { throw new SftpPartialOverwriteException(remote, ex); }
             throw;

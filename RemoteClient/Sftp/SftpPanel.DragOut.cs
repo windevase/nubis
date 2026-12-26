@@ -248,12 +248,13 @@ public partial class SftpPanel
         }
         dirs.Add(local);
         var linkAttrs = new ConcurrentDictionary<string, SftpFileAttributes>(StringComparer.Ordinal);
+        var linkErrors = new ConcurrentDictionary<string, Exception>(StringComparer.Ordinal);
         var symlinks = entries.Where(f => f.IsSymbolicLink).Select(f => f.FullName).Distinct(StringComparer.Ordinal).ToList();
         if (symlinks.Count > 1)
         {
             Parallel.ForEach(symlinks, new ParallelOptions { MaxDegreeOfParallelism = 8, CancellationToken = ct }, path =>
             {
-                try { linkAttrs[path] = getAttributes(path); } catch { /* 끊긴 링크 */ }
+                try { linkAttrs[path] = getAttributes(path); } catch (Exception ex) { linkErrors[path] = ex; }
             });
         }
         var children = new List<(string Name, string Remote, bool IsDir, SftpFileAttributes? Attr)>(entries.Count);
@@ -266,7 +267,15 @@ public partial class SftpPanel
                 if (symlinks.Count > 1)
                     linkAttrs.TryGetValue(f.FullName, out target);
                 else
-                    try { target = getAttributes(f.FullName); } catch { /* 끊긴 링크 */ }
+                    try { target = getAttributes(f.FullName); } catch (Exception ex) { linkErrors[f.FullName] = ex; }
+                if (target == null && linkErrors.TryGetValue(f.FullName, out var error))
+                {
+                    // 권한이 없어 못 본 링크는 끊긴 링크와 달리 "받지 못함"으로 알린다. 그 밖(없음·순환)은 끊긴 링크로 건너뛴다
+                    if (unreadable != null && error is Renci.SshNet.Common.SftpPermissionDeniedException) { unreadable.Add((f.FullName, error.Message)); continue; }
+                    // 연결이 끊겨 못 본 것을 끊긴 링크로 세면 빠진 파일이 있는데도 완료로 끝난다
+                    if (error is Renci.SshNet.Common.SshConnectionException or Renci.SshNet.Common.SshOperationTimeoutException)
+                        System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(error).Throw();
+                }
                 if (target is { IsSymbolicLink: false, IsDirectory: false } &&
                     !IsSpecialFile(target.IsSocket, target.IsNamedPipe, target.IsCharacterDevice, target.IsBlockDevice))
                     children.Add((f.Name, f.FullName, false, target));
