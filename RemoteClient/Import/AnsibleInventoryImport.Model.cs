@@ -15,7 +15,7 @@ public static partial class AnsibleInventoryImport
 {
     // ───────────────────────── 인벤토리 모델 ─────────────────────────
 
-    private readonly record struct VarValue(string Value, bool Unresolved);
+    private readonly record struct VarValue(string Value, bool Unresolved, bool FromFile = false);
 
     private sealed class GroupInfo
     {
@@ -185,7 +185,7 @@ public static partial class AnsibleInventoryImport
             var result = ImportResult.Empty();
             var unresolvedKeys = new SortedSet<string>(StringComparer.Ordinal);
             int skippedConn = 0;
-            bool multiHop = false;
+            bool multiHop = false, jumpSecret = false;
             var depthCache = new Dictionary<string, int>(StringComparer.Ordinal);
             int DepthOf(string start)
             {
@@ -266,7 +266,7 @@ public static partial class AnsibleInventoryImport
                 if (withVars.Count > 0)
                 {
                     foreach (var g in withVars.OrderBy(DepthOf).ThenBy(x => x, StringComparer.Ordinal))
-                        foreach (var kv in _groups[g].Vars) dict[kv.Key] = kv.Value;
+                        OverlayGroup(dict, _groups[g].Vars);
                 }
                 return dict;
             }
@@ -327,7 +327,7 @@ public static partial class AnsibleInventoryImport
                     else
                     {
                         var next = new Dictionary<string, VarValue>(curVars, StringComparer.Ordinal);
-                        foreach (var kv in gi.Vars) next[kv.Key] = kv.Value;
+                        OverlayGroup(next, gi.Vars);
                         groupVarsCache[name] = next;
                         curVars = next;
                     }
@@ -446,7 +446,7 @@ public static partial class AnsibleInventoryImport
                 {
                     var (j, multi) = GetJumpHost(Get("ansible_ssh_common_args"));
                     if (j == null) (j, multi) = GetJumpHost(Get("ansible_ssh_extra_args"));
-                    jump = j;
+                    jump = CleanJump(j, ref jumpSecret);
                     multiHop |= multi;
                 }
 
@@ -458,6 +458,7 @@ public static partial class AnsibleInventoryImport
                     Port = winrm ? null : port,
                     Protocol = winrm ? Protocol.Rdp : Protocol.Ssh,
                     Group = GetGroupPath(chosen),
+                    GroupIsDefault = chosen == UngroupedGroup,
                     Username = Get("ansible_user") ?? Get("ansible_ssh_user"),
                     JumpHost = jump,
                     Os = winrm ? "Windows" : null,
@@ -487,6 +488,7 @@ public static partial class AnsibleInventoryImport
             if (unresolvedKeys.Count > 0) warnings.Add(L.F("Jinja 템플릿이나 암호화된 값은 해석하지 않고 건너뛰었습니다: {0}", string.Join(", ", unresolvedKeys)));
             if (skippedConn > 0) warnings.Add(L.F("SSH · WinRM 이 아닌 연결 방식(local · docker 등)의 호스트 {0}개는 건너뛰었습니다.", skippedConn));
             if (multiHop) warnings.Add(L.T("다단계 ProxyJump 는 첫 번째 점프 서버만 가져왔습니다."));
+            if (jumpSecret) warnings.Add(L.T("점프 서버 표기에 들어 있던 비밀번호는 가져오지 않았습니다."));
             if (_expansionLimitHit) warnings.Add(L.F("호스트 범위 패턴을 펼친 횟수가 {0}개를 넘어 나머지 범위는 건너뛰었습니다.", MaxExpansions));
             if (_limitHit) warnings.Add(L.F("호스트가 {0}개를 넘어 나머지는 가져오지 않았습니다.", MaxHosts));
             if (evalLimitHit) warnings.Add(L.T("YAML 인벤토리가 너무 복잡해 읽기를 중단했습니다 (별칭·병합 키 과다)"));

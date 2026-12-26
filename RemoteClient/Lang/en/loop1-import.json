@@ -1,0 +1,16 @@
+{
+  "주소·포트·종류가 같으면 이미 있는 호스트로 봅니다. 갱신하면 이름·그룹·사용자명만 바꿉니다 (호스트에 비밀번호·키가 저장돼 있으면 사용자명은 그대로). Vault 등 다른 설정과 클라우드 동기화 호스트는 바꾸지 않습니다.": "A host with the same address, port and type counts as existing. Updating changes only the name, group and username (the username is kept when the host has its own saved password or key). Vault and other settings are kept, and cloud-synced hosts are never changed.",
+  "LDAP {0} 포트(서명 · 암호화)로 연결했습니다. 이 방식은 서버를 인증서로 확인하지 않으므로 믿을 수 있는 사내망에서만 쓰세요.": "Connected over LDAP port {0} (signed · sealed). This does not verify the server with a certificate, so use it only on a trusted internal network.",
+  "{0} 의 LDAPS 인증서를 확인할 수 없습니다. 도메인 컨트롤러(Entra Domain Services 는 보안 LDAP)에 LDAPS 인증서가 있는지, 이 PC 가 그 인증서를 신뢰하는지, 서버 주소가 인증서 이름과 같은지 확인하세요.": "Cannot verify the LDAPS certificate of {0}. Check that the domain controller has an LDAPS certificate (secure LDAP for Entra Domain Services), that this PC trusts it, and that the server address matches the certificate name.",
+  "{0} (LDAPS)에 연결할 수 없습니다. 도메인 컨트롤러 주소와 DNS · VPN 연결, 방화벽이 {1} 포트를 허용하는지, 도메인 컨트롤러에 LDAPS 가 켜져 있는지 확인하세요.": "Cannot connect to {0} (LDAPS). Check the domain controller address, DNS and VPN, that the firewall allows port {1}, and that LDAPS is enabled on the domain controller.",
+  "LDAPS 를 쓰지 않는 사내 도메인이면 도메인 컨트롤러 칸에 {0} 처럼 포트를 붙여 적으세요. 서명 · 암호화된 LDAP 로 연결하지만 서버를 인증서로 확인하지 않으므로 믿을 수 있는 망에서만 쓰세요.": "If your internal domain does not use LDAPS, enter the domain controller with a port, such as {0}. Nubis then connects over signed and sealed LDAP, which does not verify the server with a certificate — use it only on a trusted network.",
+  "가져오지 않은 열: {0}": "Columns not imported: {0}",
+  "사용자 칸에 비밀번호로 보이는 값이 함께 있어 사용자명만 가져온 줄 ({0}개): {1}": "Rows whose user cell also held what looks like a password — only the username was imported ({0}): {1}",
+  "점프 서버 표기에 들어 있던 비밀번호는 가져오지 않았습니다.": "A password written in the jump host was not imported.",
+  "{0}: 점프 서버 표기에 들어 있던 비밀번호는 가져오지 않았습니다.": "{0}: the password written in the jump host was not imported.",
+  "비밀번호가 적힌 메모는 가져오지 않았습니다.": "Notes containing a password were not imported.",
+  "머리글이 없어 비밀번호일 수 있는 칸은 이름으로 쓰지 않고 주소를 이름으로 했습니다. 이름을 가져오려면 첫 줄에 열 이름(이름 · IP 등)을 넣으세요.": "There is no header row, so cells that could be passwords were not used as names; the address is used instead. To import names, add a first row with column names (name · IP and so on).",
+  "동적 인벤토리 설정 파일(plugin: …)에는 서버 목록이 없습니다. 'ansible-inventory -i 파일 --list' 의 결과(JSON)를 붙여 넣으세요.": "A dynamic inventory config (plugin: …) has no server list. Paste the output (JSON) of 'ansible-inventory -i <file> --list' instead.",
+  "변수 폴더를 읽지 않았습니다: {0} ({1})": "Variable folder was not read: {0} ({1})",
+  "XML 요소 하나의 속성이 {0}개를 넘습니다.": "An XML element has more than {0} attributes."
+}

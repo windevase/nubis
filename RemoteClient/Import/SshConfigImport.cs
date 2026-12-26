@@ -57,7 +57,7 @@ public static class SshConfigImport
     {
         var st = new State(baseDir ?? SshDir)
         {
-            BlockPath = WithNetworkBlock(blockPath, baseDir ?? SshDir),
+            BlockPath = ImportPathGuard.ForBase(baseDir ?? SshDir, blockPath),
             ReadFile = readFile,
         };
         var text = content ?? "";
@@ -85,7 +85,7 @@ public static class SshConfigImport
         }
 
         var baseDir = Path.GetDirectoryName(full) ?? SshDir;
-        var st = new State(baseDir) { BlockPath = WithNetworkBlock(null, baseDir) };
+        var st = new State(baseDir) { BlockPath = ImportPathGuard.ForBase(baseDir) };
         if (!File.Exists(full))
         {
             st.Warnings.Add(L.F("파일을 찾을 수 없습니다: {0}", full));
@@ -111,50 +111,6 @@ public static class SshConfigImport
         ParseText(text, Path.GetFileName(full), 0, st);
         return Build(st);
     }
-
-    /// <summary>
-    /// Include 대상이 네트워크(UNC)·장치 경로(\??\ 포함)·네트워크로 이어지는 링크면 건너뛴다 — 설정 파일 안의 "Include \\서버\공유\x" 로 이 PC 가
-    /// Windows 자격 증명(NTLM)으로 외부 SMB 서버에 접속하지 않게. 설정 파일 자신이 있는 폴더(baseDir) 아래는 예외 (사용자가 직접 고른 위치).
-    /// extra 가 있으면 그 검사도 함께 한다
-    /// </summary>
-    private static Func<string, string?> WithNetworkBlock(Func<string, string?>? extra, string baseDir) => path =>
-    {
-        var t = path.Trim();
-        if (t.StartsWith(@"\??\", StringComparison.Ordinal) || t.StartsWith("/??/", StringComparison.Ordinal))
-            return L.T("네트워크·장치 경로는 따라 읽지 않습니다.");
-        if (t.Length >= 2 && t[0] is '\\' or '/' && t[1] is '\\' or '/')
-        {
-            var allowed = false;
-            if (baseDir.Length >= 2 && baseDir[0] is '\\' or '/' && baseDir[1] is '\\' or '/')
-            {
-                try
-                {
-                    var bFull = Path.GetFullPath(baseDir).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
-                    var tFull = Path.GetFullPath(t);
-                    allowed = tFull.StartsWith(bFull, StringComparison.OrdinalIgnoreCase);
-                }
-                catch { allowed = false; }
-            }
-            if (!allowed) return L.T("네트워크·장치 경로는 따라 읽지 않습니다.");
-        }
-        try
-        {
-            var full = Path.GetFullPath(t);
-            var final = McpHelpers.FinalPath(full);
-            if (McpImport.IsUncLike(final))
-            {
-                var allowed = false;
-                if (McpImport.IsUncLike(baseDir))
-                {
-                    var bFull = McpHelpers.FinalPath(Path.GetFullPath(baseDir)).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
-                    allowed = final.StartsWith(bFull, StringComparison.OrdinalIgnoreCase);
-                }
-                if (!allowed) return L.T("네트워크 경로로 이어지는 링크는 읽지 않습니다.");
-            }
-        }
-        catch { }
-        return extra?.Invoke(path);
-    };
 
     // ───────────── 파싱 ─────────────
 
@@ -194,6 +150,7 @@ public static class SshConfigImport
         public int GlobVisited;
         public System.Diagnostics.Stopwatch? GlobWatch;
         public bool GlobLimitWarned;
+        public int GlobBlocked;
         /// <summary>파싱 전체에서 읽은 문자 수 누적 (MaxTotalChars 한도)</summary>
         public long TotalChars;
         public bool TotalCharLimitWarned;
@@ -387,7 +344,7 @@ public static class SshConfigImport
                     continue;
                 }
                 if (GlobOver(st)) return new List<string>();
-                if (st.BlockPath?.Invoke(dir) != null) continue;
+                if (st.BlockPath?.Invoke(dir) is { } dirWhy) { WarnGlobBlocked(st, dir, dirWhy); continue; }
                 if (!Directory.Exists(dir)) continue;
                 var names = new List<string>();
                 try
@@ -411,10 +368,19 @@ public static class SshConfigImport
         foreach (var c in current)
         {
             if (GlobOver(st)) return new List<string>();
-            if (st.BlockPath?.Invoke(c) != null) continue;
+            if (st.BlockPath?.Invoke(c) is { } why) { WarnGlobBlocked(st, c, why); continue; }
             if (File.Exists(c)) files.Add(c);
         }
         return files;
+    }
+
+    private const int MaxGlobBlockedWarnings = 20;
+
+    /// <summary>* ? 를 펼치다 막힌 경로도 말없이 빠지지 않게 알린다 (많으면 앞의 몇 개만)</summary>
+    private static void WarnGlobBlocked(State st, string path, string why)
+    {
+        if (++st.GlobBlocked <= MaxGlobBlockedWarnings)
+            st.Warnings.Add(L.F("Include 파일을 건너뛰었습니다: {0} ({1})", path, why));
     }
 
     /// <summary>항목 하나를 훑을 때마다 부른다 — 한도를 넘으면 경고(한 번)를 남기고 true</summary>
@@ -671,7 +637,8 @@ public static class SshConfigImport
                 }
             }
             var hop = hopSb.ToString().Trim();
-            if (hop.StartsWith("ssh://", StringComparison.OrdinalIgnoreCase)) hop = hop[6..].TrimEnd('/');
+            hop = ImportMerge.CleanJumpSpec(hop, out var hopPassword);
+            if (hopPassword) st.Warnings.Add(L.F("{0}: 점프 서버 표기에 들어 있던 비밀번호는 가져오지 않았습니다.", Truncate(alias, 253)));
             if (hop.Length > 0 && !hop.Equals("none", StringComparison.OrdinalIgnoreCase))
             {
                 jump = hop;
@@ -683,7 +650,15 @@ public static class SshConfigImport
         else if (proxyKey == "proxycommand" && proxyArgs != null
                  && !(proxyArgs.Count == 1 && proxyArgs[0].Equals("none", StringComparison.OrdinalIgnoreCase)))
         {
-            st.Warnings.Add(L.F("{0}: ProxyCommand 는 지원하지 않아 점프 서버 없이 가져옵니다.", Truncate(alias, 253)));
+            // 예전 방식의 점프 설정("ssh -W %h:%p bastion" · "ssh bastion nc %h %p")은 점프 서버로 옮긴다
+            jump = AnsibleInventoryImport.JumpFromProxyCommand(proxyArgs);
+            if (jump == null)
+                st.Warnings.Add(L.F("{0}: ProxyCommand 는 지원하지 않아 점프 서버 없이 가져옵니다.", Truncate(alias, 253)));
+            else
+            {
+                jump = ImportMerge.CleanJumpSpec(jump, out var cmdPassword);
+                if (cmdPassword) st.Warnings.Add(L.F("{0}: 점프 서버 표기에 들어 있던 비밀번호는 가져오지 않았습니다.", Truncate(alias, 253)));
+            }
         }
 
         string? note = null;
@@ -709,6 +684,7 @@ public static class SshConfigImport
             Port = port,
             Protocol = Nubis.Protocol.Ssh,
             Group = GroupName,
+            GroupIsDefault = true,
             Username = user,
             JumpHost = jump,
             Note = note,

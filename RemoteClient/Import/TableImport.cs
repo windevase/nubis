@@ -12,7 +12,7 @@ namespace Nubis;
 /// <summary>
 /// 엑셀 · 구글 시트에서 복사한 표(탭 구분)나 CSV(쉼표 · 세미콜론)로 된 서버 목록을 읽는다.
 /// - 구분자 자동 감지 (탭 > ; > ,), RFC4180 따옴표 (구분자 · 큰따옴표 두 번 · 줄바꿈 포함 칸)
-/// - 첫 줄이 머리글이면 열 이름(한국어 · 영어 동의어)으로 매핑, 아니면 줄마다 값 모양으로 추정
+/// - 앞쪽 줄에서 머리글(열 이름, 한국어 · 영어 동의어)을 찾아 매핑, 없으면 줄마다 값 모양으로 추정
 /// - 비밀번호 열은 절대 읽지 않는다 (경고만 한 번)
 /// UI 와 무관한 순수 함수 — TableImportTests 로 검증한다.
 /// </summary>
@@ -27,7 +27,7 @@ public static partial class TableImport
     /// <summary>행당 저장할 최대 열 수</summary>
     public const int MaxColumns = 128;
 
-    private enum Field { Name, Address, Port, Protocol, Group, User, Os, Note, Jump, Password }
+    private enum Field { Name, Address, Host, Id, Port, Protocol, Group, User, Os, Note, Jump, Password }
 
     /// <summary>머리글 동의어 (정규화한 형태로 비교: 소문자, 공백 · _ · - · . 등 제거)</summary>
     private static readonly Dictionary<string, Field> HeaderNames = BuildHeaderNames();
@@ -37,16 +37,20 @@ public static partial class TableImport
         var d = new Dictionary<string, Field>(StringComparer.Ordinal);
         void Add(Field f, params string[] names) { foreach (var n in names) d[NormHeader(n)] = f; }
         Add(Field.Name, "name", "이름", "호스트명", "호스트 이름", "서버명", "서버 이름", "서버", "server", "server name",
-            "hostname", "host name", "label", "display name", "표시 이름", "장비명", "명칭", "computer name", "컴퓨터 이름");
-        Add(Field.Address, "address", "주소", "ip", "ip address", "ip 주소", "아이피", "host", "호스트", "addr", "접속 주소",
+            "hostname", "host name", "label", "display name", "표시 이름", "장비명", "명칭", "computer name", "컴퓨터 이름",
+            "호스트네임", "서버네임", "장비 이름", "시스템명", "노드명", "인스턴스 이름", "instance name", "vm", "vm name", "vm 이름", "가상 머신", "node name", "device name");
+        Add(Field.Address, "address", "주소", "ip", "ip address", "ip 주소", "ip addr", "아이피", "addr", "접속 주소", "ip/port", "ip/포트",
             "fqdn", "dns", "dns name", "private ip", "public ip", "사설 ip", "공인 ip", "내부 ip", "외부 ip", "ipv4", "ipv6");
+        Add(Field.Host, "host", "호스트");
+        Add(Field.Id, "id");
         Add(Field.Port, "port", "포트", "포트 번호", "port number", "ssh port", "rdp port");
         Add(Field.Protocol, "protocol", "프로토콜", "종류", "type", "유형", "접속 방식", "접속 유형", "connection", "connection type");
         Add(Field.Group, "group", "그룹", "분류", "환경", "folder", "폴더", "env", "environment", "category", "카테고리", "구분",
             "project", "프로젝트");
-        Add(Field.User, "user", "username", "user name", "사용자", "사용자명", "계정", "계정명", "login", "login id", "account", "user id", "userid");
+        Add(Field.User, "user", "username", "user name", "사용자", "사용자명", "계정", "계정명", "login", "login id", "account", "user id", "userid",
+            "아이디", "접속 id", "로그인 id", "ssh id", "login user", "로그인 계정", "접속 사용자");
         Add(Field.Os, "os", "운영체제", "운영 체제", "platform", "플랫폼", "os type", "os name", "operating system",
-            "os 종류", "os 버전", "os version", "운영체제 종류", "운영체제 버전", "os 정보");
+            "os 종류", "os 버전", "os version", "운영체제 종류", "운영체제 버전", "os 정보", "guest os", "게스트 os", "platform details", "플랫폼 세부 정보");
         Add(Field.Note, "note", "notes", "설명", "비고", "description", "purpose", "용도", "memo", "메모", "comment", "comments",
             "주석", "역할", "role");
         Add(Field.Jump, "jump", "jump host", "jump server", "점프", "점프 서버", "점프 호스트", "bastion", "bastion host", "배스천",
@@ -77,19 +81,19 @@ public static partial class TableImport
             return result;
         }
         text = text.TrimStart('\uFEFF');
-        var delim = DetectDelimiter(text);
+        var sep = SepLine.Match(text);
+        var delim = sep.Success ? (sep.Groups[1].Value == "\\t" ? '\t' : sep.Groups[1].Value[0]) : DetectDelimiter(text);
         var rows = ReadRows(text, delim, out var unclosedQuote, out var rowLimitHit);
+        if (sep.Success) rows[rows.FindIndex(r => !IsBlank(r))].Clear();   // 행 번호는 그대로 두고 내용만 비운다
 
         int first = rows.FindIndex(r => !IsBlank(r));
         if (first < 0) return result;
 
-        var map = TryHeader(rows[first]);
-        int start = first;
+        var (headerRow, map, _) = FindHeader(rows);
         bool noAddressColumn = false;
         bool passwordWarned = false;
         if (map != null)
         {
-            start = first + 1;
             if (map.ContainsKey(Field.Password))
             {
                 result.Warnings.Add(L.T("비밀번호 열은 가져오지 않습니다. 계정은 등록할 때 Vault 로 지정하세요."));
@@ -100,11 +104,18 @@ public static partial class TableImport
                 noAddressColumn = true;
                 result.Warnings.Add(L.T("주소(IP) 열을 찾지 못했습니다. 이름 열이 주소 형태인 줄만 가져옵니다."));
             }
+            else UseHostWhenNoIp(rows, headerRow, map);
+            var unused = UnusedHeaders(rows[headerRow], map);
+            const int maxShown = 15;
+            if (unused.Count > 0)
+                result.Warnings.Add(L.F("가져오지 않은 열: {0}", string.Join(", ", unused.Take(maxShown)) + (unused.Count > maxShown ? ", …" : "")));
         }
+        var serial = map == null ? SerialColumns(rows) : new HashSet<int>();
 
         var missing = new List<int>();
         var badPort = new List<int>();
-        bool hadUrlPassword = false;
+        var badUser = new List<int>();
+        var notes = new RowNotes();
         // 엑셀에서 병합한 그룹 칸은 복사하면 첫 줄에만 값이 있고 나머지는 빈 칸 → 위 줄의 그룹으로 채운다
         // 병합 셀은 붙어 있는 줄에만 걸치므로 빈 줄을 만나면 끊는다 (빈 줄로 나눈 다음 묶음은 그룹이 없는 게 의도일 수 있음).
         // 주소가 없어 건너뛴 줄이라도 그룹 칸에 값이 있으면 그 값부터 아래로 채운다
@@ -112,22 +123,40 @@ public static partial class TableImport
         int filledGroups = 0;
         bool fillGroups = map != null && map.ContainsKey(Field.Group);
         bool hostLimitHit = false;
-        for (int i = start; i < rows.Count; i++)
+        for (int i = first; i < rows.Count; i++)
         {
+            if (i == headerRow) continue;
             if (IsBlank(rows[i])) { lastGroup = null; continue; }
             var cells = rows[i].Select(c => Narrow(c).Trim()).ToList();
             int rowNo = i + 1;   // 표의 행 번호 (머리글 · 빈 줄 포함, 1부터)
-            bool portBad = false;
-            var host = map != null ? FromHeader(cells, map, noAddressColumn, ref portBad, ref hadUrlPassword) : FromCells(cells, ref hadUrlPassword);
-            if (portBad) badPort.Add(rowNo);
-            if (fillGroups && CapMeta(NormalizeGroup(CapMeta(Cell(cells, map!, Field.Group)))) is { } rowGroup) lastGroup = rowGroup;
+            notes.PortBad = notes.UserSecret = false;
+            // 머리글보다 위: 제목 줄은 조용히 넘기고, IP 칸이 있는 줄만 머리글 없는 줄로 읽는다 (데이터를 말없이 버리지 않게)
+            bool aboveHeader = i < headerRow;
+            if (aboveHeader && !cells.Any(c => IsIpLiteral(c))) continue;
+            var host = map != null && !aboveHeader ? FromHeader(cells, map, noAddressColumn, notes) : FromCells(cells, serial, notes);
+            if (notes.PortBad) badPort.Add(rowNo);
+            if (notes.UserSecret) badUser.Add(rowNo);
+            if (fillGroups && !aboveHeader)
+            {
+                if (CapMeta(NormalizeGroup(CapMeta(Cell(cells, map!, Field.Group)))) is { } rowGroup) lastGroup = rowGroup;
+                // "-" 처럼 그룹이 없다고 적은 줄은 위 줄의 그룹으로 채우지 않는다 (빈 칸 = 병합된 셀일 때만)
+                else if (map![Field.Group].Any(g => g < cells.Count && cells[g].Length > 0)) lastGroup = null;
+            }
             if (host == null) { missing.Add(rowNo); continue; }
             if (result.Hosts.Count >= MaxHosts) { hostLimitHit = true; break; }
             if (fillGroups && host.Group == null && lastGroup != null) { host = host with { Group = lastGroup }; filledGroups++; }
             result.Hosts.Add(host);
         }
-        if (hadUrlPassword && !passwordWarned)
+        if (notes.UrlPassword && !passwordWarned)
             result.Warnings.Add(L.T("비밀번호 열은 가져오지 않습니다. 계정은 등록할 때 Vault 로 지정하세요."));
+        if (badUser.Count > 0)
+            result.Warnings.Add(L.F("사용자 칸에 비밀번호로 보이는 값이 함께 있어 사용자명만 가져온 줄 ({0}개): {1}", badUser.Count, FormatRows(badUser)));
+        if (notes.JumpSecret)
+            result.Warnings.Add(L.T("점프 서버 표기에 들어 있던 비밀번호는 가져오지 않았습니다."));
+        if (notes.NoteSecret)
+            result.Warnings.Add(L.T("비밀번호가 적힌 메모는 가져오지 않았습니다."));
+        if (notes.UnnamedCell)
+            result.Warnings.Add(L.T("머리글이 없어 비밀번호일 수 있는 칸은 이름으로 쓰지 않고 주소를 이름으로 했습니다. 이름을 가져오려면 첫 줄에 열 이름(이름 · IP 등)을 넣으세요."));
         if (hostLimitHit)
             result.Warnings.Add(L.F("호스트가 {0}개를 넘어 나머지는 가져오지 않았습니다.", MaxHosts));
         if (filledGroups > 0)
@@ -146,12 +175,20 @@ public static partial class TableImport
 
     // ───────── 구분자 · 행 읽기 ─────────
 
-    /// <summary>앞쪽 비어 있지 않은 줄(최대 5줄)에서 따옴표 밖 구분자를 센다. 우선순위 탭 > ; > ,</summary>
+    /// <summary>엑셀이 읽는 구분자 지정 줄 ("sep=;")</summary>
+    private static readonly Regex SepLine = new(@"^\s*""?sep=(\\t|[^\r\n""])""?[,;\t ]*(?=\r|\n|$)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    /// <summary>
+    /// 앞쪽 비어 있지 않은 줄에서 구분자를 고른다. 절반 이상의 줄에 탭이 있으면 탭(엑셀 복사).
+    /// 아니면 후보마다 나눠 보고 머리글 열이 많이 매핑되는 것 → 주소 칸이 있는 줄이 많은 것 → 줄마다 칸 수가 같은 것 순 (같으면 탭 > ; > ,) —
+    /// 쉼표 CSV 의 메모 칸에 든 세미콜론을 구분자로 고르지 않게
+    /// </summary>
     private static char DetectDelimiter(string text)
     {
-        // 앞 5줄만 필요하므로 전체를 Split 하지 않는다 (수만 줄 붙여넣기에서 줄 배열을 한 벌 더 만들지 않게)
-        var sample = new List<string>(5);
-        for (int pos = 0; sample.Count < 5 && pos < text.Length;)
+        // 앞쪽 줄만 필요하므로 전체를 Split 하지 않는다 (수만 줄 붙여넣기에서 줄 배열을 한 벌 더 만들지 않게)
+        var sample = new List<string>(HeaderSearchRows);
+        int end = 0;
+        for (int pos = 0; sample.Count < HeaderSearchRows && pos < text.Length;)
         {
             int nl = text.IndexOfAny(new[] { '\r', '\n' }, pos);
             var line = nl < 0 ? text[pos..] : text[pos..nl];
@@ -159,15 +196,25 @@ public static partial class TableImport
             else if (text[nl] == '\r' && nl + 1 < text.Length && text[nl + 1] == '\n') pos = nl + 2;
             else pos = nl + 1;
             if (line.Trim().Length > 0) sample.Add(line);
+            end = pos;
         }
-        if (sample.Count == 0) return ',';
-        var candidates = new[] { '\t', ';', ',' };
-        int need = (sample.Count + 1) / 2;
-        foreach (var c in candidates)
-            if (sample.Count(l => CountOutsideQuotes(l, c) > 0) >= need) return c;
-        foreach (var c in candidates)
-            if (sample.Any(l => CountOutsideQuotes(l, c) > 0)) return c;
-        return ',';
+        if (sample.Count(l => CountOutsideQuotes(l, '\t') > 0) >= (sample.Count + 1) / 2) return '\t';
+        var present = new[] { '\t', ';', ',' }.Where(c => sample.Any(l => CountOutsideQuotes(l, c) > 0)).ToList();
+        if (present.Count == 0) return ',';
+        if (present.Count == 1) return present[0];
+
+        var head = text[..end];
+        var best = present[0];
+        (int, int, int) bestScore = (-1, -1, -1);
+        foreach (var c in present)
+        {
+            var rows = ReadRows(head, c, out _, out _).Where(r => !IsBlank(r)).ToList();
+            var score = (FindHeader(rows).Score,
+                         rows.Count(r => AddressIndex(r.Select(x => Narrow(x).Trim()).ToList()) >= 0),
+                         rows.Where(r => r.Count > 1).GroupBy(r => r.Count).Select(g => g.Count()).DefaultIfEmpty(0).Max());
+            if (score.CompareTo(bestScore) > 0) { best = c; bestScore = score; }
+        }
+        return best;
     }
 
     private static int CountOutsideQuotes(string line, char c)

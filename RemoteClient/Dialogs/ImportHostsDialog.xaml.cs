@@ -160,31 +160,6 @@ public partial class ImportHostsDialog : Window
 
     // ===================== 읽기 =====================
 
-    /// <summary>빈 칸에 붙여 넣으면 바로 미리보기</summary>
-    private void OnPasting(object sender, DataObjectPastingEventArgs e)
-    {
-        if (PasteBox.Text.Length > 0) return;
-        Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() =>
-        {
-            if (PasteBox.Text.Trim().Length > 0) PreviewTable();
-        }));
-    }
-
-    private void OnPreviewTable(object sender, RoutedEventArgs e) => PreviewTable();
-
-    private void PreviewTable()
-    {
-        var text = PasteBox.Text;
-        if (text.Trim().Length == 0) { ShowStatus(L.T("붙여 넣은 내용이 없습니다."), true); PasteBox.Focus(); return; }
-        Load(() => TableImport.Parse(text), L.T("엑셀·CSV"));
-    }
-
-    private void OnClearPaste(object sender, RoutedEventArgs e)
-    {
-        PasteBox.Clear();
-        PasteBox.Focus();
-    }
-
     private void OnBrowseFile(object sender, RoutedEventArgs e)
     {
         var filter = _fileIsSsh
@@ -248,6 +223,7 @@ public partial class ImportHostsDialog : Window
     {
         CancelAd(null);   // AD 조회 중이었으면 멈춘다 (순번을 올리므로 아래 seq 보다 먼저)
         var seq = ++_loadSeq;
+        ClearSource();    // 읽는 동안이나 읽기에 실패한 뒤에 앞 출처의 목록이 등록되지 않게
         ShowStatus(L.T("읽는 중..."), false);
         Cursor = Cursors.AppStarting;
         try

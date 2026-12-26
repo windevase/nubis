@@ -144,11 +144,11 @@ public class SshConfigImportTests
     }
 
     [Fact]
-    public void ProxyCommand_는_경고하고_점프_서버를_넣지_않는다()
+    public void 해석할_수_없는_ProxyCommand_는_경고하고_점프_서버를_넣지_않는다()
     {
         var r = SshConfigImport.Parse("""
             Host a
-                ProxyCommand ssh -W %h:%p gw
+                ProxyCommand nc -X connect -x proxy:8080 %h %p
                 ProxyJump gw
             Host b
                 ProxyCommand none

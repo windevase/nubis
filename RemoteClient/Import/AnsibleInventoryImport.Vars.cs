@@ -23,9 +23,16 @@ public static partial class AnsibleInventoryImport
         bool hasGroupDir, hasHostDir;
         try
         {
-            if (blockPath?.Invoke(varsDir) != null) return;
-            hasGroupDir = blockPath?.Invoke(groupDir) == null && Directory.Exists(groupDir);
-            hasHostDir = blockPath?.Invoke(hostDir) == null && Directory.Exists(hostDir);
+            // 막혀서 못 읽는 폴더는 말없이 빼지 않는다 (사용자 · 포트 · winrm 설정이 빠져 결과가 틀릴 수 있음)
+            bool Allowed(string dir)
+            {
+                if (blockPath?.Invoke(dir) is not { } why) return true;
+                inv.Warn(L.F("변수 폴더를 읽지 않았습니다: {0} ({1})", dir, why));
+                return false;
+            }
+            if (!Allowed(varsDir)) return;
+            hasGroupDir = Allowed(groupDir) && Directory.Exists(groupDir);
+            hasHostDir = Allowed(hostDir) && Directory.Exists(hostDir);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { return; }
         if (!hasGroupDir && !hasHostDir) return;
@@ -46,7 +53,12 @@ public static partial class AnsibleInventoryImport
                 {
                     if (inspected >= MaxVarsFiles) break;
                     inspected++;
-                    if (LoadVarsFile(inv, file, inv.GetGroup(g).Vars, blockPath, readFile)) read++;
+                    // 파일의 값은 표시를 해 둔다 — group_vars/all 도 인벤토리 안 [그룹:vars] 보다 우선 (Ansible 변수 우선순위)
+                    var fileVars = new Dictionary<string, VarValue>(StringComparer.Ordinal);
+                    if (!LoadVarsFile(inv, file, fileVars, blockPath, readFile)) continue;
+                    read++;
+                    var target = inv.GetGroup(g).Vars;
+                    foreach (var kv in fileVars) target[kv.Key] = kv.Value with { FromFile = true };
                 }
             }
         if (hasHostDir)

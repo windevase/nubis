@@ -13,7 +13,8 @@ namespace Nubis;
 /// <summary>
 /// Ansible 인벤토리(INI · YAML) 가져오기. 형식은 내용으로 자동 판별한다.
 /// 그룹 · 하위 그룹(children) · 그룹 변수(vars) · 호스트 범위(web[01:03]) · name:port 축약을 해석하고,
-/// 변수 우선순위는 호스트 변수 > 그룹 변수(하위 그룹 > 상위 그룹) > all 변수.
+/// 변수 우선순위는 호스트 변수 > group_vars/그룹 > group_vars/all > 인벤토리 안 그룹 변수(하위 그룹 > 상위 그룹) > 인벤토리 안 all 변수.
+/// "ansible-inventory --list" 의 JSON 도 읽는다 (hosts 목록 · _meta.hostvars).
 /// 비밀번호 변수는 절대 가져오지 않는다. Jinja 템플릿 값은 해석하지 않고 건너뛴다.
 /// YAML 은 YamlDotNet 표현 모델(YamlStream)로만 읽는다 — 타입 인스턴스화 없음.
 /// </summary>
@@ -50,6 +51,8 @@ public static partial class AnsibleInventoryImport
     private static readonly Regex IniSection = new(@"^\[([^:\]\s]+)(?::(\w+))?\]\s*(?:[#;].*)?$", RegexOptions.CultureInvariant);
     private static readonly Regex RangePattern = new(@"\[([0-9a-zA-Z]+):([0-9a-zA-Z]+)(?::(\d+))?\]", RegexOptions.CultureInvariant);
     private static readonly Regex YamlKeyLine = new(@"^[^\s#\[\]{},=]+:\s*(#.*)?$", RegexOptions.CultureInvariant);
+    /// <summary>동적 인벤토리 플러그인 설정의 첫 줄 ("plugin: amazon.aws.aws_ec2")</summary>
+    private static readonly Regex YamlPluginLine = new(@"^plugin:\s+\S", RegexOptions.CultureInvariant);
     private static readonly Regex YamlSectionLine = new(@"^\s+(hosts|children|vars):\s*(#.*)?$", RegexOptions.CultureInvariant);
 
     /// <summary>
@@ -67,39 +70,8 @@ public static partial class AnsibleInventoryImport
             return r;
         }
         var varsDir = Path.GetDirectoryName(full);
-        return Parse(ImportText.ReadFile(full), varsDir, DefaultBlockPath(varsDir));
+        return Parse(ImportText.ReadFile(full), varsDir, ImportPathGuard.ForBase(varsDir));
     }
-
-    /// <summary>기본 변수 파일 차단 규칙: UNC · \??\ 장치 경로 · UNC 로 이어지는 심볼릭 링크 거부</summary>
-    private static Func<string, string?> DefaultBlockPath(string? baseDir) => path =>
-    {
-        var t = (path ?? "").Trim();
-        if (t.StartsWith(@"\??\", StringComparison.Ordinal) || t.StartsWith("/??/", StringComparison.Ordinal))
-            return L.T("네트워크·장치 경로는 따라 읽지 않습니다.");
-        if (McpImport.IsUncLike(t))
-        {
-            var allowed = false;
-            if (!string.IsNullOrEmpty(baseDir) && McpImport.IsUncLike(baseDir))
-            {
-                try
-                {
-                    var bFull = Path.GetFullPath(baseDir).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
-                    var tFull = Path.GetFullPath(t);
-                    allowed = tFull.StartsWith(bFull, StringComparison.OrdinalIgnoreCase);
-                }
-                catch { allowed = false; }
-            }
-            if (!allowed) return L.T("네트워크·장치 경로는 따라 읽지 않습니다.");
-        }
-        try
-        {
-            var full = Path.GetFullPath(t);
-            if (McpImport.IsUncLike(McpHelpers.FinalPath(full)))
-                return L.T("네트워크 경로로 이어지는 링크는 읽지 않습니다.");
-        }
-        catch { }
-        return null;
-    };
 
     /// <summary>
     /// INI / YAML 을 자동 판별해 파싱한다. varsDir 를 주면 그 폴더의 group_vars/ · host_vars/ 를 읽는다.
@@ -139,7 +111,7 @@ public static partial class AnsibleInventoryImport
             if (t.Length == 0 || t.StartsWith('#') || t.StartsWith(';')) continue;
             if (IniSection.IsMatch(t)) return false;
             if (t == "---" || t.StartsWith('{') || t.StartsWith("%YAML", StringComparison.Ordinal)) return true;
-            if (YamlKeyLine.IsMatch(line)) return true;
+            if (YamlKeyLine.IsMatch(line) || YamlPluginLine.IsMatch(line)) return true;
             break;
         }
         return lines.Any(l => YamlSectionLine.IsMatch(l.TrimEnd()));
@@ -244,15 +216,29 @@ public static partial class AnsibleInventoryImport
             inv.Warn(L.T("YAML 인벤토리 형식이 아닙니다 (최상위가 그룹 매핑이어야 합니다)."));
             return;
         }
+        if (root.Children.Any(kv => kv.Key is YamlScalarNode { Value: "plugin" } && kv.Value is YamlScalarNode))
+        {
+            inv.Warn(L.T("동적 인벤토리 설정 파일(plugin: …)에는 서버 목록이 없습니다. 'ansible-inventory -i 파일 --list' 의 결과(JSON)를 붙여 넣으세요."));
+            return;
+        }
         try
         {
+            YamlMappingNode? hostVars = null;
             foreach (var kv in root.Children)
             {
                 if (kv.Key is not YamlScalarNode { Value: { Length: > 0 } name }) continue;
+                // ansible-inventory --list 의 호스트 변수는 그룹이 아니라 _meta.hostvars 에 모여 있다
+                if (name == "_meta")
+                {
+                    if (kv.Value is YamlMappingNode meta)
+                        hostVars = meta.Children.FirstOrDefault(m => m.Key is YamlScalarNode { Value: "hostvars" }).Value as YamlMappingNode;
+                    continue;
+                }
                 // 최상위 그룹은 all 의 하위 그룹 (all 자신 제외)
                 if (name != AllGroup) inv.AddChild(AllGroup, name);
                 WalkYamlGroup(inv, name, kv.Value, 0);
             }
+            if (hostVars != null) ReadListHostVars(inv, hostVars);
         }
         catch (FormatException ex)   // 읽기 예산 초과 — 거기까지 읽은 것만 쓰고 경고
         {
@@ -260,9 +246,29 @@ public static partial class AnsibleInventoryImport
         }
     }
 
+    /// <summary>--list 의 _meta.hostvars: 그룹에 나온 호스트의 변수만 읽는다</summary>
+    private static void ReadListHostVars(Inventory inv, YamlMappingNode hostVars)
+    {
+        inv.Charge(hostVars.Children.Count);
+        var targets = new Dictionary<string, Dictionary<string, VarValue>>(StringComparer.Ordinal);
+        foreach (var (name, vars) in inv.HostVarTargets()) targets[name] = vars;
+        foreach (var kv in hostVars.Children)
+            if (kv.Key is YamlScalarNode { Value: { } host } && kv.Value is YamlMappingNode map && targets.TryGetValue(host, out var target))
+                ReadYamlVars(inv, map, target);
+    }
+
+    /// <summary>--list 형식의 호스트 이름 목록</summary>
+    private static void AddHostList(Inventory inv, string group, YamlSequenceNode hosts)
+    {
+        inv.Charge(hosts.Children.Count);
+        foreach (var h in hosts.Children)
+            if (h is YamlScalarNode { Value: { Length: > 0 } pattern }) inv.AddHostPattern(group, pattern, EmptyVars);
+    }
+
     private static void WalkYamlGroup(Inventory inv, string name, YamlNode node, int depth)
     {
         var group = inv.GetGroup(name);
+        if (node is YamlSequenceNode list) { AddHostList(inv, name, list); return; }   // 옛 --list 형식: "그룹": ["호스트", ...]
         if (depth > MaxDepth || node is not YamlMappingNode map) return;
         if (!group.YamlVisited.Add(node)) return; // 같은 노드(별칭)를 두 번 걷지 않는다
         inv.Charge(1 + map.Children.Count);
@@ -296,6 +302,7 @@ public static partial class AnsibleInventoryImport
                             inv.AddHostPattern(name, pattern, hv);
                         }
                     }
+                    else if (kv.Value is YamlSequenceNode hostList) AddHostList(inv, name, hostList);
                     break;
                 case "children":
                     if (kv.Value is YamlMappingNode children)
@@ -307,6 +314,12 @@ public static partial class AnsibleInventoryImport
                             inv.AddChild(name, child);
                             WalkYamlGroup(inv, child, c.Value, depth + 1);
                         }
+                    }
+                    else if (kv.Value is YamlSequenceNode childList)
+                    {
+                        inv.Charge(childList.Children.Count);
+                        foreach (var c in childList.Children)
+                            if (c is YamlScalarNode { Value: { Length: > 0 } child }) inv.AddChild(name, child);
                     }
                     break;
             }
@@ -364,6 +377,13 @@ public static partial class AnsibleInventoryImport
         finally { active.Remove(map); }
         inv.VarCache[map] = result;
         return result;
+    }
+
+    /// <summary>그룹 변수 합치기: 뒤에 오는 값이 이기되, 인벤토리 안 변수는 group_vars 파일의 값을 덮지 않는다 (all 의 파일 값도 그룹의 인벤토리 값보다 우선)</summary>
+    private static void OverlayGroup(Dictionary<string, VarValue> target, Dictionary<string, VarValue> source)
+    {
+        foreach (var kv in source)
+            if (kv.Value.FromFile || !target.TryGetValue(kv.Key, out var cur) || !cur.FromFile) target[kv.Key] = kv.Value;
     }
 
     private static void Overlay(Dictionary<string, VarValue> target, Dictionary<string, VarValue> source)

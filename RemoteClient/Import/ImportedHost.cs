@@ -82,9 +82,11 @@ public sealed record ImportedHost
     public Protocol? Protocol { get; init; }
     /// <summary>그룹 (폴더 · 인벤토리 그룹 · OU 등). 여러 단계면 " / " 로 잇는다</summary>
     public string? Group { get; init; }
+    /// <summary>Group 이 출처에 적힌 값이 아니라 파서가 붙인 기본 그룹("SSH config" · "ungrouped") — 이미 있는 호스트의 그룹은 이것으로 바꾸지 않는다</summary>
+    public bool GroupIsDefault { get; init; }
     /// <summary>로그인 사용자명 (있을 때만)</summary>
     public string? Username { get; init; }
-    /// <summary>점프 서버 (ProxyJump) — 같은 가져오기 결과 안의 다른 항목 Name 또는 "user@host:port" 형태 그대로</summary>
+    /// <summary>점프 서버 (ProxyJump) — 같은 가져오기 결과 안의 다른 항목 Name 또는 "user@host:port" 형태 (비밀번호는 ImportMerge.CleanJumpSpec 으로 뗀 값)</summary>
     public string? JumpHost { get; init; }
     /// <summary>OS 설명 (AD operatingSystem 등). Windows 가 들어 있으면 RDP 로 추정한다</summary>
     public string? Os { get; init; }
