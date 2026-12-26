@@ -129,12 +129,17 @@ public partial class MainWindow
     /// <summary>저장하지 않은 변경이 있으면 물어보고 닫는다 (Esc · 바깥 클릭 · X)</summary>
     private void TryCloseEditor()
     {
-        if (!_editorOpen) return;
-        if (EditorSnapshot() != _editorSnapshot &&
-            Dialog.Show(this, L.T("저장하지 않은 변경 내용이 있습니다. 버리고 닫을까요?"), L.T("호스트 편집"),
-                MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
-        CloseEditor();
+        if (_editorOpen && ConfirmDiscardEditor()) CloseEditor();
     }
+
+    /// <summary>
+    /// 편집 패널에 저장하지 않은 변경이 있으면 버릴지 묻는다. 없거나 버리기로 했으면 true.
+    /// 패널 닫기 · 앱 닫기 · 다시 시작이 함께 쓴다
+    /// </summary>
+    private bool ConfirmDiscardEditor() =>
+        !IsHostEditorDirty() ||
+        Dialog.Show(this, L.T("저장하지 않은 변경 내용이 있습니다. 버리고 닫을까요?"), L.T("호스트 편집"),
+            MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes;
 
     private void CloseEditor()
     {

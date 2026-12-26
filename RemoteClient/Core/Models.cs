@@ -481,8 +481,10 @@ public sealed class HostGroup : INotifyPropertyChanged
     public bool IsCollapsed
     {
         get => _isCollapsed;
-        set { _isCollapsed = value; OnChanged(); OnChanged(nameof(Chevron)); }
+        set { _isCollapsed = value; OnChanged(); OnChanged(nameof(Chevron)); OnChanged(nameof(AccessibleName)); }
     }
+    /// <summary>화면 읽기 프로그램용 이름 (이름 · 호스트 수 · 접힘 상태)</summary>
+    public string AccessibleName => IsCollapsed ? L.F("{0} 그룹, 호스트 {1}개, 접힘", Name, Hosts.Count) : L.F("{0} 그룹, 호스트 {1}개, 펼침", Name, Hosts.Count);
     public string Chevron => IsCollapsed ? "" : "";
 
     public event PropertyChangedEventHandler? PropertyChanged;
@@ -499,6 +501,8 @@ public sealed class HostGroup : INotifyPropertyChanged
 public sealed class CardRow : INotifyPropertyChanged
 {
     public required List<HostEntry> Hosts { get; init; }
+    /// <summary>이 줄이 속한 그룹(HostGroup.Key) — 같은 호스트가 즐겨찾기·최근 접속과 원래 그룹에 함께 있어도 구별한다</summary>
+    public string GroupKey { get; init; } = "";
 
     event PropertyChangedEventHandler? INotifyPropertyChanged.PropertyChanged { add { } remove { } }
 }

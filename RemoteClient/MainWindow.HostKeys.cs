@@ -94,9 +94,15 @@ public partial class MainWindow
     /// </summary>
     private bool HandleCardKey(KeyEventArgs e)
     {
-        if (Keyboard.Modifiers != ModifierKeys.None || !CardListHasFocus()) return false;
+        if (Keyboard.Modifiers != ModifierKeys.None) return false;
+        if (FocusedGroup() is { } g) return HandleGroupHeaderKey(e.Key, g);
+        if (!CardListHasFocus()) return false;
         switch (e.Key)
         {
+            // 펼친 그룹이 하나도 없으면 (클라우드 그룹은 처음에 접혀 있다) 그룹 머리글로
+            case Key.Up or Key.Down when CardRows().Count == 0 && _groups.Count > 0:
+                FocusGroupHeader(e.Key == Key.Down ? _groups[0].Key : _groups[^1].Key);
+                return true;
             case Key.Up or Key.Down:
                 MoveHighlight(e.Key == Key.Down ? 1 : -1, 0);
                 return true;
@@ -120,9 +126,18 @@ public partial class MainWindow
     {
         null => true,
         Window w => ReferenceEquals(w, this),
+        // 목록 안의 버튼(그룹 머리글의 동기화 등)은 자기 키를 쓴다 — Enter 가 동기화 대신 고른 호스트로 연결했다
+        DependencyObject d when IsInButton(d) => false,
         System.Windows.Media.Visual v => ReferenceEquals(v, HostRows) || HostRows.IsAncestorOf(v),
         _ => false,
     };
+
+    internal static bool IsInButton(DependencyObject? d)
+    {
+        for (; d is System.Windows.Media.Visual; d = System.Windows.Media.VisualTreeHelper.GetParent(d))
+            if (d is System.Windows.Controls.Primitives.ButtonBase) return true;
+        return false;
+    }
 
     /// <summary>
     /// Win32 키보드 포커스가 이 창의 WPF 영역이 아닌 곳(내장된 WebView2 · RDP 창, 다른 스레드의 창)에 있는지.
@@ -198,14 +213,12 @@ public partial class MainWindow
         // 0) 결과에서 ↑↓·Tab·클릭으로 직접 고른 카드 → 그 호스트로. 예전에는 "10.1.2" 처럼 주소로 보이는 검색어면
         //    고른 카드를 무시하고 입력한 글자(없는 주소)로 접속했다
         if (_highlightPicked && _highlighted != null && matches.Contains(_highlighted)) { Connect(_highlighted); return; }
-        var m = QuickRegex.Match(text);
+        var m = MatchQuick(text);
 
-        // 1) 이름·주소가 정확히 일치하는 호스트 → 그 호스트로 (10.0.0.1 을 쳤는데 10.0.0.12 로 붙는 일 방지)
-        var exact = matches.Where(h => h.DisplayName.Equals(text, StringComparison.OrdinalIgnoreCase) ||
-                                       h.Address.Equals(text, StringComparison.OrdinalIgnoreCase)).ToList();
-        if (exact.Count == 1) { Connect(exact[0]); return; }
+        // 1) 이름·주소(공인·사설 IP 포함)가 정확히 일치하는 호스트 → 그 호스트로 (10.0.0.1 을 쳤는데 10.0.0.12 로 붙는 일 방지)
+        if (QuickExactMatch(matches, text, _highlighted) is { } exact) { Connect(exact.Host, exact.UsePublic); return; }
         // 2) 주소·user@host 형태면 입력한 그대로 접속, 그 외 검색 결과가 하나뿐이면 그 호스트로
-        var looksLikeAddress = m.Success && (text.Contains('@') || text.Contains('.') || m.Groups["proto"].Success || m.Groups["port"].Success);
+        var looksLikeAddress = m != null && (text.Contains('@') || text.Contains('.') || m.Groups["host"].Value.Contains(':') || m.Groups["proto"].Success || m.Groups["port"].Success);
         if (!looksLikeAddress && matches.Count == 1) { Connect(matches[0]); return; }
         // 3) 주소처럼 보이지 않는데 결과가 여러 개면 키보드로 고른(처음엔 첫 번째) 호스트로 — 입력한 글자를 주소로 접속하지 않음
         if (!looksLikeAddress && matches.Count > 1)
@@ -213,15 +226,33 @@ public partial class MainWindow
             Connect(_highlighted != null && matches.Contains(_highlighted) ? _highlighted : matches[0]);
             return;
         }
-        if (!m.Success)
+        if (m == null)
         {
-            Dialog.Show(this, L.T("user@host[:port] 또는 rdp host[:port] 형식으로 입력하세요."), L.T("빠른 접속"));
+            Dialog.Show(this, L.T("user@host[:port] 또는 rdp host[:port] 형식으로 입력하세요.\nIPv6 주소에 포트를 붙일 때는 [2001:db8::1]:22 처럼 대괄호로 감쌉니다."), L.T("빠른 접속"));
             return;
         }
 
         var proto = m.Groups["proto"].Value.Equals("rdp", StringComparison.OrdinalIgnoreCase) ? Protocol.Rdp : Protocol.Ssh;
         Connect(MakeQuickHost(proto, m.Groups["host"].Value, m.Groups["user"].Value,
             ParseQuickPort(m)));
+    }
+
+    /// <summary>
+    /// 검색어와 이름·주소가 정확히 같은 호스트와 접속할 주소(공인 IP 를 쳤으면 공인, 사설 IP 를 쳤으면 사설, 그 밖은 null = 호스트 설정대로).
+    /// 이름·대표 주소가 같은 호스트가 먼저, 없으면 공인·사설 IP. 여럿이면(같은 주소의 SSH·RDP 등) 목록에 강조된 호스트, 없으면 첫 번째.
+    /// 예전에는 공인 IP 를 치거나 여럿이면 저장된 계정·포트를 쓰지 않는 미등록 접속이 열렸다
+    /// </summary>
+    internal static (HostEntry Host, bool? UsePublic)? QuickExactMatch(IReadOnlyList<HostEntry> matches, string text, HostEntry? highlighted)
+    {
+        bool Same(string? s) => string.Equals(s, text, StringComparison.OrdinalIgnoreCase);
+        HostEntry? Pick(Func<HostEntry, bool> by)
+        {
+            var list = matches.Where(by).ToList();
+            return highlighted != null && list.Contains(highlighted) ? highlighted : list.FirstOrDefault();
+        }
+        if (Pick(h => Same(h.DisplayName) || Same(h.Address)) is { } main) return (main, null);
+        if (Pick(h => Same(h.PublicIp)) is { } pub) return (pub, true);
+        return Pick(h => Same(h.PrivateIp)) is { } priv ? (priv, false) : null;
     }
 
     /// <summary>QuickRegex 결과의 포트 (없거나 숫자로 읽을 수 없으면 null → 기본 포트). 예외를 내지 않는다</summary>
@@ -249,9 +280,9 @@ public partial class MainWindow
     {
         if (address.Length == 0) return "target_address 가 필요합니다.";
         if (McpHelpers.HasInvisibleChars(user)) return $"username 에 보이지 않는 제어 문자·양방향 문자가 있습니다: {McpHelpers.VisibleControlChars(user)}";
-        var m = QuickRegex.Match((user.Length > 0 ? user + "@" : "") + address);
-        if (!m.Success || m.Groups["proto"].Success || m.Groups["port"].Success || m.Groups["host"].Value != address)
-            return "target_address 는 IP 또는 호스트명만 씁니다 (영문·숫자·. - _, 포트·사용자명은 port · username 인자로).";
+        var m = MatchQuick((user.Length > 0 ? user + "@" : "") + address);
+        if (m == null || m.Groups["proto"].Success || m.Groups["port"].Success || m.Groups["host"].Value != address)
+            return "target_address 는 IP 또는 호스트명만 씁니다 (영문·숫자·. - _, IPv6 는 대괄호 없이, 포트·사용자명은 port · username 인자로).";
         if (m.Groups["user"].Value != user) return "username 이 올바르지 않습니다 (공백·@ 불가).";
         if (port is not null and (< 1 or > 65535)) return "port 는 1~65535 입니다.";
         return null;

@@ -9,7 +9,7 @@ public partial class MainWindow
 {
     private void OnMenuDuplicate(object sender, RoutedEventArgs e)
     {
-        if (HostOf(sender) is not { } h) return;
+        if (ActionHostOf(sender) is not { } h) return;
         var (copy, note) = MakeDuplicate(h);
         // 저장은 편집 패널에서 "저장" 을 눌렀을 때만 (취소하면 사본이 남지 않음)
         OpenEditor(null, copy);

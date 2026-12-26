@@ -65,7 +65,12 @@ public partial class MainWindow
         if (mods.HasFlag(ModifierKeys.Shift) && _selectAnchor != null)
         {
             var order = ScreenOrder();
-            if (SelectionRange(order, _selectAnchor, _selectAnchorIndex, h, screenIndex) is not { } range) { SetSelected(h, true); }
+            if (SelectionRange(order, _selectAnchor, _selectAnchorIndex, h, screenIndex) is not { } range)
+            {
+                // 시작 카드가 지워졌거나 검색에서 빠짐 — 이 카드를 새 시작점으로 (그대로 두면 다음 Shift+클릭도 계속 한 장씩만 골라졌다)
+                SetSelected(h, true);
+                (_selectAnchor, _selectAnchorIndex) = (h, screenIndex);
+            }
             else
             {
                 if (!mods.HasFlag(ModifierKeys.Control)) { foreach (var x in _selected) x.IsSelected = false; _selected.Clear(); }

@@ -44,7 +44,7 @@ public static class Toast
     private sealed class Item
     {
         public required Popup Popup;
-        public required Border Body;
+        public required PeerBorder Body;
         public required DispatcherTimer Timer;
         public bool Closing;
     }
@@ -136,7 +136,7 @@ public static class Toast
             peer.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
     }
 
-    private static Border Build(string text, ToastKind kind)
+    private static PeerBorder Build(string text, ToastKind kind)
     {
         var (glyph, colorKey) = kind switch
         {
@@ -171,8 +171,9 @@ public static class Toast
         Grid.SetColumn(msg, 1);
         grid.Children.Add(msg);
 
-        var body = new Border
+        var body = new PeerBorder
         {
+            ControlType = AutomationControlType.Text,
             Width = ToastWidth,
             Background = res["OverlayRaisedBg"] as Brush,
             // Windows 11 은 DWM 이 테두리를 그린다 (RoundCorners). 그 밖에는 WPF 머리카락 테두리

@@ -11,31 +11,60 @@ namespace Nubis;
 /// <summary>Claude 가 서버에 명령을 보내기 전 사용자 승인. 거부가 기본(Esc).</summary>
 public partial class ApprovalDialog : Window
 {
-    // 실수로 승인하기 쉬운 위험 명령은 경고 표시
+    // 실수로 승인하기 쉬운 위험 명령은 경고 표시.
+    // NonBacktracking: 입력 길이에 비례하는 시간만 쓴다 — 되돌아가는 방식은 "dd dd dd …" 30KB 에 3초 넘게 UI 가 멈췄다.
+    // 이 방식은 앞뒤 보기(lookaround)를 못 쓰므로 앞 경계는 (?:^|[^\w-]) 로 적는다 (있는지만 보므로 결과는 같다)
     private static readonly Regex Dangerous = new(
-        @"(?<![\w-])(rm\s+(-\w+\s+)*-\w*[rRf]|rm\s+.*--(recursive|force)|rd\s+/s|rmdir\s+/s|find\s.*-delete|shred|wipefs|format\s+[a-z]:|Clear-Content|Clear-Disk|Remove-Partition|mkfs|dd\s+(?:[^\s|;&]+\s+)*?(?:if|of)=|shutdown|reboot|halt|poweroff|init\s+[06]|systemctl\s+(?:-\S+\s+)*(stop|restart|disable|mask|kill)|systemctl\s+(?:[^\s|;&]+\s+)*--now|" +
+        @"(?:^|[^\w-])(?:rm\s+(-\w+\s+)*-\w*[rRf]|rm\s+.*--(recursive|force)|rd\s+/s|rmdir\s+/s|find\s.*-delete|shred|wipefs|format\s+[a-z]:|Clear-Content|Clear-Disk|Remove-Partition|mkfs|dd\s+(?:[^\s|;&]+\s+)*?(?:if|of)=|shutdown|reboot|halt|poweroff|init\s+[06]|systemctl\s+(?:-\S+\s+)*(stop|restart|disable|mask|kill)|systemctl\s+(?:[^\s|;&]+\s+)*--now|" +
         @"kill(all)?\s|pkill|userdel|chmod\s+-R|chown\s+-R|iptables|firewall-cmd|truncate|>\s*/dev/sd|Remove-Item|rmdir|del\s+/[sq]|" +
         @"Stop-Computer|Restart-Computer|Format-Volume|Stop-Service|Restart-Service|Stop-Process|DROP\s+(TABLE|DATABASE)|DELETE\s+FROM|TRUNCATE\s+TABLE|" +
         // 저장소·컨테이너·서비스·클러스터를 지우거나 멈추는 명령
         @"(?:lv|vg|pv)remove|diskpart|/proc/sysrq-trigger|(?:docker|podman)\s+(?:(?:container|image|volume|network|system|builder)\s+)?(?:rm|rmi|prune)\b|" +
         @"git\s+clean\s+(?:[^\s|;&]+\s+)*(?:-\w*f|--force)|git\s+reset\s+(?:[^\s|;&]+\s+)*--hard|reg(?:\.exe)?\s+delete|taskkill\s+(?:[^\s|;&]+\s+)*[/-]f\b|net1?\s+stop|" +
-        @"sc(?:\.exe)?\s+(?:\\\\\S+\s+)?(?:delete|stop)\b|service\s+\S+\s+(?:stop|restart)\b|kubectl\s+(?:-\S+\s+(?:[^\s|;&-]\S*\s+)?)*delete\b|helm\s+(?:-\S+\s+(?:[^\s|;&-]\S*\s+)?)*(?:uninstall|delete)\b|crontab\s+(?:[^\s|;&]+\s+)*-\w*r\b)",
-        RegexOptions.IgnoreCase);
+        @"sc(?:\.exe)?\s+(?:\\\\\S+\s+)?(?:delete|stop)\b|service\s+\S+\s+(?:stop|restart)\b|kubectl\s+(?:-\S+\s+(?:[^\s|;&-]\S*\s+)?)*delete\b|helm\s+(?:-\S+\s+(?:[^\s|;&-]\S*\s+)?)*(?:uninstall|delete)\b|crontab\s+(?:[^\s|;&]+\s+)*-\w*r\b)|" +
+        // 받아 온 내용을 바로 셸로 실행 (curl … | sh · base64 -d | bash · iwr … | iex · bash <(curl …)) · SSH 로그인 키 바꾸기
+        @"\|\s*(?:sudo\s+(?:-\S+\s+)*)?(?:/(?:usr/)?(?:local/)?bin/)?(?:ba|z|da|k|a)?sh(?:$|[\s;|&)])|\|\s*(?:iex|Invoke-Expression)\b|(?:ba|z|da|k|a)?sh\s+<\(|" +
+        @"(?:>|\btee\s)[^|;&\n]*authorized_keys",
+        RegexOptions.IgnoreCase | RegexOptions.NonBacktracking);
 
     /// <summary>
     /// 명령어로서의 passwd · chpasswd (비밀번호 변경). /etc/passwd 같은 경로(앞이 /)·getent passwd(조회 대상 이름)·passwd.txt 는 제외하고,
-    /// /usr/bin/passwd 처럼 시스템 실행 파일 폴더의 경로로 부른 것은 포함한다
+    /// /usr/bin/passwd 처럼 시스템 실행 파일 폴더의 경로로 부른 것은 포함한다.
+    /// 맨 앞의 (?=…) 는 passwd 가 실제로 있는 자리에서만 뒤로 되짚게 한다 — 없으면 "-a -a -a …" 같은 긴 입력에서 자리마다 되짚어 느려진다
     /// </summary>
     private static readonly Regex DangerousPasswd = new(
-        @"(?<!\bgetent\s+(?:-\S+\s+)*)(?<![\w/.\-])(?:/(?:usr/)?(?:local/)?s?bin/)?(?:ch)?passwd(?![\w/.\-])",
+        @"(?=(?:/(?:usr/)?(?:local/)?s?bin/)?(?:ch)?passwd(?![\w/.\-]))(?<!\bgetent\s+(?:-\S+\s+)*)(?<![\w/.\-])(?:/(?:usr/)?(?:local/)?s?bin/)?(?:ch)?passwd(?![\w/.\-])",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     /// <summary>서비스 중단·데이터 삭제 가능성이 있는 명령인지 (경고 표시용)</summary>
     internal static bool IsDangerous(string command) => Dangerous.IsMatch(command) || DangerousPasswd.IsMatch(command);
 
+    private readonly ScrollEndWatcher _scroll;
+    private bool _delayDone;   // 1.5초 잠금이 풀렸는지
+
+    /// <summary>실행 버튼: 1.5초 잠금이 풀리고, 설명 · 대상 · 명령을 끝까지 내려 봤을 때만 (다 보이는 짧은 요청은 스크롤 없이 바로)</summary>
+    private void UpdateOk() => OkButton.IsEnabled = _delayDone && _scroll.EndReached;
+
+    private void UpdateMoreBar()
+    {
+        var show = !_scroll.EndReached && _scroll.LinesBelow > 0;
+        if (show) MoreBar.Content = L.F("▼ 아래에 더 있습니다 (약 {0}줄) — 끝까지 내려 확인해야 실행할 수 있습니다", _scroll.LinesBelow);
+        MoreBar.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        UpdateOk();
+    }
+
+    private void OnMoreBelow(object sender, RoutedEventArgs e) => _scroll.PageDown();
+
+    private void OnPreviewKeys(object sender, KeyEventArgs e)
+    {
+        if (_scroll.HandleKey(e.Key, CommandBox.IsKeyboardFocusWithin)) e.Handled = true;
+    }
+
     private ApprovalDialog()
     {
         InitializeComponent();
+        _scroll = new ScrollEndWatcher(Body);
+        _scroll.Changed += UpdateMoreBar;
         // 창이 뜨자마자 반사적으로/겹친 클릭으로 승인되지 않도록 잠시 실행 버튼을 잠근다.
         // 잠금은 창이 활성화될 때마다 다시 건다 — 다른 프로그램에서 입력 중일 때 활성화 없이(ShowActivated=false) 맨 위에 뜬 창을
         // 무심코 클릭하면, 그 클릭이 창을 활성화하는 순간 잠금이 시작돼 같은 클릭으로 승인되지 않는다
@@ -45,7 +74,8 @@ public partial class ApprovalDialog : Window
         {
             timer.Stop();
             remain = 3;
-            OkButton.IsEnabled = false;
+            _delayDone = false;
+            UpdateOk();
             OkButton.Content = L.F("실행 ({0})", remain);
         }
         Lock();
@@ -54,7 +84,8 @@ public partial class ApprovalDialog : Window
             if (--remain > 0) { OkButton.Content = L.F("실행 ({0})", remain); return; }
             timer.Stop();
             OkButton.Content = L.T("실행");
-            OkButton.IsEnabled = true;
+            _delayDone = true;
+            UpdateOk();
         };
         Activated += (_, _) =>
         {
@@ -127,6 +158,9 @@ public partial class ApprovalDialog : Window
         catch { }
     }
 
+    /// <summary>대상이 이보다 많으면 명령을 대상보다 위에 보인다</summary>
+    private const int ManyTargets = 8;
+
     /// <param name="tool">요청한 MCP 도구 이름 (배지로 표시, 생략 가능)</param>
     /// <param name="waiting">이 창 뒤에 기다리는 승인 요청 수</param>
     /// <param name="opened">창을 만든 직후(표시 전) 호출 — 호출한 쪽이 이 창을 기억해 대기 수를 갱신하거나 취소 때 닫는다</param>
@@ -148,6 +182,15 @@ public partial class ApprovalDialog : Window
         // 보이지 않는 제어 문자(Ctrl-U·ESC 시퀀스 등)는 \xNN 으로 드러낸다 — 화면에 보이는 명령과 실제로 실행되는 명령이 달라지는 것을 사용자가 알아보게
         var visible = ShowSeparators(McpHelpers.VisibleControlChars(command));
         dlg.CommandBox.Text = visible;
+        var lines = visible.Count(c => c == '\n') + 1;
+        // 길거나 여러 줄이면 분량을 적어 둔다 — 화면에 보이는 것이 전부가 아님을 알아보게
+        if (lines > 1 || visible.Length > 300) dlg.CommandLabel.Text = L.F("명령 · {0}줄 · {1:N0}자", lines, visible.Length);
+        if (targets.Count > ManyTargets)
+        {
+            // 대상이 많으면 명령이 한참 아래로 밀리므로 명령을 먼저 보인다
+            dlg.BodyPanel.Children.Remove(dlg.TargetsSection);
+            dlg.BodyPanel.Children.Add(dlg.TargetsSection);
+        }
         var warnings = new List<string>();
         // 제어 문자를 뺀 형태로도 검사한다 ("r\x15m -rf" 처럼 끼워 넣어 경고를 피하지 못하게)
         var stripped = new string(command.Where(ch => !char.IsControl(ch) || ch is '\n' or '\t').ToArray());

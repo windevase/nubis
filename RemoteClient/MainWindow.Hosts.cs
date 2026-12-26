@@ -98,6 +98,7 @@ public partial class MainWindow
         }
 
         _groups = groups;
+        if (_selectAnchor != null && !_hosts.Contains(_selectAnchor)) _selectAnchor = null;   // 지운 호스트를 범위 시작점으로 붙잡지 않는다
         if (_selected.Count > 0)
         {
             var all = _hosts.ToHashSet();
@@ -114,7 +115,8 @@ public partial class MainWindow
         // 고른 뒤 주소를 이어 입력하고 Enter 를 눌러도 입력한 주소가 아니라 그 카드로 연결됐다
         if (q != _lastSearch) _highlightPicked = false;
         _lastSearch = q;
-        SetHighlight(keep ?? (searching ? visible.FirstOrDefault() : null), scroll: keep == null);
+        // 유지할 때는 RebuildRows 가 맞춰 둔 줄로 — 줄을 넘기지 않으면 같은 호스트의 맨 위 줄(즐겨찾기)로 옮겨져 ↓ 를 누를 때 화면이 위로 튀었다
+        SetHighlight(keep ?? (searching ? visible.FirstOrDefault() : null), keep != null ? _highlightRow : -1, scroll: keep == null);
         // 보이는 그룹이 없으면 안내 (검색 중이면 검색 결과 없음)
         EmptyState.Visibility = groups.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         EmptyTitle.Text = searching ? L.T("검색 결과가 없습니다") : _profiles.Count > 0 ? L.T("동기화된 서버가 없습니다") : L.T("등록된 호스트가 없습니다");
@@ -224,35 +226,39 @@ public partial class MainWindow
             rows.Add(g);
             if (g.IsCollapsed) continue;
             for (var i = 0; i < g.Hosts.Count; i += _cardsPerRow)
-                rows.Add(new CardRow { Hosts = g.Hosts.GetRange(i, Math.Min(_cardsPerRow, g.Hosts.Count - i)) });
+                rows.Add(new CardRow { GroupKey = g.Key, Hosts = g.Hosts.GetRange(i, Math.Min(_cardsPerRow, g.Hosts.Count - i)) });
         }
         var sv = FindScrollViewer(HostRows);
         var offset = sv?.VerticalOffset ?? 0;
+        // 아직 되살리지 못한 위치가 있으면(연달아 새로 고침 — 새 목록이 배치되기 전) 그것을 이어 쓴다
+        var anchor = keepScroll && sv != null && offset > 0 ? _scrollAnchor ?? CaptureScrollAnchor(sv) : null;
+        var highlightGroup = CardRows().ElementAtOrDefault(_highlightRow)?.GroupKey;
+        var focusedGroup = FocusedGroup()?.Key;   // 목록을 바꾸면 머리글이 새로 만들어져 포커스를 잃는다 — 아래에서 되돌린다
         HostRows.ItemsSource = rows;
+        if (_highlighted != null) _highlightRow = FindCardRow(CardRows(), _highlighted, highlightGroup);
         // 키보드로 고른 카드의 그룹을 접었으면 고르기도 푼다 — 보이지 않는 카드에 Enter(연결) · Delete(삭제) 가 적용되지 않게
         if (_highlighted is { } hl && !rows.Any(r => r is CardRow cr && cr.Hosts.Contains(hl))) SetHighlight(null);
-        if (sv == null || offset <= 0) return;
-        if (keepScroll) Dispatcher.BeginInvoke(() => sv.ScrollToVerticalOffset(offset), DispatcherPriority.Loaded);
-        else sv.ScrollToTop();
+        if (!keepScroll) _scrollAnchor = null;
+        if (sv != null && offset > 0)
+        {
+            if (keepScroll) RestoreScroll(sv, anchor, offset);
+            else sv.ScrollToTop();
+        }
+        if (focusedGroup != null) FocusGroupHeader(focusedGroup);
     }
 
     private void OnHostRowsSizeChanged(object sender, SizeChangedEventArgs e)
     {
         // 좌우 여백(28+16)과 스크롤바 폭을 빼고 한 줄에 들어가는 카드 수
         var per = Math.Max(1, (int)((e.NewSize.Width - 44 - 12) / CardSlotWidth));
+        // 카드 한 장보다 좁으면(최소 폭 창 + 넓은 Claude 패널) 카드를 줄여 오른쪽이 잘리지 않게. 넓으면 늘 290
+        var cardWidth = CardWidthFor(e.NewSize.Width);
+        if (HostRows.Resources["HostCardWidth"] is not double w || w != cardWidth) HostRows.Resources["HostCardWidth"] = cardWidth;
         if (per == _cardsPerRow) return;
         _cardsPerRow = per;
         // "최근 접속" 은 두 줄 분량(카드 수 × 2)만 보이므로 한 줄 카드 수가 바뀌면 목록을 다시 만든다
         if (SettingsStore.Current.ShowRecent && SearchBox.Text.Trim().Length == 0) RefreshHosts();
         else RebuildRows();
-    }
-
-    private static ScrollViewer? FindScrollViewer(DependencyObject root)
-    {
-        if (root is ScrollViewer sv) return sv;
-        for (var i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
-            if (FindScrollViewer(VisualTreeHelper.GetChild(root, i)) is { } found) return found;
-        return null;
     }
 
     private static bool Contains(string? s, string q) => s?.Contains(q, StringComparison.OrdinalIgnoreCase) == true;
@@ -332,14 +338,6 @@ public partial class MainWindow
             fe.ToolTip = h.ToolTipText;
     }
 
-    /// <summary>카드(또는 공유 우클릭 메뉴의 대상 카드)의 호스트</summary>
-    private static HostEntry? HostOf(object sender)
-    {
-        if (sender is MenuItem { Parent: ContextMenu { PlacementTarget: FrameworkElement target } })
-            return target.DataContext as HostEntry;
-        return (sender as FrameworkElement)?.DataContext as HostEntry;
-    }
-
     private void OnCardMouseDown(object sender, MouseButtonEventArgs e)
     {
         if (HostOf(sender) is not { } h) return;
@@ -387,40 +385,6 @@ public partial class MainWindow
 
     /// <summary>화면 순서 그대로의 호스트 (접힌 그룹 제외, 즐겨찾기·최근 접속과 원래 그룹에 함께 있는 호스트는 두 번)</summary>
     private List<HostEntry> ScreenOrder() => _groups.Where(g => !g.IsCollapsed).SelectMany(g => g.Hosts).ToList();
-
-    private void OnEditHost(object sender, RoutedEventArgs e) { if (HostOf(sender) is { } h) OpenEditor(h); }
-    private void OnMenuConnect(object sender, RoutedEventArgs e) { if (HostOf(sender) is { } h) Connect(h); }
-    private void OnMenuConnectPublic(object sender, RoutedEventArgs e) { if (HostOf(sender) is { } h) Connect(h, usePublic: true); }
-    private void OnMenuConnectPrivate(object sender, RoutedEventArgs e) { if (HostOf(sender) is { } h) Connect(h, usePublic: false); }
-
-    /// <summary>공유 우클릭 메뉴: 공인 IP 가 있는 호스트에만 "공인/사설 IP 로 연결" 표시</summary>
-    private void OnHostMenuOpened(object sender, RoutedEventArgs e)
-    {
-        if (sender is not ContextMenu { PlacementTarget: FrameworkElement { DataContext: HostEntry h } } menu) return;
-        foreach (var item in menu.Items.OfType<MenuItem>())
-        {
-            item.Visibility = (item.Tag as string) switch
-            {
-                "public" => h.HasPublicIp && !h.UsePublicIp ? Visibility.Visible : Visibility.Collapsed,
-                "private" => h.HasPublicIp && h.UsePublicIp ? Visibility.Visible : Visibility.Collapsed,
-                _ => Visibility.Visible,
-            };
-            if ((item.Tag as string) == "fav") item.Header = h.Favorite ? L.T("즐겨찾기 해제") : L.T("즐겨찾기에 추가");
-            if ((item.Tag as string) == "public") item.Header = L.F("공인 IP로 연결 ({0})", h.PublicIp);
-            if ((item.Tag as string) == "private") item.Header = L.F("사설 IP로 연결 ({0})", h.PrimaryAddress);
-        }
-    }
-    private void OnMenuEdit(object sender, RoutedEventArgs e) { if (HostOf(sender) is { } h) OpenEditor(h); }
-
-    private void OnMenuFavorite(object sender, RoutedEventArgs e)
-    {
-        if (HostOf(sender) is not { } h) return;
-        h.Favorite = !h.Favorite;
-        SaveHosts();
-        RefreshHosts();
-    }
-
-    private void OnMenuDelete(object sender, RoutedEventArgs e) { if (HostOf(sender) is { } h) DeleteHost(h); }
 
     private void DeleteHost(HostEntry h)
     {
