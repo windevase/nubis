@@ -33,7 +33,9 @@ public sealed partial class SshSessionView
         DisposeSsh();
         // 앞 셸 출력이 UTF-8 글자 중간에서 끊겼으면 디코더에 남은 바이트가 새 셸 첫 출력을 깨뜨린다
         lock (_decodeLock) _utf8.Reset();
-        _osc7Host = null;   // 새 로그인 — 처음 오는 OSC 7 의 호스트를 다시 기억한다
+        // 끊김 안내 뒤에 늦게 그려진 출력이 다시 켰을 수 있어, 새 셸 출력이 오기 전에 터미널 모드를 한 번 더 초기화한다
+        _term.ResetModes();
+        ResetFollowState();   // 새 로그인 — 처음 오는 OSC 7 · 프롬프트의 호스트를 다시 기억한다
 
         // 새 연결 시도는 항상 원래(사설) 주소부터 — 지난번에 공인 IP 로 넘어갔어도 VPN 이 돌아왔으면 사설로 붙는다.
         // 공인 IP 재시도(바로 아래 catch 가 예약)일 때만 바꿔 둔 주소를 그대로 쓴다
@@ -118,7 +120,7 @@ public sealed partial class SshSessionView
         var target = $"{user}@{_host.DisplayName} ({_host.Address})";
         // 서버의 인증 질문(OTP·비밀번호 변경 등)은 사용자에게 묻고, 로그인 전 안내문(배너)·질문 진행은 터미널에 보여준다
         var prompter = new AuthPrompter(
-            req => AskSerialized(() => _closed ? null : AuthPromptDialog.Ask(Window.GetWindow(this), target, req)),
+            req => AskSerialized(() => _closed ? null : AuthPromptDialog.Ask(Window.GetWindow(this), target, req, background: !IsVisible)),
             banner => _term.Info(banner.TrimEnd().Replace("\r\n", "\n").Replace("\n", "\r\n"), "36"),
             _source?.PromptAnswers?.Invoke(),
             _source?.RememberAnswer is { } rememberAnswer ? (q, a) => Dispatcher.Invoke(() => rememberAnswer(q, a)) : null)
@@ -152,7 +154,7 @@ public sealed partial class SshSessionView
                     _term.Info(L.F("점프 서버 {0} ({1}) 를 거쳐 연결합니다.", jump.DisplayName, jump.Address));
                     var jumpTarget = L.F("점프 서버 · {0}@{1} ({2})", jump.Username, jump.DisplayName, jump.Address);
                     jumpPrompter = new AuthPrompter(
-                        req => AskSerialized(() => _closed ? null : AuthPromptDialog.Ask(Window.GetWindow(this), jumpTarget, req)),
+                        req => AskSerialized(() => _closed ? null : AuthPromptDialog.Ask(Window.GetWindow(this), jumpTarget, req, background: !IsVisible)),
                         banner => _term.Info(banner.TrimEnd().Replace("\r\n", "\n").Replace("\n", "\r\n"), "36"));
                     // 점프 서버 호스트키도 대상 서버와 같은 정책으로 (설정 "처음 보는 서버 확인"·바뀐 키 경고)
                     tunnel = JumpTunnel.Open(jump, _host.Address, _host.Port, jumpPrompter, VerifyJumpHostKey, jumpBuildInfo);
@@ -180,6 +182,10 @@ public sealed partial class SshSessionView
                     prompter.Attach(client);
                     try { SshConnect.Connect(client); }
                     finally { prompter.Detach(client); }
+                    // 서버 요구로 비밀번호를 바꿈 — 로그인(변경)에 성공했으니 셸이 열리는지 기다리지 않고 바로 저장한다. 서버가 셸을 바로 닫거나
+                    // (nologin · 동시 세션 제한) 그사이 탭을 닫아도, 다음 연결이 옛 비밀번호를 보내 계정이 잠기지 않게 (점프 서버와 같은 기준)
+                    if (prompter.NewPassword is { } newPassword)
+                        (password, save) = Dispatcher.Invoke(() => OnPasswordChanged(user, password, newPassword, buildInfo.PasswordUsedAsKeyPassphrase, save));
 
                     shell = client.CreateShellStream("xterm-256color", cols, rows, 0, 0, 65536);
                     // 출력은 읽기 스레드가 Read 로 꺼낸다 — ShellStream 은 받은 데이터를 모두 내부 버퍼에 쌓고(DataReceived 를 써도)
@@ -248,16 +254,6 @@ public sealed partial class SshSessionView
             // 패널이 sudo 사용자(RunAs)였으면 그 폴더(/root 등)는 로그인 계정으로 못 열 수 있다 — 다시 연결 뒤 홈으로
             var sftpWasRunAs = _sftp?.RunAs != null;
             _sftp?.ResetRunAs();   // 새 셸은 로그인 계정으로 시작
-            if (prompter.NewPassword is { } newPassword)
-            {
-                // 서버 요구로 비밀번호를 바꿈 — 이 호스트에 저장된 비밀번호를 쓰던 경우면 새 값으로 저장.
-                // 단 저장된 비밀번호가 SSH 키의 암호로 쓰이던 값이면 덮어쓰지 않는다 (키를 열 수 없게 됨 — 이 탭의 재연결·SFTP 도 키 암호를 그대로 쓴다)
-                var change = SshAuth.AfterPasswordChange(password, newPassword, buildInfo.PasswordUsedAsKeyPassphrase, _saveCredentials != null, _host.Password, save);
-                (password, save) = (change.Password, change.Save);
-                _term.Info(L.T("비밀번호를 변경했습니다."), "32");
-                if (change.KeptKeyPassphrase)
-                    _term.Info(L.T("저장된 비밀번호가 SSH 키 암호로 쓰이고 있어 새 서버 비밀번호는 저장하지 않았습니다. 서버 비밀번호를 저장하려면 호스트·Vault 에 키 암호를 따로 저장하세요."), "33");
-            }
             _authUser = user;
             _authPassword = password;
             // 서버 요구로 비밀번호를 바꿨으면 새 값은 서버 비밀번호다 (키 암호가 아님). 키 암호로 쓰던 값이면 바뀌지 않고 그대로 키 암호
@@ -420,29 +416,6 @@ public sealed partial class SshSessionView
 
     /// <summary>직전 시도가 기억한 답으로 실패함 — 다음 시도는 기억한 답을 쓰지 않는다</summary>
     private bool _skipRemembered;
-
-    /// <summary>이 탭에서 점프 서버 비밀번호를 바꿈 (점프 서버 Id · 사용자명 · 옛 · 새 비밀번호). 저장값이 옛 값이면 다음 연결에 새 값을 쓴다</summary>
-    private (Guid Id, string User, string Old, string New)? _jumpPasswordChange;
-
-    /// <summary>
-    /// 점프 서버가 요구해 비밀번호를 바꿈 (UI 스레드). 저장된 비밀번호로 로그인하던 경우만 새 값으로 저장한다 —
-    /// 대상 서버와 같은 기준 (점프 서버 호스트 또는 그 Vault 계정, SessionSource.SaveJumpCredentials).
-    /// </summary>
-    /// <param name="passwordIsKeyPassphrase">점프 서버에 저장된 비밀번호가 SSH 키 암호로 쓰였다 — 새 서버 비밀번호로 덮어쓰지 않는다</param>
-    private void OnJumpPasswordChanged(HostEntry jump, string newPassword, bool passwordIsKeyPassphrase = false)
-    {
-        _term.Info(L.T("점프 서버 비밀번호를 변경했습니다."), "32");
-        if (passwordIsKeyPassphrase)
-        {
-            _term.Info(L.T("점프 서버에 저장된 비밀번호가 SSH 키 암호로 쓰이고 있어 새 서버 비밀번호는 저장하지 않았습니다. 서버 비밀번호를 저장하려면 호스트·Vault 에 키 암호를 따로 저장하세요."), "33");
-            return;
-        }
-        var old = jump.Password;
-        if (string.IsNullOrEmpty(old) || old == newPassword) return;
-        _jumpPasswordChange = (jump.Id, jump.Username, old, newPassword);
-        jump.Password = newPassword;   // 접속용 사본 — 이 탭의 다음 연결(Reload 없는 빠른 접속 포함)도 새 값으로
-        _source?.SaveJumpCredentials?.Invoke(jump.Username, newPassword);
-    }
 
     private bool _askCredentials, _hostKeyAccepted, _hostKeyRejected, _retriedAfterHostKey, _triedPublic, _publicRetryPending;
     /// <summary>탭을 열 때의 접속 주소 (공인 IP 로 넘어갔다가도 다음 연결은 이 주소부터)</summary>

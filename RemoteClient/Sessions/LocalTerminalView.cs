@@ -56,6 +56,7 @@ public sealed class LocalTerminalView : UserControl, ISessionView
         if (_closed) return;
         SessionGeneration++;
         _pty?.Dispose();
+        _term.ResetModes();   // 끊긴 뒤 늦게 온 출력이 모드를 다시 켰을 수 있다
         // 화면이 못 따라갈 만큼 출력이 쏟아지면 읽기를 잠시 멈춘다 (XtermView 흐름 제어)
         var pty = new PseudoConsoleProcess { KillTreeOnClose = _killTreeOnClose, OutputGate = _term.WaitForRoom, ExtraEnvironment = _extraEnv };
         pty.Output += _term.Write;
@@ -63,6 +64,7 @@ public sealed class LocalTerminalView : UserControl, ISessionView
         {
             if (_closed || _pty != pty) return;
             SetStatus(SessionStatus.Disconnected);
+            _term.ResetModes();   // 비정상 종료한 프로그램이 켜 둔 대체 화면·마우스 추적 등이 다음 셸에 남지 않게
             _term.Write("\r\n");
             _term.Info(L.F("{0} (종료 코드 {1})  Enter 키를 누르면 다시 시작합니다.", _exitHint, code), "33");
         });

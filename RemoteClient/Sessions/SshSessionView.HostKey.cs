@@ -112,7 +112,7 @@ public sealed partial class SshSessionView
         var ok = AskSerialized<bool?>(() =>
         {
             if (_closed) return null;
-            var res = Dialog.Show(Window.GetWindow(this), msg, title, MessageBoxButton.YesNo, icon, detail);
+            var res = Dialog.AskUnprompted(Window.GetWindow(this), msg, title, icon, detail);
             return _closed ? null : res == MessageBoxResult.Yes;
         });
         if (ok == true)

@@ -43,10 +43,16 @@ public partial class MessageDialog : Window
     private void OnExtra(object sender, RoutedEventArgs e) { _extraChosen = true; Result = _extraResult; DialogResult = false; }
 
     internal static MessageBoxResult Show(Window? owner, string message, string title, MessageBoxButton buttons,
-        MessageBoxImage icon, string? detail)
+        MessageBoxImage icon, string? detail, bool guardTyping = false)
     {
         var dlg = Create(owner, message, title, icon, detail);
         ConfigureButtons(dlg, buttons, icon);
+        if (guardTyping)
+        {
+            // 서버가 정한 순간에 뜨는 질문 — 다른 곳에 치던 Enter · Space 로 답해지지 않게, 치던 입력이 멈출 때까지 키를 받지 않고 기본 버튼도 두지 않는다
+            dlg.PrimaryButton.IsDefault = false;   // 포커스는 "아니요" 로 (ConfigureButtons 의 Loaded)
+            TypingGuard.Attach(dlg, ready: () => { });
+        }
 
         Dialog.RestoreIfMinimized(owner);
         dlg.ShowDialog();
@@ -178,6 +184,13 @@ public static class Dialog
     public static MessageBoxResult Show(Window? owner, string message, string title = "Nubis",
         MessageBoxButton buttons = MessageBoxButton.OK, MessageBoxImage icon = MessageBoxImage.None, string? detail = null) =>
         MessageDialog.Show(owner, message, title, buttons, icon, detail);
+
+    /// <summary>
+    /// 사용자가 부르지 않은 순간에 뜨는 예/아니요 질문 (서버 호스트키 확인 등): 다른 곳에 치던 키로 답해지지 않는다 (TypingGuard).
+    /// Enter 는 "아니요" 에 있다
+    /// </summary>
+    internal static MessageBoxResult AskUnprompted(Window? owner, string message, string title, MessageBoxImage icon, string? detail = null) =>
+        MessageDialog.Show(owner, message, title, MessageBoxButton.YesNo, icon, detail, guardTyping: true);
 
     /// <summary>버튼 문구를 직접 정하는 선택 창. 0 = primary, 1 = secondary, 2 = extra, -1 = 닫기(Esc)</summary>
     public static int Choose(Window? owner, string message, string title, string primary, string secondary, string? extra = null,

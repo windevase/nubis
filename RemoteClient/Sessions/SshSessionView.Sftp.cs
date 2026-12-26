@@ -24,7 +24,9 @@ public sealed partial class SshSessionView
         if (!SettingsStore.Current.SftpFollowTerminal) return;
         // 터미널이 이미 다른 사용자(sudo su -)로 전환된 뒤에 패널을 연 경우
         var screen = await _term.ReadPromptScreenAsync(8);
-        if (TerminalCwd.CursorLineHasText(screen) && FollowPromptUser(screen)) return;
+        // 터미널이 다른 서버·컨테이너에 들어가 있으면 그 폴더·사용자를 따라가지 않는다 (SshSessionView.Follow.cs)
+        if (CheckOtherHost(screen)) return;
+        if (TerminalCwd.CursorLineHasText(screen) && FollowPromptUser(screen, _userSwitch.Ever)) return;
         if ((_lastCwd ?? _promptCwd ?? await TerminalCwdAsync()) is { } cwd) await panel.FollowAsync(cwd);
     }
 
@@ -52,21 +54,35 @@ public sealed partial class SshSessionView
             _sftpOpening = OpenSftpAsync(existing);
     }
 
-    private static async System.Threading.Tasks.Task RevealPathAsync(SftpPanel panel, string clicked)
+    private async System.Threading.Tasks.Task RevealPathAsync(SftpPanel panel, string clicked)
     {
         if (!panel.IsOpen || TerminalLinks.NormalizeRemotePath(clicked, panel.Home) is not { } path) return;
+        // 다른 서버에 들어간 터미널의 경로를 이 서버에서 열지 않는다 (같은 경로의 다른 파일을 고치게 된다)
+        if (CheckOtherHost(await _term.ReadPromptScreenAsync(8)))
+        {
+            if (!_closed) ShowOtherHostNotice(_otherHost ?? "");
+            return;
+        }
         await panel.RevealAsync(path);
     }
 
     /// <summary>터미널 현재 폴더: OSC 7 로 받은 값, 없으면 화면 프롬프트에서 읽기</summary>
     private async System.Threading.Tasks.Task<string?> TerminalCwdAsync()
     {
+        var screen = await _term.ReadPromptScreenAsync(8);
+        if (CheckOtherHost(screen)) return null;   // 다른 서버의 폴더
         if (_lastCwd != null) return _lastCwd;
         if (_sftp is not { IsOpen: true }) return _promptCwd;   // 홈 폴더를 아직 모름
-        var screen = await _term.ReadPromptScreenAsync(8);
         if (!TerminalCwd.CursorLineHasText(screen)) return _promptCwd;
-        return TerminalCwd.Resolve(screen, _sftp.Home, _promptCwd ?? _sftp.Home) ?? _promptCwd;
+        return CwdFromPrompt(screen, _sftp.Home, _promptCwd ?? _sftp.Home, _promptCwd);
     }
+
+    /// <summary>
+    /// 화면 프롬프트의 폴더. 프롬프트는 보이는데 폴더를 알아낼 수 없으면(cd - 등) null — 전에 알던 폴더(known)를 지금 폴더처럼 돌려주지 않는다.
+    /// 프롬프트가 보이지 않으면(명령 실행 중) known
+    /// </summary>
+    internal static string? CwdFromPrompt(string screen, string home, string? current, string? known) =>
+        TerminalCwd.Resolve(screen, home, current) ?? (TerminalCwd.PromptUser(screen) != null ? null : known);
 
     /// <summary>Enter 친 뒤: OSC 7 을 보내지 않는 셸(대부분의 서버 기본 bash)이면 새 프롬프트가 그려지길 기다린다</summary>
     private void OnCommandEntered()
@@ -86,16 +102,33 @@ public sealed partial class SshSessionView
         !string.IsNullOrEmpty(authUser) && TerminalCwd.CursorLineHasText(screen) && TerminalCwd.PromptUser(screen) == authUser
             ? TerminalCwd.PromptHost(screen) : null;
 
-    private bool FollowPromptUser(string screen)
+    /// <summary>
+    /// 감시 화면의 첫 줄(명령을 친 줄)에 있던 로그인 계정 프롬프트의 호스트. 새 프롬프트는 방금 친 ssh 로 들어간 다른 서버의 것일 수 있어(같은 계정 이름)
+    /// 명령을 친 줄을 먼저 본다
+    /// </summary>
+    internal static string? LoginHostFromScreen(string screen, string? authUser)
+    {
+        if (string.IsNullOrEmpty(authUser)) return null;
+        var first = screen.Replace("\r", "").Split('\n')[0];
+        return TerminalCwd.LeadingPrompt(first) is { } p
+            ? p.User == authUser ? p.Host : null
+            : MatchingLoginPromptHost(screen, authUser);
+    }
+
+    /// <param name="switchTyped">사용자가 사용자 전환 명령을 쳤는가 (UserSwitchWatch) — 아니면 다른 사용자 권한으로 바꾸지 않는다.
+    /// 화면의 프롬프트는 서버 출력(tail -f 로 보는 로그 등)이 흉내 낼 수 있다. 로그인 계정으로 돌아가는 것은 언제나 따라간다</param>
+    private bool FollowPromptUser(string screen, bool switchTyped)
     {
         if (_sftp == null || _authUser == null || TerminalCwd.PromptUser(screen) is not { } user) return false;
         // 로그인한 서버의 프롬프트일 때만 — 터미널에서 ssh 로 다른 서버에, docker exec 로 컨테이너에 들어간 프롬프트(root@abc123)를
         // 이 서버의 사용자 전환으로 보고 sudo -u 를 시도하지 않게. 로그인 직후 프롬프트의 호스트를 아직 모르면 따라가지 않는다
         var host = TerminalCwd.PromptHost(screen);
-        if (_loginPromptHost == null && MatchingLoginPromptHost(screen, _authUser) is { } matched) _loginPromptHost = matched;
+        _loginPromptHost ??= LoginHostFromScreen(screen, _authUser);
         if (_loginPromptHost == null || !string.Equals(host, _loginPromptHost, StringComparison.OrdinalIgnoreCase)) return false;
         var want = user == _authUser ? null : user;
+        if (want != null && !switchTyped) return false;
         if (want == _sftp.RunAs || _sftp.RunAsFailed(want) || _switchingUser) return false;
+        _userSwitch.Done();
         _ = SwitchSftpUserAsync(want, screen);
         return true;
     }
@@ -115,6 +148,9 @@ public sealed partial class SshSessionView
             string screen;
             try { screen = await _term.ReadPromptScreenAsync(4); }
             catch { return; }
+            // 이미 명령을 쳤으면 이 프롬프트는 ssh 로 들어간 다른 서버의 것일 수 있다 — 그 뒤는 명령을 친 줄로 판단한다 (LoginHostFromScreen)
+            if (_commandEntered) return;
+            if (TerminalCwd.CursorLineHasText(screen)) _firstPromptHost ??= TerminalCwd.PromptHost(screen);
             if (_loginPromptHost == null && MatchingLoginPromptHost(screen, _authUser) is { } host) _loginPromptHost = host;
         }
     }
@@ -152,7 +188,9 @@ public sealed partial class SshSessionView
         _lastPromptScreen = screen;
         // 커서가 빈 줄(명령 출력 뒤)이면 아직 새 프롬프트가 아니다 — 출력에 섞인 "root@db:~#" 를 사용자 전환·폴더 이동으로 오해하지 않게
         if (!TerminalCwd.CursorLineHasText(screen)) return;
-        if (FollowPromptUser(screen)) return;
+        _loginPromptHost ??= LoginHostFromScreen(screen, _authUser);
+        if (CheckOtherHost(screen)) return;   // ssh 로 들어간 다른 서버 · 컨테이너의 프롬프트
+        if (FollowPromptUser(screen, _userSwitch.Armed)) return;
         if (_lastCwd != null) return;   // 셸이 OSC 7 로 폴더를 알려줌 — 프롬프트로 계산하지 않는다
         if (TerminalCwd.Resolve(screen, _sftp.Home, _promptCwd ?? _sftp.Home) is not { } cwd) return;   // 아직 명령 실행 중
         if (cwd == _promptCwd) return;   // 폴더 그대로 (패널에서 직접 옮겨 둔 위치는 건드리지 않음)

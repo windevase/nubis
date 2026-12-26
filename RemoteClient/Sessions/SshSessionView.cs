@@ -105,17 +105,7 @@ public sealed partial class SshSessionView : UserControl, ISessionView
         _term.Ready += () => SendResize(_term.Cols, _term.Rows);
         _term.Resized += SendResize;
         _term.Input += OnInput;
-        _term.CwdChanged += (cwd, host) =>
-        {
-            // 터미널 안에서 ssh 로 다른 서버에 들어가면 그 서버의 OSC 7 이 온다 — 이 서버의 경로가 아니므로 따라가지 않는다
-            if (host.Length > 0)
-            {
-                _osc7Host ??= host;
-                if (!string.Equals(host, _osc7Host, StringComparison.OrdinalIgnoreCase)) return;
-            }
-            _lastCwd = cwd;
-            if (SettingsStore.Current.SftpFollowTerminal && _sftp is { IsVisible: true }) _ = _sftp.FollowAsync(cwd);
-        };
+        _term.CwdChanged += OnShellCwd;   // OSC 7 (SshSessionView.Follow.cs)
         _term.PromptScreen += OnPromptScreen;
         // 화면의 절대 경로를 Ctrl+클릭하면 SFTP 패널로 보여 준다 (SshSessionView.Sftp.cs)
         _term.PathLinks = true;
@@ -134,8 +124,14 @@ public sealed partial class SshSessionView : UserControl, ISessionView
     {
         if (_shell != null && _status == SessionStatus.Connected)
         {
+            _userSwitch.Input(d, _term.EnterLine);
             SendRaw(d);
-            if (d.Contains('\r')) OnCommandEntered();
+            if (d.Contains('\r'))
+            {
+                LearnLoginHost(_term.EnterLine);
+                _commandEntered = true;
+                OnCommandEntered();
+            }
         }
         else if (_status == SessionStatus.Disconnected && !_connecting && d.Contains('\r'))
             // 키 입력은 WebView2 의 WebMessageReceived 처리 중에 온다 — 계정 입력 창(모달)을 그 안에서 띄우지 않게 한 박자 늦춘다
@@ -258,6 +254,7 @@ public sealed partial class SshSessionView : UserControl, ISessionView
         }
         Dispatcher.BeginInvoke(NotifyStatusChanged);
         _forwards.Detach();   // 셸만 닫혀(exit) 연결이 남아 있어도 포워딩은 닫는다 — 다시 연결되면 다시 연다
+        _term.ResetModes();   // vim·htop·tmux 중에 끊겼으면 대체 화면·마우스 추적 등이 켜진 채 남는다
         _term.Write("\r\n");
         if (reason != null) _term.Info(L.F("오류: {0}", reason), "31");
         _term.Info(L.T("연결이 종료되었습니다. Enter 키를 누르면 다시 연결합니다. (탭 우클릭 → 다시 연결)"), "33");
@@ -306,7 +303,10 @@ public sealed partial class SshSessionView : UserControl, ISessionView
     public bool SendText(string text)
     {
         if (_shell == null || _status != SessionStatus.Connected) return false;
-        SendRaw(McpHelpers.ToTerminalNewlines(text));
+        var data = McpHelpers.ToTerminalNewlines(text);
+        _userSwitch.Input(data);
+        if (data.AsSpan().IndexOfAny('\r', '\n') >= 0) _commandEntered = true;
+        SendRaw(data);
         return true;
     }
 
