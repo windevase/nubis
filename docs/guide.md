@@ -496,7 +496,8 @@ While Claude runs commands on servers, a **Running · Cancel** bar appears at th
 | Remote files: uploading, downloading, creating folders, renaming, deleting and saving (`sftp_upload`, `sftp_download`, `sftp_mkdir`, `sftp_rename`, `sftp_delete`, `sftp_write`) | **Always an approval prompt** (deletes show the item count; saving shows a summary of the changes) |
 | Cloud: adding, changing or removing profiles, cloud CLI sign-in | **Always an approval prompt** |
 | Vault and known hosts: setting or clearing the default Vault account, changing a Vault account's name, username or note (`vault_update`), deleting a Vault account, deleting a stored host key | **Always an approval prompt** (the prompt lists what is affected) |
-| Adding imported hosts | **Always an approval prompt** (previewed first and added with one approval) |
+| Reading a file for an import preview (`import_hosts` with `path`) | Approval prompt, because part of the file goes into the conversation (not asked for the default `~/.ssh/config` and mRemoteNG locations; the same file is not asked again for 10 minutes) |
+| Adding imported hosts | **Always an approval prompt** (previewed first and added with one approval; lists every host and, for existing hosts, what changes) |
 | Querying Active Directory for an import with a Vault account, another domain or a named domain controller | Approval prompt before the query |
 | Changing security settings (RDP certificate warning, host-key prompt, auto-approve), a default-port change that moves cloud hosts, or the app language (`set_language`, applied after restarting Nubis) | **Approval prompt.** Claude can never turn auto-approve on, only off |
 | Passwords, keys and key passphrases; sign-in screen settings (owner only); the SFTP editor path; cloud credential paths; turning read-only auto-approve on | **Claude can never do these.** For passwords, keys and sign-in, Claude only opens the right dialog or page (`open_app_page`) and you fill it in yourself |
@@ -624,7 +625,7 @@ Claude looks at the screen with `capture_screen` and works it like a person woul
 
 | Tool | Purpose |
 |---|---|
-| `import_hosts` | Import from Excel/CSV, `~/.ssh/config`, mRemoteNG, Ansible, AD or an `.rdp` file — preview first, then add with one approval |
+| `import_hosts` | Import from Excel/CSV, `~/.ssh/config`, mRemoteNG, Ansible, AD or an `.rdp` file — preview first, then add with one approval (reading a file outside the default locations asks first; `.env`, private keys and shell history files are never read) |
 
 **Kubernetes**
 
