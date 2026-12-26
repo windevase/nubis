@@ -3,10 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Security.AccessControl;
-using System.Security.Cryptography;
 using System.Security.Principal;
-using System.Text;
-using System.Text.Json;
 
 namespace Nubis;
 
@@ -21,7 +18,9 @@ public sealed class DataDirUnavailableException(string dir, Exception inner) : I
 /// settings.json 을 고쳐 편집기 · kubectl 경로에 자기 프로그램을 넣을 수 있다 (기본 위치 %APPDATA%\Nubis 는 프로필 권한으로 보호돼 건드리지 않는다).
 /// - 새 폴더는 현재 사용자 · SYSTEM · Administrators 전용으로 만든다
 /// - 이미 있는 폴더는 Nubis 파일만 들어 있을 때 좁힌다 (다른 용도로 함께 쓰는 폴더의 권한은 바꾸지 않는다)
-/// - 다른 사용자가 고칠 수 있었던 settings.json 은 <see cref="SettingsSeal"/> 이 맞을 때만 실행 경로 설정을 믿는다
+/// - 좁히기 전에 열려 있었다는 것은 <see cref="DataDirTrust"/> 에 영구히 남긴다. 그런 폴더의 settings.json 은 <see cref="SettingsSeal"/> 이 맞을 때만
+///   실행 경로 설정을 믿고, Claude 작업 폴더의 내용은 사용자가 확인할 때까지 읽지 않는다 (ClaudeWorkFolder)
+/// - 네트워크 폴더(관리 그룹의 권한을 지우게 된다)와 이동식 드라이브(다른 PC 의 내 계정이 열지 못하게 된다)는 좁히지 않는다
 /// </summary>
 internal static class DataDirGuard
 {
@@ -43,8 +42,8 @@ internal static class DataDirGuard
     };
     private static readonly string[] OwnDirs = { "users", "claude", "WebView2", SecureTempFile.K8sDirName };
 
-    // 이번 실행에서 (좁히기 전이라도) 다른 사용자가 쓸 수 있었던 폴더 — 그 안의 settings.json 은 이미 바뀌었을 수 있다
-    private static readonly HashSet<string> Suspect = new(StringComparer.OrdinalIgnoreCase);
+    // 이번 실행에서 Prepare 한 데이터 폴더 (공통 폴더 · 프로필 폴더) — 그 안의 경로는 여기까지 거슬러 올라가며 권한을 본다
+    private static readonly HashSet<string> Prepared = new(StringComparer.OrdinalIgnoreCase);
 
     private static SecurityIdentifier CurrentUser
     {
@@ -56,28 +55,49 @@ internal static class DataDirGuard
     }
 
     /// <summary>
-    /// 다른 일반 사용자가 아닌지: 현재 사용자 · SYSTEM · Administrators · TrustedInstaller. CREATOR OWNER · OWNER RIGHTS 는 소유자를 따로 보므로 믿고,
-    /// 앱 컨테이너(S-1-15-*)는 사용자 권한도 함께 있어야 접근되므로 다른 사용자로 보지 않는다
+    /// 다른 일반 사용자가 아닌지: 현재 사용자 · SYSTEM · Administrators · Domain Admins · 서비스(S-1-5-80-*, TrustedInstaller 포함). CREATOR OWNER · OWNER RIGHTS 는
+    /// 소유자를 따로 보므로 믿고, 앱 컨테이너(S-1-15-*)는 사용자 권한도 함께 있어야 접근되므로 다른 사용자로 보지 않는다
     /// </summary>
     internal static bool IsTrusted(SecurityIdentifier sid) =>
-        sid == LocalSystem || sid == Administrators || sid == CurrentUser ||
+        sid == LocalSystem || sid == Administrators || sid == CurrentUser || sid.IsWellKnown(WellKnownSidType.AccountDomainAdminsSid) ||
         sid.Value is "S-1-3-0" or "S-1-3-4" || sid.Value.StartsWith("S-1-15-", StringComparison.Ordinal) ||
-        sid.Value.StartsWith("S-1-5-80-956008885-", StringComparison.Ordinal);
+        sid.Value.StartsWith("S-1-5-80-", StringComparison.Ordinal);
 
-    /// <summary>다른 사용자가 이 폴더·파일(폴더면 새로 생길 하위 항목 포함)을 고칠 수 있는지. 권한을 읽지 못하면 true</summary>
+    /// <summary>파일 서버(폴더 리디렉션)의 권한은 회사 관리 그룹이 다양하다 — 누구나 해당하는 넓은 그룹만 다른 사용자로 본다</summary>
+    private static bool IsBroadGroup(SecurityIdentifier sid) =>
+        sid.IsWellKnown(WellKnownSidType.WorldSid) || sid.IsWellKnown(WellKnownSidType.AuthenticatedUserSid) || sid.IsWellKnown(WellKnownSidType.BuiltinUsersSid) ||
+        sid.IsWellKnown(WellKnownSidType.InteractiveSid) || sid.IsWellKnown(WellKnownSidType.AccountDomainUsersSid);
+
+    /// <summary>경로의 드라이브. UNC 경로면 null</summary>
+    private static DriveInfo? DriveOf(string full)
+    {
+        if (full.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase)) return null;
+        if (full.StartsWith(@"\\?\", StringComparison.Ordinal) || full.StartsWith(@"\\.\", StringComparison.Ordinal)) full = full[4..];
+        return full.StartsWith(@"\\", StringComparison.Ordinal) ? null : new DriveInfo(Path.GetPathRoot(full)!);
+    }
+
+    /// <summary>
+    /// 다른 사용자가 이 폴더·파일(폴더면 새로 생길 하위 항목 포함)을 고칠 수 있는지: 소유자가 남이거나 쓰기 권한이 있음, 권한이 없는 파일 시스템(FAT · exFAT).
+    /// 권한을 읽지 못하면 true. 신뢰 판단은 모두 이 함수를 쓴다 (설정 · Claude 작업 폴더)
+    /// </summary>
     internal static bool CanOthersWrite(string path) => Grants(path, WriteMask);
 
     private static bool Grants(string path, int mask)
     {
         try
         {
-            FileSystemSecurity acl = Directory.Exists(path)
-                ? new DirectoryInfo(path).GetAccessControl(AccessControlSections.Access | AccessControlSections.Owner)
-                : new FileInfo(path).GetAccessControl(AccessControlSections.Access | AccessControlSections.Owner);
+            var full = Path.GetFullPath(path);
+            var drive = DriveOf(full);
+            var network = drive is null or { DriveType: DriveType.Network };
+            if (!network && drive!.DriveFormat is not ("NTFS" or "ReFS")) return true;
+            FileSystemSecurity acl = Directory.Exists(full)
+                ? new DirectoryInfo(full).GetAccessControl(AccessControlSections.Access | AccessControlSections.Owner)
+                : new FileInfo(full).GetAccessControl(AccessControlSections.Access | AccessControlSections.Owner);
+            bool IsOther(SecurityIdentifier sid) => network ? IsBroadGroup(sid) : !IsTrusted(sid);
             // 소유자는 권한 목록과 상관없이 권한을 다시 바꿀 수 있다
-            if (acl.GetOwner(typeof(SecurityIdentifier)) is not SecurityIdentifier owner || !IsTrusted(owner)) return true;
+            if (acl.GetOwner(typeof(SecurityIdentifier)) is not SecurityIdentifier owner || IsOther(owner)) return true;
             foreach (FileSystemAccessRule r in acl.GetAccessRules(true, true, typeof(SecurityIdentifier)))
-                if (r.AccessControlType == AccessControlType.Allow && ((int)r.FileSystemRights & mask) != 0 && !IsTrusted((SecurityIdentifier)r.IdentityReference))
+                if (r.AccessControlType == AccessControlType.Allow && ((int)r.FileSystemRights & mask) != 0 && IsOther((SecurityIdentifier)r.IdentityReference))
                     return true;
             return false;
         }
@@ -96,10 +116,12 @@ internal static class DataDirGuard
 
     /// <summary>
     /// 데이터 폴더를 쓰기 전에: 없으면 전용 권한으로 만들고, 있는데 다른 사용자가 읽거나 쓸 수 있으면 좁힌다.
-    /// 폴더를 만들지 못하면 예외, 권한을 바꾸지 못한 것(FAT · exFAT · 네트워크 드라이브 · 다른 파일이 섞인 폴더)은 <see cref="IsOpenToOthers"/> 로 남는다.
+    /// 쓸 수 있었던 폴더는 좁히기 전에 먼저 기록한다 — 기록하지 못하면 좁히지도 않는다 (좁히면 다음 실행이 심어 둔 것을 알아볼 방법이 없다).
+    /// 폴더를 만들지 못하면 예외, 권한을 바꾸지 못한 것(FAT · exFAT · 네트워크 · 이동식 드라이브 · 다른 파일이 섞인 폴더)은 <see cref="IsOpenToOthers"/> 로 남는다.
     /// </summary>
     internal static void Prepare(string dir)
     {
+        lock (Prepared) Prepared.Add(DataDirTrust.KeyOf(dir));
         if (!Directory.Exists(dir))
         {
             try { new DirectoryInfo(dir).Create(PrivateSecurity()); }
@@ -107,10 +129,16 @@ internal static class DataDirGuard
         }
         else
         {
-            if (CanOthersWrite(dir)) lock (Suspect) Suspect.Add(KeyOf(dir));
-            if (Grants(dir, WriteMask | ReadMask) && OnlyNubisFiles(dir)) Narrow(dir);
+            var recorded = !CanOthersWrite(dir) || DataDirTrust.MarkExposed(dir);
+            if (recorded && Grants(dir, WriteMask | ReadMask) && CanNarrow(dir) && OnlyNubisFiles(dir)) Narrow(dir);
         }
-        if (CanOthersWrite(dir)) lock (Suspect) Suspect.Add(KeyOf(dir));
+        if (CanOthersWrite(dir)) DataDirTrust.MarkExposed(dir);
+    }
+
+    private static bool CanNarrow(string dir)
+    {
+        try { return DriveOf(Path.GetFullPath(dir)) is { DriveType: not (DriveType.Network or DriveType.Removable) }; }
+        catch { return false; }
     }
 
     private static void Narrow(string dir)
@@ -142,55 +170,25 @@ internal static class DataDirGuard
         catch { return false; }
     }
 
-    /// <summary>지금도 다른 사용자가 고칠 수 있는 폴더인지 (좁히지 못함) — 시작할 때 알린다</summary>
-    internal static bool IsOpenToOthers(string dir) => WasOpen(dir) && CanOthersWrite(dir);
+    /// <summary>지금도 다른 사용자가 고칠 수 있는 데이터 폴더인지 (좁히지 못함) — 시작할 때 알린다</summary>
+    internal static bool IsOpenToOthers(string dir) => DataDirTrust.WasExposed(dir) && CanOthersWrite(dir);
 
-    /// <summary>이 settings.json 을 다른 사용자가 고쳤을 수 있는지: 폴더가 (좁히기 전에) 열려 있었거나 파일 자체가 열려 있음</summary>
-    internal static bool MayBeTampered(string file) =>
-        WasOpen(Path.GetDirectoryName(Path.GetFullPath(file)) ?? file) || (File.Exists(file) && CanOthersWrite(file));
-
-    private static bool WasOpen(string dir) { lock (Suspect) return Suspect.Contains(KeyOf(dir)); }
-
-    private static string KeyOf(string dir) => Path.TrimEndingDirectorySeparator(Path.GetFullPath(dir));
-}
-
-/// <summary>
-/// 프로그램을 실행하게 하거나 승인을 건너뛰게 하는 설정(편집기 · kubectl · 클라우드 인증 경로 · 읽기 전용 자동 승인)을 이 Windows 사용자가
-/// 저장했다는 표시 (DPAPI). 다른 사용자는 만들 수 없어, 다른 사용자가 고칠 수 있는 폴더(FAT USB 포함)에서도 바뀐 값을 알아본다.
-/// </summary>
-internal static class SettingsSeal
-{
-    private static readonly byte[] Entropy = Encoding.UTF8.GetBytes("Nubis.SettingsSeal.v1");
-
-    private static byte[] Digest(AppSettings s) => SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new object[]
+    /// <summary>지금 다른 사용자가 이 파일·폴더를 고칠 수 있는지: 자신(있으면)과 데이터 폴더까지의 상위 폴더 권한</summary>
+    internal static bool IsOpenNow(string path)
     {
-        s.SftpEditor, s.KubectlPath, s.AutoApproveReadOnly,
-        s.CloudPaths.OrderBy(kv => kv.Key, StringComparer.Ordinal).Select(kv => new[] { kv.Key, kv.Value }).ToArray(),
-    }));
-
-    internal static string? Create(AppSettings s)
-    {
-        try { return Convert.ToBase64String(ProtectedData.Protect(Digest(s), Entropy, DataProtectionScope.CurrentUser)); }
-        catch { return null; }
+        var key = DataDirTrust.KeyOf(path);
+        if ((File.Exists(key) || Directory.Exists(key)) && CanOthersWrite(key)) return true;
+        string[] roots;
+        lock (Prepared) roots = Prepared.Where(r => key.StartsWith(r + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)).ToArray();
+        var top = roots.Length == 0 ? 0 : roots.Min(r => r.Length);
+        for (var d = Path.GetDirectoryName(key); !string.IsNullOrEmpty(d) && d.Length >= top; d = Path.GetDirectoryName(d))
+        {
+            if (Directory.Exists(d) && CanOthersWrite(d)) return true;
+            if (top == 0) break;   // 준비한 데이터 폴더 밖 — 바로 위 폴더만
+        }
+        return false;
     }
 
-    internal static bool Matches(AppSettings s)
-    {
-        if (string.IsNullOrEmpty(s.TrustSeal)) return false;
-        try { return ProtectedData.Unprotect(Convert.FromBase64String(s.TrustSeal), Entropy, DataProtectionScope.CurrentUser).AsSpan().SequenceEqual(Digest(s)); }
-        catch { return false; }
-    }
-
-    /// <summary>표시가 맞지 않으면 위 설정을 기본값으로 되돌리고, 되돌린 값(파일의 키 이름 = 값)을 돌려준다</summary>
-    internal static List<string> ResetUntrusted(AppSettings s)
-    {
-        var reset = new List<string>();
-        if (Matches(s)) return reset;
-        if (s.SftpEditor.Length > 0) { reset.Add($"SftpEditor = {s.SftpEditor}"); s.SftpEditor = ""; }
-        if (s.KubectlPath.Length > 0) { reset.Add($"KubectlPath = {s.KubectlPath}"); s.KubectlPath = ""; }
-        foreach (var (k, v) in s.CloudPaths) reset.Add($"CloudPaths.{k} = {v}");
-        s.CloudPaths.Clear();
-        if (s.AutoApproveReadOnly) { reset.Add("AutoApproveReadOnly = true"); s.AutoApproveReadOnly = false; }
-        return reset;
-    }
+    /// <summary>이 settings.json 을 다른 사용자가 고쳤을 수 있는지: 지금 열려 있거나, 열려 있던 폴더(상위 포함)에 있고 아직 확인하지 않음</summary>
+    internal static bool MayBeTampered(string file) => DataDirTrust.NeedsReview(file) || IsOpenNow(file);
 }

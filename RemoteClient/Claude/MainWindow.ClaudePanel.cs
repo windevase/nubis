@@ -163,13 +163,36 @@ public partial class MainWindow
     // 작업 폴더를 믿을 수 없다는 경고에 "그래도 시작" 을 골랐는가 (이번 실행 동안 다시 묻지 않는다)
     private bool _claudeFolderAccepted;
 
-    /// <summary>다른 사용자가 바꿀 수 있는 작업 폴더면 알리고, 계속할지 묻는다 (계속하면 폴더에 든 설정·훅은 읽지 않는다)</summary>
+    /// <summary>
+    /// 다른 사용자가 바꿀 수 있거나, 권한을 좁히기 전에 바꿨을 수 있는 작업 폴더면 알리고 계속할지 묻는다. 계속하면 폴더에 든 설정·훅·지침은 읽지 않는다 —
+    /// 지금은 다른 사용자가 고칠 수 없는 폴더면 "내가 만든 것" 이라고 확인해 읽게 할 수도 있다 (한 번 확인하면 다시 묻지 않는다)
+    /// </summary>
     private bool ConfirmClaudeFolder()
     {
-        if (_claudeFolderAccepted || ClaudeWorkFolder.Concerns(AppPaths.DataDir, ClaudeWorkDir) is not { Count: > 0 } concerns) return true;
-        return _claudeFolderAccepted = Dialog.Show(this,
-            L.T("이 PC 의 다른 사용자가 Claude 패널 작업 폴더를 바꿀 수 있거나, 확인되지 않은 설정이 들어 있습니다. 거기에 심어 둔 명령이 내 권한으로 실행될 수 있습니다.\n\n계속하면 이 폴더의 Claude 설정 · 훅 · MCP 서버 · CLAUDE.md 를 읽지 않고 시작합니다. 데이터 폴더를 사용자 프로필 안으로 옮기는 것이 안전합니다.\n\n시작할까요?"),
-            "Nubis", MessageBoxButton.YesNo, MessageBoxImage.Warning, string.Join("\n", concerns)) == MessageBoxResult.Yes;
+        if (_claudeFolderAccepted) return true;
+        var check = ClaudeWorkFolder.Check(AppPaths.DataDir, ClaudeWorkDir, userConfigDir: ClaudeWorkFolder.UserConfigDir);
+        // 앱이 만든 것과 안전한 설정뿐 — 확인이 끝났다고 남겨, 앞으로 사용자가 쓰는 메모·허용 규칙에 경고하지 않는다
+        if (check is { Clean: true, NeedsReview: true }) ClaudeWorkFolder.Accept(ClaudeWorkDir);
+        if (check.UserConfig.Count > 0 && Dialog.Show(this,
+                L.T("이 PC 의 다른 사용자가 내 계정의 Claude 설정 폴더를 고칠 수 있습니다. 거기에 심어 둔 명령이 내 권한으로 실행될 수 있고, Nubis 밖에서 쓰는 Claude 에도 적용됩니다. 폴더 권한을 먼저 고치는 것이 안전합니다.\n\n그래도 시작할까요?"),
+                "Nubis", MessageBoxButton.YesNo, MessageBoxImage.Warning, string.Join("\n", check.UserConfig)) != MessageBoxResult.Yes)
+            return false;
+        if (check.Clean)
+        {
+            _claudeFolderAccepted = check.UserConfig.Count > 0;   // 정상인 폴더는 기억하지 않는다 — 다시 시작할 때 또 확인한다
+            return true;
+        }
+        if (check.Open.Count > 0)
+            return _claudeFolderAccepted = Dialog.Show(this,
+                L.T("이 PC 의 다른 사용자가 Claude 패널이 읽는 폴더나 파일을 바꿀 수 있습니다. 거기에 심어 둔 명령이 내 권한으로 실행될 수 있습니다.\n\n계속하면 이 폴더의 Claude 설정 · 훅 · MCP 서버 · CLAUDE.md 를 읽지 않고 시작합니다. 데이터 폴더를 사용자 프로필 안으로 옮기는 것이 안전합니다.\n\n시작할까요?"),
+                "Nubis", MessageBoxButton.YesNo, MessageBoxImage.Warning, string.Join("\n", check.Open.Concat(check.Unverified))) == MessageBoxResult.Yes;
+        var choice = Dialog.Choose(this,
+            L.T("Claude 패널 작업 폴더를 예전에 이 PC 의 다른 사용자가 바꿨을 수 있습니다 (지금은 막혀 있습니다). 아래 파일은 Claude 가 지침으로 따르거나 확인 없이 명령을 실행하게 할 수 있습니다.\n\n모두 직접 만든 내용인지 파일을 열어 확인하세요. 모르겠으면 읽지 않고 시작하세요."),
+            "Nubis", L.T("읽지 않고 시작"), L.T("모두 내가 만든 것 — 읽고 시작"), icon: MessageBoxImage.Warning, detail: string.Join("\n", check.Unverified));
+        if (choice < 0) return false;
+        if (choice == 1 && !ClaudeWorkFolder.Accept(ClaudeWorkDir))
+            Toast.Show(L.T("확인한 것을 저장하지 못해, 이번에는 작업 폴더의 Claude 설정을 읽지 않고 시작합니다."), ToastKind.Warning, 8000);
+        return _claudeFolderAccepted = true;
     }
 
     private void EnsureClaude()
@@ -220,7 +243,7 @@ public partial class MainWindow
             var first = _pendingClaudePrompt;
             _pendingClaudePrompt = null;
             return ClaudeLaunch.CommandLine(exe, ClaudeLaunch.Args(configPath, guardPath, first,
-                userSettingsOnly: ClaudeWorkFolder.Concerns(AppPaths.DataDir, ClaudeWorkDir).Count > 0));
+                userSettingsOnly: !ClaudeWorkFolder.Check(AppPaths.DataDir, ClaudeWorkDir).Clean));
         }, ClaudeWorkDir, L.T("Claude Code 가 종료되었습니다."), killTreeOnClose: true, extraEnv: ClaudeLaunch.ChildEnvironment);
         // claude 프로세스가 끝나면(종료·충돌) 그 claude 의 처리 중 요청을 모두 취소한다 — 열린 승인 창이 나중에 승인되어
         // 아무도 결과를 받지 않는 원격 명령이 실행되는 것을 막는다. Enter 로 다시 시작하는 새 claude 의 요청은 그 뒤에 온다
@@ -406,9 +429,6 @@ public partial class MainWindow
     {
         var path = Path.Combine(ClaudeWorkDir, "CLAUDE.md");
         if (File.Exists(path)) return;   // 사용자가 수정했을 수 있으므로 덮어쓰지 않음
-        File.WriteAllText(path,
-            "# Nubis 의 Claude 패널\n\n" +
-            "이 대화는 원격 접속 클라이언트 Nubis 안에서 실행 중이다. `nubis` MCP 도구로 앱을 다룬다 (도구 사용 지침은 앱이 MCP 로 따로 전달한다).\n\n" +
-            "이 파일은 사용자 메모다 — 늘 알려 줄 내용을 직접 적는다. 앱은 다시 덮어쓰지 않고, Claude 는 고칠 수 없다.\n", new UTF8Encoding(false));
+        File.WriteAllText(path, ClaudeWorkFolder.DefaultMemo, new UTF8Encoding(false));
     }
 }

@@ -62,6 +62,8 @@ public static class AppPaths
         {
             if (OverrideDir != null) DataDirGuard.Prepare(dir);
             Directory.CreateDirectory(dir);
+            // 다른 PC 나 다시 설치하기 전의 Windows 에서 권한을 좁힌 폴더는 열 수 없다 — 빈 목록으로 시작해 아무것도 저장하지 못하는 대신 이유를 알린다
+            if (OverrideDir != null) _ = Directory.EnumerateFileSystemEntries(dir).Any();
             return dir;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException)
@@ -290,12 +292,33 @@ public static class SafeFile
             var bak = BackupPath(path);
             if (!File.Exists(bak)) return;
             var text = UnprotectBytes(ReadAllBytesRetry(bak));
-            var scrubbed = text;
             // 저장할 때와 같은 이스케이프('+' → \u002B)로 찾는다
-            foreach (var s in secrets) scrubbed = scrubbed.Replace(JsonSerializer.Serialize(s), "null", StringComparison.Ordinal);
+            var scrubbed = NullStrings(text, secrets.Select(s => JsonSerializer.Serialize(s)).ToHashSet(StringComparer.Ordinal));
             if (scrubbed != text) WriteDurable(bak, ProtectBytes(scrubbed), keepBackup: false);
         }
         catch (Exception ex) { ErrorLog.Write($"{Path.GetFileName(BackupPath(path))} 에서 지운 비밀값을 정리하지 못함: {ex.Message.Split('\n')[0]}"); }
+    }
+
+    /// <summary>JSON 글에서 literals(따옴표까지 포함한 문자열 표기)와 같은 문자열을 null 로 바꾼다. 한 번만 훑는다 — 비밀번호 수천 개를 한꺼번에 지워도 멈추지 않게</summary>
+    private static string NullStrings(string json, HashSet<string> literals)
+    {
+        var lookup = literals.GetAlternateLookup<ReadOnlySpan<char>>();
+        var sb = new StringBuilder(json.Length);
+        var copied = 0;
+        for (var i = json.IndexOf('"'); i >= 0 && i < json.Length;)
+        {
+            var end = i + 1;
+            while (end < json.Length && json[end] != '"') end += json[end] == '\\' ? 2 : 1;
+            if (end >= json.Length) break;
+            end++;
+            if (lookup.Contains(json.AsSpan(i, end - i)))
+            {
+                sb.Append(json, copied, i - copied).Append("null");
+                copied = end;
+            }
+            i = json.IndexOf('"', end);
+        }
+        return copied == 0 ? json : sb.Append(json, copied, json.Length - copied).ToString();
     }
 
     /// <summary>
@@ -876,7 +899,7 @@ public sealed class AppSettings
     public string SftpEditor { get; set; } = "";
     /// <summary>kubectl.exe 경로 ("" = PATH·흔한 설치 위치에서 찾기). Claude 의 update_settings 대상이 아니다 (실행 파일 경로)</summary>
     public string KubectlPath { get; set; } = "";
-    /// <summary>실행 경로·자동 승인 설정을 이 Windows 사용자가 저장했다는 표시 (NUBIS_DATA_DIR 폴더에서만 씀 — SettingsSeal)</summary>
+    /// <summary>실행 경로·보안 설정을 이 Windows 사용자가 저장했다는 표시 (NUBIS_DATA_DIR 폴더에서만 씀 — SettingsSeal)</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? TrustSeal { get; set; }
     /// <summary>시작하기 안내를 이미 보여줬는지 (계정별 프로필마다 처음 한 번)</summary>
     public bool OnboardingShown { get; set; }
@@ -973,7 +996,11 @@ public static class SettingsStore
     // 사용자가 직접 고치는 파일이라 끝 쉼표·주석은 받아들인다 (하나 때문에 모든 설정이 기본값이 되지 않게)
     private static readonly JsonSerializerOptions ReadOptions = new() { AllowTrailingCommas = true, ReadCommentHandling = JsonCommentHandling.Skip };
     // 정적 초기화(LoadGlobal) 중에 채워질 수 있다 — 초기값을 주지 않는다 (ReportStartupIssues 가 화면 언어를 정한 뒤 문구를 만든다)
-    private static List<(string Path, AppSettings Settings, List<string> Reset)>? _untrusted;
+    private static List<(string Path, AppSettings Settings, List<string> Reset, Action Keep)>? _untrusted;
+    /// <summary>
+    /// 다른 사용자가 바꿨을 수 있는 설정(파일 경로, 값 목록)을 사용자에게 보여 주고 직접 정한 값이면 true (App 이 창을 연결). 없으면 묻지 않고 되돌린 채 시작 경고로만 알린다
+    /// </summary>
+    internal static Func<string, IReadOnlyList<string>, bool>? ConfirmUntrusted { get; set; }
     private static string? _lastGoodCopy;
     private static string GlobalPath => Path.Combine(AppPaths.RootDir, "settings.json");
     private static string FilePath => Path.Combine(AppPaths.DataDir, "settings.json");
@@ -997,19 +1024,21 @@ public static class SettingsStore
         return s;
     }
 
-    /// <summary>다른 사용자가 고쳤을 수 있는 settings.json 이면, 이 사용자가 저장한 것이 아닌 실행 경로·자동 승인 설정을 버린다</summary>
+    /// <summary>다른 사용자가 고쳤을 수 있는 settings.json 이면, 이 사용자가 저장한 것이 아닌 실행 경로·보안 설정을 되돌린다 (되돌린 값의 목록)</summary>
     internal static List<string> DropUntrusted(string path, AppSettings s, bool mayBeTampered)
     {
-        var reset = mayBeTampered ? SettingsSeal.ResetUntrusted(s) : new List<string>();
-        if (reset.Count > 0) (_untrusted ??= new()).Add((path, s, reset));
+        if (!mayBeTampered) return new List<string>();
+        var reset = SettingsSeal.ResetUntrusted(s, out var keep);
+        (_untrusted ??= new()).Add((path, s, reset, keep));   // 되돌린 것이 없어도: 확인을 끝냈다고 남긴다
         return reset;
     }
 
     /// <summary>
-    /// 설정을 읽을 때 생긴 일을 시작 경고에 올린다 (화면 언어를 정한 뒤, 그리고 프로필 설정을 읽은 뒤). 버린 실행 경로 설정은 파일에서도 바로 지운다 —
-    /// 폴더 권한을 좁힌 다음 실행에서는 파일을 그대로 믿으므로 남겨 두면 안 된다.
+    /// 설정을 읽을 때 생긴 일을 처리한다 (화면 언어를 정한 뒤, 그리고 프로필 설정을 읽은 뒤): 되돌린 설정은 사용자에게 묻거나 시작 경고에 올리고 파일에도 쓴다.
+    /// 파일까지 정리해야 확인이 끝난다 — 쓰지 못했으면(파일이 잠김) 다음 실행이 다시 확인한다 (DataDirTrust).
+    /// 사용자가 직접 정한 값이라고 해서 그대로 둔 것이 있으면 true
     /// </summary>
-    public static void ReportStartupIssues()
+    public static bool ReportStartupIssues()
     {
         if (_lastGoodCopy is { } copy)
         {
@@ -1017,15 +1046,49 @@ public static class SettingsStore
             lock (SafeFile.LoadWarnings)
                 SafeFile.LoadWarnings.Add(L.F("마지막으로 정상 저장된 설정은 {0} 에 남겨 두었습니다. 되돌리려면 Nubis 를 닫고 이 파일을 settings.json 으로 복사하세요.", copy));
         }
-        if (_untrusted is not { } list) return;
+        if (_untrusted is not { } list) return false;
         _untrusted = null;
-        foreach (var (path, settings, reset) in list)
+        var keptAny = false;
+        foreach (var (path, settings, reset, keep) in list)
         {
-            // 두 번 쓴다 — 한 번이면 버린 값이 직전 저장본(.bak)에 남아 나중에 복구될 수 있다
-            lock (WriteGate) { if (TryWrite(path, settings)) TryWrite(path, settings); }
+            var asked = reset.Count > 0 && ConfirmUntrusted != null;
+            if (asked && ConfirmUntrusted!(path, reset)) { keep(); keptAny = true; }
+            // 폴더가 지금도 열려 있으면 표시로 매번 확인한다 — 다시 쓸 것이 없다. 파일에만 남의 권한이 걸린 것은 새로 쓰면 없어진다
+            if (reset.Count == 0 && DataDirGuard.IsOpenNow(Path.GetDirectoryName(path) ?? path)) continue;
+            bool written;
+            lock (WriteGate) written = RewriteClean(path, settings);
+            if (written) DataDirTrust.MarkReviewed(path);   // 아직 다른 사용자가 고칠 수 있으면 남지 않는다
+            if (reset.Count == 0) continue;
             lock (SafeFile.LoadWarnings)
-                SafeFile.LoadWarnings.Add(L.F("데이터 폴더를 이 PC 의 다른 사용자가 고칠 수 있어, 이 Windows 계정으로 저장한 것인지 확인되지 않는 설정을 기본값으로 되돌렸습니다:\n{0}\n\n직접 정한 값이면 Nubis 에서 다시 지정하세요.\n({1})",
-                    string.Join("\n", reset), path));
+            {
+                if (!asked)
+                    SafeFile.LoadWarnings.Add(L.F("데이터 폴더를 이 PC 의 다른 사용자가 고칠 수 있어, 이 Windows 계정으로 저장한 것인지 확인되지 않는 설정을 되돌렸습니다:\n{0}\n\n직접 정한 값이면 Nubis 에서 다시 지정하세요.\n({1})",
+                        string.Join("\n", reset), path));
+                else if (!written)
+                    SafeFile.LoadWarnings.Add(L.F("확인한 설정을 {0} 에 저장하지 못했습니다. 다음에 시작할 때 다시 묻습니다.\n({1})", path, LastWriteError ?? ""));
+            }
+        }
+        return keptAny;
+    }
+
+    /// <summary>
+    /// 다른 사용자가 고쳤을 수 있는 settings.json 과 .bak 을 지금 값으로 새로 만든다. 원본 자리에 바꿔 넣는(Replace) 대신 새 파일을 옮겨 놓는다 —
+    /// Replace 는 다른 사용자가 만든 파일의 소유자·권한을 그대로 물려받는다. WriteGate 안에서 부른다
+    /// </summary>
+    private static bool RewriteClean(string path, AppSettings settings)
+    {
+        try { File.Delete(path + ".tmp"); } catch { }   // 남이 만들어 둔 임시 파일을 이어 쓰면 그 권한이 남는다
+        if (!TryWrite(path, settings, keepBackup: false)) return false;
+        try
+        {
+            File.Delete(SafeFile.BackupPath(path));
+            File.Copy(path, SafeFile.BackupPath(path));
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            LastWriteError = ex.Message.Split('\n')[0];
+            return false;
         }
     }
 
@@ -1124,14 +1187,14 @@ public static class SettingsStore
     /// settings.json 을 쓴다. 읽지 못한 원본의 사본을 만들지 못했으면 덮어쓰지 않는다. 실패하면 false (LastWriteError 에 이유, error.log 에 기록).
     /// WriteGate 안에서 부른다.
     /// </summary>
-    private static bool TryWrite(string path, AppSettings settings)
+    private static bool TryWrite(string path, AppSettings settings, bool keepBackup = true)
     {
         try
         {
             if (!SafeFile.EnsureOriginalPreserved(path))
                 throw new IOException(SafeFile.BlockedSaveMessage(path, L.F("{0} 을(를) 읽지 못했고 원본 사본도 만들지 못해, 덮어쓰지 않도록 저장하지 않았습니다.", Path.GetFileName(path))));
             settings.TrustSeal = AppPaths.IsOverridden ? SettingsSeal.Create(settings) : null;
-            SafeFile.WriteAtomic(path, JsonSerializer.Serialize(settings, WriteOptions));
+            SafeFile.WriteDurable(path, new UTF8Encoding(false).GetBytes(JsonSerializer.Serialize(settings, WriteOptions)), keepBackup);
             LastWriteError = null;
             _lastLoggedError = null;
             return true;

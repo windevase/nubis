@@ -99,9 +99,9 @@ public sealed class Loop1CoreTests : IDisposable
         bad.SftpEditor = @"C:\Users\Public\evil.exe";
         bad.FontSize = 20;
         var reset = SettingsStore.DropUntrusted(file, bad, mayBeTampered: true);
-        Assert.Equal("", bad.SftpEditor);
-        Assert.False(bad.AutoApproveReadOnly);
-        Assert.Empty(bad.CloudPaths);
+        Assert.Equal(@"C:\Tools\ed.exe", bad.SftpEditor);   // 이 사용자가 마지막으로 저장한 값으로
+        Assert.True(bad.AutoApproveReadOnly);
+        Assert.Equal(@"C:\me\config", bad.CloudPaths["Aws"]);
         Assert.Equal(20, bad.FontSize);   // 나머지 설정은 그대로
         Assert.Contains(reset, r => r.Contains("evil.exe"));
 
@@ -110,6 +110,9 @@ public sealed class Loop1CoreTests : IDisposable
         Assert.Empty(SettingsStore.DropUntrusted(file, noSeal, mayBeTampered: false));   // 보호된 폴더는 표시가 없어도 믿는다
         Assert.Equal(@"C:\Tools\ed.exe", noSeal.SftpEditor);
         Assert.NotEmpty(SettingsStore.DropUntrusted(file, noSeal, mayBeTampered: true));
+        Assert.Equal("", noSeal.SftpEditor);   // 저장한 값을 모르면 기본값으로
+        Assert.False(noSeal.AutoApproveReadOnly);
+        Assert.Empty(noSeal.CloudPaths);
 
         SettingsStore.ReportStartupIssues();
         lock (SafeFile.LoadWarnings) Assert.Contains(SafeFile.LoadWarnings, w => w.Contains("evil.exe"));
