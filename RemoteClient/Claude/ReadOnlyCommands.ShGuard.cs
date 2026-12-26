@@ -114,6 +114,9 @@ public static partial class ReadOnlyCommands
         return res;
     }
 
+    /// <summary>따옴표 안에 ] 가 있다 — 벗긴 글자로는 [ ] 묶음이 어디서 닫히는지 알 수 없다 (/[a']'n]et = net)</summary>
+    private static bool ShQuotedClose(string seg) => QuotedRx.Matches(seg).Any(m => m.Value.Contains(']'));
+
     // ================================================================ /dev 아래 대상 (메타 명령도 거부)
 
     [ThreadStatic] private static bool _shInDev;
@@ -143,10 +146,16 @@ public static partial class ReadOnlyCommands
         return n.StartsWith("..", StringComparison.Ordinal) || n.Split('/').Any(c => c.Equals("dev", StringComparison.OrdinalIgnoreCase));
     }
 
-    /// <summary>낱말에서 경로일 수 있는 부분: 일반 낱말 · &lt; 를 뗀 것 · --옵션=값 의 값 · -f/경로 (붙여 쓴 절대 경로). -la 같은 옵션 낱말 자체는 경로가 아니다</summary>
+    /// <summary>낱말에서 경로일 수 있는 부분: 일반 낱말 · &lt; 를 뗀 것 · --옵션=값 의 값 · -f/경로 · +D/경로 (붙여 쓴 절대 경로). -la 같은 옵션 낱말 자체는 경로가 아니다</summary>
     private static IEnumerable<string> DevCandidates(string x)
     {
-        if (!x.StartsWith('-')) { yield return x; if (x.StartsWith('<')) yield return x.TrimStart('<'); yield break; }
+        if (!x.StartsWith('-'))
+        {
+            yield return x;
+            if (x.StartsWith('<')) yield return x.TrimStart('<');
+            if (x.Length > 2 && x[0] == '+' && x[2] == '/') yield return x[2..];   // lsof +D/경로
+            yield break;
+        }
         if (x.StartsWith("--", StringComparison.Ordinal)) { var eq = x.IndexOf('='); if (eq > 0) yield return x[(eq + 1)..]; yield break; }
         if (x.Length > 2 && x[2] == '/') yield return x[2..];
     }

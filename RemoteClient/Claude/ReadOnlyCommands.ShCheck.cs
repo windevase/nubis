@@ -99,7 +99,7 @@ public static partial class ReadOnlyCommands
                 if (sep != "&&") chainCwd = null;
                 _shCwd = chainCwd;
                 // 비밀값(키 · 자격 증명 · 환경 변수 · 셸 기록 등)을 읽는 조회는 서버를 바꾸지 않아도 자동 승인하지 않는다 (승인 창으로)
-                if (!ShSecretOk(cmd, args, ShBareGlobWords(seg), ref afterCd, out var secretWhy)) { reason = $"비밀값을 읽을 수 있는 조회: {secretWhy}"; return false; }
+                if (!ShSecretOk(cmd, args, ShBareGlobWords(seg), ShQuotedClose(seg), ref afterCd, out var secretWhy)) { reason = $"비밀값을 읽을 수 있는 조회: {secretWhy}"; return false; }
                 if (cmd == "cd") chainCwd = !wrapped && sep is "" or "&&" ? _shCwd : null;
             }
         }

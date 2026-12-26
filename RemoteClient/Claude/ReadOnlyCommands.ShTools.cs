@@ -216,7 +216,8 @@ public static partial class ReadOnlyCommands
         _ => true,
     };
 
-    private static bool JournalArgsOk(List<string> a)
+    /// <summary>textValues 를 주면 파일이 아닌 값(-g 검색어 · -t 식별자 · -u 유닛)이 든 낱말의 자리를 담는다 — 붙여 쓴 값(-g값 · --grep=값)은 그 낱말</summary>
+    private static bool JournalArgsOk(List<string> a, HashSet<int>? textValues = null)
     {
         for (var i = 0; i < a.Count; i++)
         {
@@ -238,6 +239,7 @@ public static partial class ReadOnlyCommands
                     if (hasValue) val = x[(2 + eq + 1)..];
                     else { if (i + 1 >= a.Count) return false; val = a[++i]; }   // --since today
                     if (!JournalValueOk(name, val)) return false;
+                    if (name is "grep" or "identifier" or "unit") textValues?.Add(i);
                     continue;
                 }
                 return false;
@@ -254,6 +256,7 @@ public static partial class ReadOnlyCommands
                     if (k == x.Length - 1) { if (i + 1 >= a.Count) return false; val = a[++i]; }   // -u nginx (나머지가 있으면 그게 값: -unginx)
                     else val = x[(k + 1)..];
                     if (!JournalValueOk(c == 'o' ? "output" : c == 'F' ? "field" : "", val)) return false;
+                    if (c is 'g' or 't' or 'u') textValues?.Add(i);
                     break;
                 }
                 return false;
