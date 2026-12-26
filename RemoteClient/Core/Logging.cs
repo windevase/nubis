@@ -163,9 +163,8 @@ public static class AuditLog
     /// </summary>
     internal static string Format(DateTime now, string tool, IEnumerable<string> targets, string command, string outcome)
     {
-        static string OneLine(string s) => McpHelpers.VisibleControlChars(s ?? "").Replace("\n", "\\n");
-        return $"[{now:yyyy-MM-dd HH:mm:ss}] {OneLine(tool)} | {OneLine(outcome)}\r\n" +
-               $"  대상: {string.Join(", ", targets.Select(OneLine))}\r\n" +
+        return $"[{now:yyyy-MM-dd HH:mm:ss}] {McpHelpers.OneLine(tool)} | {McpHelpers.OneLine(outcome)}\r\n" +
+               $"  대상: {string.Join(", ", targets.Select(McpHelpers.OneLine))}\r\n" +
                $"  명령: {McpHelpers.VisibleControlChars(command ?? "").Replace("\n", "\r\n        ")}\r\n\r\n";
     }
 }

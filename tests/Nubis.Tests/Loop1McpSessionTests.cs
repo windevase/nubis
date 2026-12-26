@@ -358,17 +358,7 @@ public class Loop1McpSessionTests
     [InlineData("", false)]
     public void 비밀번호를_묻는_화면을_알아본다(string screen, bool expected) => Assert.Equal(expected, McpHelpers.IsSecretPromptLine(screen));
 
-    [Fact]
-    public void 비밀번호_질문의_답은_감사_로그에_남지_않는다()
-    {
-        Assert.Equal("(비밀번호 질문에 입력, 9자)", McpHelpers.TerminalInputForAudit("hunter2!!", true));
-        Assert.Equal("(비밀번호 질문에 입력, 9자)", McpHelpers.TerminalInputForAudit("hunter2!!\n", true));
-        // 뒤따르는 줄은 명령이므로 숨기지 않는다
-        Assert.Equal("(비밀번호 질문에 입력, 2자)\nrm -rf /data", McpHelpers.TerminalInputForAudit("pw\nrm -rf /data", true));
-        Assert.Equal("(비밀번호 질문에 입력, 2자)\nrm -rf /data", McpHelpers.TerminalInputForAudit("pw\rrm -rf /data", true));
-        // 평소에는 원문 그대로
-        Assert.Equal("ls\\t\\x15", McpHelpers.TerminalInputForAudit("ls\t\u0015", false));
-    }
+    // 비밀번호 질문의 답과 감사 로그: Loop2McpClaudeTests
 
     // =================== wait_for_output ===================
 
@@ -492,7 +482,6 @@ public class Loop1McpSessionTests
     [InlineData("\u1100\u1161\u11A8")]          // 조합형 한글 자모
     [InlineData("❤\uFE0F 1\uFE0F\u20E3 ℹ\uFE0F ©\uFE0F 😀\uFE0F")]
     [InlineData("葛\U000E0100 𠮷")]             // 한자 이체자 선택자 · 보조 평면 한자
-    [InlineData("a b\u3000c")]
     public void 정상_글자와_이모지는_그대로(string text)
     {
         Assert.False(McpHelpers.HasInvisibleChars(text));

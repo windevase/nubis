@@ -65,7 +65,7 @@ public partial class MainWindow
                 L.T("아래 호스트를 등록합니다. Vault 계정을 연결하면 이 주소로 접속할 때 그 계정의 비밀번호·키가 쓰입니다. 주소가 맞는지 확인하세요.") +
                 (dup != null ? L.F("\n⚠ 같은 주소·포트의 호스트 '{0}' 가 이미 있습니다.", TextSanitizer.OneLine(dup.DisplayName)) : "") +
                 (h.JumpHostId != null || h.RdpGateway != null ? L.T("\n점프 서버·RD 게이트웨이를 거쳐 접속하면 로그인이 그 서버를 지나갑니다. 믿을 수 있는 서버인지 확인하세요.") : ""),
-                new[] { label }, HostSummary(h, ui: true)))
+                new[] { label }, HostSummary(h, ui: true), auditCommand: summary, auditTargets: new[] { h.DisplayName }))
         {
             AuditLog.Write("add_host", new[] { h.DisplayName }, summary, "거부");
             throw new McpToolException("사용자가 호스트 등록을 거부했습니다.");
@@ -131,7 +131,7 @@ public partial class MainWindow
                 text += "\n(지운 뒤 접속 계정: " + (after ?? "없음 — 접속할 때 묻는다") + ")";
             }
             if (!await AskApprovalAsync("update_host", L.T("Claude 가 호스트 설정 변경을 요청합니다"),
-                    desc, new[] { TextSanitizer.OneLine(h.DisplayName) }, string.Join("\n", noted.Shown)))
+                    desc, new[] { TextSanitizer.OneLine(h.DisplayName) }, string.Join("\n", noted.Shown), auditCommand: text, auditTargets: new[] { h.DisplayName }))
             {
                 AuditLog.Write("update_host", new[] { h.DisplayName }, text, "거부");
                 throw new McpToolException("사용자가 변경을 거부했습니다.");
@@ -192,7 +192,7 @@ public partial class MainWindow
             (h.IsCloud ? ui ? L.T(", 클라우드 — 다음 동기화에서도 숨김") : ", 클라우드 — 다음 동기화에서도 숨김" : "") + ")";
         var labels = targets.Select(h => Label(h, ui: false)).ToList();
         if (!await AskApprovalAsync("delete_host", L.F("Claude 가 호스트 {0}개 삭제를 요청합니다", targets.Count),
-                L.T("Nubis 목록에서 지웁니다. 서버 자체에는 영향이 없습니다.") + JumpDependentsNote(targets), targets.Select(h => Label(h, ui: true)).ToList(), "delete_host"))
+                L.T("Nubis 목록에서 지웁니다. 서버 자체에는 영향이 없습니다.") + JumpDependentsNote(targets), targets.Select(h => Label(h, ui: true)).ToList(), "delete_host", auditTargets: labels))
         {
             AuditLog.Write("delete_host", labels, "delete_host", "거부");
             throw new McpToolException("사용자가 삭제를 거부했습니다.");

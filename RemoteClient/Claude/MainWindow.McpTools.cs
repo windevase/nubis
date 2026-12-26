@@ -39,15 +39,8 @@ public partial class MainWindow
         a.ValueKind == JsonValueKind.Object && a.TryGetProperty(name, out var v) && v.ValueKind is JsonValueKind.True or JsonValueKind.False
             ? v.GetBoolean() : null;
 
-    private static List<string> ListArg(JsonElement a, string name)
-    {
-        if (a.ValueKind != JsonValueKind.Object || !a.TryGetProperty(name, out var v)) return new();
-        if (v.ValueKind == JsonValueKind.String) return new() { v.GetString() ?? "" };
-        // 문자열이 아닌 항목(숫자·객체)은 GetString 이 예외를 던져 도구 전체가 "실행 중 오류" 로 끝나므로 건너뛴다
-        return v.ValueKind == JsonValueKind.Array
-            ? v.EnumerateArray().Where(x => x.ValueKind == JsonValueKind.String).Select(x => x.GetString() ?? "").Where(x => x.Length > 0).ToList()
-            : new();
-    }
+    /// <summary>문자열 목록 인자. 문자열이 아닌 항목은 말없이 빼지 않고 오류 — 대상·인자 일부만 실행되지 않게</summary>
+    private static List<string> ListArg(JsonElement a, string name) => McpArgs.RawList(a, name);
 
     private string GroupLabel(HostEntry h)
     {
@@ -218,7 +211,7 @@ public partial class MainWindow
                     var desc = (live ? L.T("연결을 끊고 탭을 닫습니다. 터미널에서 실행 중인 프로그램은 종료될 수 있습니다.") : L.T("끊긴 탭을 닫습니다.")) +
                                (editing > 0 ? "\n" + L.F("SFTP 로 편집 중인 파일 {0}개는 닫은 뒤 저장해도 서버에 올라가지 않습니다.", editing) : "");
                     if (!await AskApprovalAsync("close_session", L.T("Claude 가 세션 탭 닫기를 요청합니다"), desc, new[] { SessionTargetForUser(tab) },
-                            editing > 0 ? L.F("(탭 닫기 · 편집 중 파일 {0}개)", editing) : L.T("(탭 닫기)")))
+                            editing > 0 ? L.F("(탭 닫기 · 편집 중 파일 {0}개)", editing) : L.T("(탭 닫기)"), auditCommand: command, auditTargets: new[] { target }))
                     {
                         AuditLog.Write("close_session", new[] { target }, command, "거부");
                         throw new McpToolException("사용자가 탭 닫기를 거부했습니다.");
@@ -364,7 +357,7 @@ public partial class MainWindow
             else if (affected > 0) desc += "\n" + L.F("포트를 따로 지정하지 않은 클라우드 호스트 {0}개는 지금 포트를 그대로 씁니다 (기본 포트만 바꿈).", affected);
             if (!await AskApprovalAsync("update_settings",
                     security ? L.T("Claude 가 보안 설정 변경을 요청합니다") : L.T("Claude 가 설정 변경을 요청합니다"),
-                    desc, new[] { L.T("Nubis 설정") }, shown))
+                    desc, new[] { L.T("Nubis 설정") }, shown, auditCommand: command, auditTargets: new[] { "Nubis 설정" }))
             {
                 AuditLog.Write("update_settings", new[] { "Nubis 설정" }, command, "거부");
                 throw new McpToolException("사용자가 설정 변경을 거부했습니다.");

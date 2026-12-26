@@ -36,7 +36,7 @@ public static partial class McpHelpers
 
     /// <summary>
     /// 커서 줄이 비밀번호·암호·OTP 를 묻는 질문인가 ("[sudo] password for ops:", "Enter passphrase for key …:", "Verification code:").
-    /// 콜론으로 끝나는 질문만 — 애매하면 false (감사 로그에 입력 원문을 남긴다)
+    /// 콜론으로 끝나는 질문만 — 애매하면 false. 서버가 꾸밀 수 있는 글자이므로 이 답만으로 기록을 가리거나 승인을 생략하지 않는다 (TerminalSecretProblem)
     /// </summary>
     internal static bool IsSecretPromptLine(string screen)
     {
@@ -45,35 +45,77 @@ public static partial class McpHelpers
                (KbdAuth.AsksSecret(line) || line.Contains("passphrase", StringComparison.OrdinalIgnoreCase));
     }
 
+    /// <summary>secret=true 로 보낼 수 있는 최대 글자 수 (send_to_terminal · rdp_type 공통)</summary>
+    internal const int MaxSecretLength = 256;
+
     /// <summary>
-    /// send_to_terminal 의 감사 로그 문구. 비밀 질문에 넣은 입력이면 첫 줄(질문의 답)은 글자 수만 남기고, 그 뒤 줄은 명령일 수 있어 그대로 남긴다
+    /// send_to_terminal 의 입력을 보내지 않고 돌려보낼 이유 (없으면 null).
+    /// 화면의 "Password:" 는 서버가 찍은 글자라 그것만 보고 기록을 가리면 서버가 명령을 로그에서 숨겨 줄 수 있고, 무시하면 진짜 비밀번호가 로그에 남는다 —
+    /// 그래서 화면은 "secret 을 밝히라" 고 되묻는 데에만 쓰고, 가리는 것은 Claude 가 secret=true 로 밝혔을 때뿐이다 (승인 창에도 보인다)
     /// </summary>
-    internal static string TerminalInputForAudit(string text, bool atSecretPrompt)
-    {
-        if (!atSecretPrompt) return VisibleControlChars(text, showTabs: true);
-        var lines = text.Replace("\r\n", "\n").Split('\n', '\r');
-        var rest = string.Join("\n", lines.Skip(1));
-        return $"(비밀번호 질문에 입력, {lines[0].Length}자)" + (rest.Length > 0 ? "\n" + VisibleControlChars(rest, showTabs: true) : "");
-    }
+    internal static string? TerminalSecretProblem(string text, bool? secret, bool atSecretPrompt) =>
+        secret == true ? SecretInputProblem(text)
+        : secret == null && atSecretPrompt
+            ? "화면이 비밀번호·인증 코드를 묻고 있어 입력하지 않았습니다. 그 질문의 답이면 secret=true 로(감사 로그에 원문이 남지 않음), 비밀이 아닌 입력·명령이면 secret=false 로(원문이 남음) 다시 요청하세요."
+        : null;
+
+    /// <summary>비밀 값으로 표시한 입력의 모양 검사 (send_to_terminal · rdp_type 공통): 한 줄 · MaxSecretLength 자 이하. 문제없으면 null</summary>
+    internal static string? SecretInputProblem(string text) =>
+        text.Length is 0 or > MaxSecretLength || text.IndexOfAny(['\r', '\n']) >= 0
+            ? $"secret=true 는 비밀번호·OTP 한 줄({MaxSecretLength}자 이하)에만 쓸 수 있습니다. 여러 번 물으면 한 줄씩 나눠 보내세요."
+            : null;
+
+    /// <summary>send_to_terminal 의 감사 로그 문구. secret 이면 어느 줄도 원문을 남기지 않는다</summary>
+    internal static string TerminalInputForAudit(string text, bool secret, bool atSecretPrompt) =>
+        !secret ? (atSecretPrompt ? "(화면에 비밀번호 질문이 보였으나 비밀이 아니라고 표시한 입력)\n" : "") + VisibleControlChars(text, showTabs: true)
+        : SecretForAudit(text, atSecretPrompt ? "비밀 값으로 표시한 입력, 화면에 비밀번호 질문 있음" : "비밀 값으로 표시한 입력, 화면에서 비밀번호 질문을 찾지 못함");
+
+    /// <summary>
+    /// 가린 입력의 감사 로그 문구: 가렸다는 사실과 이유 · 글자 수 · SHA-256 앞 4자리. 해시는 대화 기록에 남은 명령이 이 입력이었는지 맞춰 보는 데 쓴다 —
+    /// 길게 남기면 로그만으로 흔한 비밀번호를 대입해 찾아낼 수 있어, 값을 하나로 정하지 못할 만큼(16비트)만 남긴다
+    /// </summary>
+    internal static string SecretForAudit(string text, string why) =>
+        $"({why} — 원문 가림, {text.Length}자, SHA-256 앞 4자리 {Convert.ToHexStringLower(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(text)))[..4]})";
+
+    /// <summary>승인 창 설명에 붙일 안내 (번역됨) — 기록에서 가리거나, 비밀번호 질문에 원문이 남는 입력이면 그 사실을 밝힌다. 보통 입력이면 ""</summary>
+    internal static string TerminalSecretNotice(bool secret, bool atSecretPrompt) =>
+        secret ? "\n" + SecretNotice() + "\n" + (atSecretPrompt
+                ? L.T("화면에 비밀번호 질문이 보입니다. 이 질문도 서버가 꾸며서 보일 수 있습니다.")
+                : L.T("화면에서는 비밀번호 질문을 찾지 못했습니다."))
+        : atSecretPrompt ? "\n" + L.T("⚠ 화면에 비밀번호 질문이 보이지만 Claude 가 비밀 값이 아니라고 표시했습니다. 입력한 글자가 감사 로그에 그대로 남으니 비밀번호면 거부하세요.")
+        : "";
+
+    /// <summary>비밀 값으로 표시한 입력의 승인 창 안내 (send_to_terminal · rdp_type 공통, 번역됨)</summary>
+    internal static string SecretNotice() =>
+        L.T("⚠ Claude 가 비밀 값이라고 표시한 입력이라 감사 로그에 내용을 남기지 않습니다 (글자 수와 짧은 해시만). 비밀번호가 아니라 명령이면 거부하세요.");
+
+    /// <summary>
+    /// 보통 공백과 똑같이 보이는 다른 공백 (유니코드 Zs: U+00A0 · U+1680 · U+2000~200A · U+202F · U+205F · U+3000). 표시할 때만 드러낸다 —
+    /// 한국어·일본어 이름에 실제로 쓰이므로 이름 검증(HasInvisibleChars)과 저장할 때의 정리(CloudText.Clean)에서는 막거나 지우지 않는다
+    /// </summary>
+    internal static bool IsLookalikeSpace(char ch) =>
+        ch is '\u00A0' or '\u1680' or >= '\u2000' and <= '\u200A' or '\u202F' or '\u205F' or '\u3000';
 
     /// <summary>ASCII 가 아닌 공백 (U+00A0 · U+2000~200A · U+3000 등) — 이름에서 보통 공백과 구분되지 않는다</summary>
     internal static bool HasUnusualSpace(string text) => text.Any(ch => ch != ' ' && char.IsWhiteSpace(ch));
 
     /// <summary>
     /// 빈칸처럼 보이거나 아예 보이지 않는데 글자로 분류되는 문자: 한글 채움(U+115F · U+1160 · U+3164 · U+FFA0), 점자 빈칸(U+2800),
-    /// 결합 접합자(U+034F), 크메르 고유 모음(U+17B4 · U+17B5), 유니코드 태그(U+E0000~E007F — 화면에는 없지만 모델은 읽는다),
+    /// 결합 접합자(U+034F), 크메르 고유 모음(U+17B4 · U+17B5), 몽골 자형 선택자(U+180B~180D · U+180F), 특수 영역의 보이지 않는 문자(U+FFF0~FFFB),
+    /// 거란 채움(U+16FE4) · 속기 서식(U+1BCA0~1BCA3) · 악보 서식(U+1D173~1D17A), 유니코드 태그(U+E0000~E007F — 화면에는 없지만 모델은 읽는다),
     /// 앞 글자 모양을 고르는 용도가 아닌 변형 선택자(U+FE00~FE0F · U+E0100~E01EF)
     /// </summary>
     private static bool IsBlankLookingChar(string text, int i)
     {
         var ch = text[i];
-        if (ch is '\u115F' or '\u1160' or '\u3164' or '\uFFA0' or '\u2800' or '\u034F' or '\u17B4' or '\u17B5') return true;
+        if (ch is '\u115F' or '\u1160' or '\u3164' or '\uFFA0' or '\u2800' or '\u034F' or '\u17B4' or '\u17B5'
+            or '\u180B' or '\u180C' or '\u180D' or '\u180F' or >= '\uFFF0' and <= '\uFFFB') return true;
         if (ch is >= '\uFE00' and <= '\uFE0F') return !SelectorFits(text, i, i + 1);
         // 서로게이트 쌍은 앞·뒤 어느 쪽을 물어도 같은 답 (글자 하나씩 지우는 쪽이 반쪽만 남기지 않게)
         if (char.IsLowSurrogate(ch) && i > 0 && char.IsHighSurrogate(text[i - 1])) i--;
         else if (!char.IsHighSurrogate(ch) || i + 1 >= text.Length || !char.IsLowSurrogate(text[i + 1])) return false;
         var cp = char.ConvertToUtf32(text[i], text[i + 1]);
-        return cp is >= 0xE0000 and <= 0xE007F || cp is >= 0xE0100 and <= 0xE01EF && !(i > 0 && IsIdeograph(text[i - 1]));
+        return cp is >= 0xE0000 and <= 0xE00FF or 0x16FE4 or >= 0x1BCA0 and <= 0x1BCA3 or >= 0x1D173 and <= 0x1D17A or >= 0xE01F0 and <= 0xE0FFF || cp is >= 0xE0100 and <= 0xE01EF && !(i > 0 && IsIdeograph(text[i - 1]));
     }
 
     private static bool IsIdeograph(char c) => c is >= '\u3400' and <= '\u9FFF' or >= '\uF900' and <= '\uFAFF' || char.IsLowSurrogate(c);

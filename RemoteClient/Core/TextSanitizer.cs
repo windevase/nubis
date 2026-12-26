@@ -7,9 +7,8 @@ namespace Nubis;
 internal static class TextSanitizer
 {
     /// <summary>
-    /// 한 줄 표시용: 제어·보이지 않는·양방향 문자를 드러내고(McpHelpers.VisibleControlChars) 줄바꿈·탭도 \n · \t 글자로 바꾼다.
+    /// 한 줄 표시용 (구현은 McpHelpers.OneLine 하나): 제어·보이지 않는·양방향 문자를 드러내고 줄바꿈·탭도 \n · \t 글자로 바꾼다.
     /// 값을 지우지 않으므로 숨은 문자가 있었다는 것을 알아볼 수 있다. null 은 ""
     /// </summary>
-    public static string OneLine(string? text) =>
-        string.IsNullOrEmpty(text) ? "" : McpHelpers.VisibleControlChars(text).Replace("\n", "\\n").Replace("\t", "\\t");
+    public static string OneLine(string? text) => McpHelpers.OneLine(text);
 }

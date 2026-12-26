@@ -133,7 +133,7 @@ public partial class MainWindow
         string real;
         try { real = c.Get(parent).FullName; }
         catch (Renci.SshNet.Common.SftpPathNotFoundException) { throw new McpToolException($"상위 폴더가 없습니다: {parent}"); }
-        return real.Length > 0 && real != parent ? L.F("\n⚠ 상위 경로가 심볼릭 링크를 거칩니다 — 실제 위치: {0}", McpHelpers.VisibleControlChars(real)) : "";
+        return real.Length > 0 && real != parent ? L.F("\n⚠ 상위 경로가 심볼릭 링크를 거칩니다 — 실제 위치: {0}", McpHelpers.OneLine(real)) : "";
     }
 
     /// <summary>
@@ -181,7 +181,7 @@ public partial class MainWindow
             catch (Exception ex)
             {
                 AuditLog.Write(tool, targets, logged, $"실패: {ex.Message}");
-                throw new McpToolException($"실패: {ex.Message}" + (progress?.Invoke() is { Length: > 0 } p ? $" ({p})" : ""));
+                throw new McpToolException($"실패: {McpSftpOutput.Error(ex)}" + (progress?.Invoke() is { Length: > 0 } p ? $" ({p})" : ""));
             }
         }
         finally
@@ -299,7 +299,7 @@ public partial class MainWindow
                         {
                             if (capped) return;
                             if (depth == 0 && preview.Count < 10)
-                                preview.Add($"  {(f.IsSymbolicLink ? "link" : f.IsDirectory ? "dir" : "file")}  {McpHelpers.VisibleControlChars(f.Name)}");
+                                preview.Add($"  {(f.IsSymbolicLink ? "link" : f.IsDirectory ? "dir" : "file")}  {McpHelpers.OneLine(f.Name)}");
                             // 링크(폴더를 가리키는 링크 포함)는 안으로 들어가지 않는다 — 패널의 삭제와 같은 규칙
                             Count(ChildPath(p, f.Name), f.IsDirectory && !f.IsSymbolicLink, f.IsSymbolicLink, depth + 1);
                         }
@@ -367,7 +367,7 @@ public partial class MainWindow
                     catch (Exception ex) when (multi && !capHit && !treeChanged &&
                         ex is Renci.SshNet.Common.SftpPermissionDeniedException or Renci.SshNet.Common.SftpPathNotFoundException or McpToolException or SftpRaw.UnsafeNameException)
                     {
-                        var msg = ex is Renci.SshNet.Common.SftpPermissionDeniedException ? "권한 없음" : ex.Message;
+                        var msg = ex is Renci.SshNet.Common.SftpPermissionDeniedException ? "권한 없음" : McpSftpOutput.Error(ex);
                         notDone.Add($"{tg.Path}: 실패 ({msg}, 그 전까지 {deleted - before}개 지움)");
                     }
                 }

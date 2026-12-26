@@ -173,7 +173,7 @@ public partial class MainWindow
         var otherBefore = (ssh: p.SshVaultId, rdp: p.RdpVaultId, hidden: p.HiddenInstances.Count, k8s: p.SyncClusters);
         if (!await AskApprovalAsync("cloud_update_profile", L.T("Claude 가 클라우드 프로필 설정 변경을 요청합니다"),
                 L.F("'{0}' 프로필의 설정을 바꿉니다. 이 프로필 서버들의 접속 주소·포트·로그인 계정이 함께 바뀔 수 있으니 아래 내용을 확인하세요.", label),
-                new[] { label }, string.Join("\n", changes.Shown)))
+                new[] { label }, string.Join("\n", changes.Shown), auditCommand: text))
         {
             AuditLog.Write("cloud_update_profile", new[] { label }, text, "거부");
             throw new McpToolException("사용자가 프로필 설정 변경을 거부했습니다.");

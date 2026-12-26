@@ -351,7 +351,7 @@ public static class KubeFileGuard
     /// <summary>확인 문구의 파일 한 줄: "context · 필드: 경로 → 서버". 보이지 않는 문자는 드러내고, 경로는 전체 경로로 정규화해 보인다</summary>
     public static string ConfirmLine(KubeFileRef r, int contexts = 1)
     {
-        static string One(string v) => McpHelpers.VisibleControlChars(v).Replace("\n", "\\n").Replace("\t", "\\t");
+        static string One(string v) => McpHelpers.OneLine(v);
         var line = $"{One(r.Context)} · {r.Field}: {One(Shown(r.Path))} → {(r.Server is { Length: > 0 } s ? One(s) : "?")}";
         return contexts > 1 ? line + " " + L.F("(외 context {0}개 동일)", contexts - 1) : line;
     }

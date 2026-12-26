@@ -284,7 +284,8 @@ public static partial class McpHelpers
     /// <summary>
     /// 승인 창 표시용: 보이지 않는 제어 문자를 \xNN 으로 드러낸다 (줄바꿈 \n·\r\n 과 탭은 그대로, 단독 \r 은 \r 로 표시).
     /// showTabs 이면 탭도 \t 로 드러낸다 (send_to_terminal 의 감사 로그 — 탭은 셸 자동 완성이 된다).
-    /// 폭 없는 문자·양방향 제어·줄/문단 구분자(IsInvisibleFormatChar)도 \u{XXXX} 로 보인다. 이모지 시퀀스 안의 ZWJ 는 그대로 둔다.
+    /// 폭 없는 문자·양방향 제어·줄/문단 구분자(IsInvisibleFormatChar)와 보통 공백과 구분되지 않는 공백(IsLookalikeSpace)도 \u{XXXX} 로 보인다.
+    /// 이모지 시퀀스 안의 ZWJ 는 그대로 둔다.
     /// </summary>
     public static string VisibleControlChars(string text) => VisibleControlChars(text, showTabs: false);   // 메서드 그룹(Select(VisibleControlChars))으로도 쓰이므로 선택 인자 대신 오버로드
 
@@ -300,7 +301,7 @@ public static partial class McpHelpers
             else if (ch is '\n' or '\t') sb.Append(ch);
             else if (ch == '\r') sb.Append("\\r");
             else if (ch < 0x20 || ch is >= '\x7f' and <= '\x9f') sb.Append("\\x").Append(((int)ch).ToString("x2", CultureInfo.InvariantCulture));
-            else if (IsInvisibleFormatChar(text, i))
+            else if (IsLookalikeSpace(ch) || IsInvisibleFormatChar(text, i))
             {
                 // 서로게이트 쌍(유니코드 태그 문자 등)은 코드 포인트 하나로
                 var cp = char.IsHighSurrogate(ch) ? char.ConvertToUtf32(ch, text[++i]) : ch;
@@ -314,7 +315,7 @@ public static partial class McpHelpers
     /// <summary>
     /// text[i] 가 폭 없는·보이지 않는 서식 문자이거나 표시 순서를 바꾸는 문자인가:
     /// 소프트 하이픈(U+00AD), 아랍 문자 표시(U+061C), 몽골 모음 구분자(U+180E), U+200B~U+200F(폭 없는 공백·ZWNJ·ZWJ·LRM·RLM),
-    /// 줄·문단 구분자(U+2028·U+2029), U+202A~U+202E(양방향 내장·재정의), U+2060~U+2064(단어 결합자 등), U+2066~U+2069(양방향 격리), U+FEFF.
+    /// 줄·문단 구분자(U+2028·U+2029), U+202A~U+202E(양방향 내장·재정의), U+2060~U+206F(단어 결합자 · 양방향 격리 · 옛 서식 문자), U+FEFF.
     /// 단 이모지 시퀀스(가족·무지개 깃발 등) 안의 ZWJ(U+200D) 는 정상 글자로 본다 — 앞이 이모지(서로게이트 쌍의 뒷부분·U+FE0F·기호 블록)이고
     /// 뒤가 이모지(서로게이트 쌍의 앞부분·기호 블록)일 때만. 글자 사이(pro{ZWJ}d)의 ZWJ 는 그대로 걸린다.
     /// 빈칸처럼 보이는 글자·유니코드 태그 문자는 IsBlankLookingChar (McpHelpers.Remote.cs)
@@ -332,7 +333,7 @@ public static partial class McpHelpers
             return !(prevOk && nextOk);
         }
         return ch is '\u00AD' or '\u061C' or '\u180E' or '\uFEFF' or '\u2028' or '\u2029'
-            or >= '\u200B' and <= '\u200F' or >= '\u202A' and <= '\u202E' or >= '\u2060' and <= '\u2064' or >= '\u2066' and <= '\u2069'
+            or >= '\u200B' and <= '\u200F' or >= '\u202A' and <= '\u202E' or >= '\u2060' and <= '\u206F'
             || IsBlankLookingChar(text, i);
     }
 
@@ -394,11 +395,13 @@ public static partial class McpHelpers
     ///    비ASCII 바이트는 readline convert-meta 로 M-. 같은 편집 명령이 될 수 있다
     ///  - OS 가 Windows 로 보이거나 OS 를 모르는 SSH 대상이 아니다 (windowsHost — 호출부는 ShellNotKnownSh 로 넘김) —
     ///    셸이 cmd/PowerShell 일 수 있어 sh 기준 판정이 맞지 않는다
+    ///  - 비밀 값으로 표시한 입력 · 비밀번호 질문이 보이는 화면 · 다른 서버 안에 들어간 터미널이 아니다 (mustAsk) —
+    ///    기록에서 가리는 입력은 사용자가 꼭 봐야 하고, 다른 서버의 셸은 탭의 서버로 판정할 수 없다
     /// </summary>
     public static bool CanAutoApproveTerminalInput(bool settingOn, string text, bool pressEnter, bool atPrompt, Func<string, bool> isReadOnly,
-        bool localTerminal = false, bool windowsHost = false)
+        bool localTerminal = false, bool windowsHost = false, bool mustAsk = false)
     {
-        if (!settingOn || localTerminal || windowsHost || !atPrompt || !pressEnter) return false;
+        if (mustAsk || !settingOn || localTerminal || windowsHost || !atPrompt || !pressEnter) return false;
         // 끝의 줄바꿈 하나는 Enter 와 같으니 떼고 본다 (그 안에 줄바꿈이 더 있으면 여러 줄이라 아래 검사에서 걸린다)
         var line = StripOneTrailingNewline(text);
         return line.Trim().Length > 0 && IsPrintableAscii(line) && isReadOnly(line);

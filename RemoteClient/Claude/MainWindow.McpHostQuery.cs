@@ -138,7 +138,7 @@ public partial class MainWindow
                    (registered.Count > 0
                        ? "\n" + L.F("같은 주소로 등록된 호스트가 있습니다: {0}", string.Join(", ", registered.Take(5).Select(h => TextSanitizer.OneLine(h.DisplayName))))
                        : "");
-        if (!await AskApprovalAsync("open_session", L.T("Claude 가 등록하지 않은 주소에 접속을 요청합니다"), desc, new[] { target }, L.T("(빠른 연결 탭 열기)")))
+        if (!await AskApprovalAsync("open_session", L.T("Claude 가 등록하지 않은 주소에 접속을 요청합니다"), desc, new[] { target }, L.T("(빠른 연결 탭 열기)"), auditCommand: command))
         {
             AuditLog.Write("open_session", new[] { target }, command, "거부");
             throw new McpToolException("사용자가 빠른 연결을 거부했습니다.");

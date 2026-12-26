@@ -264,7 +264,7 @@ public partial class MainWindow
         if (!await AskApprovalAsync("bulk_update_hosts",
                 edit.ClearOwnCredentials ? L.F("Claude 가 호스트 {0}개 일괄 편집을 요청합니다 (되돌릴 수 없는 항목 포함)", changing.Count)
                                          : L.F("Claude 가 호스트 {0}개 일괄 편집을 요청합니다", changing.Count),
-                desc, labels, string.Join("\n", shown)))
+                desc, labels, string.Join("\n", shown), auditCommand: command))
         {
             AuditLog.Write("bulk_update_hosts", labels, command, "거부");
             throw new McpToolException("사용자가 일괄 편집을 거부했습니다.");
@@ -354,7 +354,7 @@ public partial class MainWindow
                    (changes.Text.Any(McpHostRules.IsRisky)
                        ? "\n" + L.T("⚠ 복사본의 주소·포트·Vault 계정·점프 서버·RD 게이트웨이도 함께 바꿉니다. 복사된 계정이 그 서버·경로로 쓰이니 확인하세요.")
                        : "\n" + L.T("나중에 복사본의 주소를 바꾸면 이 계정이 다른 서버에 쓰입니다."));
-        if (!await AskApprovalAsync("duplicate_host", L.T("Claude 가 호스트 복제를 요청합니다"), desc, new[] { srcLabel }, shown))
+        if (!await AskApprovalAsync("duplicate_host", L.T("Claude 가 호스트 복제를 요청합니다"), desc, new[] { srcLabel }, shown, auditCommand: summary))
         {
             AuditLog.Write("duplicate_host", new[] { srcLabel }, summary, "거부");
             throw new McpToolException("사용자가 호스트 복제를 거부했습니다.");
@@ -404,7 +404,7 @@ public partial class MainWindow
         var cmd = "(탭 열기" + (usePublic != null ? $", {mode} 주소" : "") + ")";
         var approved = targets.Count > ConnectApprovalThreshold;
         if (approved && !await AskApprovalAsync("connect_hosts", L.F("Claude 가 호스트 {0}개에 접속을 요청합니다", targets.Count),
-                L.T("호스트마다 세션 탭을 열고 저장된 계정으로 로그인합니다."), labels, L.T("(탭 열기)")))
+                L.T("호스트마다 세션 탭을 열고 저장된 계정으로 로그인합니다."), labels, L.T("(탭 열기)"), auditCommand: cmd))
         {
             AuditLog.Write("connect_hosts", labels, cmd, "거부");
             throw new McpToolException("사용자가 여러 호스트 접속을 거부했습니다.");

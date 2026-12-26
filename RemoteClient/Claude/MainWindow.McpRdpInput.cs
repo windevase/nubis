@@ -250,7 +250,7 @@ public partial class MainWindow
                 session_id = new { type = "integer" },
                 text = new { type = "string" },
                 press_enter = new { type = "boolean", description = "끝에 Enter (기본 true)" },
-                secret = new { type = "boolean", description = "비밀번호·OTP 칸에 넣는 값이면 true — 감사 로그와 결과에 글자 대신 글자 수만 남긴다 (한 줄만, 승인 창에는 그대로 보임). 명령에는 쓰지 말 것" },
+                secret = new { type = "boolean", description = "비밀번호·OTP 칸에 넣는 값이면 true — 감사 로그와 결과에 글자 대신 글자 수와 짧은 해시만 남긴다 (한 줄만, 승인 창에는 그대로 보임). 명령에는 쓰지 말 것" },
                 capture_after = CaptureArgs, wait_ms = WaitArgs, max_width = WidthArgs, after_user_stop = AfterUserStopArg,
             }, "text"),
             a => OnUiAsync(async () =>
@@ -263,16 +263,15 @@ public partial class MainWindow
                 catch (ArgumentException ex) { throw new McpToolException(ex.Message); }
                 if (enter) events.AddRange(RdpKeys.EnterEvents());
                 var shown = text + (enter ? "\n⏎ Enter" : "");
-                var secret = BoolArg(a, "secret") == true;
-                // 명령을 기록에서 숨기는 데 쓰지 못하게 비밀번호 칸에 들어갈 만한 한 줄만
-                if (secret && (text.Length is 0 or > 256 || text.IndexOfAny(new[] { '\r', '\n' }) >= 0))
-                    throw new McpToolException("secret=true 는 비밀번호·OTP 한 줄(256자 이하)에만 쓸 수 있습니다.");
-                var logged = "rdp_type " + (secret ? $"(비밀 값, {text.Length}자)" : McpHelpers.VisibleControlChars(text)) + (enter ? " ⏎" : "");
+                var secret = McpArgs.Flag(a, "secret");   // 형식이 다르면("true" 문자열) 오류 — 조용히 무시하면 비밀번호가 로그에 남는다
+                // 비밀번호 칸에 들어갈 만한 한 줄만. 그래도 명령을 넣을 수는 있으므로 승인 창에 가린다고 밝히고 로그에 글자 수·짧은 해시를 남긴다
+                if (secret && McpHelpers.SecretInputProblem(text) is { } secretProblem) throw new McpToolException(secretProblem);
+                var logged = "rdp_type " + (secret ? McpHelpers.SecretForAudit(text, "비밀 값으로 표시한 입력") : McpHelpers.VisibleControlChars(text)) + (enter ? " ⏎" : "");
                 return await RdpActAsync(a, "rdp_type", logged, grant: false, (_, ih, ct) => RdpInputSender.KeysAsync(ih, events, ct),
                     approval: (L.T("Claude 가 원격 데스크톱에 글자 입력을 요청합니다"),
                         (enter ? L.T("아래 RDP 화면에서 지금 포커스를 가진 창에 글자를 입력하고 Enter 를 누릅니다.")
                                : L.T("아래 RDP 화면에서 지금 포커스를 가진 창에 글자를 입력합니다.")) +
-                        (secret ? "\n" + L.T("⚠ Claude 가 비밀 값이라고 표시한 입력이라 감사 로그에는 글자 수만 남습니다. 비밀번호가 아니라 명령이면 거부하세요.") : ""),
+                        (secret ? "\n" + McpHelpers.SecretNotice() : ""),
                         shown));
             }));
     }
@@ -366,7 +365,7 @@ public partial class MainWindow
             RdpGrant? grantObj = null;
             CancellationToken grantStop = default;
             if (grant) { grantObj = await EnsureRdpControlAsync(tab, tool, action, gen); grantStop = grantObj.Stop.Token; }
-            else if (approval is { } ap && !await AskApprovalAsync(tool, ap.Title, ap.Description, new[] { SessionTargetForUser(tab) }, ap.Shown, action))
+            else if (approval is { } ap && !await AskApprovalAsync(tool, ap.Title, ap.Description, new[] { SessionTargetForUser(tab) }, ap.Shown, action, auditTargets: new[] { target }))
             {
                 AuditLog.Write(tool, new[] { target }, action, "거부");
                 throw new McpToolException("사용자가 입력을 거부했습니다.");
@@ -575,7 +574,7 @@ public partial class MainWindow
         var target = SessionAuditTarget(tab);
         var desc = L.F("승인하면 {0}분 동안 이 RDP 연결에서 Claude 의 마우스 클릭·끌기·스크롤·키 조합 입력을 다시 묻지 않습니다. 글자 입력은 매번 따로 승인을 받고, 모든 동작은 감사 로그에 남습니다. 탭 우클릭 메뉴에서 언제든 끝낼 수 있습니다.", RdpControlMinutes) +
                    "\n" + L.T("주의: 클릭·키 조합만으로도 원격에서 프로그램을 실행하거나 이전 명령을 다시 실행할 수 있고, 클립보드 공유가 켜져 있으면 이 PC 의 클립보드 내용이 원격에 붙여넣어질 수 있습니다.");
-        if (!await AskApprovalAsync(tool, L.T("Claude 가 원격 데스크톱 화면 조작을 요청합니다"), desc, new[] { SessionTargetForUser(tab) }, action))
+        if (!await AskApprovalAsync(tool, L.T("Claude 가 원격 데스크톱 화면 조작을 요청합니다"), desc, new[] { SessionTargetForUser(tab) }, action, auditTargets: new[] { target }))
         {
             AuditLog.Write(tool, new[] { target }, action, "거부");
             throw new McpToolException("사용자가 화면 조작을 거부했습니다.");

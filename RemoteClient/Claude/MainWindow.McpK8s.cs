@@ -303,7 +303,7 @@ public partial class MainWindow
                      : L.F("Claude 가 클러스터 '{0}' 의 파드 셸 탭 열기를 요청합니다", McpHelpers.OneLine(c.Name)),
                 logs ? L.F("승인하면 파드 {0} 의 로그를 이 PC 의 kubectl 로 따라 읽는 탭을 엽니다 (Claude 는 read_terminal 로 볼 수 있음).", target)
                      : L.F("승인하면 파드 {0} 안에서 셸(bash 또는 sh)이 열린 탭을 엽니다. 그 탭에 입력하는 명령은 파드 안에서 실행됩니다.", target),
-                new[] { label }, line));
+                new[] { label }, line, auditTargets: new[] { McpHelpers.VisibleControlChars(c.Name) }));
             if (!approved)
             {
                 AuditLog.Write("open_k8s_session", new[] { McpHelpers.VisibleControlChars(c.Name) }, line, "거부");

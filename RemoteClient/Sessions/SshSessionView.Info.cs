@@ -18,7 +18,7 @@ public sealed partial class SshSessionView
             $"서버: {_host.DisplayName} ({_host.Address}:{_host.Port})" + (_host.Jump is { } j ? $" · 점프 서버 {j.DisplayName}" : ""),
             $"연결: {MainWindow.StatusText(_status)}",
         };
-        if (_status != SessionStatus.Connected) return string.Join("\n", lines);
+        if (_status != SessionStatus.Connected) return Finish();
 
         var screen = await _term.ReadPromptScreenAsync(8);
         var onCursor = TerminalCwd.CursorLineHasText(screen);
@@ -33,7 +33,7 @@ public sealed partial class SshSessionView
             lines.Add(there != null ? $"현재 폴더: {there} ({where} 의 폴더, 프롬프트에서 읽은 값)" : "현재 폴더: 알 수 없음 (다른 서버·컨테이너)");
             if (promptUser != null) lines.Add($"현재 셸 사용자: {promptUser}");
             lines.Add(promptUser != null ? "상태: 셸 프롬프트 (명령 입력 대기)" : "상태: 프롬프트가 보이지 않음 — 명령 실행 중이거나 프로그램·질문 화면일 수 있음");
-            return string.Join("\n", lines);
+            return Finish();
         }
         if (promptUser != null && promptUser != _authUser) lines.Add($"현재 셸 사용자: {promptUser} (sudo su - 등으로 전환됨)");
 
@@ -53,7 +53,17 @@ public sealed partial class SshSessionView
         lines.Add(atPrompt ? "상태: 셸 프롬프트 (명령 입력 대기)" : "상태: 프롬프트가 보이지 않음 — 명령 실행 중이거나 프로그램(vim·mysql 등)·질문(비밀번호 등) 화면일 수 있음");
         if (_sftp is { IsOpen: true } panel)
             lines.Add($"SFTP 패널: {(panel.RunAs != null ? $"{panel.RunAs} 권한 (sudo)" : "로그인 계정")} · 홈 {panel.Home}");
-        return string.Join("\n", lines.Select(McpHelpers.OneLine));   // 폴더·사용자 이름은 서버가 보낸 값 — 다른 줄을 꾸미지 못하게
+        return Finish();
+
+        string Finish() => string.Join("\n", lines.Select(McpHelpers.OneLine));   // 폴더·사용자 이름은 서버가 보낸 값 — 다른 줄을 꾸미지 못하게
+    }
+
+    /// <summary>터미널이 지금 다른 서버·컨테이너 안에 있으면 그 이름 (한 줄로 정리, 60자까지), 아니면 null — send_to_terminal 의 승인 창·감사 로그용</summary>
+    internal async Task<string?> OtherHostNameAsync()
+    {
+        if (_status != SessionStatus.Connected || !CheckOtherHost(await _term.ReadPromptScreenAsync(8))) return null;
+        var name = McpHelpers.OneLine(_otherHost);
+        return name.Length > 60 ? name[..60] + "…" : name;
     }
 
     /// <summary>화면에 셸 프롬프트가 보이는가 (send_to_terminal 의 읽기 전용 자동 승인 조건)</summary>

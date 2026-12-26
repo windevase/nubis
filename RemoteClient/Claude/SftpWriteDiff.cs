@@ -46,7 +46,13 @@ public sealed record SftpWriteDiff(string Display, string Audit, int ChangedLine
         var hunks = Compare(a, b);
         int removed = hunks.Sum(h => h.OldCount), added = hunks.Sum(h => h.NewCount);
         var format = oldBytes == null ? [] : FormatChanges(a, b, hunks, oldBom, newBom);
-        if (oldBytes == null && EolKinds(b) is { } k && k != "LF") head.Append($"\n줄 끝: {k}");
+        if (oldBytes == null)
+        {
+            // 새 파일은 비교할 이전 내용이 없으니 보이지 않는 형식을 그대로 밝힌다 (BOM 이 붙은 #! 스크립트는 실행되지 않고, 끝 줄바꿈이 없는 cron 파일은 마지막 줄이 무시될 수 있다)
+            if (EolKinds(b) is { } k && k != "LF") head.Append($"\n줄 끝: {k}");
+            if (newBom) head.Append("\nUTF-8 BOM 있음");
+            if (b.Count > 0 && b[^1].Eol.Length == 0) head.Append("\n파일 끝 줄바꿈 없음");
+        }
         foreach (var f in format) head.Append('\n').Append(f);
 
         var audit = new StringBuilder(head.ToString());
