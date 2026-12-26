@@ -61,6 +61,7 @@ public sealed partial class SshSessionView
             _lastCwd = null;
             _promptCwd = null;
             _lastPromptScreen = null;
+            _promptSeq++;
             _pickedFolder = null;
             _inOtherUser = false;
             _otherUserCwd = null;
@@ -70,7 +71,7 @@ public sealed partial class SshSessionView
                 ? checkedFolder.Folder
                 : TerminalCwd.Resolve(screen, panel.Home, panel.Home);
             if (cwd != null) _promptCwd = cwd;
-            await panel.FollowAsync(cwd ?? panel.Home);
+            await panel.FollowAsync(cwd != null && MayAutoFollow(cwd) ? cwd : panel.Home);
         }
         finally
         {
@@ -103,7 +104,7 @@ public sealed partial class SshSessionView
         if (_lastCwd == null && TerminalCwd.AbsoluteFolder(screen) is { } cwd && cwd != _otherUserCwd)
         {
             _otherUserCwd = cwd;
-            if (SettingsStore.Current.SftpFollowTerminal && _sftp.IsVisible) _ = _sftp.FollowAsync(cwd);
+            if (SettingsStore.Current.SftpFollowTerminal && _sftp.IsVisible) _ = AutoFollowAsync(_sftp, cwd);
         }
         return true;
     }

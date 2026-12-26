@@ -124,6 +124,7 @@ public sealed partial class SshSessionView : UserControl, ISessionView
     {
         if (_shell != null && _status == SessionStatus.Connected)
         {
+            if (d.Contains('\r')) NoteEnterLine(_term.EnterLine);
             _userSwitch.Input(d, _term.EnterLine);
             SendRaw(d);
             if (d.Contains('\r'))
