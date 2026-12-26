@@ -256,7 +256,7 @@ public partial class MainWindow
         var ct = McpRequest.Token;
         var kind = McpCloudHelpers.ParseProvider(Arg(a, "provider"))
                    ?? throw new McpToolException($"provider 는 {string.Join(", ", McpCloudHelpers.ProviderNames)} 중 하나입니다.");
-        var requested = ListArg(a, "profiles");
+        var requested = McpArgs.List(a, "profiles");   // 숫자 이름(따옴표 없는 123456)을 말없이 빼지 않고 오류로
         if (requested.Count == 0) throw new McpToolException("profiles 가 필요합니다 (후보 이름 목록 또는 [\"all\"]).");
         var provider = CloudProviders.Get(kind);
         var label = CloudProviders.Label(kind);

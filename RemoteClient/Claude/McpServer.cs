@@ -521,11 +521,8 @@ public sealed partial class McpServer : IDisposable
     private static object ToolResult(string text, bool isError) =>
         new { content = new[] { new { type = "text", text } }, isError };
 
-    private static void Log(string msg)
-    {
-        try { LogFiles.Rotate(Path.Combine(AppPaths.DataDir, "error.log"));
-            File.AppendAllText(Path.Combine(AppPaths.DataDir, "error.log"), $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] {msg}\r\n"); } catch { }
-    }
+    // 감사 로그가 대신 쓰는 error.log 와 같은 잠금을 쓴다 (따로 열면 겹친 순간 한쪽 기록이 공유 위반으로 사라진다)
+    private static void Log(string msg) => ErrorLog.Write(msg);
 
     private volatile bool _disposed;
 

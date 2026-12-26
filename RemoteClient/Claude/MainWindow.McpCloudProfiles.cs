@@ -132,7 +132,7 @@ public partial class MainWindow
                                               (depNames.Count > 30 ? $" 외 {depNames.Count - 30}개" : "") : "");
         // 승인 창의 명령 칸은 화면 언어로 (클러스터·점프 호스트는 위 설명에 이미 번역돼 있음)
         var shown = L.F("프로필 제거: {0} — 동기화된 호스트 {1}개를 Nubis 목록에서 제거", $"{label} ({TextSanitizer.OneLine(p.Name)})", count);
-        if (!await AskApprovalAsync("cloud_remove_profile", L.T("Claude 가 클라우드 프로필 제거를 요청합니다"), description, new[] { label }, shown))
+        if (!await AskApprovalAsync("cloud_remove_profile", L.T("Claude 가 클라우드 프로필 제거를 요청합니다"), description, new[] { label }, shown, auditCommand: command))
         {
             AuditLog.Write("cloud_remove_profile", new[] { label }, command, "거부");
             throw new McpToolException("사용자가 프로필 제거를 거부했습니다.");

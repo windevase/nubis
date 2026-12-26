@@ -426,6 +426,14 @@ internal static partial class McpImport
     }
 
     /// <summary>
+    /// 붙여 넣은 ssh_config 의 Include 줄 (정리해서, 승인 창 표시용). 따라 읽는 파일도 Claude 가 고른 경로라 path 와 같이 읽기 승인을 받는다.
+    /// 파서의 줄 나누기·키 해석을 흉내 내지 않고 "include" 가 든 줄을 모두 고른다 — 넘치게 물을 수는 있어도 빠뜨리지 않는다
+    /// </summary>
+    public static List<string> PastedIncludeLines(McpImportArgs args) =>
+        args is not { Source: McpImportSource.SshConfig, Text: { } text } ? new()
+            : text.Split('\n').Where(l => l.Contains("include", StringComparison.OrdinalIgnoreCase)).Select(l => McpHelpers.OneLine(l.Trim())).ToList();
+
+    /// <summary>
     /// Include(ssh_config) · group_vars(ansible) 처럼 파서가 따라 읽는 파일 검사. BlockedPathReason 에 더해 네트워크 경로(UNC)도 막는다 —
     /// Claude 가 넘긴 text 의 "Include \\서버\공유\x" 로 이 PC 가 외부 SMB 서버에 Windows 자격 증명(NTLM)으로 접속하지 않게.
     /// path 인자와 달리 사용자가 경로를 직접 보지 못하는 곳이라 더 엄격하게 본다. 문제 없으면 null

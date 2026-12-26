@@ -42,7 +42,7 @@ public partial class MainWindow
             {
                 source = new { type = "string", @enum = new[] { "table", "ssh_config", "mremoteng", "ansible", "ad", "rdp" } },
                 text = new { type = "string", description = "붙여 넣은 내용 (table: 표 · ansible: 인벤토리 · ssh_config / mremoteng 도 가능). path 와 함께 쓰지 않음" },
-                path = new { type = "string", description = "이 PC 의 파일 경로 (ssh_config / mremoteng 는 생략 시 기본 위치). 기본 위치가 아니면 읽기 전에 앱이 사용자 승인을 받음. Nubis 데이터 폴더·개인키·.env·네트워크 경로(UNC)는 읽지 않음" },
+                path = new { type = "string", description = "이 PC 의 파일 경로 (ssh_config / mremoteng 는 생략 시 기본 위치). 기본 위치가 아니면(text 의 ssh_config 에 Include 가 있을 때도) 읽기 전에 앱이 사용자 승인을 받음. Nubis 데이터 폴더·개인키·.env·네트워크 경로(UNC)는 읽지 않음" },
                 domain = new { type = "string", description = "ad: 도메인 DNS 이름 (예: corp.example.com). 생략 시 이 PC 의 도메인" },
                 server = new { type = "string", description = "ad: 도메인 컨트롤러 주소 (생략 시 도메인 이름으로 DNS 조회, 'host:port' 가능)" },
                 search_base = new { type = "string", description = "ad: 검색 기준 DN (생략 시 도메인 루트)" },
@@ -110,6 +110,7 @@ public partial class MainWindow
             McpImportSource.MRemoteNg => MRemoteNgImport.DefaultPath,
             _ => null,
         };
+        if (McpImport.PastedIncludeLines(args) is { Count: > 0 } includes) { await ApproveImportIncludesAsync(includes); return; }
         if (!McpImport.NeedsReadApproval(args, defaultPath)) return;
         // 읽을 수 없는 경로는 묻지 않고 바로 거부한다 (사용자에게 승인할 것처럼 보이지 않게)
         var sshDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".ssh");
@@ -130,6 +131,28 @@ public partial class MainWindow
                 throw new McpToolException("사용자가 파일 읽기를 거부했습니다. 서버 목록을 text 로 넘기거나 다른 파일을 사용자에게 확인하세요.");
             }
             AuditLog.Write("import_hosts", new[] { full }, command, "파일 읽기 승인");
+            _importReadApprovals[key] = DateTime.UtcNow;
+            return true;
+        });
+    }
+
+    /// <summary>붙여 넣은 ssh_config 의 Include 로 이 PC 의 파일을 읽기 전 승인 — 어떤 파일인지 Include 줄을 모두 보여 준다. 같은 줄이면 10분 동안 다시 묻지 않는다</summary>
+    private async Task ApproveImportIncludesAsync(List<string> includes)
+    {
+        var lines = string.Join("\n", includes);
+        var key = $"ssh_config include|{lines}";
+        await OnUiAsync(async () =>
+        {
+            if (_importReadApprovals.TryGetValue(key, out var at) && DateTime.UtcNow - at <= ImportReadReuseWindow) return true;
+            var targets = new[] { "ssh_config (붙여 넣은 내용의 Include)" };
+            if (!await AskApprovalAsync("import_hosts", L.T("Claude 가 이 PC 의 파일 읽기를 요청합니다"),
+                    L.T("Claude 가 넘긴 SSH 설정에 다른 파일을 불러오는 Include 가 있습니다. 승인하면 아래 줄이 가리키는 이 PC 의 파일(그 파일이 다시 Include 하는 파일 포함)을 읽고, 그 안의 서버 이름·주소·사용자명이 Claude 대화에 들어갑니다. 상대 경로는 ~/.ssh 기준입니다. 호스트 등록은 따로 승인을 받습니다."),
+                    new[] { L.T("SSH 설정의 Include") }, lines, auditTargets: targets))
+            {
+                AuditLog.Write("import_hosts", targets, lines, "파일 읽기 거부");
+                throw new McpToolException("사용자가 Include 파일 읽기를 거부했습니다. Include 줄을 빼고 호스트를 text 에 직접 적어 다시 요청하세요.");
+            }
+            AuditLog.Write("import_hosts", targets, lines, "파일 읽기 승인");
             _importReadApprovals[key] = DateTime.UtcNow;
             return true;
         });
@@ -310,7 +333,7 @@ public partial class MainWindow
                 if (args.Apply && TakeAdApproval(approvalKey)) { reused = true; return true; }
                 var yes = await AskApprovalAsync("import_hosts", L.T("Claude 가 현재 Windows 로그인으로 Active Directory 조회를 요청합니다"),
                     L.T("이 PC 의 도메인이 아니거나 서버를 직접 지정한 조회입니다. 현재 Windows 로그인 정보로 아래 서버에 인증해 컴퓨터 목록을 읽습니다. 사내 도메인 컨트롤러가 아니면 그 서버가 Windows 인증(NTLM)을 받게 되니 주소를 확인하세요.") + plainPort,
-                    new[] { L.F("도메인: {0}", domain), L.F("도메인 컨트롤러: {0}", args.Server ?? domain) }, command);
+                    new[] { L.F("도메인: {0}", domain), L.F("도메인 컨트롤러: {0}", args.Server ?? domain) }, command, auditTargets: auditTargets);
                 if (yes && !args.Apply) RememberAdApproval(approvalKey);
                 return yes;
             });
@@ -335,7 +358,7 @@ public partial class MainWindow
                 var reused = args.Apply && TakeAdApproval(approvalKey);
                 if (!reused && !await AskApprovalAsync("import_hosts", L.T("Claude 가 Vault 계정으로 Active Directory 조회를 요청합니다"),
                         L.T("아래 Vault 계정의 사용자명·비밀번호로 도메인 컨트롤러에 로그인해 컴퓨터 목록을 읽습니다. 서버가 사내 도메인 컨트롤러가 맞는지 확인하세요. 비밀번호는 Claude 에 전달되지 않습니다.") + plainPort,
-                        new[] { L.F("Vault 계정: {0} ({1})", v.Name, v.Username), L.F("도메인 컨트롤러: {0}", args.Server ?? domain) }, command))
+                        new[] { L.F("Vault 계정: {0} ({1})", v.Name, v.Username), L.F("도메인 컨트롤러: {0}", args.Server ?? domain) }, command, auditTargets: auditTargets))
                 {
                     AuditLog.Write("import_hosts", auditTargets, command, "AD 조회 거부");
                     throw new McpToolException("사용자가 Vault 계정으로 AD 조회하는 것을 거부했습니다.");
@@ -429,7 +452,7 @@ public partial class MainWindow
                           // .rdp 의 RD 게이트웨이 · ssh_config 의 점프 서버 — 로그인이 그 서버를 지나간다 (add_host rdp_gateway 승인과 같은 안내)
                           (McpImport.AnyRoutingHost(selected) ? L.T("\n점프 서버·RD 게이트웨이를 거쳐 접속하면 로그인이 그 서버를 지나갑니다. 믿을 수 있는 서버인지 확인하세요.") : "");
         if (!await AskApprovalAsync("import_hosts", L.F("Claude 가 호스트 {0}개 가져오기를 요청합니다", selected.Count),
-                description, McpImport.ApprovalTargets(selected), command))
+                description, McpImport.ApprovalTargets(selected), command, auditTargets: auditTargets))
         {
             AuditLog.Write("import_hosts", auditTargets, command, "거부");
             throw new McpToolException("사용자가 가져오기를 거부했습니다.");

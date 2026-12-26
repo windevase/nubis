@@ -73,7 +73,7 @@ public partial class MainWindow
                 var ok = await AskApprovalAsync("add_port_forward", L.T("Claude 가 포트 포워딩 열기를 요청합니다"),
                     L.F("이 PC 의 {0} 으로 들어오는 연결을 SSH 서버를 거쳐 {1} 로 보냅니다 (이 탭에서만, 탭을 닫으면 닫힘). 이 PC 의 다른 프로그램도 이 포트를 쓸 수 있습니다.",
                         PortForwards.LocalAddress(rule.LocalPort), PortForwards.TargetAddress(rule.TargetHost, rule.TargetPort)),
-                    new[] { SessionTargetForUser(tab) }, what);
+                    new[] { SessionTargetForUser(tab) }, what, auditTargets: new[] { target });
                 if (!ok)
                 {
                     AuditLog.Write("add_port_forward", new[] { target }, what, "거부");

@@ -345,7 +345,7 @@ internal static class McpK8sRules
     }
 
     // 줄바꿈·탭은 글자로 드러낸다 (값 안 줄바꿈으로 승인 창에 다른 줄처럼 보이게 하지 못하게). 그 밖의 제어·양방향 문자는 VisibleControlChars
-    private static string OneLine(string v) => McpHelpers.VisibleControlChars(v).Replace("\n", "\\n").Replace("\t", "\\t");
+    private static string OneLine(string v) => McpHelpers.OneLine(v);
 
     /// <summary>승인 창에 보일 (명령 줄, env 줄) 전체 — 자르기 전. env 줄은 환경 변수가 없으면 null</summary>
     private static (string Command, string? Env) ExecLines(string command, IReadOnlyList<string> args, IReadOnlyList<string> envNames, IReadOnlyList<string>? envValues)
@@ -431,7 +431,6 @@ internal static class McpK8sRules
     /// </summary>
     public static string AuthProviderApprovalText(string context, Kubeconfig.AuthProviderInfo info, int max = 300)
     {
-        static string OneLine(string v) => McpHelpers.VisibleControlChars(v).Replace("\n", "\\n").Replace("\t", "\\t");
         static string Clip(string v, int max) => v.Length > max ? v[..max] + " …" : v;
         var items = info.Config.Select(c => c.Value != null ? $"{c.Key}={c.Value}" : $"{c.Key} ({L.T("값 숨김")})");
         var line = OneLine(context) + ": auth-provider " + OneLine(info.Name);

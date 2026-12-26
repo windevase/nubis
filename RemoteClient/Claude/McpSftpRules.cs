@@ -323,7 +323,17 @@ public static class McpSftpRules
         if (string.IsNullOrEmpty(real)) return false;
         var a = requested.TrimEnd('/');
         var b = real.TrimEnd('/');
-        return a != b && McpHelpers.IsSensitiveRemotePath(real);
+        return a != b && (McpHelpers.IsSensitiveRemotePath(real) || LooksLikeNetworkPath(real));
+    }
+
+    /// <summary>
+    /// 네트워크 공유(//서버/공유 · \\서버\공유)나 장치 경로(\??\…)로 풀릴 수 있는 원격 경로인가. 대상이 Windows OpenSSH 서버면 경로를 묻기만 해도
+    /// 그 서버가 로그인 계정으로 공유에 접속할 수 있다(NTLM). 리눅스에서는 '/' 하나로 쓰면 되고, 역슬래시로 시작하는 이름은 사실상 없다
+    /// </summary>
+    public static bool LooksLikeNetworkPath(string path)
+    {
+        var p = path.TrimStart();
+        return p.StartsWith('\\') || p.Length >= 2 && p[0] == '/' && p[1] is '/' or '\\';
     }
 
     /// <summary>
@@ -332,7 +342,7 @@ public static class McpSftpRules
     /// 거부 목록만 쓰지 않는다 (/opt/app/config.yml · /etc/mysql/debian.cnf 처럼 비밀번호가 든 앱 설정을 다 적을 수 없음)
     /// </summary>
     public static bool ReadAutoApprovable(string path) =>
-        path is not ("-" or "/dev/null") && ReadOnlyCommands.ReadAllowedLinux(path, null) && !McpHelpers.IsSensitiveRemotePath(path);
+        path is not ("-" or "/dev/null") && !LooksLikeNetworkPath(path) && ReadOnlyCommands.ReadAllowedLinux(path, null) && !McpHelpers.IsSensitiveRemotePath(path);
 
     /// <summary>허용 위치의 시스템 파일이 배포판에서 흔히 가리키는 실제 파일 (/etc/os-release → /usr/lib/os-release, RHEL 9 의 /etc/nsswitch.conf → /etc/authselect/nsswitch.conf, /proc/net → /proc/PID/net 등) — 실제 경로 판단에만 쓴다</summary>
     private static readonly System.Text.RegularExpressions.Regex SystemLinkTargetRx = new(

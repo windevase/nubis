@@ -103,7 +103,7 @@ public partial class ApprovalDialog : Window
     /// \n · \u{2028} 로 바꿔 한 항목이 여러 대상처럼 보이지 않게 한다 (호스트 이름은 클라우드 태그 등 외부 값)
     /// </summary>
     internal static string TargetsDisplay(IReadOnlyList<string> targets) =>
-        string.Join("\n", targets.Select(t => ShowSeparators(McpHelpers.VisibleControlChars(t)).Replace("\n", "\\n")));
+        string.Join("\n", targets.Select(t => McpHelpers.OneLine(t)));
 
     /// <summary>VisibleControlChars 가 그대로 두는 줄 구분자(U+2028)·문단 구분자(U+2029)도 드러낸다 — WPF 는 이것을 줄바꿈으로 그린다</summary>
     internal static string ShowSeparators(string text) =>

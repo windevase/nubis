@@ -199,7 +199,7 @@ public partial class MainWindow
             var title = plan.Remove.Count > 0 ? L.T("Claude 가 쿠버네티스 클러스터 제거를 요청합니다") : L.T("Claude 가 클러스터 동기화 설정 변경을 요청합니다");
             if (!await AskApprovalAsync("find_k8s_clusters", title, string.Join("\n", desc),
                     names.Take(20).Concat(names.Count > 20 ? new[] { L.F("… 외 {0}개", names.Count - 20) } : Array.Empty<string>()).ToList(),
-                    command))
+                    command, auditTargets: auditTargets))
             {
                 AuditLog.Write("find_k8s_clusters", auditTargets, command, "거부");
                 throw new McpToolException("사용자가 거부했습니다. 클러스터 동기화도 바꾸지 않았고 찾기·제거도 하지 않았습니다." +

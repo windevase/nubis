@@ -278,7 +278,7 @@ public partial class MainWindow
             // 연결된 탭 + SFTP 편집 중인 파일이 있는 탭 (끊긴 탭이라도 편집 중이면 어느 탭인지 보이게)
             var shown = (live.Count > 0 ? closing.Where(t => t.Status != SessionStatus.Disconnected || SftpEditingCount(t) > 0) : closing)
                 .Select(SessionTargetForUser).ToList();
-            if (!await AskApprovalAsync("close_sessions", L.T("Claude 가 세션 탭 여러 개 닫기를 요청합니다"), desc, shown, L.T("(탭 닫기)")))
+            if (!await AskApprovalAsync("close_sessions", L.T("Claude 가 세션 탭 여러 개 닫기를 요청합니다"), desc, shown, L.T("(탭 닫기)"), auditCommand: command, auditTargets: targets))
             {
                 AuditLog.Write("close_sessions", targets, command, "거부");
                 throw new McpToolException("사용자가 탭 닫기를 거부했습니다.");

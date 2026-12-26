@@ -117,7 +117,7 @@ public partial class MainWindow
         }
         var approvalTargets = auditTargets.Take(20).Concat(auditTargets.Count > 20 ? new[] { L.F("… 외 {0}개", auditTargets.Count - 20) } : Array.Empty<string>()).ToList();
         if (!await OnUiAsync(() => AskApprovalAsync("import_k8s_clusters", L.F("Claude 가 kubeconfig 에서 클러스터 {0}개 가져오기를 요청합니다", importable.Count),
-                description, approvalTargets, command)))
+                description, approvalTargets, command, auditTargets: auditTargets)))
         {
             AuditLog.Write("import_k8s_clusters", auditTargets, command, "거부");
             throw new McpToolException("사용자가 클러스터 가져오기를 거부했습니다.");

@@ -20,11 +20,13 @@ public partial class MainWindow
     /// 승인 창은 한 번에 하나만 띄운다 (_approvalGate): 다른 요청의 승인 창이 열려 있으면 그 창이 닫힐 때까지 비동기로 기다린다.
     /// 예전에는 두 번째 요청의 모달 창이 첫 창 위에 겹쳐 떠(중첩 메시지 루프), 첫 창을 승인해도 두 번째 창에 답할 때까지 실행되지 않았다.
     /// 기다리는 중에도 요청 취소를 반영한다.
-    /// auditCommand: 취소를 감사 로그에 남길 때 command 대신 쓸 문구 (승인 창에는 파일 내용이 보이지만 로그에는 남기면 안 되는 sftp_write).
+    /// auditCommand · auditTargets: 취소를 감사 로그에 남길 때 command · targets 대신 쓸 문구 — 거부 때의 로그 줄과 같은 값을 넘긴다
+    /// (승인 창에는 번역된 문구 · 파일 내용 · 비밀 값이 보이지만 로그는 한국어 원문이고 내용 · 비밀을 남기지 않는다). 창과 로그가 같으면 생략.
     /// </summary>
-    private async Task<bool> AskApprovalAsync(string tool, string title, string description, IReadOnlyList<string> targets, string command, string? auditCommand = null)
+    private async Task<bool> AskApprovalAsync(string tool, string title, string description, IReadOnlyList<string> targets, string command,
+        string? auditCommand = null, IReadOnlyList<string>? auditTargets = null)
     {
-        void Cancelled(bool approved) => ThrowCancelled(tool, targets, auditCommand ?? command, approved);
+        void Cancelled(bool approved) => ThrowCancelled(tool, auditTargets ?? targets, auditCommand ?? command, approved);
         var ct = McpRequest.Token;
         if (ct.IsCancellationRequested) Cancelled(false);
         // 게이트를 기다리는 요청 수 — 열려 있는 승인 창에 "N건 더 있음" 으로 보여 준다

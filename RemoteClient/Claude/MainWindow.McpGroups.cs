@@ -129,7 +129,7 @@ public partial class MainWindow
                        : L.F("'{0}' 그룹의 호스트를 바꿉니다.", groupLabel)) +
                    L.T("\nVault 계정이 바뀌면 이 그룹의 서버에 접속할 때 쓰이는 계정이 달라집니다.") +
                    string.Concat(warn.Select(w => "\n" + w));
-        if (!await AskApprovalAsync("set_group_defaults", L.T("Claude 가 그룹 기본값 변경을 요청합니다"), desc, new[] { groupLabel }, string.Join("\n", shown)))
+        if (!await AskApprovalAsync("set_group_defaults", L.T("Claude 가 그룹 기본값 변경을 요청합니다"), desc, new[] { groupLabel }, string.Join("\n", shown), auditCommand: command))
         {
             AuditLog.Write("set_group_defaults", new[] { groupLabel }, command, "거부");
             throw new McpToolException("사용자가 그룹 기본값 변경을 거부했습니다.");
@@ -189,7 +189,7 @@ public partial class MainWindow
         var command = $"그룹 이름: {oldShown} → {name} (호스트 {count}개)" + (merge != null ? $"\n기존 그룹 '{TextSanitizer.OneLine(merge)}' 와 합쳐집니다." : "");
         var shown = L.F("그룹 이름: {0} → {1} (호스트 {2}개)", oldShown, name, count) + (merge != null ? "\n" + L.F("기존 그룹 '{0}' 와 합쳐집니다.", TextSanitizer.OneLine(merge)) : "");
         if (!await AskApprovalAsync("rename_group", L.T("Claude 가 그룹 이름 변경을 요청합니다"),
-                L.T("직접 등록한 그룹의 이름을 바꿉니다. 서버에는 영향이 없습니다."), new[] { oldName }, shown))
+                L.T("직접 등록한 그룹의 이름을 바꿉니다. 서버에는 영향이 없습니다."), new[] { oldName }, shown, auditCommand: command))
         {
             AuditLog.Write("rename_group", new[] { oldName }, command, "거부");
             throw new McpToolException("사용자가 그룹 이름 변경을 거부했습니다.");

@@ -118,7 +118,7 @@ public partial class MainWindow
             var approved = await OnUiAsync(() => AskApprovalAsync("run_command", L.F("Claude 가 서버 {0}대에 명령 실행을 요청합니다", targets.Count),
                 L.T("승인하면 아래 서버들에 접속해 명령을 실행하고 결과를 Claude 에게 돌려줍니다.") + mixed + multi +
                 (skipped.Count > 0 ? L.F("\n제외: {0}건 (중지·미일치)", skipped.Count) : "") +
-                L.F("\n제한 시간: 서버당 {0}초 (넘으면 중단)", timeout), labels, command));
+                L.F("\n제한 시간: 서버당 {0}초 (넘으면 중단)", timeout), labels, command, auditTargets: auditLabels));
             if (!approved)
             {
                 AuditLog.Write("run_command", auditLabels, command, "거부");

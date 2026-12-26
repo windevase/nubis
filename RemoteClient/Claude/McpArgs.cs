@@ -39,13 +39,16 @@ internal static class McpArgs
     public static bool Flag(JsonElement a, string name) => Bool(a, name) == true;
 
     /// <summary>문자열 하나 또는 문자열 배열 (빈 문자열은 뺌). 문자열이 아닌 항목은 조용히 빼지 않고 오류 — 대상 일부만 처리되지 않게</summary>
-    public static List<string> List(JsonElement a, string name)
+    public static List<string> List(JsonElement a, string name) => RawList(a, name).Where(x => x.Trim().Length > 0).ToList();
+
+    /// <summary>List 와 같지만 공백만 있는 항목은 남긴다 (kubectl 인자처럼 공백에 뜻이 있을 수 있는 목록)</summary>
+    public static List<string> RawList(JsonElement a, string name)
     {
         if (!Has(a, name)) return new();
         var v = a.GetProperty(name);
         var items = v.ValueKind == JsonValueKind.Array ? v.EnumerateArray().ToList() : new List<JsonElement> { v };
         if (items.Any(x => x.ValueKind != JsonValueKind.String))
             throw new McpToolException($"{name} 은(는) 문자열 배열이어야 합니다 (숫자로 된 이름도 따옴표로 감싸세요).");
-        return items.Select(x => x.GetString() ?? "").Where(x => x.Trim().Length > 0).ToList();
+        return items.Select(x => x.GetString() ?? "").Where(x => x.Length > 0).ToList();
     }
 }
