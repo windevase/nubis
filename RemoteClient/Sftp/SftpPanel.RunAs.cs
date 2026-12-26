@@ -68,7 +68,8 @@ public partial class SftpPanel
                 if (user != null && ex is not OperationCanceledException) _runAsFailed.Add(user);
                 _runAs = previous;
                 UpdateRunAsBadge();
-                ShowMessage(ex.Message);
+                if (FileList.Items.Count > 0) ShowStatus(ex.Message, keepIfBusy: true, kind: ToastKind.Warning);   // 보이는 목록 위에 겹치지 않게
+                else ShowMessage(ex.Message);
                 return false;
             }
         }
@@ -126,7 +127,7 @@ public partial class SftpPanel
         _sudoPassword = null;
         _sudoLoginPasswordUsed = null;
         _runAsFailed.Clear();
-        _separateAuthFailed = null;
+        _separateFailed = null;
         _followFailed = null;
         UpdateRunAsBadge();
         // 끊긴 옛 연결 위의 채널은 바로 놓는다 — 패널이 숨겨져 있어 새로 고치지 않으면 다음에 쓸 때까지

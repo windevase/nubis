@@ -1,0 +1,175 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows;
+using Renci.SshNet;
+using Renci.SshNet.Common;
+using Renci.SshNet.Sftp;
+
+namespace Nubis;
+
+// 원래 파일에 바로 덮어쓰기 (임시 파일 교체가 안 되는 경우) — 중간에 멈추면 원래 내용을 되돌린다
+public partial class SftpPanel
+{
+    /// <summary>바로 덮어쓰기 전에 원래 내용을 메모리에 받아 두는 최대 크기 — 넘으면 되돌리지 못하므로 멈췄을 때 알리기만 한다</summary>
+    internal const long OverwriteBackupMax = 32L * 1024 * 1024;
+
+    /// <summary>
+    /// 원래 파일을 잘라 바로 덮어쓴다. 여는 순간 원래 내용이 사라지므로, 먼저 원래 내용을 받아 두었다가(<see cref="OverwriteBackupMax"/> 까지)
+    /// 취소·실패하면 되돌린다. 되돌렸으면 원래 예외를 그대로, 되돌리지 못했으면 <see cref="SftpPartialOverwriteException"/> 을 던진다
+    /// </summary>
+    private static async Task OverwriteDirectAsync(SftpClient c, Func<Stream> open, string remote, long oldSize, IProgress<Renci.SshNet.UploadFileProgressReport> progress,
+        CancellationToken ct, Action? onRestoring)
+    {
+        await using var fs = open();   // 로컬 파일을 못 열면 서버 파일을 건드리기 전에 끝난다
+        await OverwriteDirectAsync(c, fs, remote, oldSize, progress, ct, onRestoring);
+    }
+
+    private static Task OverwriteDirectAsync(SftpClient c, Stream fs, string remote, long oldSize, IProgress<Renci.SshNet.UploadFileProgressReport> progress,
+        CancellationToken ct, Action? onRestoring) =>
+        OverwriteWithRestoreAsync(
+            () => ReadOriginalAsync(c, remote, oldSize, ct),
+            onTruncated => WriteOverAsync(c, fs, remote, progress, ct, onTruncated),
+            async original =>
+            {
+                // 되돌리기는 사용자의 취소와 따로 — 다만 멈춘 채널에서 끝없이 기다리지 않게 30초 + 256KB/s
+                using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(30 + original.Length / (256 * 1024)));
+                using var ms = new MemoryStream(original, writable: false);
+                await WriteOverAsync(c, ms, remote, NoProgress<Renci.SshNet.UploadFileProgressReport>.Instance, limit.Token, null);
+                var size = await Task.Run(() => c.GetAttributes(remote).Size);
+                if (size != original.Length) throw new IOException($"restored size {size} != {original.Length}");
+            },
+            remote, onRestoring, ct);
+
+    /// <summary>
+    /// 바로 덮어쓰기의 순서만 (UI·연결 독립): 원래 내용 받기 → 쓰기 → 원본을 건드린 뒤 실패하면 되돌리기.
+    /// 원본을 건드리기 전의 실패·취소, 그리고 되돌리기에 성공한 경우는 원래 예외를 그대로 던진다 (원래 파일은 그대로)
+    /// </summary>
+    internal static async Task OverwriteWithRestoreAsync(Func<Task<byte[]?>> readOriginal, Func<Action, Task> write, Func<byte[], Task> restore,
+        string remote, Action? onRestoring, CancellationToken ct)
+    {
+        var original = await readOriginal();
+        ct.ThrowIfCancellationRequested();
+        var truncated = false;
+        try { await write(() => truncated = true); }
+        catch (Exception ex) when (truncated)
+        {
+            if (original == null) throw new SftpPartialOverwriteException(remote, ex);
+            try
+            {
+                onRestoring?.Invoke();
+                await restore(original);
+            }
+            catch { throw new SftpPartialOverwriteException(remote, ex); }
+            throw;
+        }
+    }
+
+    /// <summary>덮어쓰기 전 원래 내용 — 너무 크거나 읽을 수 없으면(쓰기 권한만 있는 파일 등) null. 취소는 예외로 (아직 원본을 건드리지 않았다)</summary>
+    private static async Task<byte[]?> ReadOriginalAsync(SftpClient c, string remote, long oldSize, CancellationToken ct)
+    {
+        if (oldSize > OverwriteBackupMax) return null;
+        try
+        {
+            using var ms = new MemoryStream();
+            // 알린 크기보다 커질 수 있다 (자라는 로그) — 받는 동안에도 한도를 본다
+            await c.DownloadFileAsync(remote, new BoundedWriteStream(ms, OverwriteBackupMax), null, ct);
+            return ms.ToArray();
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (Exception ex) when (ex is SshConnectionException or SshOperationTimeoutException) { throw; }   // 끊긴 연결로 원본을 건드리지 않는다
+        catch { return null; }
+    }
+
+    /// <summary>있는 파일(임시 파일·원본)을 잘라 쓴다. onTruncated 는 원래 내용이 사라졌을 수 있는 순간에 부른다</summary>
+    private static async Task WriteOverAsync(SftpClient c, Stream fs, string path, IProgress<Renci.SshNet.UploadFileProgressReport> progress, CancellationToken ct, Action? onTruncated)
+    {
+        if (SftpRaw.UploadOverwriteSupported && path.StartsWith('/'))
+        {
+            await SftpRaw.UploadOverwriteAsync(c, fs, path, uploaded => ReportUploadProgress(progress, uploaded), ct, onTruncated);
+            return;
+        }
+        ct.ThrowIfCancellationRequested();
+        onTruncated?.Invoke();   // UploadFileAsync 는 언제 잘랐는지 알려 주지 않는다 — 건드린 것으로 본다
+        await c.UploadFileAsync(fs, path, true, progress, ct);
+    }
+
+    /// <summary>
+    /// 바꿔치기가 안 돼 원본에 바로 덮어쓰는 두 번째 전송. 원본을 건드리기 전에(이미 취소됨 · 올릴 내용을 다시 못 열어 거부됨) 실패하면
+    /// 원본은 그대로이므로 임시 파일을 지우고 원래 예외를 그대로 던진다. 전송을 시작한 뒤의 실패·취소만 원본이 일부만 덮어써졌을 수 있어
+    /// 임시 파일(올릴 내용의 완전한 사본)을 남기고 <see cref="SftpTempKeptException"/>(InnerException = 원래 예외)으로 알린다
+    /// </summary>
+    /// <param name="originalIntact">이 예외로 끝났을 때 원본이 그대로인가 (되돌렸거나 건드리기 전) — 그러면 임시 파일을 지우고 원래 예외를 던진다</param>
+    internal static async Task OverwriteAfterFailedSwapAsync(Func<Stream> open, Func<Stream, Task> upload, Func<Task> removeTemp, string temp, CancellationToken ct,
+        Func<Exception, bool>? originalIntact = null)
+    {
+        Stream fs;
+        try
+        {
+            ct.ThrowIfCancellationRequested();
+            fs = open();
+        }
+        catch
+        {
+            await removeTemp();
+            throw;
+        }
+        try { await using (fs) await upload(fs); }
+        catch (Exception ex) when (originalIntact?.Invoke(ex) == true)
+        {
+            await removeTemp();
+            throw;
+        }
+        catch (Exception ex) { throw new SftpTempKeptException(temp, ex is SftpPartialOverwriteException { InnerException: { } cause } ? cause : ex); }
+        await removeTemp();
+    }
+}
+
+/// <summary>
+/// 교체 업로드의 두 번째 전송이 실패해 원본이 일부만 덮어써졌을 수 있다 — 올릴 내용의 완전한 사본이 서버의 임시 파일(TempPath)에 남아 있다
+/// </summary>
+public sealed class SftpTempKeptException : IOException
+{
+    public string TempPath { get; }
+
+    public SftpTempKeptException(string tempPath, Exception inner)
+        : base(L.F("업로드가 중간에 실패해 원래 파일이 일부만 덮어써졌을 수 있습니다. 올릴 내용의 완전한 사본이 서버의 {0} 에 남아 있습니다 ({1})", tempPath, inner.Message), inner)
+    {
+        TempPath = tempPath;
+    }
+}
+
+/// <summary>원래 파일에 바로 덮어쓰다 멈췄고 원래 내용을 되돌리지도 못했다 — 서버의 파일이 일부만 덮어써졌을 수 있다</summary>
+public sealed class SftpPartialOverwriteException(string remote, Exception inner)
+    : IOException(L.F("업로드가 중간에 멈춰 서버의 원래 파일이 일부만 덮어써졌을 수 있습니다: {0} ({1}). 같은 파일을 다시 올리세요.", remote, inner is OperationCanceledException ? L.T("취소") : inner.Message), inner)
+{
+    public string RemotePath { get; } = remote;
+}
+
+/// <summary>limit 바이트를 넘겨 쓰면 IOException 으로 멈추는 쓰기 전용 스트림</summary>
+internal sealed class BoundedWriteStream(Stream inner, long limit) : Stream
+{
+    private long _written;
+    private void Count(int n)
+    {
+        if (_written + n > limit) throw new IOException("limit exceeded");
+        _written += n;
+    }
+    public override bool CanRead => false;
+    public override bool CanSeek => false;
+    public override bool CanWrite => true;
+    public override long Length => _written;
+    public override long Position { get => _written; set => throw new NotSupportedException(); }
+    public override void Flush() => inner.Flush();
+    public override Task FlushAsync(CancellationToken cancellationToken) => inner.FlushAsync(cancellationToken);
+    public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+    public override void SetLength(long value) => throw new NotSupportedException();
+    public override void Write(byte[] buffer, int offset, int count) { Count(count); inner.Write(buffer, offset, count); }
+    public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) { Count(count); return inner.WriteAsync(buffer, offset, count, cancellationToken); }
+    public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default) { Count(buffer.Length); return inner.WriteAsync(buffer, cancellationToken); }
+}

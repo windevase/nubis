@@ -62,6 +62,10 @@ public static class SftpRaw
         FlagsType != null && Enum.IsDefined(FlagsType, "Write") && Enum.IsDefined(FlagsType, "CreateNew")
             ? Enum.ToObject(FlagsType, Convert.ToUInt32(Enum.Parse(FlagsType, "Write")) | Convert.ToUInt32(Enum.Parse(FlagsType, "CreateNew")))
             : null;
+    private static readonly object? WriteTruncateFlags =
+        FlagsType != null && Enum.IsDefined(FlagsType, "Write") && Enum.IsDefined(FlagsType, "CreateNewOrOpen") && Enum.IsDefined(FlagsType, "Truncate")
+            ? Enum.ToObject(FlagsType, Convert.ToUInt32(Enum.Parse(FlagsType, "Write")) | Convert.ToUInt32(Enum.Parse(FlagsType, "CreateNewOrOpen")) | Convert.ToUInt32(Enum.Parse(FlagsType, "Truncate")))
+            : null;
 
     /// <summary>동시 파이프라인 쓰기 요청 최대 개수</summary>
     internal const int MaxConcurrentWrites = 32;
@@ -72,18 +76,55 @@ public static class SftpRaw
         OpenAsyncMethod != null && WriteAsyncMethod != null && CloseAsyncMethod != null &&
         OptimalWriteLengthMethod != null && WriteCreateNewFlags != null;
 
+    /// <summary>SSH_FXP_OPEN(CREAT|TRUNC|WRITE) 으로 있는 파일을 열어 파이프라인으로 덮어쓸 수 있는가</summary>
+    public static bool UploadOverwriteSupported => UploadCreateNewSupported && WriteTruncateFlags != null;
+
+    /// <summary>
+    /// 있는 파일을 잘라 열고 파이프라인으로 덮어쓴다 (경로를 그대로 보내므로 링크면 서버가 따라가 대상에 쓴다).
+    /// SftpClient.UploadFileAsync 와 달리 취소·실패해도 서버의 파일 핸들을 반드시 닫는다 — 열린 채 남으면 Windows 서버에서 그 임시 파일을 지우지 못했다.
+    /// 여는 요청은 취소하지 않고 응답까지 기다린다: 취소하면 서버가 이미 파일을 잘랐는지 알 수 없다.
+    /// </summary>
+    /// <param name="onTruncated">원래 내용이 사라졌거나 사라졌을 수 있는 순간 (열기 성공, 또는 응답을 못 받음). 서버가 열기를 거절하면 부르지 않는다</param>
+    internal static async Task UploadOverwriteAsync(SftpClient client, Stream input, string path, Action<ulong>? onProgress, CancellationToken ct, Action? onTruncated = null)
+    {
+        if (!UploadOverwriteSupported)
+            throw new NotSupportedException("ISftpSession async pipelined write methods are not available in this SSH.NET version.");
+        ct.ThrowIfCancellationRequested();
+        var opened = false;
+        try
+        {
+            await UploadCoreAsync(client, input, path, WriteTruncateFlags!, CancellationToken.None, onProgress, ct, () => { opened = true; onTruncated?.Invoke(); }).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (!opened && ex is not SftpException)
+        {
+            onTruncated?.Invoke();
+            throw;
+        }
+    }
+
     /// <summary>
     /// 경로를 REALPATH 로 풀지 않고 SSH_FXP_OPEN(CREAT|EXCL|WRITE) 으로 새 파일을 연 뒤,
     /// 최대 <see cref="MaxConcurrentWrites"/>개의 동시 RequestWriteAsync 요청을 파이프라인으로 보낸다.
     /// 파일이 생성되기 전(RequestOpenAsync 실패)에는 <paramref name="onCreated"/> 가 호출되지 않는다.
     /// </summary>
-    internal static async Task UploadCreateNewAsync(
+    internal static Task UploadCreateNewAsync(
         SftpClient client,
         Stream input,
         string path,
         Action<ulong>? onProgress,
         CancellationToken ct,
-        Action? onCreated = null)
+        Action? onCreated = null) =>
+        UploadCoreAsync(client, input, path, WriteCreateNewFlags, ct, onProgress, ct, onCreated);
+
+    private static async Task UploadCoreAsync(
+        SftpClient client,
+        Stream input,
+        string path,
+        object? flags,
+        CancellationToken openCt,
+        Action<ulong>? onProgress,
+        CancellationToken ct,
+        Action? onCreated)
     {
         RequireAbsolute(path);
         ArgumentNullException.ThrowIfNull(client);
@@ -99,7 +140,7 @@ public static class SftpRaw
             Task<byte[]> openTask;
             try
             {
-                openTask = (Task<byte[]>)OpenAsyncMethod!.Invoke(session, new object[] { path, WriteCreateNewFlags!, ct })!;
+                openTask = (Task<byte[]>)OpenAsyncMethod!.Invoke(session, new object[] { path, flags!, openCt })!;
             }
             catch (TargetInvocationException ex) when (ex.InnerException != null)
             {

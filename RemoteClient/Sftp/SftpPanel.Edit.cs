@@ -66,6 +66,8 @@ public partial class SftpPanel
         public long RemoteSize { get; set; }
         public string Hash { get; set; } = "";
         public bool Uploading { get; set; }
+        /// <summary>연결이 끊겨 저장분을 올리지 못함 — 다시 연결돼 목록을 읽으면 자동으로 다시 올린다 (<see cref="RetryPendingEdits"/>)</summary>
+        public bool WaitingForConnection { get; set; }
         /// <summary>읽기(IOException) 연속 실패 횟수 — MaxReadRetries 부터는 느린 간격으로 재시도, 감시 이벤트가 오면 0 으로</summary>
         public int ReadFailures { get; set; }
         public FileSystemWatcher? Watcher { get; set; }
@@ -88,68 +90,6 @@ public partial class SftpPanel
     private static readonly TimeSpan EditSlowRetry = TimeSpan.FromSeconds(30);
 
     private readonly Dictionary<string, EditSession> _edits = new(StringComparer.Ordinal);
-    internal static string EditTempRoot => Path.Combine(Path.GetTempPath(), "Nubis", "sftp-edit");
-
-    /// <summary>
-    /// 이 프로세스의 모든 패널(탭)이 지금 편집 중인 임시 폴더 — CleanupEditTemp 가 다른 탭의 편집 폴더를 지우지 않게.
-    /// (패널마다 자기 _edits 만 보면 하루 넘게 열어 둔 다른 탭의 편집 파일이 지워졌다)
-    /// </summary>
-    /// <remarks>
-    /// 값은 폴더 안 잠금 파일(<see cref="EditLockName"/>)의 열린 핸들 — 편집 임시 폴더(%TEMP%\Nubis\sftp-edit)는 모든 Nubis 인스턴스
-    /// (NUBIS_DATA_DIR 로 따로 띄운 것 포함)가 공유하므로, 프로세스 안의 이 집합만으로는 다른 인스턴스의 정리가 이쪽 편집 폴더를 지운다.
-    /// 핸들을 FileShare.None 으로 편집이 끝날 때까지 열어 두면 다른 인스턴스는 열 수 없어(<see cref="IsEditDirLocked"/>) 건너뛴다.
-    /// 프로세스가 죽으면 OS 가 핸들을 닫으므로 잠금이 남지 않는다
-    /// </remarks>
-    private static readonly Dictionary<string, FileStream?> ActiveEditDirs = new(StringComparer.OrdinalIgnoreCase);
-
-    /// <summary>편집 폴더마다 편집하는 동안 열어 두는 잠금 파일 이름</summary>
-    internal const string EditLockName = ".nubis-lock";
-
-    internal static void HoldEditDir(string dir)
-    {
-        var full = Path.GetFullPath(dir);
-        lock (ActiveEditDirs)
-        {
-            if (ActiveEditDirs.ContainsKey(full)) return;
-            FileStream? handle = null;
-            // 잠금 파일을 못 만들어도(권한 등) 이 프로세스 안의 보호(ActiveEditDirs)는 유지한다 — 편집 자체는 막지 않는다
-            try { handle = new FileStream(Path.Combine(full, EditLockName), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None, 1); }
-            catch { }
-            ActiveEditDirs[full] = handle;
-        }
-    }
-
-    internal static void ReleaseEditDir(string? dir)
-    {
-        if (string.IsNullOrEmpty(dir)) return;
-        FileStream? handle;
-        lock (ActiveEditDirs)
-        {
-            var full = Path.GetFullPath(dir);
-            if (!ActiveEditDirs.Remove(full, out handle)) return;
-        }
-        try { handle?.Dispose(); } catch { }   // 핸들을 놓는다 (누수 방지) — 잠금 파일은 폴더와 함께 정리될 때 지워진다
-    }
-
-    internal static bool IsEditDirHeld(string dir) { lock (ActiveEditDirs) return ActiveEditDirs.ContainsKey(Path.GetFullPath(dir)); }
-
-    /// <summary>
-    /// 다른 Nubis 인스턴스가 이 편집 폴더를 쓰는 중인가 — 잠금 파일이 있는데 독점으로 열 수 없으면 true.
-    /// 잠금 파일이 없으면(이전 버전이 만든 폴더·편집이 끝난 폴더) false. 열 수 없는 이유가 공유 위반이 아니어도(권한 등) 안전하게 true
-    /// </summary>
-    internal static bool IsEditDirLocked(string dir)
-    {
-        var path = Path.Combine(dir, EditLockName);
-        try
-        {
-            if (!File.Exists(path)) return false;
-            using var probe = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None, 1);
-            return false;
-        }
-        catch (FileNotFoundException) { return false; }
-        catch (DirectoryNotFoundException) { return false; }
-        catch { return true; }
-    }
 
     /// <summary>편집 중인 파일 수</summary>
     public int EditingCount => _edits.Count;
@@ -158,11 +98,17 @@ public partial class SftpPanel
     {
         if (_edits.TryGetValue(item.FullName, out var existing))
         {
-            // 이미 편집 중이면 받은 파일을 그대로 다시 연다 (편집기에서 고친 내용을 덮어쓰지 않게)
-            if (File.Exists(existing.Local)) { OpenInEditor(existing.Local); return; }
-            // 임시 파일이 지워짐 → 옛 감시·디바운스를 정리하고 새로 받는다 (감시가 새지 않게)
-            existing.Dispose();
-            _edits.Remove(item.FullName);
+            if (File.Exists(existing.Local))
+            {
+                // 이미 편집 중이면 받은 파일을 다시 연다. 서버에서 바뀌었으면 아래에서 새 폴더에 새로 받는다 (옛 사본은 그대로 둔다)
+                if (await ReopenExistingAsync(existing)) return;
+            }
+            else
+            {
+                // 임시 파일이 지워짐 → 옛 감시·디바운스를 정리하고 새로 받는다 (감시가 새지 않게)
+                existing.Dispose();
+                _edits.Remove(item.FullName);
+            }
         }
         if (item.IsSpecial) { ShowStatus(L.F("장치·FIFO·소켓 같은 특수 파일은 열 수 없습니다: {0}", item.Name)); return; }
         if (_busy) { ShowBusyHint(); return; }
@@ -207,7 +153,7 @@ public partial class SftpPanel
             await Task.Run(CleanupEditTemp);   // 임시 폴더가 많으면 디스크를 오래 훑는다 — UI 스레드에서 돌리지 않는다
             var host = SafeLocalName(_getAuth()?.Host.DisplayName ?? "sftp");
             dir = Path.Combine(EditTempRoot, host, Guid.NewGuid().ToString("N")[..8]);
-            EnsureProtectedTempRoot(dir);
+            await Task.Run(() => EnsureProtectedTempRoot(dir));
             var local = Path.Combine(dir, SafeLocalName(item.Name));
 
             // 받는 중에는 .part 로 — 취소·실패 때 반쯤 받은 파일이 편집 파일로 남지 않게
@@ -217,7 +163,7 @@ public partial class SftpPanel
                 if (tseq == _statusSeq) SetProgress((long)r.TotalBytesDownloaded, attr.Size);
             });
             var part = local + ".part";
-            await using (var fs = File.Create(part))
+            await using (var fs = new DownloadGuardStream(File.Create(part), attr.Size, () => DownloadGuardStream.FreeSpace(dir)))
                 await c.DownloadFileAsync(item.FullName, fs, progress, ct);
             // 해시는 백그라운드에서 — 큰 파일(수십 MB)이면 UI 스레드가 멈췄다
             var hash = await Task.Run(() => HashFile(part));
@@ -232,9 +178,13 @@ public partial class SftpPanel
             // 감시를 걸다 실패하면(감시 한도 등) 만든 감시·디바운스와 ActiveEditDirs 보유를 바로 놓는다 — _edits 에 안 들어가 아무도 정리하지 않게 되므로
             try { Watch(s); }
             catch { s.Dispose(); throw; }
+            var refreshed = _edits.TryGetValue(item.FullName, out var older);
+            if (refreshed) _retiredEdits.Add(older!);
             _edits[item.FullName] = s;
             TrackTempDir(dir);
-            EndTransfer(L.F("편집 중: {0} — 저장하면 서버에 자동으로 올립니다", item.Name));
+            EndTransfer(refreshed
+                ? L.F("서버에서 바뀐 내용을 새로 받아 엽니다: {0} — 전에 연 편집기 창은 옛 내용입니다", item.Name)
+                : L.F("편집 중: {0} — 저장하면 서버에 자동으로 올립니다", item.Name));
             OpenInEditor(local);
         }
         catch (OperationCanceledException) { DeleteTempDirs([dir]); EndTransfer(L.T("편집 열기를 취소했습니다.")); }
@@ -291,11 +241,12 @@ public partial class SftpPanel
 
     private async Task SyncEditAsync(EditSession s)
     {
-        if (s.Disposed || !_edits.ContainsValue(s)) return;
+        if (s.Disposed || !IsTracked(s)) return;
         if (s.Uploading) { s.Debounce?.Start(); return; }
         var name = RemoteName(s.Remote);
         // 읽기부터 업로드 중으로 — 백그라운드에서 읽는 사이 디바운스가 다시 와도 겹쳐 올리지 않게
         s.Uploading = true;
+        s.WaitingForConnection = false;
         try
         {
             // 읽기·해시는 백그라운드에서 — 큰 파일을 저장할 때마다 UI 스레드가 멈췄다
@@ -321,18 +272,7 @@ public partial class SftpPanel
             if (hash == s.Hash) return;   // 내용이 같으면(저장만 누름) 올리지 않음
 
             // 1) 충돌 확인 — 연결 잠금은 서버에 묻는 동안만 잡는다 (확인 창을 띄운 채로 잡고 있지 않게)
-            var (nowIsLink, attr) = await WithClientLockAsync(c => Task.Run(() =>
-            {
-                var hasLStat = SftpRaw.LStatSupported && s.Remote.StartsWith('/');
-                var lstat = hasLStat ? TryLStatAttributes(c, s.Remote) : null;
-                var isLink = lstat is { IsSymbolicLink: true };
-                if (!s.OpenedAsLink && isLink) return (true, (SftpFileAttributes?)null);
-                if (hasLStat && lstat == null) return (false, (SftpFileAttributes?)null);
-                if (hasLStat && !isLink) return (false, lstat);
-                var target = TryGetAttributes(c, s.Remote);
-                if (target is { IsSymbolicLink: true }) return (true, (SftpFileAttributes?)null);
-                return (isLink, target);
-            }));
+            var (nowIsLink, attr) = await WithClientLockAsync(c => Task.Run(() => ReadEditRemoteState(c, s.Remote, s.OpenedAsLink)));
             var conflict = ClassifyEditRemoteState(
                 s.OpenedAsLink,
                 nowIsLink,
@@ -394,11 +334,24 @@ public partial class SftpPanel
                 ShowStatus(L.F("{0}: 원래 파일의 특수 권한({1})을 새 파일에 걸지 못했습니다. 필요하면 서버에서 chmod 로 다시 설정하세요.", name, SpecialBitsText(lostSpecial)), keepIfBusy: true, kind: ToastKind.Warning);
             if (ParentPath(s.Remote) == _cwd && !_busy) await NavigateAsync(_cwd);   // 목록의 크기·시각 갱신
         }
+        // 연결이 끊긴 동안의 저장 — 다시 연결되면 자동으로 올린다
+        catch (Exception ex) when (!_closed && !IsShellOrClientAlive())
+        {
+            s.WaitingForConnection = true;
+            ShowStatus(L.F("연결이 끊겨 올리지 못했습니다: {0} — {1} (다시 연결되면 자동으로 올립니다)", name, ex.Message), keepIfBusy: true, kind: ToastKind.Warning);
+        }
         // 실패는 전송 중이어도 버리지 않는다 — 전송이 끝날 때 결과 문구에 붙여 보인다 (저장이 서버에 안 갔는데 모르는 일이 없게)
         catch (OperationCanceledException) when (!_closed) { ShowStatus(L.F("자동 업로드 시간 초과: {0} (다시 저장하면 재시도)", name), keepIfBusy: true, kind: ToastKind.Warning); }
         catch (Exception) when (_closed) { /* 탭이 닫힘 — Close 가 마지막으로 올리고 실패하면 알린다 */ }
         catch (Exception ex) { ShowStatus(L.F("자동 업로드 실패: {0} — {1} (다시 저장하면 재시도)", name, ex.Message), keepIfBusy: true, kind: ToastKind.Error); }
         finally { s.Uploading = false; }
+    }
+
+    /// <summary>SFTP 연결이 살아 있는가 — 터미널 연결을 쓰는 패널이면 터미널도 살아 있어야 한다</summary>
+    private bool IsShellOrClientAlive()
+    {
+        try { return _client is { IsConnected: true } && (_getShell == null || _getShell() is { IsConnected: true }); }
+        catch (ObjectDisposedException) { return false; }
     }
 
     /// <summary>
@@ -419,18 +372,7 @@ public partial class SftpPanel
             if (c is not { IsConnected: true })
                 return L.F("{0}\n→ 연결이 끊겨 올리지 못했습니다. ({1})", s.Remote, s.Local);
             // GetAttributes 는 취소를 모른다(응답 대기 최대 60초) — 기다리기만 멈추고, 연결은 Close 가 곧 닫는다
-            var (nowIsLink, attr) = await Task.Run(() =>
-            {
-                var hasLStat = SftpRaw.LStatSupported && s.Remote.StartsWith('/');
-                var lstat = hasLStat ? TryLStatAttributes(c, s.Remote) : null;
-                var isLink = lstat is { IsSymbolicLink: true };
-                if (!s.OpenedAsLink && isLink) return (true, (SftpFileAttributes?)null);
-                if (hasLStat && lstat == null) return (false, (SftpFileAttributes?)null);
-                if (hasLStat && !isLink) return (false, lstat);
-                var target = TryGetAttributes(c, s.Remote);
-                if (target is { IsSymbolicLink: true }) return (true, (SftpFileAttributes?)null);
-                return (isLink, target);
-            }).WaitAsync(ct);
+            var (nowIsLink, attr) = await Task.Run(() => ReadEditRemoteState(c, s.Remote, s.OpenedAsLink)).WaitAsync(ct);
             var conflict = ClassifyEditRemoteState(
                 s.OpenedAsLink,
                 nowIsLink,
@@ -510,415 +452,5 @@ public partial class SftpPanel
     {
         using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
         return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(fs));
-    }
-
-    /// <summary>
-    /// 설정의 편집기로 연다 (비우면 Windows 기본 프로그램, 연결된 프로그램이 없으면 메모장).
-    /// 실행될 수 있는 형식(.bat·.exe·.hta·.js 등)은 기본 프로그램으로 열지 않고 메모장으로 — 원격 파일이 이 PC 에서 실행되지 않게
-    /// </summary>
-    private void OpenInEditor(string local)
-    {
-        var editor = SettingsStore.Current.SftpEditor.Trim().Trim('"');
-        try
-        {
-            if (editor.Length > 0) Process.Start(new ProcessStartInfo(editor, $"\"{local}\"") { UseShellExecute = true });
-            else if (IsRiskyToOpen(local))
-            {
-                Process.Start(new ProcessStartInfo("notepad.exe", $"\"{local}\"") { UseShellExecute = true });
-                ShowStatus(L.F("실행될 수 있는 형식이라 메모장으로 엽니다: {0}", Path.GetFileName(local)));
-            }
-            else Process.Start(new ProcessStartInfo(local) { UseShellExecute = true });
-        }
-        catch (System.ComponentModel.Win32Exception)
-        {
-            try { Process.Start(new ProcessStartInfo("notepad.exe", $"\"{local}\"") { UseShellExecute = true }); }
-            catch (Exception ex) { ShowStatus(L.F("편집기를 열지 못했습니다: {0}", ex.Message), kind: ToastKind.Error); }
-        }
-    }
-
-    /// <summary>임시 폴더로 받은 파일을 기본 프로그램으로 열기. 실행될 수 있는 형식은 실행하지 않고 탐색기에서 선택만 한다</summary>
-    private void OpenDownloaded(string local)
-    {
-        MarkFromInternet(local);
-        try
-        {
-            if (IsRiskyToOpen(local))
-            {
-                Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{local}\"") { UseShellExecute = true });
-                ShowStatus(L.F("실행될 수 있는 형식이라 열지 않고 폴더만 엽니다: {0}", Path.GetFileName(local)));
-            }
-            else Process.Start(new ProcessStartInfo(local) { UseShellExecute = true });
-        }
-        catch (System.ComponentModel.Win32Exception)
-        {
-            // 연결된 프로그램이 없음 → 메모장
-            try { Process.Start(new ProcessStartInfo("notepad.exe", $"\"{local}\"") { UseShellExecute = true }); }
-            catch (Exception ex) { ShowStatus(L.F("편집기를 열지 못했습니다: {0}", ex.Message), kind: ToastKind.Error); }
-        }
-        catch (Exception ex) { ShowStatus(L.F("편집기를 열지 못했습니다: {0}", ex.Message), kind: ToastKind.Error); }
-    }
-
-    /// <summary>
-    /// 더블클릭(기본 프로그램)으로 열면 실행되는 형식인가 — 실행 파일·스크립트·바로 가기·설치 파일·도움말 등.
-    /// 끝의 점·공백은 Windows 가 무시하므로 떼고 본다
-    /// </summary>
-    public static bool IsRiskyToOpen(string path)
-    {
-        var ext = Path.GetExtension(path.TrimEnd('.', ' ')).ToLowerInvariant();
-        return ext.Length > 0 && RiskyExtensions.Contains(ext);
-    }
-
-    private static readonly HashSet<string> RiskyExtensions = new(StringComparer.OrdinalIgnoreCase)
-    {
-        ".exe", ".com", ".scr", ".pif", ".cpl", ".dll", ".ocx", ".sys", ".drv",
-        ".bat", ".cmd", ".ps1", ".psm1", ".psd1", ".ps1xml", ".psc1", ".vb", ".vbs", ".vbe", ".js", ".jse", ".wsf", ".wsh", ".wsc", ".hta",
-        ".msi", ".msp", ".mst", ".msc", ".msix", ".msixbundle", ".appx", ".appxbundle", ".application", ".appref-ms", ".xbap", ".vsto",
-        ".lnk", ".url", ".website", ".scf", ".shb", ".shs", ".settingcontent-ms", ".library-ms", ".search-ms", ".searchconnector-ms",
-        ".reg", ".inf", ".chm", ".hlp", ".jar", ".gadget", ".diagcab", ".xll", ".iso", ".img", ".vhd", ".vhdx",
-        ".py", ".pyw", ".pyz", ".sh", ".bash", ".pl", ".rb", ".theme", ".themepack",
-        // 빠져 있던 것: 원격 데스크톱 연결 파일(임의 서버로 드라이브 공유 연결)·Windows Sandbox 설정·MSH/PS2 스크립트·
-        // 스크립틀릿·앱 설치 파일·Access DB(매크로)·바이트코드 등
-        ".rdp", ".wsb", ".ws", ".sct", ".msh", ".msh1", ".msh2", ".mshxml", ".msh1xml", ".msh2xml", ".ps2", ".ps2xml", ".psc2",
-        ".appinstaller", ".jnlp", ".ade", ".adp", ".mda", ".mdb", ".mde", ".accde", ".ins", ".isp", ".job", ".pyc", ".pyo", ".mof",
-        ".mht", ".mhtml",
-        ".udl", ".printerexport", ".iqy", ".dqy", ".oqy", ".rqy", ".xla", ".xlam", ".ppa", ".ppam", ".slk", ".cdxml", ".mjs", ".cjs", ".ahk", ".au3",
-    };
-
-    /// <summary>%TEMP%\Nubis 폴더를 현재 사용자 + SYSTEM 전용 DACL 로 보호하고, 루트부터 leafDir 까지 모든 경로 구간이 재분석 지점이 아닌지 확인하며 생성한다</summary>
-    internal static void EnsureProtectedTempRoot(string leafDir) =>
-        EnsureProtectedTempRoot(Path.Combine(Path.GetTempPath(), "Nubis"), leafDir);
-
-    internal static bool IsTrustedTempOwner(
-        System.Security.Principal.SecurityIdentifier? owner,
-        System.Security.Principal.SecurityIdentifier? currentUser)
-    {
-        if (owner == null) return false;
-        if (currentUser != null && owner.Equals(currentUser)) return true;
-        return owner.IsWellKnown(System.Security.Principal.WellKnownSidType.LocalSystemSid)
-            || owner.IsWellKnown(System.Security.Principal.WellKnownSidType.BuiltinAdministratorsSid);
-    }
-
-    private static void EnsureTrustedTempOwner(string path)
-    {
-        if (!IsNtfsDrive(path) || !Directory.Exists(path)) return;
-        try
-        {
-            var owner = new DirectoryInfo(path).GetAccessControl(System.Security.AccessControl.AccessControlSections.Owner)
-                .GetOwner(typeof(System.Security.Principal.SecurityIdentifier))
-                as System.Security.Principal.SecurityIdentifier;
-            using var identity = System.Security.Principal.WindowsIdentity.GetCurrent();
-            var currentUser = identity.User;
-            if (!IsTrustedTempOwner(owner, currentUser))
-                throw new IOException(L.T("임시 폴더의 소유자가 신뢰할 수 없는 계정이라 중단했습니다."));
-        }
-        catch (PlatformNotSupportedException) { }
-        catch (IOException) { throw; }
-        catch (Exception ex)
-        {
-            throw new IOException(L.F("임시 폴더 소유자를 확인하지 못했습니다: {0}", ex.Message), ex);
-        }
-    }
-
-    internal static void EnsureProtectedTempRoot(string root, string leafDir)
-    {
-        var fullRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
-        var fullLeaf = Path.TrimEndingDirectorySeparator(Path.GetFullPath(leafDir));
-        if (!string.Equals(fullLeaf, fullRoot, StringComparison.OrdinalIgnoreCase) && !IsUnder(fullLeaf, fullRoot))
-            throw new IOException(L.T("임시 편집 경로가 허용된 폴더 범위를 벗어났습니다."));
-        EnsureNotReparsePoint(fullRoot);
-        if (!Directory.Exists(fullRoot))
-            Directory.CreateDirectory(fullRoot);
-        EnsureNotReparsePoint(fullRoot);
-        EnsureTrustedTempOwner(fullRoot);
-
-        try
-        {
-            var sec = new System.Security.AccessControl.DirectorySecurity();
-            sec.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
-            var flags = System.Security.AccessControl.InheritanceFlags.ContainerInherit | System.Security.AccessControl.InheritanceFlags.ObjectInherit;
-            using var identity = System.Security.Principal.WindowsIdentity.GetCurrent();
-            var user = identity.User;
-            if (user != null)
-                sec.AddAccessRule(new System.Security.AccessControl.FileSystemAccessRule(user,
-                    System.Security.AccessControl.FileSystemRights.FullControl, flags,
-                    System.Security.AccessControl.PropagationFlags.None, System.Security.AccessControl.AccessControlType.Allow));
-            sec.AddAccessRule(new System.Security.AccessControl.FileSystemAccessRule(
-                new System.Security.Principal.SecurityIdentifier(System.Security.Principal.WellKnownSidType.LocalSystemSid, null),
-                System.Security.AccessControl.FileSystemRights.FullControl, flags,
-                System.Security.AccessControl.PropagationFlags.None, System.Security.AccessControl.AccessControlType.Allow));
-            new DirectoryInfo(fullRoot).SetAccessControl(sec);
-        }
-        catch (PlatformNotSupportedException) { }
-        catch (Exception ex) when (IsNtfsDrive(fullRoot))
-        {
-            throw new IOException(L.F("임시 폴더 권한을 보호하지 못했습니다: {0}", ex.Message), ex);
-        }
-        catch { }
-
-        if (string.Equals(fullLeaf, fullRoot, StringComparison.OrdinalIgnoreCase))
-            return;
-
-        var rel = Path.GetRelativePath(fullRoot, fullLeaf);
-        var cur = fullRoot;
-        foreach (var part in rel.Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries))
-        {
-            cur = Path.Combine(cur, part);
-            EnsureNotReparsePoint(cur);
-            if (!Directory.Exists(cur))
-                Directory.CreateDirectory(cur);
-            EnsureNotReparsePoint(cur);
-            EnsureTrustedTempOwner(cur);
-        }
-    }
-
-    private static void EnsureNotReparsePoint(string path)
-    {
-        if (Directory.Exists(path) || File.Exists(path))
-        {
-            if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
-                throw new IOException(L.T("임시 폴더가 심볼릭 링크/정션으로 바뀌어 있어 중단했습니다."));
-        }
-    }
-
-    private static bool IsNtfsDrive(string path)
-    {
-        try
-        {
-            var root = Path.GetPathRoot(path);
-            if (string.IsNullOrEmpty(root)) return false;
-            return string.Equals(new DriveInfo(root).DriveFormat, "NTFS", StringComparison.OrdinalIgnoreCase);
-        }
-        catch { return false; }
-    }
-
-    /// <summary>받은 파일에 "인터넷에서 받음" 표시(Zone.Identifier, ZoneId=3) — Office 보호된 보기·SmartScreen 이 적용되게. 실패해도 무시</summary>
-    private static void MarkFromInternet(string local)
-    {
-        try { File.WriteAllText(local + ":Zone.Identifier", "[ZoneTransfer]\r\nZoneId=3\r\n"); }
-        catch { /* FAT 등 대체 스트림이 없는 드라이브 */ }
-    }
-
-    // ===================== 패널 임시 폴더 (원격 파일 내용이 들어 있음) =====================
-
-    private readonly List<string> _tempDirs = [];
-
-    /// <summary>패널이 닫힐 때 지울 임시 폴더 (열기·끌어내기용으로 받은 파일 — sudo 로 읽은 파일 포함). 편집용은 닫을 때 남긴다 (IsEditTempDir)</summary>
-    private void TrackTempDir(string dir) { lock (_tempDirs) _tempDirs.Add(dir); }
-
-    private List<string> TakePanelTempDirs()
-    {
-        lock (_tempDirs)
-        {
-            var list = _tempDirs.ToList();
-            _tempDirs.Clear();
-            return list;
-        }
-    }
-
-    /// <summary>편집용 임시 폴더(EditTempRoot 아래)인가 — 패널을 닫아도 지우지 않는다</summary>
-    private static bool IsEditTempDir(string dir) => IsUnder(dir, EditTempRoot);
-
-    /// <summary>dir 이 root 폴더 아래인가 (대소문자 무시, 경로 구분자 기준 — "sftp-edit2" 같은 이름은 아래로 보지 않음)</summary>
-    public static bool IsUnder(string dir, string root)
-    {
-        var trimmed = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
-        var fullDir = Path.TrimEndingDirectorySeparator(Path.GetFullPath(dir));
-        if (string.Equals(fullDir, trimmed, StringComparison.OrdinalIgnoreCase)) return false;
-        var r = trimmed.EndsWith(Path.DirectorySeparatorChar) ? trimmed : trimmed + Path.DirectorySeparatorChar;
-        return fullDir.StartsWith(r, StringComparison.OrdinalIgnoreCase);
-    }
-
-    private static void DeleteTempDirs(IEnumerable<string?> dirs)
-    {
-        foreach (var d in dirs)
-            if (!string.IsNullOrEmpty(d)) ForceDeleteDir(d);
-    }
-
-    /// <summary>임시 폴더가 존재하고 재분석 지점(심볼릭 링크·정션)이 아니며 소유자가 신뢰할 수 있는 계정인가</summary>
-    internal static bool IsSafeTempDir(string path)
-    {
-        try
-        {
-            if (!Directory.Exists(path)) return false;
-            if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) return false;
-            if (!IsNtfsDrive(path)) return true;
-            var owner = new DirectoryInfo(path).GetAccessControl(System.Security.AccessControl.AccessControlSections.Owner)
-                .GetOwner(typeof(System.Security.Principal.SecurityIdentifier))
-                as System.Security.Principal.SecurityIdentifier;
-            using var identity = System.Security.Principal.WindowsIdentity.GetCurrent();
-            return IsTrustedTempOwner(owner, identity.User);
-        }
-        catch (PlatformNotSupportedException) { return true; }
-        catch { return false; }
-    }
-
-    private static bool IsSafeTempTree(string root)
-    {
-        var nubisRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.Combine(Path.GetTempPath(), "Nubis")));
-        if (IsUnder(root, nubisRoot) && !IsSafeTempDir(nubisRoot)) return false;
-        return IsSafeTempDir(root);
-    }
-
-    /// <summary>폴더 삭제 — 읽기 전용 사본(읽기 전용 속성)이 있으면 속성을 풀고 다시. 재분석 지점은 따라가지 않고 링크만 제거</summary>
-    private static void ForceDeleteDir(string d)
-    {
-        try
-        {
-            if (!Directory.Exists(d)) return;
-            if ((File.GetAttributes(d) & FileAttributes.ReparsePoint) != 0)
-            {
-                Directory.Delete(d, false);
-                return;
-            }
-            Directory.Delete(d, true);
-        }
-        catch (UnauthorizedAccessException)
-        {
-            try
-            {
-                if ((File.GetAttributes(d) & FileAttributes.ReparsePoint) != 0)
-                {
-                    Directory.Delete(d, false);
-                    return;
-                }
-                var opts = new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint, IgnoreInaccessible = true };
-                foreach (var f in Directory.EnumerateFiles(d, "*", opts))
-                    try { File.SetAttributes(f, FileAttributes.Normal); } catch { }
-                Directory.Delete(d, true);
-            }
-            catch { }
-        }
-        catch { }
-    }
-
-    private static string OpenTempRoot => Path.Combine(Path.GetTempPath(), "Nubis", "sftp");
-
-    /// <summary>
-    /// 열기 사본 폴더를 정리 대상으로 보는 나이 — 이보다 오래 손대지 않은 폴더.
-    /// 잠그지 않는 뷰어(메모장 등)로 열어 둔 사본이 금방 사라지지 않게 넉넉히 둔다
-    /// </summary>
-    public static readonly TimeSpan OpenCopyMaxAge = TimeSpan.FromHours(2);
-
-    /// <summary>
-    /// 열기 사본 폴더가 정리 대상인가 — root 아래(root 자신 제외)이고, 폴더·안의 파일 중 가장 늦은 쓰기 시각이 maxAge 보다 오래됨.
-    /// (받는 중인 파일은 시각이 계속 갱신되므로 지워지지 않는다)
-    /// </summary>
-    public static bool IsStaleOpenCopy(string dir, string root, DateTime latestWriteUtc, DateTime nowUtc, TimeSpan maxAge)
-    {
-        if (!IsUnder(dir, root)) return false;
-        return latestWriteUtc < nowUtc - maxAge;
-    }
-
-    /// <summary>OpenCopyMaxAge(2시간) 넘게 지난 열기용 임시 폴더 정리 (&lt;루트&gt;\&lt;호스트&gt;\&lt;임의 이름&gt;) — 다른 프로그램이 열고 있어 지우지 못하면 조용히 건너뜀</summary>
-    private static void CleanupOpenTemp()
-    {
-        try
-        {
-            if (!IsSafeTempTree(OpenTempRoot)) return;
-            var now = DateTime.UtcNow;
-            foreach (var hostDir in Directory.GetDirectories(OpenTempRoot))
-            {
-                if (!IsSafeTempDir(hostDir)) continue;
-                foreach (var d in Directory.GetDirectories(hostDir))
-                {
-                    if (!IsSafeTempDir(d)) continue;
-                    var latest = LatestFileWriteUtc(d);
-                    var dirTime = Directory.GetLastWriteTimeUtc(d);
-                    if (IsStaleOpenCopy(d, OpenTempRoot, dirTime > latest ? dirTime : latest, now, OpenCopyMaxAge))
-                        ForceDeleteDir(d);   // 읽기 전용 사본이 들어 있다
-                }
-                try { if (!Directory.EnumerateFileSystemEntries(hostDir).Any()) Directory.Delete(hostDir); } catch { }
-            }
-        }
-        catch { }
-    }
-
-    /// <summary>VS Code 실행 파일 (설치돼 있지 않으면 null)</summary>
-    public static string? FindVsCode()
-    {
-        var candidates = new[]
-        {
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "Microsoft VS Code", "Code.exe"),
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Microsoft VS Code", "Code.exe"),
-        };
-        return candidates.FirstOrDefault(File.Exists);
-    }
-
-    /// <summary>
-    /// 7일 지난 편집 임시 폴더 정리. 이 프로세스의 어느 탭이든 편집 중인 폴더(ActiveEditDirs)와
-    /// 7일 안에 저장된 파일이 있는 폴더(다른 Nubis 창·편집기에 열린 채 저장한 것 — 파일을 직접 쓰면 폴더 시각은 안 바뀐다)는 남긴다
-    /// </summary>
-    /// <summary>
-    /// 앱 시작 때 한 번 백그라운드로 편집 임시 폴더를 정리한다 (편집을 안 하고 오래 두면 다음 편집까지 7일 지난 폴더가 쌓여 있음).
-    /// 시작을 막지 않게 바로 돌아오고, 끝나는 Task 를 돌려준다 (실패는 삼킴). App 시작 코드에서 부른다
-    /// </summary>
-    public static Task CleanupTempOnStartup() => Task.Run(CleanupEditTemp);
-
-    /// <summary>편집 임시 폴더를 남기는 기간 — 탭을 닫을 때 서버에 올리지 못한 편집본이 유일한 사본일 수 있어 넉넉히 둔다</summary>
-    internal static readonly TimeSpan EditTempMaxAge = TimeSpan.FromDays(7);
-
-    private static void CleanupEditTemp() => CleanupEditTemp(EditTempRoot, DateTime.UtcNow - EditTempMaxAge);
-
-    /// <summary>
-    /// root\&lt;호스트&gt;\&lt;임의 이름&gt; 중 cutoff 보다 오래된 편집 폴더를 지운다. 이 프로세스가 편집 중이거나(ActiveEditDirs)
-    /// 다른 인스턴스가 잠금 파일을 열어 둔 폴더는 오래돼 보여도 건너뛴다
-    /// </summary>
-    internal static void CleanupEditTemp(string root, DateTime cutoff)
-    {
-        try
-        {
-            if (!IsSafeTempTree(root)) return;
-            foreach (var hostDir in Directory.GetDirectories(root))
-            {
-                if (!IsSafeTempDir(hostDir)) continue;
-                foreach (var d in Directory.GetDirectories(hostDir))
-                    if (IsSafeTempDir(d) && !IsEditDirHeld(d) && Directory.GetLastWriteTimeUtc(d) < cutoff && LatestFileWriteUtc(d) < cutoff && !IsEditDirLocked(d))
-                        ForceDeleteDir(d);
-            }
-        }
-        catch { }
-    }
-
-    private static DateTime LatestFileWriteUtc(string dir)
-    {
-        try
-        {
-            if (!Directory.Exists(dir) || (File.GetAttributes(dir) & FileAttributes.ReparsePoint) != 0)
-                return DateTime.MaxValue;
-            var opts = new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint, IgnoreInaccessible = true };
-            return Directory.EnumerateFiles(dir, "*", opts)
-                .Select(File.GetLastWriteTimeUtc).DefaultIfEmpty(DateTime.MinValue).Max();
-        }
-        catch { return DateTime.MaxValue; }   // 못 읽으면 지우지 않는다
-    }
-
-    /// <summary>
-    /// 아래 상태 줄에 잠깐 알림. 전송 중이면 기본은 버리고(진행 표시를 가리지 않게),
-    /// keepIfBusy 면 전송이 끝날 때 결과 문구에 붙인다 (자동 업로드 실패처럼 놓치면 안 되는 알림)
-    /// </summary>
-    /// <param name="kind">알림 종류 — 상태 줄 아이콘. 경고 · 실패는 토스트로도 띄운다 (편집기에서 저장하느라 패널을 안 보고 있을 때도 알게)</param>
-    private async void ShowStatus(string text, bool keepIfBusy = false, ToastKind kind = ToastKind.Info)
-    {
-        var toast = (kind is ToastKind.Error or ToastKind.Warning) && !_closed;
-        if (_busy)
-        {
-            if (keepIfBusy && !(_pendingNotice?.Contains(text, StringComparison.Ordinal) ?? false))
-                _pendingNotice = AppendNotice(_pendingNotice, text);
-            if (toast && keepIfBusy) Toast.Show(text, kind, 6000);   // 상태 줄은 진행 표시 중 — 토스트로는 바로 알린다
-            return;
-        }
-        var seq = ++_statusSeq;
-        TransferBar.Visibility = Visibility.Visible;
-        CancelButton.Visibility = Visibility.Collapsed;
-        // 알림에는 진행 막대를 보이지 않는다 (가득 찬 막대가 전송 완료처럼 보이지 않게)
-        TransferProgress.Visibility = Visibility.Collapsed;
-        TransferProgress.IsIndeterminate = false;
-        TransferProgress.Value = 1;
-        SetStatusIcon(kind);
-        if (toast) Toast.Show(text, kind, 6000);
-        TransferText.Text = text;
-        TransferText.ToolTip = text;
-        await Task.Delay(7000);
-        if (!_busy && seq == _statusSeq) TransferBar.Visibility = Visibility.Collapsed;
     }
 }

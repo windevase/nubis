@@ -193,8 +193,20 @@ public partial class SftpPanel : UserControl
     private readonly SemaphoreSlim _clientLock = new(1, 1);
     /// <summary>패널이 닫힘 (탭 닫힘) — 이후 연 연결은 바로 닫는다</summary>
     private bool _closed;
-    /// <summary>별도 연결의 인증이 거부·취소됨 — 터미널이 다시 연결될 때(ResetRunAs)까지 다시 시도하지 않는다 (OTP 창 반복·계정 잠금 방지)</summary>
-    private string? _separateAuthFailed;
+    /// <summary>
+    /// 별도 연결이 다시 시도하면 안 되는 이유로 실패함 (사용자에게 보일 문구) — 인증 거부·취소, 또는 비밀번호·OTP 를 보낸 뒤의 실패.
+    /// 터미널이 다시 연결될 때(ResetRunAs)까지 다시 시도하지 않는다 (OTP 창 반복·계정 잠금 방지)
+    /// </summary>
+    private string? _separateFailed;
+
+    /// <summary>
+    /// 별도 연결 실패 안내. SftpClient 는 로그인에 성공한 뒤 SFTP 서브시스템까지 여는데, 그 단계의 실패(SFTP 를 지원하지 않는 서버 등)를
+    /// 인증 실패로 알리면 멀쩡한 계정을 의심하게 된다
+    /// </summary>
+    /// <param name="authenticated">실패했을 때 서버가 이미 로그인을 받아들였는가</param>
+    internal static string SeparateFailureText(string reason, bool authenticated) =>
+        authenticated ? L.F("로그인은 됐지만 서버에서 SFTP 를 열지 못했습니다: {0}", reason)
+                      : L.F("별도 SFTP 연결의 인증에 실패했습니다: {0}", reason);
 
     private async Task<SftpClient> ClientAsync()
     {
@@ -271,13 +283,14 @@ public partial class SftpPanel : UserControl
         //    점프 서버를 거치는 호스트는 터미널 연결 공유로만 (점프 서버를 건너뛰고 직접 붙지 않게)
         if (auth.Host.Jump != null)
             throw new InvalidOperationException(L.T("점프 서버를 거치는 호스트는 터미널 연결 위에서만 SFTP 를 열 수 있습니다. 터미널이 연결된 뒤 새로고침을 누르세요."));
-        // 앞서 인증이 거부·취소됐으면 다시 묻지 않는다 (인증 실패는 재시도하지 않음)
-        if (_separateAuthFailed != null)
-            throw new InvalidOperationException(L.F("별도 SFTP 연결의 인증에 실패했습니다: {0}\n터미널이 다시 연결될 때까지 다시 시도하지 않습니다.", _separateAuthFailed));
+        // 앞서 인증이 거부·취소됐거나 비밀번호·OTP 를 보낸 뒤 실패했으면 다시 묻지 않는다
+        if (_separateFailed != null)
+            throw new InvalidOperationException(_separateFailed + "\n" + L.T("터미널이 다시 연결될 때까지 다시 시도하지 않습니다."));
         var target = $"SFTP · {auth.User}@{auth.Host.DisplayName} ({auth.Host.Address})";
         var prompter = new AuthPrompter(req => Dispatcher.Invoke(() => AuthPromptDialog.Ask(Window.GetWindow(this), target, req)));
         var buildInfo = new AuthBuildInfo();
-        var client = new SftpClient(SshAuth.Build(auth.Host, auth.User, auth.Password, prompter: prompter, info: buildInfo))
+        var connInfo = SshAuth.Build(auth.Host, auth.User, auth.Password, prompter: prompter, info: buildInfo);
+        var client = new SftpClient(connInfo)
         {
             // 끊긴 연결을 알아채고, 응답 없는 서버에서 무한정 멈추지 않게
             KeepAliveInterval = TimeSpan.FromSeconds(30),
@@ -298,9 +311,17 @@ public partial class SftpPanel : UserControl
         catch (Exception ex) when (ex is Renci.SshNet.Common.SshAuthenticationException || prompter.Cancelled || SshFailure.IsPermanent(ex, prompter.AuthStarted))
         {
             SshAuth.DisposeClient(client);
-            _separateAuthFailed = ex.Message;
-            var notice = buildInfo.PasswordUsedAsKeyPassphrase ? "\n" + SshAuth.PasswordUsedAsKeyPassphraseNotice() : "";
-            throw new InvalidOperationException(L.F("별도 SFTP 연결의 인증에 실패했습니다: {0}\n터미널이 다시 연결될 때까지 다시 시도하지 않습니다.", ex.Message) + notice, ex);
+            // 로그인은 됐는데 그 뒤(SFTP 서브시스템 열기)에 실패한 것은 인증 실패가 아니다 — 다시 시도하지 않는 것은 같다 (OTP 를 또 묻게 됨)
+            var loggedIn = connInfo.IsAuthenticated && ex is not Renci.SshNet.Common.SshAuthenticationException;
+            _separateFailed = SeparateFailureText(ex.Message, loggedIn);
+            var notice = !loggedIn && buildInfo.PasswordUsedAsKeyPassphrase ? "\n" + SshAuth.PasswordUsedAsKeyPassphraseNotice() : "";
+            throw new InvalidOperationException(_separateFailed + "\n" + L.T("터미널이 다시 연결될 때까지 다시 시도하지 않습니다.") + notice, ex);
+        }
+        // 키로만 로그인해 다시 시도해도 되는 경우 — 그래도 로그인 뒤의 실패임을 알린다
+        catch (Exception ex) when (connInfo.IsAuthenticated)
+        {
+            SshAuth.DisposeClient(client);
+            throw new InvalidOperationException(SeparateFailureText(ex.Message, authenticated: true), ex);
         }
         catch { SshAuth.DisposeClient(client); throw; }
         _home = client.WorkingDirectory;
@@ -317,6 +338,8 @@ public partial class SftpPanel : UserControl
     // 이동 요청 번호 — 빠르게 연달아 이동하면(터미널에서 cd 를 이어서 친 경우) 마지막 요청의 목록만 화면에 반영
     private int _navSeq;
     private string? _navTarget;
+    /// <summary>진행 중인 목록 읽기 — 더 나중 이동이 들어오거나 탭이 닫히면 멈춘다 (큰 폴더 때문에 다음 이동이 연결 잠금을 기다리지 않게)</summary>
+    private CancellationTokenSource? _navCts;
 
     /// <param name="select">목록을 연 뒤 이 경로의 항목을 골라 보이게 (방금 만든 폴더·이름을 바꾼 항목)</param>
     private async Task NavigateAsync(string path, string? select = null, bool fromFollow = false)
@@ -325,9 +348,13 @@ public partial class SftpPanel : UserControl
         _navTarget = path;
         if (!fromFollow) _followFailed = null;   // 사용자가 직접 이동·새로 고침 — 막지 않고 기억도 지운다
         _pendingFollow = null;   // 직접 이동했거나 따라가는 중 — 전송 중 기억해 둔 터미널 폴더는 버린다
+        var nav = new CancellationTokenSource();
+        _navCts?.Cancel();
+        _navCts = nav;
         try
         {
             List<ISftpFile> files = [];
+            var truncated = false;
             var linkTarget = new System.Collections.Concurrent.ConcurrentDictionary<string, SftpFileAttributes>();
             // 목록을 읽는 동안 연결을 잡아 둔다 — 사용자 전환(RunAsAsync)이 쓰는 중인 연결을 닫지 않게
             await _clientLock.WaitAsync();
@@ -337,7 +364,7 @@ public partial class SftpPanel : UserControl
                 var c = await ClientCoreAsync();
                 path = NormalizeNavigateTarget(path, _cwd, _home);
                 _navTarget = path;
-                files = await Task.Run(() => c.ListDirectory(path).Where(f => f.Name is not "." and not "..").ToList());
+                (files, truncated) = await Task.Run(() => ListCappedAsync(c, path, nav.Token));
                 if (seq != _navSeq) return;
                 // 심볼릭 링크가 폴더인지는 링크마다 서버에 물어야 한다 — 차례로 물으면 /etc·/usr/lib 처럼 링크가 많은 폴더가 느려 병렬로
                 await Task.Run(() => Parallel.ForEach(files.Where(f => f.IsSymbolicLink), new ParallelOptions { MaxDegreeOfParallelism = 8 }, (f, state) =>
@@ -362,7 +389,8 @@ public partial class SftpPanel : UserControl
                     IsSpecial = t != null
                         ? IsSpecialFile(t.IsSocket, t.IsNamedPipe, t.IsCharacterDevice, t.IsBlockDevice)
                         : !f.IsSymbolicLink && IsSpecialFile(f.IsSocket, f.IsNamedPipe, f.IsCharacterDevice, f.IsBlockDevice),
-                    Size = f.Length, Modified = f.LastWriteTime, Perms = Perms(f),
+                    // 파일을 가리키는 링크는 링크 길이(몇 바이트)가 아니라 대상의 크기 — 크기 정렬·큰 파일 확인이 맞게
+                    Size = t is { IsDirectory: false } ? t.Size : f.Length, Modified = f.LastWriteTime, Perms = Perms(f),
                 };
             }).ToList());
             if (seq != _navSeq || _closed) return;   // 만드는 동안 더 나중 이동이 들어왔거나 탭이 닫힘
@@ -373,14 +401,18 @@ public partial class SftpPanel : UserControl
             _cwd = path;
             PathBox.Text = path;
             SetItems(items, keepSelection: sameFolder, select);   // 정렬·숨김 파일 표시 (SftpPanel.List.cs)
+            if (truncated) ShowStatus(L.F("항목이 너무 많아 처음 {0}개만 표시합니다: {1}", MaxListEntries, path), kind: ToastKind.Warning);
+            RetryPendingEdits();   // 연결이 살아 있음을 확인 — 끊긴 동안 못 올린 편집 저장분을 다시 올린다
         }
         catch (Exception ex)
         {
-            if (seq != _navSeq) return;   // 더 나중 이동이 진행 중
+            if (seq != _navSeq || _closed) return;   // 더 나중 이동이 진행 중이거나 탭이 닫힘
             _navTarget = null;
             if (fromFollow) _followFailed = path;
             PathBox.Text = _cwd;
-            ShowMessage(L.F("열 수 없습니다: {0}", ex.Message));
+            // 보이는 목록 위에 겹치지 않게 상태 줄로. 터미널을 따라가다 실패한 것은 사용자가 누른 것이 아니므로 토스트 없이
+            if (FileList.Items.Count > 0) ShowStatus(L.F("열 수 없습니다: {0}", ex.Message.Contains(path, StringComparison.Ordinal) ? ex.Message : $"{path} — {ex.Message}"), keepIfBusy: true, kind: fromFollow ? ToastKind.Info : ToastKind.Warning);
+            else ShowMessage(L.F("열 수 없습니다: {0}", ex.Message));
         }
     }
 
@@ -407,9 +439,10 @@ public partial class SftpPanel : UserControl
     internal static string NormalizeNavigateTarget(string path, string cwd, string home)
     {
         var safeHome = string.IsNullOrWhiteSpace(home) ? "/" : (home.StartsWith('/') ? home : ResolvePathInput(home, "", "/"));
-        var trimmed = (path ?? "").Trim();
-        if (trimmed.Length == 0) return safeHome;
-        var resolved = ResolvePathInput(trimmed, cwd, safeHome);
+        var given = path ?? "";
+        if (string.IsNullOrWhiteSpace(given)) return safeHome;
+        // 절대 경로는 목록·터미널에서 온 정확한 값이다 — 이름 끝의 공백도 이름이므로 떼지 않는다 (경로 칸 입력은 OnPathKeyDown 이 이미 다듬음)
+        var resolved = ResolvePathInput(given, cwd, safeHome, trim: !given.StartsWith('/'));
         return resolved.StartsWith('/') ? resolved : safeHome;
     }
 
@@ -482,267 +515,4 @@ public partial class SftpPanel : UserControl
         }
         e.Handled = true;
     }
-
-    // ===================== 전송 상태 표시 =====================
-
-    /// <summary>상태 줄 표시 번호 — 몇 초 뒤 숨길 때 그 사이 더 새 결과·알림이 떴으면 숨기지 않는다</summary>
-    private int _statusSeq;
-
-    /// <summary>전송 시작 시각 (Stopwatch 타임스탬프) — 오래 걸린 전송만 완료 토스트를 띄운다</summary>
-    private long _transferStarted;
-    /// <summary>이보다 오래 걸린 전송이 끝나면 토스트로도 알린다 (짧은 전송은 아래 상태 줄로 충분)</summary>
-    private static readonly TimeSpan ToastAfter = TimeSpan.FromSeconds(3);
-
-    private CancellationToken BeginTransfer(string text, long total)
-    {
-        _busy = true;
-        _statusSeq++;
-        _cts = new CancellationTokenSource();
-        _transferStarted = Stopwatch.GetTimestamp();
-        TransferBar.Visibility = Visibility.Visible;
-        CancelButton.Visibility = Visibility.Visible;
-        TransferProgress.Visibility = Visibility.Visible;
-        SetStatusIcon(null);
-        TransferText.Text = text;
-        TransferText.ToolTip = null;
-        TransferProgress.IsIndeterminate = total == 0;
-        TransferProgress.Value = 0;
-        return _cts.Token;
-    }
-
-    /// <summary>
-    /// 상태 줄 왼쪽 아이콘: null = 전송 중(동기화 · 강조색), 그 밖에는 결과 종류별 아이콘 · 색.
-    /// 붓은 리소스 참조로 — 같은 붓을 매번 새로 만들지 않는다
-    /// </summary>
-    private void SetStatusIcon(ToastKind? kind)
-    {
-        var (glyph, brush) = kind switch
-        {
-            null => ("", "Accent"),               // Sync
-            ToastKind.Success => ("", "Success"), // CheckMark
-            ToastKind.Warning => ("", "Warning"), // Warning
-            ToastKind.Error => ("", "Danger"),    // Error
-            _ => ("", "TextSecondary"),           // Info
-        };
-        TransferIcon.Text = glyph;
-        TransferIcon.SetResourceReference(TextBlock.ForegroundProperty, brush);
-    }
-
-    private void SetProgress(long done, long total)
-    {
-        TransferProgress.IsIndeterminate = false;
-        TransferProgress.Value = total > 0 ? Math.Min(1.0, (double)done / total) : 1;
-    }
-
-    /// <param name="result">상태 줄에 남길 결과 문구 (null = 바로 숨김)</param>
-    /// <param name="kind">결과 종류 — 상태 줄 아이콘. 실패는 토스트로도, 성공은 오래 걸린 전송만 토스트로도 알린다</param>
-    private async void EndTransfer(string? result, ToastKind kind = ToastKind.Info)
-    {
-        var elapsed = Stopwatch.GetElapsedTime(_transferStarted);
-        _busy = false;
-        _cts?.Dispose();
-        _cts = null;
-        CancelButton.Visibility = Visibility.Collapsed;
-        TransferProgress.IsIndeterminate = false;
-        // 전송 중 sudo 전환에 실패하는 등 미뤄 둔 알림 (SftpPanel.RunAs.cs)
-        result = AppendNotice(result, _pendingNotice);
-        _pendingNotice = null;
-        // 전송 중에 터미널이 이동한 폴더로 — 전송 뒤 새로고침(NavigateAsync(_cwd))보다 나중에 돌아 마지막 이동이 이기게
-        if (_pendingFollow is { } follow)
-        {
-            _pendingFollow = null;
-            _ = Dispatcher.InvokeAsync(async () => { if (!_busy && !_closed) await NavigateAsync(follow, fromFollow: true); }, DispatcherPriority.Background);
-        }
-        var seq = ++_statusSeq;
-        if (result == null) { TransferBar.Visibility = Visibility.Collapsed; return; }
-        SetStatusIcon(kind);
-        TransferText.Text = result;
-        TransferText.ToolTip = result;
-        TransferProgress.Value = 1;
-        // 가득 찬 진행 막대는 성공한 전송에만 — 실패 · 취소 · 안내(편집 중 등)에서 "완료"로 보이지 않게
-        TransferProgress.Visibility = kind == ToastKind.Success ? Visibility.Visible : Visibility.Collapsed;
-        if (!_closed && (kind is ToastKind.Error or ToastKind.Warning || (kind == ToastKind.Success && elapsed >= ToastAfter)))
-            Toast.Show(result, kind, kind == ToastKind.Error ? 6000 : 4000);
-        await Task.Delay(6000);
-        if (!_busy && seq == _statusSeq) TransferBar.Visibility = Visibility.Collapsed;
-    }
-
-    private void OnCancelTransfer(object sender, RoutedEventArgs e) => _cts?.Cancel();
-
-    /// <summary>
-    /// 탭이 닫힘. 돌려주는 Task 는 편집 자동 업로드(진행 중 + 저장했지만 아직 안 올린 것)를 마치고 SFTP 연결을 닫은 뒤 끝난다 —
-    /// 터미널 연결 위의 SFTP 채널이면 부르는 쪽은 이 Task 가 끝난 뒤에 SSH 연결을 닫아야 마지막 업로드가 잘리지 않는다.
-    /// </summary>
-    public Task Close()
-    {
-        // 두 번 불려도(탭 닫기 + 창 닫기 등) 같은 정리를 기다리게 — 두 번째가 바로 끝나 SSH 연결을 먼저 닫지 않게
-        if (_closeTask != null) return _closeTask;
-        _closed = true;   // 지금 연결 중인 ClientCoreAsync 는 연결이 끝나면 스스로 닫는다
-        // 여기서 예외가 나가면 부르는 쪽(CloseSession)의 SSH 정리가 통째로 빠진다 — 동기 부분은 무엇도 던지지 않게
-        List<EditSession> sessions = [];
-        var uploading = false;
-        List<string> temps = [];
-        Window? owner = null;
-        SftpClient? c = null;
-        SshClient? shell = null;
-        string? runAs = null;
-        (HostEntry Host, string User, string Password)? auth = null;
-        var loginPw = "";
-        string? sudoPw = null;
-        try
-        {
-            shell = _getShell?.Invoke();
-            runAs = _runAs;
-            auth = _getAuth();
-            loginPw = SudoLoginPassword?.Invoke() ?? auth?.Password ?? "";
-            sudoPw = _sudoPassword;
-            _sudoPassword = null;
-            _sudoLoginPasswordUsed = null;
-            sessions = _edits.Values.ToList();
-            uploading = sessions.Any(ed => ed.Uploading);
-            foreach (var ed in sessions)
-                try { ed.Dispose(); } catch { }   // 감시·디바운스 중지 (대기 중이던 저장은 아래에서 마지막으로 올린다)
-            _edits.Clear();
-            try { _cts?.Cancel(); } catch (ObjectDisposedException) { }
-            c = _client;
-            _client = null;
-            // 편집용 임시 폴더는 지우지 않는다 — 메모장·VS Code 는 파일을 잠그지 않아, 편집기에 열린 채 저장하지 않은 내용이
-            // 파일을 잃는다. 하루 지난 것은 CleanupEditTemp 가 정리한다. 열기·끌어내기용 임시 폴더만 지운다
-            temps = TakePanelTempDirs().Where(d => !IsEditTempDir(d)).ToList();
-            owner = Window.GetWindow(this) ?? Application.Current?.MainWindow;
-            // 목록(폴더가 크면 수만 개)·전송 대기 상태를 놓는다 — 닫는 동안(최대 CloseBudget) 또는 외부(탐색기의 끌기 개체 등)가
-            // 패널을 잠시 더 붙잡아도 항목 목록까지 남지 않게
-            _pendingFollow = null;
-            _allItems = [];
-            FileList.ItemsSource = null;
-        }
-        catch (Exception ex) { Debug.WriteLine($"SFTP 패널 닫기 준비 실패: {ex.Message}"); }
-
-        var dispatcher = Dispatcher;
-        Task activeTransfer;
-        lock (_transferLock) activeTransfer = _activeTransfer;
-        // 편집 자동 업로드는 _clientLock 을 잡고 한다 — 올리는 중이면 끝난 뒤에 연결을 닫는다 (서버 파일이 반쯤 쓰인 채 남지 않게).
-        // 저장했지만 디바운스(0.8초)를 기다리던 편집도 연결을 닫기 전에 올린다.
-        // 진행 중인 전송도 연결·임시 폴더를 정리하기 전에 기다린다 (CloseBudget 안에서).
-        // 잠금 대기 + 마지막 업로드 전체를 CloseBudget(2분) 안에 끝낸다 — 부르는 쪽은 이 Task 뒤에 SSH 연결을 닫으므로
-        // 멈춘 채널 때문에 닫은 탭의 연결이 끝없이 남지 않게. 시간 안에 못 올린 것은 로컬 파일 위치와 함께 알린다
-        _closeTask = Task.Run(async () =>
-        {
-            var failures = new List<string>();
-            var locked = false;
-            using var budget = new CancellationTokenSource(CloseBudget);
-            try
-            {
-                if (!activeTransfer.IsCompleted)
-                {
-                    try { await activeTransfer.WaitAsync(budget.Token); }
-                    catch (OperationCanceledException) { }
-                    catch { }
-                }
-                if (uploading || sessions.Count > 0)
-                {
-                    try { locked = await _clientLock.WaitAsync(Timeout.InfiniteTimeSpan, budget.Token); }
-                    catch (OperationCanceledException) { }
-                }
-                SftpClient? reopened = null;
-                try
-                {
-                    if (locked && c is not { IsConnected: true } && shell is { IsConnected: true } && !budget.IsCancellationRequested)
-                    {
-                        var hasDirty = sessions.Any(s =>
-                        {
-                            try { return ReadEditFile(s.Local) is { } read && read.Hash != s.Hash; }
-                            catch { return false; }
-                        });
-                        try
-                        {
-                            reopened = TryReopenClientForClose(c, hasDirty, shell is { IsConnected: true }, () =>
-                            {
-                                var nc = runAs != null && auth != null
-                                    ? SudoSftp.Open(shell, runAs, loginPw, sudoPw, _ => null).Client
-                                    : SharedSftpClient.TryOpen(shell);
-                                if (nc != null) nc.OperationTimeout = SftpOperationTimeout;
-                                return nc;
-                            });
-                        }
-                        catch (Exception ex)
-                        {
-                            Debug.WriteLine($"SFTP 패널 닫기 중 편집 업로드용 재연결 실패: {ex.Message}");
-                        }
-                        finally
-                        {
-                            loginPw = "";
-                            sudoPw = null;
-                        }
-                    }
-                    var flushClient = locked ? (reopened ?? c) : null;
-                    foreach (var s in sessions)
-                        if (await FlushEditOnCloseAsync(flushClient, s, locked, budget.Token) is { } err) failures.Add(err);
-                }
-                finally
-                {
-                    SshAuth.DisposeClient(reopened);
-                }
-            }
-            catch (Exception ex) { Debug.WriteLine($"SFTP 패널 닫기 중 편집 업로드 실패: {ex.Message}"); }
-            finally
-            {
-                SshAuth.DisposeClient(c);
-                if (locked) try { _clientLock.Release(); } catch { }
-            }
-            try
-            {
-                temps.AddRange(TakePanelTempDirs().Where(d => !IsEditTempDir(d)));
-                DeleteTempDirs(temps.Distinct(StringComparer.OrdinalIgnoreCase));
-            }
-            catch { }
-            if (failures.Count > 0)
-            {
-                try
-                {
-                    _ = dispatcher.InvokeAsync(() =>
-                    {
-                        try
-                        {
-                            // 탭이 있던 창이 이미 닫혔으면 주 창을 주인으로 (닫힌 창을 주인으로 쓰면 예외)
-                            var o = owner is { IsLoaded: true } ? owner : Application.Current?.MainWindow;
-                            Dialog.Show(o, L.T("탭을 닫으면서 저장한 편집 내용을 서버에 올리지 못했습니다. 편집한 파일은 이 PC 에 남아 있습니다."),
-                                L.T("편집 업로드"), MessageBoxButton.OK, MessageBoxImage.Warning, string.Join("\n\n", failures));
-                        }
-                        catch (Exception ex) { Debug.WriteLine($"편집 업로드 실패 알림을 띄우지 못함: {ex.Message}"); }
-                    });
-                }
-                catch { /* 앱 종료 중 — Dispatcher 가 이미 멈춤 */ }
-            }
-        });
-        return _closeTask;
-    }
-
-    private Task? _closeTask;
-
-    /// <summary>
-    /// 닫을 때 기존 SFTP 클라이언트가 끊겼거나 비어 있고 저장된 미업로드 편집본이 있으면,
-    /// 살아 있는 터미널 연결 위에서 비대화형으로 새 클라이언트를 열어 올릴 수 있게 한다.
-    /// </summary>
-    internal static SftpClient? TryReopenClientForClose(
-        SftpClient? existing,
-        bool hasDirtyEdits,
-        bool shellConnected,
-        Func<SftpClient?> reopen)
-    {
-        if (existing is { IsConnected: true } || !hasDirtyEdits || !shellConnected) return null;
-        return reopen();
-    }
-
-    /// <summary>탭을 닫을 때 연결 잠금 대기 + 마지막 편집 업로드에 쓰는 전체 시간 (SshSessionView 는 이 안에 SSH 연결을 닫는다)</summary>
-    public static readonly TimeSpan CloseBudget = TimeSpan.FromMinutes(2);
-
-    /// <summary>
-    /// 탭을 닫기 전에 사용자에게 물을 문구 — 편집 중인 파일이 없으면 null.
-    /// (탭을 닫으면 저장해 둔 내용은 마지막으로 올리지만, 편집기에서 아직 저장하지 않은 내용은 더 이상 올라가지 않는다)
-    /// </summary>
-    public string? CloseConfirmMessage() =>
-        _closed || _edits.Count == 0 ? null
-        : L.F("SFTP 패널에서 편집 중인 파일이 {0}개 있습니다.\n탭을 닫으면 저장해 둔 내용은 서버에 올리지만, 그 뒤 편집기에서 저장하는 내용은 더 이상 올라가지 않습니다.\n\n탭을 닫을까요?", _edits.Count)
-          + "\n\n" + string.Join("\n", _edits.Keys.Take(10)) + (_edits.Count > 10 ? "\n..." : "");
 }

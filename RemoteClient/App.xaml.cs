@@ -130,7 +130,7 @@ public partial class App : Application
             // 이번에 쓰는 프로필뿐 아니라 공통 폴더와 모든 계정 프로필 (지난 실행이 다른 계정이었을 수 있다)
             try { SecureTempFile.CleanupStale(SecureTempFile.K8sDir); } catch { }
             try { SecureTempFile.CleanupAllStale(AppPaths.RootDir, AppPaths.UsersDir); } catch { }
-            // 지난 실행이 남긴 SFTP 편집 임시 폴더 (하루 넘게 손대지 않은 것만) — 백그라운드에서, 시작을 늦추지 않게
+            // 지난 실행이 남긴 SFTP 임시 폴더 (편집 7일 · 끌어내기 하루 · 열기 2시간 넘게 손대지 않은 것만) — 백그라운드에서, 시작을 늦추지 않게
             _ = SftpPanel.CleanupTempOnStartup();
 
             var main = new MainWindow();

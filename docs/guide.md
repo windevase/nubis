@@ -248,7 +248,9 @@ When you drag out, the download starts the moment you release the mouse button. 
 
 - If files with the same names exist on the server (including inside folders), choose **Overwrite / Skip / Cancel**.
 - An existing file is uploaded under a temporary name, given the original's permissions (including `setuid`, `setgid`, `sticky` bits, and owner/group when permitted), then swapped in — so if you cancel or the upload fails, **the original file stays intact**. SELinux labels, ACLs, and extended attributes (`xattr`) are not preserved across atomic rename. A new file that stops halfway is removed.
-  - Symbolic links, folders where you can write the file but not create new files (such as some config files), and servers that cannot rename over a file are overwritten in place instead.
+  - Files owned by someone else, folders where you can write the file but not create new files (such as some config files), and servers that cannot rename over a file are overwritten in place instead. If that stops halfway, Nubis writes the original content back (up to 32 MB); when it can't, it tells you that the file may be only partly overwritten.
+- If the server already has a symbolic link with the same name as a file or folder you upload, that item is skipped and named in the result — Nubis doesn't write through links. Local files another program has locked are skipped the same way.
+- When you download a folder, files and subfolders you have no permission to read are skipped and named in the result; the rest is downloaded.
 - Downloads are written to `.part` and renamed when complete. Opening File Explorer afterwards can be turned off in Settings.
 - Dropping files during another transfer tells you a transfer is in progress. Deleting can also be cancelled (items already deleted can't be restored).
 
@@ -258,6 +260,9 @@ When you drag out, the download starts the moment you release the mouse button. 
 2. Nubis downloads it to a temporary folder and opens it in [the editor you set](#129-sftp).
 3. Each time you save in the editor and the content has changed, Nubis uploads it to the same path ("Saved → uploaded to server").
 4. If the file on the server changed while you were editing (modification time or size), Nubis asks whether to overwrite it. If you choose **No**, that save is not uploaded.
+5. If the connection drops, saves made meanwhile are uploaded automatically once the terminal reconnects.
+
+Double-clicking a file that is already open checks the server first: if the file changed there, Nubis downloads the new version. An editor window opened earlier still shows the old content, and saving from it asks before overwriting. File types that could run on this PC (scripts, installers, shortcuts and so on) open in Notepad unless you set an editor.
 
 > **Tip** If you set the editor to VS Code, edits made with Claude Code in that VS Code window are also uploaded the moment they are saved. Be careful when you keep production config files open.
 

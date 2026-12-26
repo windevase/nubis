@@ -193,7 +193,6 @@
   "점프 서버의 호스트키를 신뢰할 수 없습니다. 점프 서버에 직접 접속해 키를 확인한 뒤 Enter 키를 누르면 다시 연결합니다.": "The jump host's host key cannot be trusted. Connect to the jump host directly to verify the key, then press Enter to reconnect.",
   "점프 서버의 계정(호스트·Vault)을 확인한 뒤 Enter 키를 누르면 다시 연결합니다.": "Check the jump host's account (host / Vault), then press Enter to reconnect.",
   "터미널 연결을 기다리는 중입니다. 터미널이 다시 연결된 뒤 새로고침을 누르세요.": "Waiting for the terminal connection. Press Refresh after the terminal reconnects.",
-  "별도 SFTP 연결의 인증에 실패했습니다: {0}\n터미널이 다시 연결될 때까지 다시 시도하지 않습니다.": "Authentication for the separate SFTP connection failed: {0}\nIt will not be retried until the terminal reconnects.",
   "업로드 목록 확인 중...": "Checking upload list...",
   "점프 서버로 지정한 호스트가 목록에 없습니다 (삭제됨). 호스트 편집에서 점프 서버를 다시 고르세요.": "The host set as the jump host is no longer in the list (deleted). Pick a jump host again in the host editor.",
   "점프 서버 '{0}' 에 저장된 사용자명이 없습니다 (호스트·Vault 에 계정을 저장하세요).": "Jump host '{0}' has no saved username (save an account on the host or in the Vault).",

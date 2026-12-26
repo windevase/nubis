@@ -27,8 +27,6 @@ public partial class SftpPanel
     private SftpItem? _pressedItem;
     private bool _deferSelect;
 
-    private static string DragTempRoot => Path.Combine(Path.GetTempPath(), "Nubis", "sftp-drag");
-
     private void OnListMouseDown(object sender, MouseButtonEventArgs e)
     {
         _dragStart = null;
@@ -66,7 +64,7 @@ public partial class SftpPanel
         if (items.Count == 0 || _cwd.Length == 0) return;
         if (_busy) { ShowBusyHint(); return; }
 
-        CleanupDragTemp();
+        _ = Task.Run(CleanupDragTemp);   // 남은 폴더가 크면 지우는 데 오래 걸린다 — 끌기 시작이 멈추지 않게 (새 폴더는 방금 만든 이름이라 겹치지 않는다)
         var dir = Path.Combine(DragTempRoot, Guid.NewGuid().ToString("N")[..12]);
         var data = new SftpDragData(this, items, UniqueTargets(items.Select(i => (i.Name, i.IsDir)), dir), dir);
         try { DragDrop.DoDragDrop(FileList, data, DragDropEffects.Copy | DragDropEffects.Move); }
@@ -81,20 +79,8 @@ public partial class SftpPanel
     }
 
     /// <summary>끌어낼 항목들의 임시 폴더 안 로컬 경로 (Windows 이름으로 바꾼 뒤 겹치면 "이름 (1).확장자")</summary>
-    public static List<string> DragTargets(IEnumerable<string> remoteNames, string dir)
-    {
-        var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var result = new List<string>();
-        foreach (var name in remoteNames)
-        {
-            var safe = SafeLocalName(name);
-            var candidate = safe;
-            for (var i = 1; !used.Add(candidate); i++)
-                candidate = $"{Path.GetFileNameWithoutExtension(safe)} ({i}){Path.GetExtension(safe)}";
-            result.Add(Path.Combine(dir, candidate));
-        }
-        return result;
-    }
+    public static List<string> DragTargets(IEnumerable<string> remoteNames, string dir) =>
+        UniqueTargets(remoteNames.Select(n => (n, false)), dir);
 
     /// <summary>
     /// 놓는 순간 호출: 임시 폴더로 받는 동안 메시지를 돌려 진행률 표시·취소 버튼이 동작하게 한다.
@@ -116,19 +102,6 @@ public partial class SftpPanel
             return false;
         }
         return task.Result != null;
-    }
-
-    /// <summary>하루 지난 끌어내기 임시 폴더 정리 (다른 드라이브로 복사된 경우 남는다)</summary>
-    private static void CleanupDragTemp()
-    {
-        try
-        {
-            if (!IsSafeTempTree(DragTempRoot)) return;
-            foreach (var d in Directory.GetDirectories(DragTempRoot))
-                if (IsSafeTempDir(d) && Directory.GetCreationTimeUtc(d) < DateTime.UtcNow.AddDays(-1))
-                    ForceDeleteDir(d);
-        }
-        catch { }
     }
 
     /// <summary>
@@ -227,18 +200,31 @@ public partial class SftpPanel
         SftpFileAttributes? Attributes);
 
     private static void Plan(SftpClient c, string remote, bool isDir, string local,
-        List<(string, string, long)> files, List<string> dirs, List<string> skipped, CancellationToken ct, SftpFileAttributes? known = null, int depth = 0) =>
+        List<(string, string, long)> files, List<string> dirs, List<string> skipped, List<(string Path, string Reason)> unreadable, CancellationToken ct, SftpFileAttributes? known = null) =>
         PlanCore(
-            dir => c.ListDirectory(dir).Select(f => new PlanEntry(f.Name, f.FullName, f.IsSymbolicLink, f.IsDirectory, f.IsSocket, f.IsNamedPipe, f.IsCharacterDevice, f.IsBlockDevice, f.Attributes)),
+            dir => ListForPlan(c, dir, ct).Select(f => new PlanEntry(f.Name, f.FullName, f.IsSymbolicLink, f.IsDirectory, f.IsSocket, f.IsNamedPipe, f.IsCharacterDevice, f.IsBlockDevice, f.Attributes)),
             c.GetAttributes,
-            remote, isDir, local, files, dirs, skipped, ct, known, depth);
+            remote, isDir, local, files, dirs, skipped, ct, known, unreadable: unreadable);
+
+    /// <summary>
+    /// 이 항목 하나만의 오류인가 (권한 없음 · 없음 · 서버의 일반 실패) — 여러 개를 받을 때 그것만 건너뛰고 계속한다.
+    /// 연결 끊김 · 시간 초과 · 이 PC 의 디스크 오류는 아니다 (전체를 멈춘다)
+    /// </summary>
+    internal static bool IsRemoteItemError(Exception ex) => ex is
+        Renci.SshNet.Common.SftpPermissionDeniedException or Renci.SshNet.Common.SftpPathNotFoundException or
+        Renci.SshNet.Common.SftpException { StatusCode: Renci.SshNet.Sftp.StatusCode.Failure };
+
+    /// <summary>받지 못한 항목 안내 — 개수와 앞 몇 개의 경로 (없으면 null)</summary>
+    internal static string? UnreadableNote(IReadOnlyCollection<(string Path, string Reason)> unreadable) =>
+        unreadable.Count == 0 ? null
+        : L.F("(읽을 수 없는 {0}개는 받지 못함: {1})", unreadable.Count, string.Join(", ", unreadable.Take(3).Select(u => u.Path)) + (unreadable.Count > 3 ? " ..." : ""));
 
     internal static void PlanCore(
         Func<string, IEnumerable<PlanEntry>> listDirectory,
         Func<string, SftpFileAttributes> getAttributes,
         string remote, bool isDir, string local,
         List<(string, string, long)> files, List<string> dirs, List<string> skipped,
-        CancellationToken ct, SftpFileAttributes? known = null, int depth = 0)
+        CancellationToken ct, SftpFileAttributes? known = null, int depth = 0, List<(string Path, string Reason)>? unreadable = null)
     {
         ct.ThrowIfCancellationRequested();
         if (depth > MaxPlanDepth)
@@ -253,8 +239,14 @@ public partial class SftpPanel
             files.Add((remote, local, a.Size));
             return;
         }
+        List<PlanEntry> entries;
+        try { entries = listDirectory(remote).Where(f => f.Name is not "." and not "..").ToList(); }
+        catch (Exception ex) when (unreadable != null && IsRemoteItemError(ex))
+        {
+            unreadable.Add((remote, ex.Message));   // 열 수 없는 폴더 하나 때문에 전체가 실패하지 않게 — 빈 폴더도 만들지 않는다
+            return;
+        }
         dirs.Add(local);
-        var entries = listDirectory(remote).Where(f => f.Name is not "." and not "..").ToList();
         var linkAttrs = new ConcurrentDictionary<string, SftpFileAttributes>(StringComparer.Ordinal);
         var symlinks = entries.Where(f => f.IsSymbolicLink).Select(f => f.FullName).Distinct(StringComparer.Ordinal).ToList();
         if (symlinks.Count > 1)
@@ -288,7 +280,7 @@ public partial class SftpPanel
         }
         var targets = UniqueTargets(children.Select(ch => (ch.Name, ch.IsDir)), local);
         for (var i = 0; i < children.Count; i++)
-            PlanCore(listDirectory, getAttributes, children[i].Remote, children[i].IsDir, targets[i], files, dirs, skipped, ct, known: children[i].Attr, depth: depth + 1);
+            PlanCore(listDirectory, getAttributes, children[i].Remote, children[i].IsDir, targets[i], files, dirs, skipped, ct, known: children[i].Attr, depth: depth + 1, unreadable: unreadable);
     }
 
     /// <summary>받지 않을 특수 파일인가 — 서버가 소켓·FIFO·문자/블록 장치로 명시한 것만 (종류를 모르면 일반 파일로 본다)</summary>
@@ -302,6 +294,8 @@ public partial class SftpPanel
     public static List<string> UniqueTargets(IEnumerable<(string Name, bool IsDir)> items, string dir, Func<string, bool>? exists = null)
     {
         var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        // 이름(대소문자 무시)별로 다음에 볼 번호 — 겹칠 때마다 1부터 다시 찾으면 대소문자만 다른 이름이 많은 폴더에서 제곱 시간이 걸린다
+        var next = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         var result = new List<string>();
         foreach (var (name, isDir) in items)
         {
@@ -309,8 +303,14 @@ public partial class SftpPanel
             var stem = isDir ? safe : Path.GetFileNameWithoutExtension(safe);
             var ext = isDir ? "" : Path.GetExtension(safe);
             var candidate = safe;
-            for (var i = 1; used.Contains(candidate) || (exists != null && exists(Path.Combine(dir, candidate))); i++)
-                candidate = $"{stem} ({i}){ext}";
+            if (used.Contains(candidate) || (exists != null && exists(Path.Combine(dir, candidate))))
+            {
+                var key = stem + "/" + ext;   // "/" 는 Windows 이름에 없다
+                var i = next.GetValueOrDefault(key, 1);
+                do candidate = $"{stem} ({i++}){ext}";
+                while (used.Contains(candidate) || (exists != null && exists(Path.Combine(dir, candidate))));
+                next[key] = i;
+            }
             used.Add(candidate);
             result.Add(Path.Combine(dir, candidate));
         }
@@ -319,12 +319,13 @@ public partial class SftpPanel
 
     /// <summary>
     /// 원격 이름을 Windows 파일 이름으로: 경로 구분자·예약 문자(\ / : * ? " &lt; &gt; |)·제어 문자를 _ 로,
+    /// 보이지 않거나 표시 순서를 뒤집는 문자(U+202E 등 — "a&lt;RLO&gt;fdp.exe" 가 탐색기에서 "aexe.pdf" 로 보임)도 _ 로,
     /// "." / ".." 와 끝의 점·공백 제거, 예약 장치 이름(CON, NUL 등) 회피. 콜론은 NTFS 대체 스트림이 되는 것을 막기 위해 치환.
     /// </summary>
     public static string SafeLocalName(string name)
     {
         const int maxLen = 230;
-        var chars = name.Select(ch => ch < 32 || "\\/:*?\"<>|".Contains(ch) ? '_' : ch).ToArray();
+        var chars = name.Select((ch, i) => ch < 32 || "\\/:*?\"<>|".Contains(ch) || McpHelpers.IsInvisibleFormatChar(name, i) ? '_' : ch).ToArray();
         var s = new string(chars).TrimEnd('.', ' ');
         if (s.Length > maxLen)
         {

@@ -1,11 +1,15 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.IO;
 using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using Renci.SshNet;
+using Renci.SshNet.Sftp;
 
 namespace Nubis;
 
@@ -28,7 +32,12 @@ public partial class SftpPanel
     private void SetItems(List<SftpItem> items, bool keepSelection, string? select = null)
     {
         _allItems = items;
+        // 목록을 바꾸면 포커스가 있던 행이 사라져 목록 자체로 옮겨지고, 그러면 ↑↓ 가 고른 행이 아니라 맨 위에서 시작한다 — 같은 행으로 되돌린다.
+        // 터미널 등 다른 곳에 포커스가 있으면 뺏지 않는다
+        var hadFocus = FileList.IsKeyboardFocusWithin;
+        var focused = (Keyboard.FocusedElement as ListBoxItem)?.DataContext as SftpItem;
         ApplyView(keepSelection, select);
+        if (hadFocus && select == null) FocusListRow(focused?.FullName, scroll: false);
     }
 
     private void ApplyView(bool keepSelection, string? select = null)
@@ -89,8 +98,9 @@ public partial class SftpPanel
     /// 목록을 다시 채운 뒤(ItemsSource 교체로 행 컨테이너가 새로 만들어짐) 키보드 포커스를 선택한 행(없으면 첫 행)에 둔다.
     /// ListBox 자체에만 포커스가 있으면 ↑↓ 가 선택 위치가 아니라 맨 위 행부터 다시 시작해 선택이 풀린다
     /// </summary>
+    /// <param name="scroll">화면 밖 행이면 그리로 스크롤할지 — 자동 갱신에서는 보던 위치를 지키려고 스크롤하지 않고 목록에만 포커스를 둔다</param>
     /// <param name="preferName">포커스가 있던 행의 전체 경로 — 새 목록에 남아 있으면 그 행으로 (Ctrl+방향키로 선택 없이 옮긴 위치)</param>
-    private void FocusListRow(string? preferName = null)
+    private void FocusListRow(string? preferName = null, bool scroll = true)
     {
         object? target = preferName == null ? null
             : FileList.Items.Cast<SftpItem>().FirstOrDefault(i => string.Equals(i.FullName, preferName, StringComparison.Ordinal));
@@ -99,10 +109,13 @@ public partial class SftpPanel
         {
             // ItemsSource 를 막 바꾼 직후에는 행 컨테이너가 아직 없어(Status != ContainersGenerated) ScrollIntoView 가 Loaded 우선순위로 미뤄진다 —
             // 그러면 화면 밖 행은 아래에서 컨테이너를 못 찾아 목록 자체에 포커스가 간다. 먼저 한 번 배치해 보이는 행만 만든 뒤 스크롤한다 (가상화라 보이는 행 수만큼)
-            if (FileList.ItemContainerGenerator.Status != System.Windows.Controls.Primitives.GeneratorStatus.ContainersGenerated)
+            if (!scroll || FileList.ItemContainerGenerator.Status != System.Windows.Controls.Primitives.GeneratorStatus.ContainersGenerated)
                 FileList.UpdateLayout();
-            FileList.ScrollIntoView(target);
-            FileList.UpdateLayout();   // 가상화 — 화면 밖 행은 컨테이너가 이때 만들어진다
+            if (scroll)
+            {
+                FileList.ScrollIntoView(target);
+                FileList.UpdateLayout();   // 가상화 — 화면 밖 행은 컨테이너가 이때 만들어진다
+            }
             if (FileList.ItemContainerGenerator.ContainerFromItem(target) is ListBoxItem row && row.Focus()) return;
         }
         FileList.Focus();
@@ -142,9 +155,10 @@ public partial class SftpPanel
     /// 경로 칸 입력을 절대 경로로: "~" · "~/x" 는 홈 기준, "/" 로 시작하지 않으면 현재 폴더 기준,
     /// "." · ".." · 겹친 "/" 는 글자 그대로 정리한다 (셸의 cd 처럼 — 링크는 풀지 않음)
     /// </summary>
-    public static string ResolvePathInput(string input, string cwd, string home)
+    /// <param name="trim">앞뒤 공백을 뗄지 — 사람이 친 값만. 목록에서 온 경로는 이름 끝의 공백도 이름이다</param>
+    public static string ResolvePathInput(string input, string cwd, string home, bool trim = true)
     {
-        var p = input.Trim();
+        var p = trim ? input.Trim() : input;
         // Windows OpenSSH 서버: 탐색기에서 복사한 "C:\Users\me" · "C:/x" 는 SFTP 경로 "/C:/Users/me" 로 (현재 폴더 기준 상대 경로로 붙지 않게)
         if (p.Length >= 2 && char.IsAsciiLetter(p[0]) && p[1] == ':' && (p.Length == 2 || p[2] is '\\' or '/'))
             p = "/" + p.Replace('\\', '/');
@@ -171,10 +185,53 @@ public partial class SftpPanel
         return null;
     }
 
-    /// <summary>원격 폴더의 이름 목록 (폴더가 없으면 null, 그 밖의 오류는 예외 — RemoteNameCache 가 하나씩 묻기로 넘어간다)</summary>
-    private static IEnumerable<string>? ListNames(SftpClient c, string dir)
+    /// <summary>한 폴더에서 읽는 최대 항목 수 — 끝나지 않는 목록을 보내는 서버가 메모리를 채우지 않게</summary>
+    internal const int MaxListEntries = 200_000;
+
+    /// <summary>
+    /// 목록을 max 개까지 모은다 (넘으면 Truncated). 취소는 항목마다 보고, 어느 경우든 열거를 끝까지 정리해 서버의 폴더 핸들을 닫는다
+    /// </summary>
+    internal static async Task<(List<T> Items, bool Truncated)> TakeCappedAsync<T>(IAsyncEnumerable<T> source, int max, CancellationToken ct)
     {
-        try { return c.ListDirectory(dir).Select(f => f.Name).ToList(); }
+        var list = new List<T>();
+        await foreach (var x in source.ConfigureAwait(false))
+        {
+            ct.ThrowIfCancellationRequested();
+            if (list.Count >= max) return (list, true);
+            list.Add(x);
+        }
+        return (list, false);
+    }
+
+    /// <summary>원격 폴더 목록 ("." · ".." 제외, 최대 <see cref="MaxListEntries"/>개). 취소 토큰은 SSH.NET 에 넘기지 않는다 — 넘기면 취소 때 폴더 핸들을 닫지 않는다</summary>
+    private static async Task<(List<ISftpFile> Items, bool Truncated)> ListCappedAsync(SftpClient c, string dir, CancellationToken ct)
+    {
+        var (items, truncated) = await TakeCappedAsync(c.ListDirectoryAsync(dir, CancellationToken.None), MaxListEntries, ct).ConfigureAwait(false);
+        items.RemoveAll(f => f.Name is "." or "..");
+        return (items, truncated);
+    }
+
+    /// <summary>다운로드 · 업로드 계획용 목록 (백그라운드 스레드에서) — 한도를 넘으면 일부만 받는 대신 멈춘다</summary>
+    private static List<ISftpFile> ListForPlan(SftpClient c, string dir, CancellationToken ct)
+    {
+        var (items, truncated) = ListCappedAsync(c, dir, ct).GetAwaiter().GetResult();
+        if (truncated) throw new IOException(L.F("폴더의 항목이 {0}개를 넘어 중단했습니다: {1}", MaxListEntries, dir));
+        return items;
+    }
+
+    /// <summary>
+    /// 원격 폴더의 이름 목록 (폴더가 없으면 null, 그 밖의 오류는 예외 — RemoteNameCache 가 하나씩 묻기로 넘어간다).
+    /// 일반 파일이 아닌 것(심볼릭 링크 · 폴더)의 경로는 notFiles 에 담는다 — 업로드가 덮어쓰지 않고 건너뛰게
+    /// </summary>
+    private static IEnumerable<string>? ListNames(SftpClient c, string dir, HashSet<string> notFiles, CancellationToken ct)
+    {
+        try
+        {
+            var items = ListForPlan(c, dir, ct);
+            foreach (var f in items)
+                if (f.IsSymbolicLink || f.IsDirectory) notFiles.Add(Combine(dir, f.Name));
+            return items.Select(f => f.Name).ToList();
+        }
         catch (Renci.SshNet.Common.SftpPathNotFoundException) { return null; }
     }
 }
