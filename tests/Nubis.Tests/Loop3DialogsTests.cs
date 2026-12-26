@@ -106,20 +106,126 @@ public class Loop3DialogsTests
     });
 
     [Fact]
-    public void 치고_있지_않았으면_창을_만드는_사이에_온_키부터_모두_받는다() => Run(clock =>
+    public void 치고_있지_않다가_창이_뜬_뒤에_시작한_입력은_바로_모두_받는다() => Run(clock =>
     {
         clock.Sync();
         var r = AskCredential(w =>
         {
-            Type(w, "456");
+            Assert.Same(Field<PasswordBox>(w, "PassBox"), Keyboard.FocusedElement);
+            Type(w, "123456");
             Pump();
+            Assert.Equal("123456", Field<PasswordBox>(w, "PassBox").Password);
             Assert.Equal("", Hint(w));
             clock.Now += TypingGuard.SubmitGuardMs;
             Type(w, "\r");
             Pump();
-        }, creating: w => { clock.Sync(); Type(w, "123"); });
+        });
         Assert.Equal("123456", r!.Value.Password);
     });
+
+    // 루프4 a-01: WPF 의 KeyEventArgs.Timestamp 는 앞선 메시지의 시각이라, 풀린 뒤의 첫 글자가 창이 뜰 때 친 것으로 보였다
+    [Fact]
+    public void 잠겼다가_풀린_뒤에_친_비밀번호는_첫_글자부터_모두_받는다() => Run(clock =>
+    {
+        clock.Sync();
+        TypingActivity.NoteTerminal("s");
+        var r = AskCredential(w =>
+        {
+            WaitQuiet(clock);
+            Assert.False(Field<TypingGuard>(w, "_guard").Locked);
+            Assert.Same(Field<PasswordBox>(w, "PassBox"), Keyboard.FocusedElement);
+            Type(w, "123456");
+            Pump();
+            Assert.Equal("123456", Field<PasswordBox>(w, "PassBox").Password);
+            Assert.Equal("", Hint(w));
+            clock.Now += TypingGuard.SubmitGuardMs;
+            Type(w, "\r");
+            Pump();
+        });
+        Assert.Equal("123456", r!.Value.Password);
+    });
+
+    /// <summary>실제로 치던 입력이 멈춘 것으로 볼 만큼 기다린다 (메시지의 시각은 실제 시계다)</summary>
+    private static void WaitQuiet(Clock clock)
+    {
+        for (var until = Environment.TickCount64 + 2 * TypingGuard.QuietMs; Environment.TickCount64 < until; Pump())
+        {
+            System.Threading.Thread.Sleep(20);
+            clock.Sync();   // 잠금을 푸는 타이머도 시간이 흐른 것을 보게
+        }
+    }
+
+    // 루프4 a-02: 치고 있지 않다가 창을 만드는 순간 치기 시작 — 그 키는 터미널이 아니라 새 창에 쌓인다
+    [Fact]
+    public void 창이_그려지기_전에_치기_시작한_글자는_이어_치는_동안_Enter_까지_버린다() => Run(clock =>
+    {
+        clock.Sync();
+        var r = AskCredential(w =>
+        {
+            var pass = Field<PasswordBox>(w, "PassBox");
+            Assert.Equal("", pass.Password);
+            Assert.Same(w, Keyboard.FocusedElement);
+            for (var i = 0; i < 6; i++, clock.Now += 300) { Type(w, "4"); Pump(); }
+            Type(w, "\r");
+            Pump();
+            Assert.True(w.IsVisible);
+            Assert.Equal("", pass.Password);
+            Assert.Equal(TypingGuard.LockedText, Hint(w));
+            WaitQuiet(clock);
+            clock.Now += 6 * 300 + TypingGuard.QuietMs;
+            Assert.False(Press(w, Key.Tab));
+            Assert.Same(pass, Keyboard.FocusedElement);
+            pass.Password = "전체";
+            Click(DefaultButton(w));
+            Assert.Equal(TypingGuard.HeldText, Hint(w));   // 버린 것이 있으므로 한 번 붙잡는다
+            Click(DefaultButton(w));
+        }, creating: w =>
+        {
+            Assert.IsNotType<PasswordBox>(Keyboard.FocusedElement);
+            clock.Sync();
+            Type(w, "123");
+            clock.Now += 100;   // 창이 그려지기까지
+        });
+        Assert.Equal("전체", r!.Value.Password);
+    });
+
+    [Fact]
+    public void 인증_질문_창도_그려지기_전에_치기_시작한_글자를_받지_않는다() => Run(clock =>
+    {
+        clock.Sync();
+        var req = new AuthPromptRequest("인증", "", [new AuthPromptField("Code:", false)]);
+        Assert.Null(WithDialog<AuthPromptDialog, string[]?>(() => AuthPromptDialog.Ask(null, "root@web", req), w =>
+        {
+            Type(w, "456");
+            Pump();
+            Type(w, "\r");
+            Pump();
+            Assert.True(w.IsVisible);
+            Assert.Equal("", ((TextBox)Field<List<Control>>(w, "_inputs")[0]).Text);
+            Assert.Contains(TypingGuard.LockedText, Field<TextBlock>(w, "HintText").Text);
+            w.Close();
+        }, creating: w => { clock.Sync(); Type(w, "123"); clock.Now += 100; }));
+    });
+
+    [Fact]
+    public void 창이_그려지기_전에_친_키는_치고_있지_않았어도_버린다()
+    {
+        var g = new TypingGuard(now: 1000, lastTyping: 0);
+        Assert.False(g.Locked);
+        Assert.True(g.OnKey(typed: 1050, 0));
+        g.Shown(1100, 0);
+        Assert.True(g.OnKey(typed: 1500, 0));        // 이어 친 글자
+        Assert.False(g.OnKey(typed: 2000, 0));
+        Assert.True(g.Dropped);
+        // 그리기 전에 쳤지만 그린 뒤에야 처리한 키
+        g = new TypingGuard(1000, 0);
+        g.Shown(1100, 0);
+        Assert.True(g.OnKey(typed: 1090, 0));
+        g = new TypingGuard(1000, 0);
+        g.Shown(1100, 0);
+        Assert.False(g.OnKey(typed: 1100, 0));       // 그려진 뒤에 시작한 입력은 바로
+        Assert.False(g.Dropped);
+    }
 
     [Fact]
     public void 치던_창이_저절로_닫히고_다음_창이_떠도_이어서_친_글자를_받지_않는다() => Run(clock =>

@@ -50,6 +50,16 @@ internal static class TypingActivity
         return age is > 0 and < MaxDelayMs ? now - age : now;
     }
 
+    /// <summary>
+    /// 지금 처리하는 키를 실제로 친 시각. WPF 의 KeyEventArgs.Timestamp 는 그 창이 앞서 처리한 메시지의 시각이라(창이 뜬 뒤 첫 키가 창이 뜰 때 친 것으로 보인다)
+    /// 키 메시지 자체의 시각을 쓴다. 메시지 없이 코드가 올린 이벤트만 Timestamp 로 본다
+    /// </summary>
+    internal static long TypedAt(KeyEventArgs e)
+    {
+        var msg = ComponentDispatcher.CurrentKeyboardMessage;
+        return TypedAt(msg.message is WM_KEYDOWN or WM_SYSKEYDOWN ? msg.time : e.Timestamp);
+    }
+
     /// <summary>터미널(WebView2 — 키가 이 프로세스의 창 메시지로 오지 않는다)의 입력. ESC 로 시작하는 것(방향키 · 마우스 · 서버의 질의에 대한 xterm 의 자동 응답)은 세지 않는다</summary>
     internal static void NoteTerminal(string data)
     {
@@ -117,7 +127,8 @@ internal static class TypingActivity
 /// 창이 뜨기 직전까지 글자를 치고 있었을 때만(<see cref="TypingActivity"/>) 그 입력이 <see cref="QuietMs"/> 동안 멈출 때까지 키를 버리고,
 /// 그때 입력 칸에 포커스를 준다 (그 전에는 포커스가 창 자체에 있다 — 아무 데도 없으면 키 이벤트가 오지 않아 계속 치고 있는지 알 수 없다).
 /// 간격은 키를 처리하는 시각이 아니라 친 시각으로 잰다 — 창을 만드는 동안 쌓인 키는 한꺼번에 늦게 처리된다.
-/// 치고 있지 않았으면 처음부터 받는다 — 창이 뜬 뒤에 시작한 입력은 아무리 빨라도 버리지 않는다.
+/// 치고 있지 않았어도 창이 그려지기 전에 친 키는 창을 보고 친 것이 아니므로(터미널에 치기 시작한 키가 만드는 중인 창에 쌓인다) 같은 방법으로 이어지는 입력까지 버린다.
+/// 창이 뜬 뒤에 시작한 입력은 아무리 빨라도 버리지 않는다.
 /// 버린 글자가 있으면 첫 확인을 한 번 붙잡는다 (<see cref="HoldSubmit"/>) — 뒷부분만 든 비밀번호가 제출되지 않게
 /// </summary>
 internal sealed class TypingGuard
@@ -146,15 +157,14 @@ internal sealed class TypingGuard
     public bool Dropped { get; private set; }
 
     /// <summary>
-    /// 키가 눌림 — 치던 입력의 이어짐이면 버린다 (true). 풀려 있었어도 다른 곳에 치던 글자에 이어지면 다시 잠근다.
-    /// 잠긴 채로는 창이 그려지기 전에 친 키도 버린다 — 창을 보고 친 것이 아니다
+    /// 키가 눌림 — 치던 입력의 이어짐이거나 창이 그려지기 전에 친 것이면 버린다 (true). 풀려 있었어도 다시 잠근다
     /// </summary>
-    /// <param name="typed">친 시각 (<see cref="TypingActivity.TypedAt"/>)</param>
+    /// <param name="typed">친 시각 (<see cref="TypingActivity.TypedAt(KeyEventArgs)"/>)</param>
     /// <param name="elsewhere">이 창 말고 다른 곳에 마지막으로 글자를 친 시각</param>
     internal bool OnKey(long typed, long elsewhere)
     {
         See(elsewhere);
-        if (typed - _last >= QuietMs && (!Locked || typed >= _shownAt)) return Locked = false;
+        if (typed - _last >= QuietMs && typed >= _shownAt) return Locked = false;
         _last = Math.Max(_last, typed);
         return Locked = Dropped = true;
     }
@@ -215,7 +225,7 @@ internal sealed class TypingGuard
     public static string HeldText => L.T("창이 뜰 때 치던 글자 일부를 버렸습니다. 처음부터 다 입력했는지 확인하고 한 번 더 누르세요.");
 
     /// <summary>
-    /// 창에 단다 (표시하기 전). ready: 입력을 받을 수 있을 때 — 여기서 첫 입력 칸에 포커스를 준다 (여러 번 불릴 수 있다).
+    /// 창에 단다 (표시하기 전). ready: 창이 그려졌고 입력을 받을 수 있을 때 — 여기서 첫 입력 칸에 포커스를 준다 (여러 번 불릴 수 있다).
     /// dropped: 글자를 버렸을 때 (안내 문구 표시용)
     /// </summary>
     public static TypingGuard Attach(Window window, Action ready, Action? dropped = null)
@@ -226,11 +236,15 @@ internal sealed class TypingGuard
         // 포커스가 창 자체에 있는 동안(잠긴 동안)에는 한글 조합이 시작되지 않게 — 조합 중이던 글자가 나중에 입력 칸으로 들어간다
         InputMethod.SetIsInputMethodEnabled(window, false);
         long Elsewhere() => TypingActivity.Recent(new WindowInteropHelper(window).Handle);
-        void Lock()
+        void HoldFocus()
         {
             // 이미 준 포커스를 거둬 창 자체에 둔다 (ClearFocus 로 없애면 키 이벤트가 오지 않는다). 기억된 칸을 먼저 비워야 창에 준 포커스가 그 칸으로 되돌아가지 않는다
             FocusManager.SetFocusedElement(window, null);
             Keyboard.Focus(window);
+        }
+        void Lock()
+        {
+            HoldFocus();
             timer.Start();
         }
         void Unlock()
@@ -246,7 +260,7 @@ internal sealed class TypingGuard
             if (e.IsRepeat && !pressed.Contains(key)) { e.Handled = true; return; }
             pressed.Add(key);
             var wasLocked = guard.Locked;
-            if (guard.OnKey(TypingActivity.TypedAt(e.Timestamp), Elsewhere()))
+            if (guard.OnKey(TypingActivity.TypedAt(e), Elsewhere()))
             {
                 e.Handled = true;
                 if (!wasLocked) Lock();
@@ -261,7 +275,7 @@ internal sealed class TypingGuard
             guard.OnClick(TypingActivity.TypedAt(e.Timestamp), Elsewhere());
             if (!guard.Locked) Unlock();
         };
-        window.Loaded += (_, _) => { if (!guard.Locked) ready(); };
+        window.Loaded += (_, _) => HoldFocus();   // 입력 칸의 포커스는 그려진 뒤에 — 그 전의 키는 버리므로 한글 조합도 칸에서 시작되면 안 된다
         window.ContentRendered += (_, _) =>
         {
             guard.Shown(TypingActivity.Now(), Elsewhere());
