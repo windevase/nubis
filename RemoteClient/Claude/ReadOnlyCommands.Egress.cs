@@ -218,13 +218,38 @@ public static partial class ReadOnlyCommands
             {
                 var w = part.Trim(';', '|', '&');
                 if (IsVocabulary(w, shell) || IsKnownHost(w)) continue;
-                if (IsOpaqueWord(w)) { reason = $"길거나 인코딩한 값처럼 보이는 낱말: {w}"; return true; }
+                if (IsOpaqueWord(shell == CommandShell.Sh ? WithoutLongKinds(w) : w)) { reason = $"길거나 인코딩한 값처럼 보이는 낱말: {w}"; return true; }
                 total += w.Count(char.IsAsciiLetterOrDigit);
             }
         var max = shell == CommandShell.PowerShell ? MaxArgumentTextPs : MaxArgumentText;
         if (total <= max) return false;
         reason = $"인자 글자가 너무 많음 (영숫자 {total}자, 자동 승인은 {max}자까지)";
         return true;
+    }
+
+    /// <summary>
+    /// 구분자 없이 24자 이상 이어지는 쿠버네티스 내장 리소스 종류 (단수 · 복수). 웹훅 설정처럼 짧은 이름이 없는 것도 있다.
+    /// 허용 목록의 이름이라 모양 검사에서만 빼고, 인자 글자 수에는 그대로 센다
+    /// </summary>
+    private static readonly HashSet<string> KubectlLongKinds = new(StringComparer.Ordinal)
+    {
+        "validatingwebhookconfiguration", "validatingwebhookconfigurations", "mutatingwebhookconfiguration", "mutatingwebhookconfigurations",
+        "validatingadmissionpolicy", "validatingadmissionpolicies", "validatingadmissionpolicybinding", "validatingadmissionpolicybindings",
+        "mutatingadmissionpolicies", "mutatingadmissionpolicybinding", "mutatingadmissionpolicybindings",
+        "customresourcedefinition", "customresourcedefinitions", "certificatesigningrequest", "certificatesigningrequests",
+        "horizontalpodautoscalers", "prioritylevelconfiguration", "prioritylevelconfigurations", "storageversionmigrations",
+    };
+
+    /// <summary>쉼표 목록의 항목마다 맨 앞의 긴 리소스 종류를 뗀 낱말 (종류 · 종류/이름 · 종류.그룹) — 이름과 나머지 글자는 그대로 검사한다</summary>
+    private static string WithoutLongKinds(string w)
+    {
+        if (w.Length < MaxRunLength) return w;
+        return string.Join(',', w.Split(',').Select(item =>
+        {
+            var end = item.IndexOfAny(new[] { '/', '.' });
+            var kind = end < 0 ? item : item[..end];
+            return KubectlLongKinds.Contains(kind) ? item[kind.Length..] : item;
+        }));
     }
 
     private static bool IsOpaqueWord(string w)
