@@ -111,7 +111,7 @@ internal static class SettingsSeal
         var found = new AppSettings();
         foreach (var f in Fields.Where(f => !Same(f, s, trusted)).ToList())
         {
-            var lines = Describe(f, s, trusted, saved != null).ToList();
+            var lines = Describe(f, s, trusted, saved != null, path).ToList();
             if (lines.Count > MaxLines || lines.Sum(l => l.Name.Length + l.Value.Length) > MaxChars)
             {
                 var first = lines.MaxBy(l => l.Value.Length)!;
@@ -129,7 +129,7 @@ internal static class SettingsSeal
         return changes;
     }
 
-    private static IEnumerable<Change> Describe(Field f, AppSettings s, AppSettings trusted, bool known)
+    private static IEnumerable<Change> Describe(Field f, AppSettings s, AppSettings trusted, bool known, string? path)
     {
         string? Before(string? value) => !known ? null : string.IsNullOrEmpty(value) ? "\"\"" : TextSanitizer.OneLine(value);
         return f.Name switch
@@ -138,11 +138,35 @@ internal static class SettingsSeal
                 .Where(k => s.CloudPaths.GetValueOrDefault(k) != trusted.CloudPaths.GetValueOrDefault(k))
                 .Select(k => new Change("CloudPaths." + TextSanitizer.OneLine(k), Resolved(s.CloudPaths.GetValueOrDefault(k)), Before(trusted.CloudPaths.GetValueOrDefault(k)))),
             "Login" => DescribeLogin(s.Login, trusted.Login, Before),
+            "DefaultSshVaultId" or "DefaultRdpVaultId" => new[]
+            {
+                new Change(f.Name, VaultText(f.Get(s) as Guid?, path), Before(VaultText(f.Get(trusted) as Guid?, path))),
+            },
             _ => new[]
             {
                 f.Get(s) is bool b ? new Change(f.Name, b ? "true" : "false") : new Change(f.Name, Resolved(f.Get(s)?.ToString()), Before(f.Get(trusted)?.ToString())),
             },
         };
+    }
+
+    /// <summary>
+    /// Vault 계정을 알아볼 수 있게 "이름 (ID)" 로. 설정을 읽는 이때는 쓸 프로필이 아직 정해지지 않아 VaultStore 를 부르면 안 된다 —
+    /// 같은 폴더의 vault.json 을 보기만 하고, 이 사용자가 암호화한 파일이 아니거나 읽지 못하면 ID 만
+    /// </summary>
+    private static string VaultText(Guid? id, string? settingsPath)
+    {
+        if (id == null) return "";
+        try
+        {
+            if (Path.GetDirectoryName(settingsPath) is { } dir && File.ReadAllBytes(Path.Combine(dir, VaultStore.FileName)) is var bytes && SafeFile.IsProtected(bytes))
+            {
+                using var doc = JsonDocument.Parse(SafeFile.UnprotectBytes(bytes));
+                foreach (var e in doc.RootElement.EnumerateArray())
+                    if (e.GetProperty("Id").GetGuid() == id && e.GetProperty("Name").GetString() is { Length: > 0 } name) return $"{TextSanitizer.OneLine(name)} ({id})";
+            }
+        }
+        catch { /* 없거나 읽을 수 없음 — ID 만 */ }
+        return id.Value.ToString();
     }
 
     /// <summary>로그인 설정에서 바뀐 항목 모두 — 나중에 생긴 속성도 빠지지 않게 직렬화한 결과로 비교한다. 암호문은 바뀌었다는 것만</summary>

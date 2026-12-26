@@ -35,13 +35,16 @@ internal static class ClaudeWorkFolder
 
     // ClaudeGuard 도 이 목록으로 Claude 의 편집을 막는다 — 스스로 읽는 것이 늘면 여기만 고친다
 
-    /// <summary>claude 가 작업 폴더와 모든 상위 폴더에서 스스로 읽는 지침 파일</summary>
-    internal static readonly string[] ParentFiles = { "CLAUDE.md", "CLAUDE.local.md", @".claude\CLAUDE.md" };
+    /// <summary>claude 가 작업 폴더와 모든 상위 폴더에서 스스로 읽는 지침 파일 · MCP 서버 목록</summary>
+    internal static readonly string[] ParentFiles = { "CLAUDE.md", "CLAUDE.local.md", @".claude\CLAUDE.md", ".mcp.json" };
 
-    /// <summary>claude 가 작업 폴더와 모든 상위 폴더에서 스스로 읽는 지침 폴더 (스킬은 allowed-tools 로 도구까지 허용할 수 있다)</summary>
-    internal static readonly string[] ParentDirs = { @".claude\rules", @".claude\skills", @".claude\agents", @".claude\commands" };
+    /// <summary>작업 폴더가 홈 폴더 안이면 claude 가 홈 폴더까지만 읽는 지침 폴더 (홈 밖이면 모든 상위 폴더). 스킬은 allowed-tools 로 도구까지 허용할 수 있다</summary>
+    private static readonly string[] DirsUpToHome = { @".claude\skills", @".claude\agents", @".claude\commands" };
 
-    /// <summary>작업 폴더에서만 읽는 것 (.claude 아래는 모두)</summary>
+    /// <summary>claude 가 작업 폴더와 상위 폴더에서 스스로 읽는 지침 폴더</summary>
+    internal static readonly string[] ParentDirs = DirsUpToHome.Prepend(@".claude\rules").ToArray();
+
+    /// <summary>작업 폴더 자체에서 읽는 것 (.claude 아래는 모두)</summary>
     internal static readonly string[] WorkFiles = { "CLAUDE.md", "CLAUDE.local.md", ".mcp.json" };
 
     /// <summary>사용자 전체 설정 폴더(<see cref="UserConfigDir"/>)에서 스스로 읽는 파일 · 폴더</summary>
@@ -66,11 +69,13 @@ internal static class ClaudeWorkFolder
         open.AddRange(DataDirGuard.OpenPaths(workDir));
         var files = AutoLoaded(workDir, out var tooMany);
         open.AddRange(files.Where(OthersCanChange));
-        for (var d = Path.GetDirectoryName(DataDirTrust.KeyOf(workDir)); !string.IsNullOrEmpty(d); d = Path.GetDirectoryName(d))
-            open.AddRange(OpenInParent(d));
-
         var profile = profileDir ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        var inProfile = profile.Length > 0 && Path.GetFullPath(dataDir).StartsWith(profile.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase);
+        bool InProfile(string path) => profile.Length > 0 && (DataDirTrust.KeyOf(path) + "\\").StartsWith(profile.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase);
+        var workInProfile = InProfile(workDir);
+        for (var d = Path.GetDirectoryName(DataDirTrust.KeyOf(workDir)); !string.IsNullOrEmpty(d); d = Path.GetDirectoryName(d))
+            open.AddRange(OpenInParent(d, aboveHome: workInProfile && !InProfile(d)));
+
+        var inProfile = InProfile(dataDir);
         // 프로필 밖 데이터 폴더는 열려 있었다는 기록이 없어도 한 번은 확인한다 — 기록이 생기기 전에 사용자가 직접 권한을 좁혔을 수 있다.
         // 프로필 안이라도 다른 곳에서 옮겨 온 폴더면 DataDirTrust 가 확인할 것으로 본다 (NoteArrival)
         var unknown = !inProfile && !DataDirTrust.IsReviewed(workDir);
@@ -90,7 +95,8 @@ internal static class ClaudeWorkFolder
     /// 상위 폴더 하나에서 claude 가 읽는 것 중 다른 사용자가 바꿀 수 있는 것. D:\ 처럼 누구나 파일을 만들 수 있는 곳이면 데이터 폴더 권한과 상관없이 심을 수 있다.
     /// 폴더는 권한이 막혀 있어도 안의 파일만 남의 것일 수 있어 그 아래까지 본다. 다 볼 수 없으면(너무 많음 · 읽을 수 없음) 그 폴더를 넣는다
     /// </summary>
-    private static List<string> OpenInParent(string dir)
+    /// <param name="aboveHome">홈 폴더 안에서 시작하는데 이 폴더는 홈 폴더 위인지 — claude 가 읽지 않는 폴더(<see cref="DirsUpToHome"/>)로 경고하지 않는다</param>
+    private static List<string> OpenInParent(string dir, bool aboveHome)
     {
         var claude = Path.Combine(dir, ".claude");
         // 홈 폴더의 .claude 는 사용자 전체 설정이다 — 작업 폴더를 읽지 않게 해도 읽히므로 여기 넣지 않고 UserConfig 가 따로 알린다
@@ -98,7 +104,7 @@ internal static class ClaudeWorkFolder
         List<string> Present(IEnumerable<string> names) =>
             names.Select(n => Path.Combine(dir, n)).Where(p => Exists(p) && !(userConfig && p.StartsWith(claude + "\\", StringComparison.OrdinalIgnoreCase))).ToList();
         var found = Present(ParentFiles);
-        var folders = Present(ParentDirs);
+        var folders = Present(aboveHome ? ParentDirs.Except(DirsUpToHome) : ParentDirs);
         var open = new List<string>();
         if (folders.Concat(found).Any(p => p.StartsWith(claude + "\\", StringComparison.OrdinalIgnoreCase))) found.Insert(0, claude);
         foreach (var folder in folders)
