@@ -71,7 +71,7 @@ public sealed partial class SshSessionView
                 ? checkedFolder.Folder
                 : TerminalCwd.Resolve(screen, panel.Home, panel.Home);
             if (cwd != null) _promptCwd = cwd;
-            await panel.FollowAsync(cwd != null && MayAutoFollow(cwd) ? cwd : panel.Home);
+            await panel.FollowAsync(cwd != null && MayAutoFollow(cwd, panel.Home) ? cwd : panel.Home);
         }
         finally
         {
