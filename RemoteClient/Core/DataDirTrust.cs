@@ -37,7 +37,9 @@ internal static class DataDirTrust
         public int Epoch { get; set; }
         /// <summary>내용이 다른 폴더에서 옮겨 온 것일 수 있다</summary>
         public bool Arrived { get; set; }
-        /// <summary>이 폴더를 마지막으로 봤을 때 다른 폴더들의 가장 큰 Epoch</summary>
+        /// <summary>옮겨 왔을 때 이 사용자가 이미 표시(Seal)를 남기는 버전을 쓰고 있었다. 나중에 계산하면 옮겨 온 뒤에 남긴 표시와 구별할 수 없다</summary>
+        public bool SealedBefore { get; set; }
+        /// <summary>내용이 있는 이 폴더를 마지막으로 봤을 때 다른 폴더들의 가장 큰 Epoch</summary>
         public int Seen { get; set; }
         public List<string> Reviewed { get; set; } = new();
         /// <summary>settings.json 항목: 이 사용자가 마지막으로 저장한 표시 (SettingsSeal)</summary>
@@ -134,6 +136,7 @@ internal static class DataDirTrust
     /// 데이터 폴더를 쓰기 전에 (NUBIS_DATA_DIR 폴더 · 기본 위치 · 로그인 프로필): 내용이 다른 사용자가 고칠 수 있었던 폴더에서 옮겨 온 것일 수 있으면 그렇게 남긴다.
     /// - 다른 폴더가 열려 있었다는 기록이, 이 폴더를 마지막으로 본 뒤에 생겼다
     /// - NUBIS_DATA_DIR 폴더인데 내용이 있는 채로 처음 본다 (기록을 남기지 않던 예전 버전이 쓰던 폴더에서 옮겼을 수 있다). 이미 아는 폴더 아래의 프로필은 새로 온 것이 아니다
+    /// 비어 있는 채로 켠 것은 확인한 것이 아니다 — 빈 목록을 보고 예전 파일을 복사해 넣는 순서가 흔하므로, 내용이 생긴 다음 실행에서 확인한다.
     /// 기본 위치만 쓰는 사용자에게는 아무것도 남기지 않는다. 예외를 던지지 않는다
     /// </summary>
     internal static void NoteArrival(string dir, bool overridden)
@@ -143,15 +146,17 @@ internal static class DataDirTrust
         {
             var r = Read(key);
             var elsewhere = ExposedElsewhere(key);
-            if (r == null ? !overridden && elsewhere == 0 : elsewhere <= r.Seen) return;
+            var empty = !HasContent(key);
+            if (r == null ? !overridden && elsewhere == 0 : empty ? r.Seen == 0 : elsewhere <= r.Seen) return;
             var fromElsewhere = elsewhere > 0 || !SelfAndAncestors(key).Any(k => Read(k) != null);
             r ??= new Record();
-            if (fromElsewhere && HasContent(key))
+            if (fromElsewhere && !empty)
             {
                 r.Arrived = true;
+                r.SealedBefore = All().Any(x => x.Record.Seal != null && !SealedThisRun.Contains(x.Record.Dir));
                 r.Reviewed.Clear();
             }
-            r.Seen = elsewhere;
+            r.Seen = empty ? 0 : elsewhere;
             if (!Write(key, r)) Unsaved.Add(key);
         }
     }
@@ -229,14 +234,12 @@ internal static class DataDirTrust
     }
 
     /// <summary>
-    /// 표시가 없는 settings.json 을 "표시를 만들기 전의 버전이 저장한 것" 으로 볼 수 없는지: 옮겨 온 폴더인데 이 사용자는 이미 표시를 남기는 버전을 쓰고 있었다 —
-    /// 옮기기 전의 폴더에서 다른 사용자가 표시를 지웠을 수 있다
+    /// 표시가 없는 settings.json 을 "표시를 만들기 전의 버전이 저장한 것" 으로 볼 수 없는지: 옮겨 온 폴더인데 그때 이 사용자는 이미 표시를 남기는 버전을 쓰고 있었다 —
+    /// 옮기기 전의 폴더에서 다른 사용자가 표시를 지웠을 수 있다. 업그레이드한 뒤 처음 로그인하는 다른 계정의 프로필은 여기 해당하지 않는다
     /// </summary>
     internal static bool MissingSealIsSuspicious(string file)
     {
-        lock (Gate)
-            return SelfAndAncestors(file).Any(k => Read(k) is { Arrived: true }) &&
-                   All().Any(x => x.Record.Seal != null && !SealedThisRun.Contains(x.Record.Dir));
+        lock (Gate) return SelfAndAncestors(file).Any(k => Read(k) is { Arrived: true, SealedBefore: true });
     }
 
     /// <summary>테스트용: 이번 실행의 메모리 기록을 비운다 (다음 실행 흉내)</summary>
