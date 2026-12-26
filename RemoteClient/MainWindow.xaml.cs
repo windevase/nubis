@@ -266,6 +266,8 @@ public partial class MainWindow : Window
             catch { }
         }
         ShutdownClaude();
+        // 포트 포워딩을 멈추며 맡긴 kubectl 종료 · 임시 kubeconfig 삭제가 끝나기를 잠깐 기다린다 (백그라운드 정리가 끝나기 전에 앱이 끝나면 복호화한 파일이 남는다)
+        try { K8sForward.WaitForPendingCleanups(2500); } catch { }
         // Windows 로그오프 · 종료 중에는 기다릴 수 없다 (닫기를 막으면 강제 종료됨)
         if (flushing.Count == 0 || _sessionEnding || _restarting) return;
         // 정리 Task 는 백그라운드에서 돌고 UI 스레드를 막지 않는다 — 닫기를 잠시 미루고 끝나면(최대 10초) 다시 닫는다

@@ -1,0 +1,8 @@
+{
+  "exec 환경 변수 {0} 은(는) 실행 경로를 바꾸는 변수라 받지 않습니다. 읽지 않습니다.": "The exec environment variable {0} changes where programs are looked up, so it is not accepted. It is not imported.",
+  "이미 있음 · 인증 갱신 가능": "Already added · credentials can be refreshed",
+  "클러스터 {0}개의 인증을 갱신했습니다": "Refreshed the credentials of {0} cluster(s)",
+  "클러스터 {0}개를 추가하고 {1}개의 인증을 갱신했습니다": "Added {0} cluster(s) and refreshed the credentials of {1}",
+  "자동 새로고침을 멈췄습니다 (F5 로 다시 시도)": "Auto refresh stopped (press F5 to retry)",
+  "context 이름이나 서버 주소에 줄바꿈·보이지 않는 제어 문자가 있어 가져오지 않습니다.": "The context name or server address contains a line break or invisible control character, so it is not imported."
+}

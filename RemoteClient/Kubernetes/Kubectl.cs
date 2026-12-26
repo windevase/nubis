@@ -488,7 +488,7 @@ public static class KubectlArgs
         // 자격 증명 폴더도 — -f 로 읽은 JSON·YAML 이 kubectl 디코드 오류 메시지에 내용째 찍힐 수 있다
         var dirs = new List<string>
         {
-            AppPaths.DataDir, AppPaths.RootDir, ClaudeGuard.LegacyDataDir, ClaudeGuard.TempDataDir, Path.Combine(appData, "Nubis"), Path.Combine(home, ".ssh"),
+            AppPaths.DataDir, AppPaths.RootDir, AppPaths.LocalDir, ClaudeGuard.LegacyDataDir, ClaudeGuard.TempDataDir, Path.Combine(appData, "Nubis"), Path.Combine(home, ".ssh"),
             Path.Combine(home, ".kube"), Path.Combine(home, ".aws"), Path.Combine(home, ".azure"), Path.Combine(home, ".oci"),
             Path.Combine(home, ".tccli"), Path.Combine(home, ".docker"), Path.Combine(home, ".config", "gcloud"), Path.Combine(appData, "gcloud"),
         };

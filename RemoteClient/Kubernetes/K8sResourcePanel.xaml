@@ -39,10 +39,15 @@
                     <ColumnDefinition Width="*"/>
                     <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
-                <StackPanel Orientation="Horizontal" VerticalAlignment="Center" ClipToBounds="True">
+                <!-- 가로 StackPanel 은 자식에게 무한 너비를 줘 TextTrimming 이 동작하지 않는다 — Auto/* 열로 -->
+                <Grid VerticalAlignment="Center">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
                     <TextBlock Text="&#xE7B8;" FontFamily="{StaticResource IconFont}" FontSize="14" Foreground="{StaticResource Accent}" VerticalAlignment="Center"/>
-                    <TextBlock x:Name="ClusterTitle" FontSize="13" FontWeight="SemiBold" Margin="8,0,0,0" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
-                </StackPanel>
+                    <TextBlock x:Name="ClusterTitle" Grid.Column="1" FontSize="13" FontWeight="SemiBold" Margin="8,0,0,0" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                </Grid>
                 <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
                     <Button Style="{StaticResource IconButton}" Content="&#xE72C;" Click="OnRefresh"
                             ToolTip="{l:Tr '새로고침 (F5)'}" AutomationProperties.Name="{l:Tr '새로고침 (F5)'}"/>

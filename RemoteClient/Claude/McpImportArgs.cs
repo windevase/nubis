@@ -432,7 +432,7 @@ internal static class McpImport
             return Under(full, d) || Under(final, d) || Under(full, dFinal) || Under(final, dFinal);
         }
 
-        if (UnderAny(full, final, dataDir) || (rootDir != null && UnderAny(full, final, rootDir)) || UnderAny(full, final, ClaudeGuard.LegacyDataDir))
+        if (UnderAny(full, final, dataDir) || (rootDir != null && UnderAny(full, final, rootDir)) || UnderAny(full, final, ClaudeGuard.LegacyDataDir) || UnderAny(full, final, AppPaths.LocalDir))
             return "Nubis 데이터 폴더(계정·Vault·설정)의 파일은 읽을 수 없습니다.";
         if (UnderAny(full, final, ClaudeGuard.TempDataDir))
             return "Nubis 임시 폴더(편집·전송 중인 파일)의 파일은 읽을 수 없습니다.";

@@ -122,6 +122,12 @@ public static partial class Kubeconfig
 
     private static bool Has(YamlMappingNode m, string key) => Get(m, key) != null;
 
+    /// <summary>
+    /// 내용 키(*-data · token)가 실제로 값을 가지는가. 빈 문자열이면 kubectl(client-go)은 없는 것으로 보고 파일 키를 읽는다 —
+    /// 검사(FileReferences)와 읽기(Extract)가 같은 규칙을 쓰도록 세 곳이 이 함수를 함께 쓴다
+    /// </summary>
+    internal static bool HasData(YamlMappingNode m, string key) => Get(m, key) is { } n && n is not YamlScalarNode { Value: null or "" };
+
     private static string? Str(YamlMappingNode m, string key) => Get(m, key) is YamlScalarNode s ? s.Value : null;
 
     private static YamlMappingNode? Map(YamlMappingNode m, string key) => Get(m, key) as YamlMappingNode;
@@ -491,9 +497,16 @@ public static partial class Kubeconfig
         {
             var key = (k as YamlScalarNode)?.Value;
             var rule = rules.FirstOrDefault(r => r.FileKey == key);
-            if (rule.FileKey == null) { copy.Add(k, v); continue; }
-            // 같은 맵에 내용 키가 이미 있으면 그것이 우선 (kubectl 과 같음) — 파일 키는 버린다
-            if (Has(m, rule.DataKey)) continue;
+            if (rule.FileKey == null)
+            {
+                // 비어 있는 내용 키(certificate-authority-data: "")는 버린다 — 파일 키를 읽어 같은 이름으로 다시 넣는다 (아래)
+                var dataRule = rules.FirstOrDefault(r => r.DataKey == key);
+                if (dataRule.FileKey != null && !HasData(m, dataRule.DataKey) && Get(m, dataRule.FileKey) is YamlScalarNode { Value: { Length: > 0 } }) continue;
+                copy.Add(k, v);
+                continue;
+            }
+            // 같은 맵에 내용 키가 (값과 함께) 이미 있으면 그것이 우선 (kubectl 과 같음) — 파일 키는 버린다
+            if (HasData(m, rule.DataKey)) continue;
             // 빈 값(certificate-authority: "")·스칼라가 아닌 값은 kubectl 처럼 없는 것으로 본다 (ReferencedFiles 와 같은 규칙) —
             // 그대로 읽으면 기준 폴더 자체를 파일로 읽으려다 가져오기가 실패한다
             if (v is not YamlScalarNode { Value: { Length: > 0 } path }) continue;
@@ -591,9 +604,11 @@ public static partial class Kubeconfig
         {
             if (k is YamlScalarNode { Value: "idp-certificate-authority" })
             {
-                if (Has(cfg, "idp-certificate-authority-data") || fileNode is not YamlScalarNode { Value: { Length: > 0 } path }) continue;
+                if (HasData(cfg, "idp-certificate-authority-data") || fileNode is not YamlScalarNode { Value: { Length: > 0 } path }) continue;
                 newCfg.Add("idp-certificate-authority-data", Q(Convert.ToBase64String(ReadReferenced(path, baseDir, "idp-certificate-authority", allowedDirs))));
             }
+            // 비어 있는 -data 는 버린다 — 파일 키를 읽어 같은 이름으로 다시 넣는다 (위)
+            else if (k is YamlScalarNode { Value: "idp-certificate-authority-data" } && !HasData(cfg, "idp-certificate-authority-data") && fileNode is YamlScalarNode { Value: { Length: > 0 } }) continue;
             else newCfg.Add(k, v);
         }
         var newAp = CopyMap(ap);
@@ -660,8 +675,9 @@ public static class KubeconfigImport
     public sealed record Source(string Yaml, string? BaseDir, string? Error, IReadOnlyList<string>? AllowedDirs = null);
 
     /// <summary>context 한 줄의 정보 (토큰·인증서 값 없음)</summary>
+    /// <remarks>Refreshable: 같은 context·API 서버로 이미 있는 직접 가져온 클러스터 — 만료·교체된 인증을 새 kubeconfig 로 갱신할 수 있다 (RefreshedCluster)</remarks>
     public sealed record ContextInfo(KubeContext Context, K8sAuthKind Auth, string? ExecCommand, bool AlreadyImported, bool DefaultSelected,
-        string? AuthProvider = null)
+        string? AuthProvider = null, K8sCluster? Refreshable = null)
     {
         /// <summary>가져오기 전에 사용자 확인이 필요한 인증인가 — exec 명령 또는 auth-provider (kubectl 을 실행할 때 이 PC 에서 명령이 돌 수 있다)</summary>
         public bool NeedsAuthConfirm => ExecCommand != null || AuthProvider != null;
@@ -732,8 +748,10 @@ public static class KubeconfigImport
         {
             var dup = K8sSync.AlreadyImported(existing, c);
             var (kind, cmd) = Kubeconfig.ContextAuth(doc, c.Name, baseDir);
+            // 직접 가져온 클러스터만 인증을 갱신할 수 있다 (클라우드 클러스터는 동기화가 관리)
+            var refreshable = dup ? existing.FirstOrDefault(x => x.Source == K8sSource.Imported && !x.IsCloud && x.ContextName == c.Name && K8sSync.SameEndpoint(x.Endpoint, c.Server)) : null;
             return new ContextInfo(c, kind, cmd, dup, !dup && (c.Name == current || existing.Count == 0),
-                Kubeconfig.AuthProviderOf(doc, c.Name)?.Name);
+                Kubeconfig.AuthProviderOf(doc, c.Name)?.Name, refreshable);
         }).ToList();
     }
 
@@ -745,6 +763,8 @@ public static class KubeconfigImport
     /// </summary>
     public static string? BlockedFile(KubeconfigDoc doc, string context, string? baseDir, bool pasted, IReadOnlyCollection<string>? allowedDirs = null)
     {
+        // 줄바꿈·보이지 않는 문자가 든 이름·서버 주소는 목록·승인 창·Claude 에게 읽히는 결과에서 가짜 줄을 만든다 (ContextName 은 --context 값이라 바꿀 수도 없다)
+        if (InvisibleNameReason(doc, context) is { } invisible) return invisible;
         var refs = Kubeconfig.FileReferences(doc, context, baseDir);
         if (refs.Count > 0)
         {
@@ -757,9 +777,31 @@ public static class KubeconfigImport
         return McpK8sRules.ExecBlocked(doc, context);
     }
 
+    /// <summary>
+    /// 이미 있는 직접 가져온 클러스터의 인증만 새로 가져온 것으로 바꾼 사본 (Kubeconfig · AuthKind). 이름 · 그룹 · 기본 네임스페이스 ·
+    /// 즐겨찾기 · 마지막 접속 · Id 는 그대로 — 만료·교체된 토큰·인증서를 삭제 후 재등록 없이 갱신한다
+    /// </summary>
+    public static K8sCluster RefreshedCluster(K8sCluster existing, K8sCluster imported)
+    {
+        var c = existing.Clone();
+        c.Kubeconfig = imported.Kubeconfig;
+        c.AuthKind = imported.AuthKind;
+        return c;
+    }
+
+    private static string? InvisibleNameReason(KubeconfigDoc doc, string context)
+    {
+        var server = Kubeconfig.ReadContexts(doc).FirstOrDefault(x => x.Name == context)?.Server;
+        return McpHelpers.HasInvisibleChars(context) || (server != null && McpHelpers.HasInvisibleChars(server))
+            ? L.T("context 이름이나 서버 주소에 줄바꿈·보이지 않는 제어 문자가 있어 가져오지 않습니다.")
+            : null;
+    }
+
     /// <summary>context 하나를 독립 kubeconfig 를 가진 클러스터로 (인증 파일을 읽어 넣는다). 읽지 못하면 FormatException</summary>
     public static K8sCluster ToCluster(KubeconfigDoc doc, KubeContext ctx, string? baseDir, string group, IReadOnlyCollection<string>? allowedDirs = null)
     {
+        if (McpHelpers.HasInvisibleChars(ctx.Name) || (ctx.Server != null && McpHelpers.HasInvisibleChars(ctx.Server)))
+            throw new FormatException(L.T("context 이름이나 서버 주소에 줄바꿈·보이지 않는 제어 문자가 있어 가져오지 않습니다."));
         var one = Kubeconfig.Extract(doc, ctx.Name, baseDir, allowedDirs);
         return new K8sCluster
         {

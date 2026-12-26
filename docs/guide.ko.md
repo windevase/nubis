@@ -837,7 +837,7 @@ Settings 페이지가 아니라 Cloud 페이지의 섹션마다 **경로 변경*
 | `%APPDATA%\Nubis\users\<계정>\` | 계정별 프로필 (로그인을 쓸 때) |
 | `hosts.json` · `vault.json` · `cloud_profiles.json` · `known_hosts.json` | 호스트 · Vault · 클라우드 프로필 · 호스트키 (**파일 전체 암호화**) |
 | `k8s_clusters.json` | 쿠버네티스 클러스터 (**파일 전체 암호화**, 클러스터마다 kubeconfig 를 그 안에서 한 번 더 암호화) |
-| `k8s-run\` | 클러스터 탭이나 `kubectl` 이 실행되는 동안에만 두는 복호화된 kubeconfig (현재 Windows 계정만 읽을 수 있고, 닫으면 지움) |
+| `k8s-run\` (`%LOCALAPPDATA%\Nubis\` 아래 — 로밍되는 데이터 폴더가 아님) | 클러스터 탭이나 `kubectl` 이 실행되는 동안에만 두는 복호화된 kubeconfig (현재 Windows 계정만 읽을 수 있고, 닫으면 지움) |
 | `claude\` · `claude_audit.log` | Claude 패널 작업 폴더 · 감사 로그 |
 | `%LOCALAPPDATA%\Nubis\WebView2\` | 터미널 화면 캐시 |
 
@@ -985,7 +985,7 @@ Settings 페이지가 아니라 Cloud 페이지의 섹션마다 **경로 변경*
 - **파일...** — 고른 kubeconfig 파일
 - **붙여넣기** — kubeconfig YAML 을 칸에 붙여 넣기
 
-가져올 context 를 고르면(그룹은 선택) context 마다 그 클러스터의 인증만 담아 따로 저장합니다. kubeconfig 가 파일 경로로 가리키는 인증서·토큰(`tokenFile` 포함)은 내용을 읽어 함께 넣으므로(인라인), 그 파일을 옮겨도 계속 쓸 수 있습니다. 붙여 넣은 kubeconfig 가 파일을 가리키면 파일로 가져와야 합니다. `tokenFile` · `proxy-url` · `insecure-skip-tls-verify` 같은 보안 관련 설정이 들어 있으면 가져오기 전에 확인을 받습니다. 원본 파일은 바꾸지 않습니다. 이미 가져온 context 는 **이미 있음** 으로 표시됩니다. context 의 namespace 는 클러스터의 기본 네임스페이스가 됩니다.
+가져올 context 를 고르면(그룹은 선택) context 마다 그 클러스터의 인증만 담아 따로 저장합니다. kubeconfig 가 파일 경로로 가리키는 인증서·토큰(`tokenFile` 포함)은 내용을 읽어 함께 넣으므로(인라인), 그 파일을 옮겨도 계속 쓸 수 있습니다. 붙여 넣은 kubeconfig 가 파일을 가리키면 파일로 가져와야 합니다. `tokenFile` · `proxy-url` · `insecure-skip-tls-verify` 같은 보안 관련 설정이 들어 있으면 가져오기 전에 확인을 받습니다. 원본 파일은 바꾸지 않습니다. 이미 가져온 context 는 **이미 있음** 으로 표시됩니다. 같은 context·API 서버를 직접 가져온 것이면(클라우드 프로필 클러스터 제외) **이미 있음 · 인증 갱신 가능** 으로 표시되고, 체크하면 이름·그룹·기본 네임스페이스·즐겨찾기는 그대로 두고 인증(토큰·인증서)만 새 kubeconfig 의 것으로 바꿉니다. exec · auth-provider 명령·파일·환경 변수 확인은 그대로 거치며, `PATH` 처럼 실행 경로를 바꾸는 환경 변수는 거부됩니다. context 의 namespace 는 클러스터의 기본 네임스페이스가 됩니다.
 
 ### 16.3 클라우드에서 찾기
 
@@ -1054,7 +1054,7 @@ describe 와 YAML 은 터미널이 프롬프트일 때만 오른쪽 터미널에
 | 보호 | 내용 |
 |---|---|
 | 저장 | 클러스터마다 kubeconfig 를 DPAPI 로 따로 암호화해, 파일 전체가 암호화된 `k8s_clusters.json` 에 저장 |
-| 쓰는 동안 | 복호화한 kubeconfig 는 데이터 폴더 아래 `k8s-run\` 의 임시 파일로, 현재 Windows 계정만 접근할 수 있고 클러스터 탭이 열려 있거나 `kubectl` 이 실행되는 동안에만 있음. 닫으면 지우고, 비정상 종료로 남은 파일은 다음 시작 때 정리 |
+| 쓰는 동안 | 복호화한 kubeconfig 는 `%LOCALAPPDATA%\Nubis\k8s-run\` 의 임시 파일(이 PC 에만 있고 로밍 `%APPDATA%` 에는 두지 않음)로, 현재 Windows 계정만 접근할 수 있고 클러스터 탭이 열려 있거나 `kubectl` 이 실행되는 동안에만 있음. 닫으면 지우고, 비정상 종료로 남은 파일은 다음 시작 때 정리 |
 | kubectl 실행 | Nubis 는 `kubectl` 을 셸을 거치지 않고 바로 실행. Claude 의 `run_kubectl` 은 `--kubeconfig` · `--context` · `--cluster` · `--user` · `-s`/`--server` · `--token` · `--as` 같은 옵션을 거부해, 저장된 인증이 다른 서버로 가거나 다른 kubeconfig 로 바뀌지 않게 함 |
 | 포트 포워딩 | 127.0.0.1 에만 바인드. 포워딩마다 따로 만든 임시 kubeconfig 는 멈추면 지우고, `kubectl` 은 닫히면 함께 끝나는 Job 개체에 넣어 Nubis 가 비정상 종료해도 남지 않음 |
 | Claude 패널 | 거부 규칙으로 `k8s_clusters.json` · `k8s-run` 읽기 차단 (2차 안전장치). `run_kubectl` · `k8s_port_forward start` 는 승인 + 감사 로그 ([10.3](#103-승인과-기록)) |
