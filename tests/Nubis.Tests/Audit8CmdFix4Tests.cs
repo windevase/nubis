@@ -6,8 +6,10 @@ namespace Nubis.Tests;
 /// <summary>cmd · Windows 기본 명령 판정 4차 수정: cmd 의 ; , = 는 인자 구분자, net 조회 형태, reg 전부 제외, 끝나지 않는 명령, 파일 경로 정규화</summary>
 public class Audit8CmdFix4Tests
 {
-    private static bool Ps(string c) => ReadOnlyCommands.IsReadOnly(c, CommandShell.PowerShell);
-    private static bool Cmd(string c) => ReadOnlyCommands.IsReadOnly(c, CommandShell.Cmd);
+    // 이름 조회 대상은 등록된 호스트 주소만 자동 승인된다 → 여기 쓰는 이름을 등록된 것으로 넘겨, 옵션·횟수 규칙만 본다 (임의 이름 거부는 ReadOnlyLoop1Tests)
+    private static readonly string[] Known = { "host", "x", "y", "a", "b", "example.com" };
+    private static bool Ps(string c) => ReadOnlyCommands.IsReadOnly(c, CommandShell.PowerShell, Known);
+    private static bool Cmd(string c) => ReadOnlyCommands.IsReadOnly(c, CommandShell.Cmd, Known);
 
     // ---------------------------------------------------------------- 1. cmd 의 ; , = (인자 구분자 — 새 명령이 아니다)
 

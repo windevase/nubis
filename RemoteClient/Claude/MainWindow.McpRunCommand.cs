@@ -107,11 +107,12 @@ public partial class MainWindow
         // 단 OS 가 Windows 로 보이거나 OS 를 모르는(직접 추가한 호스트 등) SSH 대상은 Windows OpenSSH 서버(기본 셸 cmd/PowerShell)일 수 있어
         // sh 기준 판정이 맞지 않으므로 항상 승인 (echo 'x & net user a P1 /add & ' 는 sh 에선 문자열이지만 cmd 에선 net user 가 실행된다)
         // 그룹이 아닌 지정이 여러 호스트와 일치하면(notes) 자동 승인하지 않고 "여러 호스트와 일치" 경고가 든 승인 창을 띄운다
+        var knownHosts = await OnUi(() => McpHelpers.HostAddresses(_hosts));   // ping · dig 등의 대상으로 자동 승인할 수 있는 이름
         var autoApproved = SettingsStore.Current.AutoApproveReadOnly
             && notes.Count == 0
             && !linux.Any(h => McpHelpers.ShellNotKnownSh(McpHelpers.EffectiveOsForShellCheck(h.IsCloud, h.Os), h.SshBannerOs))
-            && (linux.Count == 0 || ReadOnlyCommands.IsReadOnly(command, CommandShell.Sh))
-            && (windows.Count == 0 || ReadOnlyCommands.IsReadOnly(command, useCmd ? CommandShell.Cmd : CommandShell.PowerShell));
+            && (linux.Count == 0 || ReadOnlyCommands.IsReadOnly(command, CommandShell.Sh, knownHosts))
+            && (windows.Count == 0 || ReadOnlyCommands.IsReadOnly(command, useCmd ? CommandShell.Cmd : CommandShell.PowerShell, knownHosts));
         if (!autoApproved)
         {
             var approved = await OnUiAsync(() => AskApprovalAsync("run_command", L.F("Claude 가 서버 {0}대에 명령 실행을 요청합니다", targets.Count),

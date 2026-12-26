@@ -21,6 +21,7 @@ public static partial class ReadOnlyCommands
         "md5sum", "sha1sum", "sha256sum", "sha512sum", "cksum", "getenforce", "sestatus", "true", "false", "test", "[",
         "sleep", "cd", "history", "uniq", "arch", "tty", "locale", "ulimit", "jq", "base64",
         "chronyc", "ntpq", "ethtool", "mount", "swapon", "numfmt", "seq",
+        "pidstat", "lsb_release", "sysctl", "command",
         "clear",   // 화면만 지운다 (clear; ls 처럼 조회 앞에 붙여 쓰는 경우가 많다)
     };
 
@@ -72,7 +73,7 @@ public static partial class ReadOnlyCommands
                 // 유닛 이름은 경로·.. 없는 이름만 (systemctl 은 /경로/유닛 파일도 받는다 · service 는 /etc/init.d/<이름> 을 실행한다)
                 return At(a, i) is "" or "status" or "is-active" or "is-enabled" or "is-failed" or "list-units" or "list-unit-files"
                     or "list-timers" or "list-sockets" or "list-jobs" or "list-dependencies" or "get-default"
-                    && NoMutating(a, i + 1) && a.Skip(i + 1).Where(x => !x.StartsWith('-')).All(UnitNameOk);
+                    && NoMutating(a, i + 1) && a.Skip(i + 1).Where(x => !x.StartsWith('-')).All(UnitPatternOk);
             }
             case "service":
                 // 서비스 이름은 /etc/init.d/<이름> 으로 실행된다 → ../../usr/sbin/useradd · nginx/../../../bin/sh 같은 경로 이름은 거부
@@ -88,6 +89,7 @@ public static partial class ReadOnlyCommands
                 if (a.Any(x => LongPrefix(x, "url", "identity", "remote", "root", "runroot", "tmpdir", "storage-driver", "storage-opt",
                                    "hooks-dir", "module", "config", "conmon", "network-cmd-path", "volumepath", "imagestore",
                                    "out", "runtime", "cpu-profile", "events-backend", "static-dir"))) return false;   // --out 은 출력을 파일로, --runtime 은 실행 파일 지정
+                if (a.Count == 1 && a[0] is "--version" or "-v") return true;
                 if (!SubStart(a, out var i, new[] { "-D", "--debug" }, new[] { "--context", "-c", "--connection" })) return false;
                 var sub = At(a, i);
                 // inspect 는 컨테이너·이미지의 환경 변수(Config.Env — 비밀번호·토큰이 흔히 들어 있다)를 그대로 보여 준다 → 자동 승인하지 않는다.
@@ -302,6 +304,13 @@ public static partial class ReadOnlyCommands
                 return ShStatOk(cmd, a);
             case "tail":
                 return !a.Any(x => ShortHas(x, "fF") || LongPrefix(x, "follow", "retry"));   // -f · -F 는 끝나지 않는다
+            case "sysctl":
+                return ShSysctlOk(a);
+            case "lsb_release":
+                return ShLsbReleaseOk(a);
+            case "command":
+                // command -v 이름: 어느 파일이 실행되는지만 알려 준다. -v 없이는 그 명령을 실행한다
+                return a.Count == 2 && a[0] == "-v" && Regex.IsMatch(a[1], @"^[A-Za-z0-9_][A-Za-z0-9_.+-]*\z", RegexOptions.CultureInvariant);
             case "sleep":
                 return ShSleepOk(a);
             case "free":
@@ -309,7 +318,7 @@ public static partial class ReadOnlyCommands
             case "netstat":
                 return !a.Any(x => ShortHas(x, "c") || LongPrefix(x, "continuous"));   // -c 는 1초마다 계속 출력
             case "lsof":
-                return !a.Any(x => ShortHas(x, "r") || (x.Length > 1 && x[0] == '+' && x[1] != '+' && x.Contains('r')) || LongPrefix(x, "repeat"));   // -r · +r 은 반복 (끝나지 않음)
+                return !a.Any(x => ShortHas(x, "r") || (x.Length > 1 && x[0] == '+' && x[1] != '+' && x.Contains('r')) || LongPrefix(x, "repeat")) && ShLsofTargetsOk(a);   // -r · +r 은 반복 (끝나지 않음)
             case "jq":
                 return ShJqOk(a);
             case "ping":
@@ -321,18 +330,17 @@ public static partial class ReadOnlyCommands
             case "nslookup":
                 return NslookupOk(a);   // 인자 없음(대화형)·두 번째 위치 인자(질의할 서버 지정)는 Windows 와 같이 거부
             case "dig":
-                // @서버 는 임의 DNS 서버 지정 (Windows 의 Resolve-DnsName -Server 거부와 같은 기준). -f 는 파일을 읽어 질의, -k · -y 는 TSIG 키
-                return !a.Any(x => x.StartsWith('@') || ShortHas(x, "fky"));
+                return ShDigOk(a);
             case "host":
                 return ShHostOk(a);
             case "printenv":
                 return false;   // 환경 변수 전체·개별 값 (AWS 키 · 토큰 · 비밀번호가 담긴다)
             case "getent":
-                return !a.Any(x => x.Equals("shadow", StringComparison.OrdinalIgnoreCase) || x.Equals("gshadow", StringComparison.OrdinalIgnoreCase));
+                return ShGetentOk(a);
             case "ps":
                 return ShPsOk(a);
             case "arp":
-                return !a.Any(x => ShortHas(x, "dsf") || LongPrefix(x, "delete", "set", "file"));
+                return !a.Any(x => ShortHas(x, "dsf") || LongPrefix(x, "delete", "set", "file")) && ShArpTargetsOk(a);
             case "route":
                 return a.All(x => x is "-n" or "-e" or "-ee" or "-v" or "-F" or "-C" or "--numeric" or "--extend" or "--verbose");
             case "ifconfig":
@@ -386,7 +394,7 @@ public static partial class ReadOnlyCommands
             case "ntpq":
                 return a.All(x => x is "-p" or "-n" or "-pn" or "-np");
             case "ss":
-                return !a.Any(x => ShortHas(x, "KDE") || LongPrefix(x, "kill", "diag", "events"));   // -K 소켓 종료, -D 파일로 덤프, -E/--events 는 끝없이 지켜봄
+                return !a.Any(x => ShortHas(x, "KDE") || LongPrefix(x, "kill", "diag", "events")) && ShSsTargetsOk(a);   // -K 소켓 종료, -D 파일로 덤프, -E/--events 는 끝없이 지켜봄
             case "history":
                 return false;   // 이 계정이 친 명령 기록 — 명령줄에 쓴 비밀번호·토큰이 남는다 (-c -d -w -a -r -n -s -p 는 기록 변경·파일 쓰기이기도 하다)
             case "file":

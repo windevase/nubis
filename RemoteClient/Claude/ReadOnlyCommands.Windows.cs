@@ -239,7 +239,8 @@ public static partial class ReadOnlyCommands
             // sc \\server query 는 UNC 검사(HasUncPath)에서 이미 거부된다
             case "sc": return A(0) is "query" or "queryex" or "qc" or "qdescription" or "qfailure" or "qtriggerinfo" or "qprivs" or "qsidtype" or "enumdepend" or "getdisplayname" or "getkeyname";
             case "reg": return false;   // 레지스트리는 하위 키 값에 비밀(Winlogon DefaultPassword · VNC · PuTTY · SNMP community)이 흔해 조회도 자동 승인하지 않는다
-            case "schtasks": return A(0) is "/query" or "-query" && !HasRx(@"^[-/](create|delete|change|run|end)");
+            // /v · /xml 은 작업이 실행하는 명령줄(인자에 적은 비밀번호·토큰)을 보여 준다 — sh 의 crontab -l 과 같은 이유로 승인 창으로
+            case "schtasks": return A(0) is "/query" or "-query" && !HasRx(@"^[-/](create|delete|change|run|end|v|xml)");
             // wmic 은 허용 목록에서 뺐다 (Win32_Product 열거 등 부작용 있는 클래스를 이름 필터로 가려낼 수 없음 — Get-CimInstance 는 클래스 이름을 검사한다)
             case "route": return A(0) == "print" && !HasRx(@"^[-/][fp]$");
             case "arp": return A(0) is "-a" or "-g" or "/a" && !HasRx(@"^[-/][ds]$");
@@ -322,7 +323,7 @@ public static partial class ReadOnlyCommands
         for (var i = 0; i < a.Count; i++)
         {
             var m = WinOptRx.Match(a[i]);
-            if (!m.Success) { targets++; continue; }
+            if (!m.Success) { if (!NetTargetOk(a[i])) return false; targets++; continue; }
             var name = m.Groups[1].Value.ToLowerInvariant();
             switch (name)
             {
@@ -344,7 +345,7 @@ public static partial class ReadOnlyCommands
         for (var i = 0; i < a.Count; i++)
         {
             var m = WinOptRx.Match(a[i]);
-            if (!m.Success) { targets++; continue; }
+            if (!m.Success) { if (!NetTargetOk(a[i])) return false; targets++; continue; }
             var name = m.Groups[1].Value.ToLowerInvariant();
             switch (name)
             {
@@ -359,9 +360,13 @@ public static partial class ReadOnlyCommands
         return targets == 1;
     }
 
+    private static readonly Regex NslookupOptRx = new(
+        @"^-(?:(?:no)?(?:debug|d2|recurse|rec|search|sea|defname|def|vc)|(?:type|ty|querytype|query|q|class|cl|timeout|ti|retry|ret)=[A-Za-z0-9]{1,10})\z",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
     /// <summary>
     /// nslookup: 인자 없이 실행하면 대화형(끝나지 않음)이고 두 번째 위치 인자는 질의할 서버 지정이다 → 위치 인자는 정확히 하나.
-    /// 옵션은 -옵션 · -옵션=값 (값은 영숫자)만 (-type=mx · -q=a · -timeout=5)
+    /// 옵션은 아래 이름 · 값(영숫자)만 (-type=mx · -q=a · -timeout=5). -domain= · -srchlist= 는 조회할 이름에 글자를 덧붙여 뺐다. 대상은 NetTargetOk (Egress.cs)
     /// </summary>
     private static bool NslookupOk(List<string> a)
     {
@@ -370,10 +375,10 @@ public static partial class ReadOnlyCommands
         {
             if (x[0] == '-')
             {
-                if (!Regex.IsMatch(x, @"^-[A-Za-z][A-Za-z0-9]*(=[A-Za-z0-9]+)?\z", RegexOptions.CultureInvariant)) return false;
+                if (!NslookupOptRx.IsMatch(x)) return false;
                 continue;
             }
-            if (x[0] == '/') return false;
+            if (x[0] == '/' || !NetTargetOk(x)) return false;
             positional++;
         }
         return positional == 1;

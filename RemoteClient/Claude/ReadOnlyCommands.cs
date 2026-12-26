@@ -29,7 +29,19 @@ public static partial class ReadOnlyCommands
 
     public static bool IsReadOnly(string command, CommandShell shell) => IsReadOnly(command, shell, out _);
 
-    public static bool IsReadOnly(string command, CommandShell shell, out string reason)
+    public static bool IsReadOnly(string command, CommandShell shell, out string reason) => IsReadOnly(command, shell, null, out reason);
+
+    /// <summary>knownHosts: 등록된 호스트의 주소들 (McpHelpers.HostAddresses) — ping · dig · nslookup 등의 대상으로 자동 승인할 수 있는 이름</summary>
+    public static bool IsReadOnly(string command, CommandShell shell, IEnumerable<string>? knownHosts) => IsReadOnly(command, shell, knownHosts, out _);
+
+    public static bool IsReadOnly(string command, CommandShell shell, IEnumerable<string>? knownHosts, out string reason)
+    {
+        _knownHosts = KnownHostSet(knownHosts);
+        try { return IsReadOnlyCore(command, shell, out reason); }
+        finally { _knownHosts = null; }
+    }
+
+    private static bool IsReadOnlyCore(string command, CommandShell shell, out string reason)
     {
         reason = "";
         // 보이지 않는 글자(U+00AD 소프트 하이픈 · U+200B~200D 폭 없는 공백 · U+FEFF · U+034F · U+2060 · U+180E 등)는 PowerShell 매개변수 이름 매칭·ipconfig 가 무시한다
@@ -37,17 +49,13 @@ public static partial class ReadOnlyCommands
         // 인쇄 가능한 ASCII(0x20–0x7E)와 \t \r \n 만 받는다 (한글 검색어 등은 승인 창으로 간다 — 의도된 결과)
         if (command.Any(c => !(c is >= ' ' and <= '~' or '\t' or '\r' or '\n')))
         { reason = "ASCII 가 아닌 글자(보이지 않는 글자 포함)"; return false; }
-        // 특수 공백·제어 문자 검사는 다듬기 전 원문으로 한다 — Trim() 은 앞뒤의 NBSP·U+3000 등을 지우지만,
-        // 실제로 서버에 보내는 것은 원문이라 끝의 NBSP 가 인자가 된다 (cmd: net user administrator <NBSP> → 비밀번호 변경)
-        if (command.Any(c => char.IsWhiteSpace(c) && c is not ' ' and not '\t' and not '\r' and not '\n'))
-        { reason = "특수 공백 문자"; return false; }
         command = command.Trim(' ', '\t', '\r', '\n');
-        if (command.Length == 0 || command.Length > 4000) { reason = "빈 명령이거나 너무 김"; return false; }
-        // 제어 문자: 줄바꿈(여러 명령)·Ctrl-U/Ctrl-W(줄 지우기)·ESC·DEL·C1 등은 보이는 글자와 실제 실행이 달라질 수 있다 (send_to_terminal 도 이 검사에 기댐). 탭만 허용
-        if (command.Any(c => (c < 0x20 && c != '\t') || (c >= 0x7f && c <= 0x9f) || c is '\u2028' or '\u2029'))
-        { reason = "제어 문자"; return false; }
-        // (특수 공백 문자 — NBSP · U+3000 등은 셸마다 단어를 나누는 기준이 달라(sh·cmd 는 나누지 않고 PowerShell 은 나눔) 맨 위에서 원문으로 거부했다)
-        if (ApprovalDialog.IsDangerous(command)) { reason = "위험 명령 패턴"; return false; }
+        if (command.Length == 0 || command.Length > MaxAutoApproveLength) { reason = "빈 명령이거나 너무 김"; return false; }
+        // 줄바꿈: 자동 승인은 한 줄 명령만이다 — 줄마다 읽기 전용이어도(df -h⏎free -m) 승인 창으로 보낸다 (의도된 결정, ReadOnlyBypassTests 가 고정).
+        // 여러 조회는 ; 나 && 로 이으면 된다. 아래 분해기들의 줄바꿈 처리는 이 검사가 바뀌어도 안전하도록 남겨 둔 것이다
+        if (command.IndexOfAny(new[] { '\r', '\n' }) >= 0) { reason = "줄바꿈 (여러 줄 명령)"; return false; }
+        // 인자에 실린 값도 서버로 가는 데이터다 (grep <인코딩한 비밀> /var/log/syslog) — 길고 뜻 없는 낱말은 승인 창으로
+        if (HasOpaqueWord(command, shell, out var opaque)) { reason = $"길거나 인코딩한 값처럼 보이는 낱말: {opaque}"; return false; }
         return shell switch
         {
             CommandShell.Sh => CheckSh(command, out reason),
@@ -64,58 +72,9 @@ public static partial class ReadOnlyCommands
     private static readonly Regex QuotedRx = new("'[^']*'|\"[^\"]*\"", RegexOptions.Compiled);
     private static readonly Regex CmdQuotedRx = new("\"[^\"]*\"", RegexOptions.Compiled);
 
-    /// <summary>따옴표를 고려해 구분자(;, |, &&, || 등)로 명령을 나눈다. 따옴표 안의 구분자는 무시.</summary>
-    private static List<string> SplitSegments(string s, string quotes, bool singleAmpIsSeparator, bool groupingIsSeparator = false)
-    {
-        var parts = new List<string>();
-        var sb = new StringBuilder();
-        char quote = '\0';
-        for (var i = 0; i < s.Length; i++)
-        {
-            var c = s[i];
-            if (quote != '\0')
-            {
-                sb.Append(c);
-                if (c == quote) quote = '\0';
-                continue;
-            }
-            if (quotes.IndexOf(c) >= 0) { quote = c; sb.Append(c); continue; }
-            var two = i + 1 < s.Length ? s.Substring(i, 2) : "";
-            if (two is "&&" or "||") { parts.Add(sb.ToString()); sb.Clear(); i++; continue; }
-            if (c is ';' or '|' or '\n' || (c == '&' && singleAmpIsSeparator) || (c is '{' or '}' or '(' or ')' && groupingIsSeparator))
-            { parts.Add(sb.ToString()); sb.Clear(); continue; }
-            sb.Append(c);
-        }
-        parts.Add(sb.ToString());
-        return parts.Select(p => p.Trim()).Where(p => p.Length > 0).ToList();
-    }
-
     /// <summary>
-    /// 공백 기준 토큰 (따옴표 안 공백 유지, 따옴표 제거).
-    /// - 빈 따옴표('' · "")도 빈 토큰으로 남긴다 — 셸은 빈 인자를 넘기므로(kubectl -n '' delete … 의 '' 가 -n 의 값), 버리면 하위 명령 판정이 어긋난다
-    /// - 단어는 공백·탭(·줄바꿈)에서만 나눈다 — sh 는 NBSP·U+3000 같은 유니코드 공백에서 나누지 않는다.
-    ///   그런 문자는 토큰에 그대로 남겨 "-n " 처럼 알아볼 수 없는 옵션이 되게 한다 (판정은 보수적으로 읽기 전용 아님)
-    /// </summary>
-    private static List<string> Tokens(string s, string quotes)
-    {
-        var list = new List<string>();
-        var sb = new StringBuilder();
-        var has = false;   // 지금 토큰이 시작됐는가 (빈 따옴표만 있어도 토큰)
-        char quote = '\0';
-        foreach (var c in s)
-        {
-            if (quote != '\0') { if (c == quote) quote = '\0'; else sb.Append(c); continue; }
-            if (quotes.IndexOf(c) >= 0) { quote = c; has = true; continue; }
-            if (c is ' ' or '\t' or '\n' or '\r') { if (has || sb.Length > 0) { list.Add(sb.ToString()); sb.Clear(); has = false; } continue; }
-            sb.Append(c);
-            has = true;
-        }
-        if (has || sb.Length > 0) list.Add(sb.ToString());
-        return list;
-    }
-
-    /// <summary>
-    /// 공백 기준 토큰과 각 토큰에서 따옴표가 한 번이라도 열렸는지(Quoted)를 함께 돌려준다.
+    /// 공백 기준 토큰(따옴표 안 공백 유지, 따옴표 제거)과 각 토큰에서 따옴표가 한 번이라도 열렸는지(Quoted)를 함께 돌려준다.
+    /// 빈 따옴표('' · "")도 빈 토큰으로 남긴다 — 셸은 빈 인자를 넘기므로(kubectl -n '' delete … 의 '' 가 -n 의 값), 버리면 하위 명령 판정이 어긋난다.
     /// 따옴표로 감싼 리디렉션 낱말("2>&amp;1", "&gt;nul", "&gt;" 등)을 실제 셸 리디렉션으로 오인해 벗겨내지 않기 위해 사용한다.
     /// </summary>
     internal static List<(string Text, bool Quoted)> TokensWithQuote(string s, string quotes)
@@ -164,10 +123,6 @@ public static partial class ReadOnlyCommands
     private static bool ShortHas(string x, string letters) => IsShortOpt(x) && x.Skip(1).Any(c => letters.IndexOf(c) >= 0);
 
     /// <summary>
-    /// --xxx 긴 옵션이 금지 이름의 접두어다. GNU getopt_long 은 모호하지 않은 접두어(--out → --output)를 받아들이므로
-    /// 모호한 접두어까지 포함해 막는다.
-    /// </summary>
-    /// <summary>
     /// kubectl 인자가 Secret 리소스를 가리키는가 (secret · secrets · secret/이름 · pods,secrets 처럼 쉼표 목록 · secret.v1 등)
     /// </summary>
     internal static bool KubectlSecretRef(string x)
@@ -182,6 +137,10 @@ public static partial class ReadOnlyCommands
         return false;
     }
 
+    /// <summary>
+    /// --xxx 긴 옵션이 금지 이름의 접두어다. GNU getopt_long 은 모호하지 않은 접두어(--out → --output)를 받아들이므로
+    /// 모호한 접두어까지 포함해 막는다.
+    /// </summary>
     private static bool LongPrefix(string x, params string[] names)
     {
         if (!x.StartsWith("--", StringComparison.Ordinal) || x.Length < 3) return false;

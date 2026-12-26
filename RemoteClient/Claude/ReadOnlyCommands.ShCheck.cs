@@ -8,13 +8,17 @@ namespace Nubis;
 
 public static partial class ReadOnlyCommands
 {
+    private static readonly Regex ShRegexEscapeRx = new(@"\\[|\[\].()sdw]", RegexOptions.CultureInvariant | RegexOptions.Compiled);
+    private static readonly Regex ShNotEqualRx = new(@"(?<=[A-Za-z0-9_])!=", RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
     private static bool CheckSh(string command, out string reason)
     {
         reason = "";
         var bare = StripQuoted(command);   // 작은따옴표·큰따옴표 내용을 지운 구조
         if (HasUnbalancedQuotes(command)) { reason = "따옴표 짝이 맞지 않음"; return false; }
         // 큰따옴표 안에서도 명령 치환·변수 확장·히스토리 확장이 일어난다. 백슬래시는 \" 로 따옴표 해석을 어긋나게 하므로 거부
-        foreach (var inner in DoubleQuotedInner(command))
+        // (정규식에 흔한 \| \[ \] \. \( \) \s \d \w 만 허용 — 큰따옴표 안에서 이 백슬래시는 글자 그대로 남아 해석이 갈리지 않는다)
+        foreach (var inner in DoubleQuotedInner(command).Select(q => ShRegexEscapeRx.Replace(q, "")))
             if (inner.IndexOfAny(new[] { '`', '\\', '!' }) >= 0 || inner.Contains("$(") || inner.Contains("${") || inner.Contains("$["))
             { reason = "큰따옴표 안 명령 치환·확장"; return false; }
         // 변수 확장: $_ (직전 명령의 마지막 인자) · $1 · $OLDPWD · $IFS 등은 이 판별기가 보지 못한 값(-exec, link set … 등)으로 바뀐다
@@ -24,7 +28,8 @@ public static partial class ReadOnlyCommands
             if (ShSafeVarRx.Replace(inner, "").Contains('$')) { reason = "큰따옴표 안 변수 확장"; return false; }
         if (bare.Contains('$')) { reason = "따옴표 밖 변수 확장($)"; return false; }
         // 따옴표 밖: 명령/프로세스 치환, ${..}·$[..] 확장, $'..' (안에서 \' 이스케이프), 백슬래시 이스케이프, 히스토리 확장(!), 중괄호 확장
-        if (bare.IndexOfAny(new[] { '`', '\\', '!', '{', '}' }) >= 0 || bare.Contains("$(") || bare.Contains("${") || bare.Contains("$[") ||
+        // (낱말 안의 != 는 예외 — bash · zsh 는 ! 뒤가 = 이면 히스토리 확장을 하지 않는다: --field-selector=status.phase!=Running)
+        if (ShNotEqualRx.Replace(bare, "").IndexOfAny(new[] { '`', '\\', '!', '{', '}' }) >= 0 || bare.Contains("$(") || bare.Contains("${") || bare.Contains("$[") ||
             bare.Contains("$''") || bare.Contains("<(") || bare.Contains(">(") || bare.Contains("<<"))
         { reason = "명령 치환·확장·here-doc·이스케이프"; return false; }
         // 입력 리디렉션: cat < /dev/tcp/호스트/포트 · head -c 64 </dev/tcp/… 는 bash 가 소켓을 열어 아무 서버에나 접속한다 (파일 읽기도 파일 인자로 충분하다)
@@ -88,13 +93,13 @@ public static partial class ReadOnlyCommands
                 if (!ShGlobOk.Contains(cmd) && StripQuoted(seg).IndexOfAny(new[] { '*', '?', '[' }) >= 0)
                 { reason = $"따옴표 밖 와일드카드 (펼쳐진 파일명이 옵션이 될 수 있음): {seg}"; return false; }
                 if (!ShArgsOk(cmd, args)) { reason = $"쓰기 가능한 옵션/하위 명령: {seg}"; return false; }
-                if (cmd is "zgrep" or "zegrep" or "zfgrep" && !ShZgrepArgsOk(args)) { reason = $"zgrep 에서 공백으로 분리된 미지원 옵션: {seg}"; return false; }
+                if (cmd == "zgrep" && !ShZgrepArgsOk(args)) { reason = $"zgrep 에서 공백으로 분리된 미지원 옵션: {seg}"; return false; }
                 // 파이프의 첫 구간에서 파일 인자 없는 필터 명령(cat · grep x · wc -l …)은 표준 입력을 기다리며 끝나지 않는다
                 if (sep != "|" && ShWaitsStdin(cmd, args)) { reason = $"표준 입력을 기다림 (파일 인자 없음): {seg}"; return false; }
                 if (sep != "&&") chainCwd = null;
                 _shCwd = chainCwd;
                 // 비밀값(키 · 자격 증명 · 환경 변수 · 셸 기록 등)을 읽는 조회는 서버를 바꾸지 않아도 자동 승인하지 않는다 (승인 창으로)
-                if (!ShSecretOk(cmd, args, ref afterCd, out var secretWhy)) { reason = $"비밀값을 읽을 수 있는 조회: {secretWhy}"; return false; }
+                if (!ShSecretOk(cmd, args, ShBareGlobWords(seg), ref afterCd, out var secretWhy)) { reason = $"비밀값을 읽을 수 있는 조회: {secretWhy}"; return false; }
                 if (cmd == "cd") chainCwd = !wrapped && sep is "" or "&&" ? _shCwd : null;
             }
         }
