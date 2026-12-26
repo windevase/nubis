@@ -7,7 +7,7 @@
   "{0} 그룹, 호스트 {1}개, 펼침": "{0} group, {1} host(s), expanded",
   "'{0}' 호스트는 목록에서 지워졌습니다.": "Host '{0}' is no longer in the list.",
   "user@host[:port] 또는 rdp host[:port] 형식으로 입력하세요.\nIPv6 주소에 포트를 붙일 때는 [2001:db8::1]:22 처럼 대괄호로 감쌉니다.": "Enter user@host[:port] or rdp host[:port].\nTo add a port to an IPv6 address, put the address in brackets, like [2001:db8::1]:22.",
-  "점프 서버 선택": "Select a jump server",
-  "거쳐 갈 SSH 호스트를 고르세요. 점프 서버는 한 단계만 지원하므로, 이미 점프 서버를 거치는 호스트는 고를 수 없습니다.": "Choose the SSH host to connect through. Only one hop is supported, so hosts that already use a jump server can't be selected.",
+  "점프 서버 선택": "Select a jump host",
+  "거쳐 갈 SSH 호스트를 고르세요. 점프 서버는 한 단계만 지원하므로, 이미 점프 서버를 거치는 호스트는 고를 수 없습니다.": "Choose the SSH host to connect through. Only one hop is supported, so hosts that already use a jump host can't be selected.",
   "이름 · 주소 · 그룹 검색": "Search name · address · group"
 }

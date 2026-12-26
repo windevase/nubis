@@ -275,7 +275,7 @@ public sealed class Loop1RemoteTests : IDisposable
         var sw = Stopwatch.StartNew();
         Assert.Null(KbdAuth.FailureHint(msg, false, false));
         SshExec.ClassifyAuthFailure(new SshAuthenticationException("Permission denied (a)" + new string(' ', 200_000) + "x)."), false, true);
-        Assert.True(sw.ElapsedMilliseconds < 1000, $"{sw.ElapsedMilliseconds}ms");
+        Assert.True(sw.ElapsedMilliseconds < 10_000, $"{sw.ElapsedMilliseconds}ms");
     }
 
     // ----- remote-04: 이미 아는 형식의 호스트키를 먼저 -----

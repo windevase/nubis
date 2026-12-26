@@ -107,6 +107,23 @@ public class DocsToolingTests
     }
 
     [Fact]
+    public void SSHNET_포크는_경로와_무관하게_다시_만들어지고_버전이_모든_곳에서_같다()
+    {
+        var script = Read("tools", "build-sshnet.ps1");
+        // 둘 다 있어야 한다: PathMap 만으로는 PDB ID 가 달라 해시가 TEMP 경로마다 달라진다
+        Assert.Contains("PathMap=$work=/_/", script);
+        Assert.Contains("-p:DebugType=none", script);
+        var version = Regex.Match(script, @"\$Version = '([^']+)'").Groups[1].Value;
+        Assert.Matches(@"^\d+\.\d+\.\d+\.\d+-nubis$", version);   // 업스트림보다 높은 4자리
+        Assert.Contains($"Include=\"SSH.NET\" Version=\"{version}\"", Read("RemoteClient", "Nubis.csproj"));
+        Assert.Contains(version, Read("THIRD-PARTY-NOTICES.md"));
+        Assert.Contains(version, Read("CLAUDE.md"));
+        // 저장소에는 그 버전 하나만 있다 (옛 nupkg 가 남으면 어느 것이 쓰이는지 헷갈린다)
+        var pkgs = Directory.GetFiles(Path.Combine(RepoRoot(), "third_party", "SSH.NET", "packages"), "*.nupkg").Select(Path.GetFileName).ToList();
+        Assert.Equal([$"SSH.NET.{version}.nupkg"], pkgs);
+    }
+
+    [Fact]
     public void PowerShell_스크립트는_BOM_이_있는_UTF8_이다()
     {
         var files = Directory.EnumerateFiles(Path.Combine(RepoRoot(), "tools"), "*.ps1").Append(Path.Combine(RepoRoot(), "build.ps1")).ToList();
@@ -245,6 +262,10 @@ public class DocsToolingTests
         {
             var old = Directory.CreateDirectory(Path.Combine(parent, "old"));
             File.WriteAllText(Path.Combine(old.FullName, "f.txt"), "x");
+            var ro = Path.Combine(old.FullName, "sub", "shadow");   // 읽기 전용 파일이 있어도 지워져야 한다 (SFTP 임시 사본 테스트가 남긴다)
+            Directory.CreateDirectory(Path.GetDirectoryName(ro)!);
+            File.WriteAllText(ro, "x");
+            File.SetAttributes(ro, FileAttributes.ReadOnly);
             old.LastWriteTimeUtc = DateTime.UtcNow.AddDays(-3);
             var fresh = Directory.CreateDirectory(Path.Combine(parent, "fresh"));
 
@@ -254,7 +275,7 @@ public class DocsToolingTests
             Assert.True(Directory.Exists(fresh.FullName));   // 동시에 돌고 있는 다른 실행의 폴더는 그대로
             TestDataDir.PruneOldDirs(Path.Combine(parent, "없는-폴더"));   // 없는 폴더도 오류 없이
         }
-        finally { try { Directory.Delete(parent, true); } catch { } }
+        finally { try { TestDataDir.ClearReadOnly(new DirectoryInfo(parent)); Directory.Delete(parent, true); } catch { } }
     }
 
     // ---------------------------------------------------------------- 환경 없는 테스트의 건너뛰기 (docs-tests-12)
@@ -262,15 +283,9 @@ public class DocsToolingTests
     [Fact]
     public void 환경이_없어_건너뛰는_테스트는_필수_모드에서_실패한다()
     {
-        var old = Environment.GetEnvironmentVariable(TestEnvironment.RequireVariable);
-        try
-        {
-            Environment.SetEnvironmentVariable(TestEnvironment.RequireVariable, null);
-            TestEnvironment.CannotRun("테스트");   // 평소에는 통과(경고만)
-            Environment.SetEnvironmentVariable(TestEnvironment.RequireVariable, "1");
-            Assert.ThrowsAny<Exception>(() => TestEnvironment.CannotRun("테스트"));
-        }
-        finally { Environment.SetEnvironmentVariable(TestEnvironment.RequireVariable, old); }
+        // 프로세스 전체 환경 변수를 바꾸면 병렬로 도는 다른 테스트의 CannotRun 에 영향을 주므로 값을 인자로 넘긴다
+        TestEnvironment.CannotRun("테스트", required: false);   // 평소에는 통과(경고만)
+        Assert.ThrowsAny<Exception>(() => TestEnvironment.CannotRun("테스트", required: true));
     }
 
     [Fact]

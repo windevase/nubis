@@ -67,7 +67,8 @@ jobs:
           retention-days: 3
 
   # 커밋된 SSH.NET 포크 nupkg(SSH 비밀번호·키를 다루는 Renci.SshNet.dll)가 저장소의 패치로 만든 것과 같은지 대조한다.
-  # nupkg 는 바이너리라 PR diff 에 내용이 안 보이고 CodeRabbit 도 third_party 를 제외하므로, 이 대조가 바꿔치기를 잡는 유일한 자동 확인이다.
+  # nupkg 는 바이너리라 PR diff 에 내용이 안 보이고 CodeRabbit 도 `.nupkg` 는 리뷰하지 못하므로(패치 파일은 리뷰한다), 이 대조가 바꿔치기를 잡는 유일한 자동 확인이다.
+  # 스크립트가 PathMap · DebugType=none 으로 빌드 폴더 경로가 DLL 에 들어가지 않게 해서 TEMP 위치와 무관하게 같은 해시가 나온다.
   # 업스트림을 받아 빌드해 느리고 네트워크가 필요하므로 PR 빌드가 아니라 태그 빌드와 수동 실행(workflow_dispatch)에서만 돈다.
   # release 잡의 needs 에는 넣지 않았다 — .NET SDK 버전이 달라지면 같은 소스도 다른 DLL 이 나올 수 있어(결정적 빌드는 같은 컴파일러 기준)
   # 거짓 실패가 릴리스를 막을 수 있다. 몇 번 안정적으로 통과하는 것을 본 뒤 needs 로 올리는 것을 검토한다

@@ -19,7 +19,7 @@ param(
     [string]$ExpectedSha = 'eaa52dba9555ca1ce57972557277c46733987dc5',   # 2026.0.1 태그의 커밋
     # 업스트림 태그보다 높아야 한다 — '2026.0.1-nubis' 처럼 쓰면 NuGet 이 2026.0.1 보다 낮은 버전으로 보고
     # 그 버전에서 고친 취약점(GHSA-fpgr-j7rx-jw2p · GHSA-h4g8-5qcx-7ccw, < 2026.0.1) 경고를 낸다
-    [string]$Version = '2026.0.1.1-nubis',
+    [string]$Version = '2026.0.1.2-nubis',
     [switch]$Verify,
     [switch]$Overwrite
 )
@@ -63,8 +63,12 @@ try {
     [IO.File]::WriteAllText($vj, $json)
     $env:NBGV_GitEngine = 'Disabled'
 
+    # 결정적 빌드: 작업 폴더(TEMP 아래라 PC 마다 다르다)의 절대 경로가 DLL 에 들어가면 다른 PC·CI 러너에서 해시가 달라진다.
+    # PathMap 으로 경로를 고정하고, DebugType=none 으로 PDB 경로·PDB ID 를 없앤다 — 둘 다 있어야 경로가 달라도 해시가 같다.
+    # (PDB 가 없어 SSH.NET 스택 추적에 줄 번호가 빠진다. .NET SDK 버전 차이는 별개다)
     & $dotnet pack (Join-Path $work 'src\Renci.SshNet\Renci.SshNet.csproj') -c Release -o (Join-Path $work 'out') `
-        -p:TargetFrameworks=net10.0 -p:EnablePackageValidation=false -p:IncludeSymbols=false -p:PublicRelease=true
+        -p:TargetFrameworks=net10.0 -p:EnablePackageValidation=false -p:IncludeSymbols=false -p:PublicRelease=true `
+        "-p:PathMap=$work=/_/" -p:DebugType=none
     if ($LASTEXITCODE) { throw 'SSH.NET 빌드 실패' }
 
     $built = Join-Path $work "out\SSH.NET.$Version.nupkg"

@@ -324,9 +324,9 @@ public class Audit8Ssh2Tests
     {
         var ports = Enumerable.Range(0, 8).Select(_ => StartedPort()).ToList();
         var sw = Stopwatch.StartNew();
-        JumpTunnel.CloseListenersAfterStopStarted(ports.Select(p => p.Port).ToList(), waitMs: 500);
+        JumpTunnel.CloseListenersAfterStopStarted(ports.Select(p => p.Port).ToList(), waitMs: 2000);
         sw.Stop();
-        Assert.True(sw.ElapsedMilliseconds < 3000, $"8개 포트 기다림 {sw.ElapsedMilliseconds}ms — 포트마다 500ms 씩이면 4000ms");
+        Assert.True(sw.ElapsedMilliseconds < 12000, $"8개 포트 기다림 {sw.ElapsedMilliseconds}ms — 포트마다 2000ms 씩이면 16000ms");
         foreach (var (port, sock) in ports)
         {
             sock.Poll(0, SelectMode.SelectRead);   // 닫히지 않았다 (닫혔다면 ObjectDisposedException)

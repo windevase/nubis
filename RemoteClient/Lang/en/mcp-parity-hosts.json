@@ -12,5 +12,5 @@
   "지운 뒤 접속에 쓰일 계정: {0}": "Account used to connect after clearing: {0}",
   "지운 뒤에는 저장된 계정이 없어 접속할 때 묻습니다.": "After clearing, no saved account applies, so credentials will be asked when connecting.",
   "복사본에 함께 바꿀 항목:": "Also changed on the copy:",
-  "⚠ 복사본의 주소·포트·Vault 계정·점프 서버·RD 게이트웨이도 함께 바꿉니다. 복사된 계정이 그 서버·경로로 쓰이니 확인하세요.": "⚠ Also changes the copy's address / port / Vault account / jump server / RD gateway. The copied account will be used with that server and route, so check it."
+  "⚠ 복사본의 주소·포트·Vault 계정·점프 서버·RD 게이트웨이도 함께 바꿉니다. 복사된 계정이 그 서버·경로로 쓰이니 확인하세요.": "⚠ Also changes the copy's address / port / Vault account / jump host / RD gateway. The copied account will be used with that server and route, so check it."
 }

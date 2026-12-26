@@ -336,7 +336,7 @@ public class Loop1ImportTests
             File.WriteAllText(Path.Combine(dir, "config"), "Include extra*\n");
             File.WriteAllText(Path.Combine(dir, "extra1"), "Host e1\n  HostName 10.0.0.9\n");
             var unc = @"\\localhost\" + dir[0] + "$" + dir[2..];
-            if (!Directory.Exists(unc)) return;   // 관리 공유가 꺼진 PC
+            if (!Directory.Exists(unc)) { Console.Error.WriteLine("[테스트 건너뜀] 관리 공유(C$)가 꺼져 있음"); return; }   // 러너에 없을 수 있어 필수 모드에서도 실패시키지 않는다
 
             var r = AnsibleInventoryImport.ParseFile(Path.Combine(unc, "hosts"));
             var h = Assert.Single(r.Hosts);

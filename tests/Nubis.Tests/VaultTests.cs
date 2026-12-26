@@ -46,12 +46,24 @@ internal static class TestDataDir
                 {
                     // 링크는 따라가지 않는다 (링크 대상이 지워지지 않게)
                     if (d.Attributes.HasFlag(FileAttributes.ReparsePoint) || d.LastWriteTimeUtc > limit) continue;
+                    ClearReadOnly(d);   // 읽기 전용 파일이 있으면 Delete 가 거부돼 폴더가 계속 쌓인다
                     d.Delete(recursive: true);
                 }
                 catch { }   // 쓰는 중이거나 권한이 없으면 남겨 둔다
             }
         }
         catch { }
+    }
+
+    /// <summary>폴더 아래의 읽기 전용 속성을 푼다 (링크는 따라가지 않는다)</summary>
+    internal static void ClearReadOnly(DirectoryInfo dir)
+    {
+        foreach (var e in dir.EnumerateFileSystemInfos())
+        {
+            if (e.Attributes.HasFlag(FileAttributes.ReparsePoint)) continue;
+            if (e.Attributes.HasFlag(FileAttributes.ReadOnly)) e.Attributes &= ~FileAttributes.ReadOnly;
+            if (e is DirectoryInfo sub) ClearReadOnly(sub);
+        }
     }
 }
 

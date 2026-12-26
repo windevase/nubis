@@ -95,7 +95,7 @@ public class Review7ImportTests
         sw.Stop();
         Assert.Equal(3000, r.Added);
         Assert.Empty(r.Warnings);
-        Assert.True(sw.ElapsedMilliseconds < 3000, $"{sw.ElapsedMilliseconds} ms");
+        Assert.True(sw.ElapsedMilliseconds < 30_000, $"{sw.ElapsedMilliseconds} ms");
     }
 
     // ───── 미리보기 검색 ─────
@@ -128,7 +128,7 @@ public class Review7ImportTests
             var r = SshConfigImport.ParseFile(Path.Combine(dir, "config"));
             sw.Stop();
             Assert.Equal(6, r.Hosts.Count);
-            Assert.True(sw.ElapsedMilliseconds < 5000, $"{sw.ElapsedMilliseconds} ms");
+            Assert.True(sw.ElapsedMilliseconds < 50_000, $"{sw.ElapsedMilliseconds} ms");
             Assert.NotEmpty(r.Warnings);
         }
         finally

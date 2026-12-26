@@ -153,11 +153,13 @@ public sealed class Loop1CoreTests : IDisposable
         var id = "R-" + Guid.NewGuid();
         AuditLog.Write("t", new[] { "h" }, "start", "ok");
         var hold = new FileStream(AuditLog.FilePath, FileMode.Open, FileAccess.Read, FileShare.Read);
-        var release = new Thread(() => { Thread.Sleep(25); hold.Dispose(); });
+        var release = new Thread(() => { Thread.Sleep(10); hold.Dispose(); });
         release.Start();
         AuditLog.Write("t", new[] { "h" }, id, "ok");
         release.Join();
-        AuditLog.Flush();
+        // 여기서 Flush() 를 부르면 재시도가 없어도 밀린 기록이 써져 이 테스트가 재시도를 지키지 못한다 — Write 자체가 다 쓴 상태여야 한다
+        // (잠금은 첫 시도 뒤 10ms 에 풀리고 재시도는 40ms 간격이라 부하가 있어도 여유가 있다)
+        Assert.False(AuditLog.HasPending);
         Assert.Contains(id, File.ReadAllText(AuditLog.FilePath));
     }
 

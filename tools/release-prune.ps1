@@ -22,7 +22,7 @@ function ConvertTo-TagVersion([string]$tag) {
 $current = ConvertTo-TagVersion $CurrentTag
 if (-not $current) { throw "태그 이름이 v1.2.3 형식이 아닙니다: $CurrentTag" }
 
-$rawTags = gh release list --limit 1000 --json tagName --jq '.[].tagName'
+$rawTags = gh release list --limit 1000 --exclude-drafts --exclude-pre-releases --json tagName --jq '.[].tagName'
 if ($LASTEXITCODE -ne 0) { throw 'gh release list 실패' }
 $others = @($rawTags | Where-Object { $_ -and $_ -ne $CurrentTag } | Where-Object { ConvertTo-TagVersion $_ })
 $higher = @($others | Where-Object { (ConvertTo-TagVersion $_) -gt $current })

@@ -72,10 +72,10 @@ public class Loop1SessionsTests
     public void 대기_버퍼가_커도_대체_화면_판정이_느려지지_않는다()
     {
         var sb = new StringBuilder("\x1b[?1049h");
-        for (var i = 0; i < 40_000; i++) sb.Append("\x1b[32mline of output that is fifty characters!\x1b[0m\r\n");   // 약 200만 자, 여러 조각
+        for (var i = 0; i < 240_000; i++) sb.Append("\x1b[32mline of output that is fifty characters!\x1b[0m\r\n");   // 약 1200만 자, 여러 조각 — 예전 구현은 이 크기에서 수십 초
         var sw = System.Diagnostics.Stopwatch.StartNew();
         Assert.True(XtermView.IsPendingAlternateScreen(sb, new StringBuilder("tail")));
-        Assert.True(sw.ElapsedMilliseconds < 300, $"{sw.ElapsedMilliseconds}ms");   // 예전: 약 660ms (조각 수의 제곱)
+        Assert.True(sw.ElapsedMilliseconds < 10_000, $"{sw.ElapsedMilliseconds}ms");   // 예전: 200만 자에서 약 660ms (조각 수의 제곱 — 6배 크기면 수십 배)
     }
 
     // ---------- sessions-04: 숨은 글자 ----------

@@ -336,7 +336,7 @@ public class McpSftpLoop1Tests
         var dir = Directory.CreateTempSubdirectory("nubis-test-");
         try
         {
-            if (!string.Equals(new DriveInfo(dir.Root.FullName).DriveFormat, "NTFS", StringComparison.OrdinalIgnoreCase)) return;
+            if (!string.Equals(new DriveInfo(dir.Root.FullName).DriveFormat, "NTFS", StringComparison.OrdinalIgnoreCase)) { TestEnvironment.CannotRun("NTFS 가 아님 (대체 데이터 스트림 없음)"); return; }
             var ok = Path.Combine(dir.FullName, "report.docm");
             Assert.Equal(3, McpSftpRules.ReceiveFile(ok, s => s.Write([1, 2, 3])));
             Assert.Equal(3, new FileInfo(ok).Length);

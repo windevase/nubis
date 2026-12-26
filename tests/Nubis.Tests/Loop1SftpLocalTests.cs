@@ -107,6 +107,7 @@ public class Loop1SftpLocalTests
         SftpPanel.CleanupOpenTemp(root, now);
         Assert.False(Directory.Exists(old));
         Assert.True(Directory.Exists(fresh));
+        RemoveTree(root);
     }
 
     [Fact]
@@ -122,6 +123,14 @@ public class Loop1SftpLocalTests
         Assert.False(Directory.Exists(old));
         Assert.True(Directory.Exists(fresh));
         Assert.True(Directory.Exists(stillWriting));
+        RemoveTree(root);
+    }
+
+    /// <summary>읽기 전용 파일이 든 폴더까지 지운다 (Copy 가 읽기 전용 파일을 남긴다)</summary>
+    private static void RemoveTree(string root)
+    {
+        TestDataDir.ClearReadOnly(new DirectoryInfo(root));
+        Directory.Delete(root, true);
     }
 
     [Fact]
