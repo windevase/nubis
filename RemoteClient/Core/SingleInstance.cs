@@ -70,10 +70,15 @@ internal static class SingleInstance
         return true;
     }
 
+    /// <summary>
+    /// 우리(현재 사용자 · 관리자 권한으로 실행한 나)가 만든 뮤텍스인가. 소유자는 언제나 자기 뮤텍스의 소유자를 읽을 수 있으므로,
+    /// 접근 거부로 읽지 못하면 다른 사용자가 읽지 못하게 만들어 둔 것이다
+    /// </summary>
     internal static bool IsOurs(Mutex m)
     {
         try { return m.GetAccessControl().GetOwner(typeof(SecurityIdentifier)) is not SecurityIdentifier owner || DataDirGuard.IsTrusted(owner); }
-        catch { return true; }   // 확인할 수 없으면 예전처럼 뮤텍스를 따른다
+        catch (UnauthorizedAccessException) { return false; }
+        catch { return true; }   // 그 밖의 이유로 확인할 수 없으면 예전처럼 뮤텍스를 따른다
     }
 
     /// <summary>다른 프로세스가 잠금 파일을 쥐고 있으면 deadline 까지 기다리고, 그래도 쥐고 있으면 false. 파일을 만들 수 없는 폴더면 잠금 없이 true</summary>
@@ -96,6 +101,21 @@ internal static class SingleInstance
                 Thread.Sleep(100);
             }
             catch { return true; }
+        }
+    }
+
+    /// <summary>
+    /// 실행 중인 인스턴스가 닫히는 중일 때: 잠금을 짧게 기다리고, 그래도 얻지 못하면 명령줄을 다시 넘겨 본다 —
+    /// 함께 기다리던 다른 실행이 먼저 시작했으면 그쪽이 받는다 (잠금만 끝까지 기다리면 명령줄이 사라지고 틀린 안내가 뜬다)
+    /// </summary>
+    internal static ClosingWait WaitWhileClosing(Func<int, bool> tryAcquire, Func<ForwardResult> forward, int totalMs, int stepMs = 1000)
+    {
+        var deadline = Environment.TickCount64 + totalMs;
+        while (true)
+        {
+            if (tryAcquire(stepMs)) return ClosingWait.Acquired;
+            if (forward() == ForwardResult.Delivered) return ClosingWait.Delivered;
+            if (Environment.TickCount64 >= deadline) return ClosingWait.TimedOut;
         }
     }
 
@@ -222,6 +242,9 @@ internal enum ForwardResult
     /// <summary>실행 중인 인스턴스가 마지막 업로드를 기다리며 닫히는 중 — 끝나면 이쪽이 새로 시작한다</summary>
     Closing,
 }
+
+/// <summary>SingleInstance.WaitWhileClosing 결과: 잠금을 얻음 · 먼저 시작한 다른 실행이 명령줄을 받음 · 시간 초과</summary>
+internal enum ClosingWait { Acquired, Delivered, TimedOut }
 
 /// <summary>명령줄을 받은 쪽이 돌려주는 응답 바이트</summary>
 internal enum ForwardReply : byte

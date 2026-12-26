@@ -270,7 +270,7 @@ public class Loop1McpSessionTests
     public void 본인만_쓰는_폴더는_문제없다() => WithFolder(d =>
     {
         File.WriteAllText(Path.Combine(d.FullName, "CLAUDE.md"), "메모");
-        Assert.False(ClaudeWorkFolder.OthersCanWrite(d.FullName));
+        Assert.False(DataDirGuard.CanOthersWrite(d.FullName));
         AllowUsers(d, FileSystemRights.ReadAndExecute);   // 읽기만 되는 것은 문제가 아니다
         Assert.Empty(ClaudeWorkFolder.Concerns(d.FullName, d.FullName));
     });
@@ -286,7 +286,7 @@ public class Loop1McpSessionTests
         // 하위로만 상속되는 쓰기 권한도 새 파일을 심을 수 있다 (드라이브 루트 아래 폴더의 기본 권한)
         AllowUsers(d, FileSystemRights.Modify);
         Assert.Contains(d.FullName, ClaudeWorkFolder.Concerns(d.FullName, d.FullName));
-        Assert.True(ClaudeWorkFolder.OthersCanWrite(Path.Combine(d.FullName, "없는 파일")));   // 확인할 수 없으면 믿지 않는다
+        Assert.True(DataDirGuard.CanOthersWrite(Path.Combine(d.FullName, "없는 파일")));   // 확인할 수 없으면 믿지 않는다
     });
 
     [Theory]

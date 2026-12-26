@@ -453,7 +453,10 @@ Click **Claude** in the title bar (or press `Ctrl+Shift+A`) to open the official
 
 `CLAUDE.md` in the working folder is your own note to Claude: write there what it should always know. Claude itself cannot edit it, so ask-to-remember requests have to be written by you.
 
-If other users of the PC can change the working folder (for example `NUBIS_DATA_DIR` pointing outside your user profile, or a FAT/exFAT drive), or a data folder outside your profile holds Claude settings that run commands, Nubis warns you before starting the panel. If you continue, Claude starts without reading the settings, hooks, MCP servers and `CLAUDE.md` in that folder.
+Before starting the panel, Nubis checks the working folder so that Claude does not follow instructions or commands planted by other users of the PC (this mostly matters when `NUBIS_DATA_DIR` points outside your user profile).
+
+- **Other users can change it now** (a folder with open permissions, a FAT/exFAT drive, a `CLAUDE.md` in a parent folder anyone can write to, and so on): Nubis warns you. If you continue, Claude starts without reading the settings, hooks, MCP servers and `CLAUDE.md` in the working folder.
+- **Other users may have changed it earlier** (the folder was open before Nubis restricted it): if it holds a `CLAUDE.md` note, rules that allow shell or write tools, hooks, MCP servers, or rules, skills, commands or agents under `.claude`, Nubis lists the files. Choose **I wrote them all — read and start** if they are all yours, or **Start without reading them** if you are not sure. Once confirmed, you are not asked again unless the folder becomes open again. An unchanged `CLAUDE.md` created by the app, deny rules and view-only allow rules never trigger the question.
 
 ### 10.2 What you can ask (examples)
 
@@ -864,9 +867,11 @@ Not on the Settings page either. The Kubernetes page shows where `kubectl` was f
 
 Set the `NUBIS_DATA_DIR` environment variable to use a different folder (for portable use or testing). Outside your user profile (for example `D:\Nubis`), Windows usually lets other users of the PC modify new folders, so Nubis protects that folder:
 
-- A folder Nubis creates, or an existing one that holds nothing but Nubis files, is restricted to your Windows account (plus SYSTEM and Administrators).
-- A folder that also holds other files, or a drive without permissions (FAT/exFAT USB), is left as it is and Nubis warns you at startup.
-- If other users could have changed `settings.json`, the settings that start programs or skip approval (SFTP editor, kubectl path, cloud credential paths, read-only auto-approve) are used only when they were saved by Nubis under your Windows account. Otherwise they are reset, and the startup warning lists them.
+- A folder Nubis creates, or an existing one that holds nothing but Nubis files, is restricted to your Windows account (plus SYSTEM and Administrators). If other users could change it before that, Nubis records this in `%LOCALAPPDATA%\Nubis\data-dir-trust\` and distrusts the settings in the folder until the checks below are done.
+- A folder that also holds other files, a drive without permissions (FAT/exFAT USB), a removable drive or a network folder keeps its permissions; if other users can modify it, Nubis warns you at startup.
+- If other users could have changed `settings.json` (including the one in a sign-in profile), Nubis checks that the settings that start programs or skip confirmations (SFTP editor, kubectl path, cloud credential paths, read-only auto-approve, RDP certificate warning, host-key prompt, multi-line paste confirmation, default Vault accounts, sign-in settings) were saved by Nubis under your Windows account. Values it cannot confirm are shown at startup, and you are asked whether you chose them. **No** goes back to the values you last saved, or to the defaults if there are none. Files saved by older versions carry no mark, so you may be asked once; in that case the sign-in settings and default Vault accounts cannot be judged and are left as they are.
+- Limit: Nubis cannot tell when another user puts back a whole `settings.json` that you saved earlier. Use a folder only you can write to rather than one that stays open.
+- If you move a restricted folder to another PC or reinstall Windows, your new account cannot open it and Nubis reports an error at startup. Open the folder's Properties → **Security** and give your current account Full control (the encrypted server list still cannot be decrypted).
 
 If `settings.json` cannot be read (for example after a mistake while editing it by hand), Nubis starts with default settings and keeps the last good copy as `settings.json.last-good`. Comments and trailing commas are accepted.
 

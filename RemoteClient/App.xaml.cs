@@ -67,8 +67,10 @@ public partial class App : Application
                         case ForwardResult.Closing:
                             // 닫히는 중(SFTP 편집분 업로드 대기): 넘기면 함께 사라지므로, 끝나기를 기다렸다가 이쪽이 시작한다.
                             // 설정은 이전 프로세스가 끝난 뒤에 읽는다
-                            acquired = SingleInstance.TryAcquire(AppPaths.RootDir, RestartWaitMs);
-                            if (!acquired) ShowPreviousStillRunning();
+                            var wait = SingleInstance.WaitWhileClosing(ms => SingleInstance.TryAcquire(AppPaths.RootDir, ms),
+                                () => SingleInstance.Forward(AppPaths.RootDir, Environment.GetCommandLineArgs()), RestartWaitMs);
+                            acquired = wait == ClosingWait.Acquired;
+                            if (wait == ClosingWait.TimedOut) ShowPreviousStillRunning();
                             break;
                         case ForwardResult.NoResponse:
                             L.Init(SettingsStore.Global.Language);
@@ -95,7 +97,8 @@ public partial class App : Application
             LanguageWindow.EnsureChosen();
             L.Init(SettingsStore.Global.Language);
             AppPaths.ReportLegacyLeftovers();   // 예전 폴더에 지우지 못하고 남은 평문 서버·계정 파일 (시작 경고로)
-            SettingsStore.ReportStartupIssues();
+            SettingsStore.ConfirmUntrusted = ConfirmUntrustedSettings;
+            if (SettingsStore.ReportStartupIssues()) CloudPaths.Apply();   // 확인받은 클라우드 인증 경로 (위에서는 되돌린 값으로 적용했다)
             AuditLog.WriteFailed += OnAuditWriteFailed;
 
             // 시작 화면 로그인 (설정한 경우). 로그인에 실패·취소하면 메인 창을 열지 않고 종료
@@ -172,6 +175,11 @@ public partial class App : Application
         base.OnExit(e);
     }
 
+    /// <summary>다른 사용자가 바꿨을 수 있는 설정을 보여 주고, 내가 정한 값인지 묻는다 (아니요 · Esc 면 되돌린다)</summary>
+    private static bool ConfirmUntrustedSettings(string path, IReadOnlyList<string> values) =>
+        Dialog.Show(null, L.T("이 PC 의 다른 사용자가 Nubis 설정 파일을 고칠 수 있었습니다. 아래 설정은 프로그램을 실행하거나 확인 창을 건너뛰게 하는데, 이 Windows 계정으로 저장한 것인지 확인되지 않습니다.\n\n모두 직접 정한 값이면 '예' 를 눌러 그대로 쓰세요. 모르는 값이 있으면 '아니요' 를 누르세요 — 이 계정으로 마지막에 저장한 값(없으면 기본값)으로 되돌립니다."),
+            "Nubis", MessageBoxButton.YesNo, MessageBoxImage.Warning, string.Join("\n", values) + "\n\n" + path) == MessageBoxResult.Yes;
+
     private static void ShowPreviousStillRunning()
     {
         L.Init(SettingsStore.Global.Language);
@@ -246,12 +254,16 @@ public partial class App : Application
                 reply = ReplyFor(ShouldAcceptForwardedArgs(_startupDone, _startupFailed, HasVisibleWindow()),
                     MainWindow is Nubis.MainWindow { IsClosingAfterUpload: true });
                 ready.Set();
-                if (reply != ForwardReply.NotHandled) OnForwardedArgs(args);   // 닫히는 중이면 창만 앞으로 (업로드 상태·실패 안내가 보이게)
+                // 닫히는 중이면 창만 앞으로 (업로드 상태·실패 안내가 보이게) — 기다리는 쪽이 1초마다 다시 물으므로 한 번만
+                if (reply == ForwardReply.Accepted || (reply == ForwardReply.Closing && !_shownWhileClosing)) OnForwardedArgs(args);
+                _shownWhileClosing = reply == ForwardReply.Closing;
             });
         }
         catch { return ForwardReply.NotHandled; }   // Dispatcher 가 이미 종료됨
         return ready.Wait(4000) ? reply : ForwardReply.NotHandled;
     }
+
+    private bool _shownWhileClosing;
 
     internal static ForwardReply ReplyFor(bool accept, bool closing) =>
         !accept ? ForwardReply.NotHandled : closing ? ForwardReply.Closing : ForwardReply.Accepted;
@@ -355,6 +367,7 @@ public partial class App : Application
 
     internal static string UserMessage(Exception ex) => Unwrap(ex) switch
     {
+        DataDirUnavailableException { InnerException: UnauthorizedAccessException } d => L.F("데이터 폴더를 열 권한이 없습니다: {0}\n({1})\n\n다른 PC 나 다시 설치하기 전의 Windows 에서 쓰던 폴더면, 폴더 속성 → 보안에서 지금 Windows 계정에 '모든 권한' 을 준 뒤 다시 실행하세요.", d.Dir, d.Message.Split('\n')[0].Trim()),
         DataDirUnavailableException d => L.F("데이터 폴더를 열거나 만들 수 없습니다: {0}\n({1})\n\n드라이브가 연결돼 있는지, 환경 변수 NUBIS_DATA_DIR 의 경로가 맞는지 확인한 뒤 다시 실행하세요.", d.Dir, d.Message.Split('\n')[0].Trim()),
         var e => e.Message,
     };

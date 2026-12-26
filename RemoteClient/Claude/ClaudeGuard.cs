@@ -147,6 +147,10 @@ public static class ClaudeGuard
             if (ToRulePath(Path.Combine(localBase, SecureTempFile.K8sDirName)) is { } k8sRun)
                 foreach (var tool in new[] { "Read", "Edit" })
                     if (!rules.Contains($"{tool}({k8sRun}/**)")) rules.Add($"{tool}({k8sRun}/**)");
+        // 데이터 폴더가 열려 있었다는 기록 — 지우면 심어 둔 설정·지침을 다음 실행이 의심하지 않는다
+        if (ToRulePath(DataDirTrust.StoreDir) is { } trust) rules.Add($"Edit({trust}/**)");
+        rules.Add($"Bash(*{DataDirTrust.DirName}*)");
+        rules.Add($"PowerShell(*{DataDirTrust.DirName}*)");
         // 감사 로그(claude_audit.log · 회전 파일 .1)와 MCP 토큰 설정을 셸로 읽거나 덮어쓰는 것도 막는다 (2차 안전장치)
         rules.Add("Bash(*claude_audit*)");
         rules.Add("PowerShell(*claude_audit*)");
