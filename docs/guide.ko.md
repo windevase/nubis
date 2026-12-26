@@ -817,7 +817,7 @@ Claude 는 `capture_screen` 으로 화면을 보고 사람처럼 조작합니다
 
 ### 12.14 클라우드 인증 파일 경로
 
-Settings 페이지가 아니라 Cloud 페이지의 섹션마다 **경로 변경** 으로 지정합니다 (기본은 표준 위치). AWS 는 `AWS_CONFIG_FILE`, GCP 는 `GOOGLE_APPLICATION_CREDENTIALS`, Azure 는 `AZURE_CONFIG_DIR`, OCI 는 `OCI_CLI_CONFIG_FILE` 로 적용되어 로그인 버튼으로 띄우는 CLI 에도 같은 경로가 쓰입니다. Claude 는 바꿀 수 없습니다.
+Settings 페이지가 아니라 Cloud 페이지의 섹션마다 **경로 변경** 으로 지정합니다 (기본은 표준 위치). AWS 는 `AWS_CONFIG_FILE`, GCP 는 `GOOGLE_APPLICATION_CREDENTIALS`, Azure 는 `AZURE_CONFIG_DIR`, OCI 는 `OCI_CLI_CONFIG_FILE` 로 적용됩니다. 로그인 버튼으로 띄우는 CLI 에도 같은 경로가 쓰이지만, GCP · Tencent · OCI 의 로그인은 항상 CLI 기본 위치에 저장하므로 그 경로는 프로필 추가·동기화에만 적용됩니다. Claude 는 바꿀 수 없습니다.
 
 ### 12.15 kubectl 경로
 

@@ -191,7 +191,9 @@ public partial class MainWindow
             var addedSet = added.ToHashSet(StringComparer.OrdinalIgnoreCase);
 
             sb.Append($"[{label}] (provider={key}) 인증 경로 {path} ({(pathExists ? "있음" : "없음")}) · 추가된 프로필 {added.Count}개");
-            sb.AppendLine($" · 로그인 명령 예: {d.Provider.LoginCommand(null)}");
+            string loginExample;
+            try { loginExample = d.Provider.LoginCommand(null); } catch (InvalidOperationException ex) { loginExample = $"(만들 수 없음: {CloudProviders.FirstLine(ex.Message)})"; }
+            sb.AppendLine($" · 로그인 명령 예: {loginExample}");
             if (d.Candidates == null)
             {
                 sb.AppendLine($"  로그인 필요/오류: {d.Error}");
@@ -359,7 +361,9 @@ public partial class MainWindow
             throw new McpToolException($"프로필 이름 '{profile.Name}' 에 명령줄에 넣을 수 없는 문자가 있어 실행하지 않습니다. 앱의 Cloud 화면에서 직접 로그인하세요.");
         if (profile?.TenantId is { Length: > 0 } tenant && !McpCloudHelpers.IsSafeCliArg(tenant))
             throw new McpToolException("테넌트 ID 형식이 올바르지 않아 실행하지 않습니다.");
-        var cmd = provider.LoginCommand(profile);
+        string cmd;
+        try { cmd = provider.LoginCommand(profile); }
+        catch (InvalidOperationException ex) { throw new McpToolException(ex.Message); }   // 예: OCI API 키 프로필은 로그인 대상이 아님
         if (!McpCloudHelpers.IsSafeCommandLine(cmd))
             throw new McpToolException($"로그인 명령에 허용되지 않는 문자가 있어 실행하지 않습니다: {cmd}");
 

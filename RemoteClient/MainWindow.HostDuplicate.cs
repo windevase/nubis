@@ -76,6 +76,7 @@ public partial class MainWindow
         copy.CloudInstanceId = null;
         copy.CloudState = null;
         copy.CloudRegion = null;
+        copy.CloudCompartment = null;
         copy.CloudName = null;
         return note;
     }

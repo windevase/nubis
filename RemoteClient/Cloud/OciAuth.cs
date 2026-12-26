@@ -43,6 +43,13 @@ public static class OciConfig
 
     private static string Home => Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
 
+    /// <summary>oci CLI 기본 위치 (%USERPROFILE%\.oci\config)</summary>
+    internal static string DefaultConfigPath => Path.Combine(Home, ".oci", "config");
+
+    /// <summary>로그인 명령이 건드릴 수 있는 config 들: 앱이 읽는 경로 + oci 기본 위치 (경로 설정을 바꿔도 oci 는 기본 위치에 쓰므로 둘 다 본다)</summary>
+    internal static IEnumerable<string> LoginConfigPaths() =>
+        new[] { ConfigPath, DefaultConfigPath }.Distinct(StringComparer.OrdinalIgnoreCase);
+
     /// <summary>설정 파일의 모든 프로필 (DEFAULT 포함, 나온 순서). 파일이 없으면 빈 목록</summary>
     public static List<OciProfile> ReadProfiles(string? path = null)
     {

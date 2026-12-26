@@ -394,7 +394,7 @@ internal static class CloudProfileEdit
         hosts.Count(h => h.CloudProfileId == p.Id && h.HasPublicIp && h.UsePublicIp != oldPublic);
 
     /// <summary>
-    /// 바뀐 기본 접속 주소 · 포트를 프로필 호스트에 반영. 주소: 기본값을 따르던 서버(overrideCustom 이면 따로 고른 서버도),
+    /// 바뀐 기본 접속 주소 · 포트를 프로필 호스트에 반영. 주소: 기본값을 따르던 서버(공인 IP 가 아직 없는 서버 포함 — 생기면 그대로 따라가게. overrideCustom 이면 따로 고른 서버도),
     /// 포트: 이전 기본 포트를 쓰던 호스트만. 바꾼 (주소, 포트) 호스트 수를 돌려준다
     /// </summary>
     public static (int address, int port) ApplyCascade(IEnumerable<HostEntry> hosts, CloudProfile p, Before before, bool overrideCustom)
@@ -402,7 +402,7 @@ internal static class CloudProfileEdit
         int address = 0, port = 0;
         var mine = hosts.Where(h => h.CloudProfileId == p.Id).ToList();
         if (before.UsePublicIp != p.UsePublicIp)
-            foreach (var h in mine.Where(h => h.HasPublicIp && (overrideCustom || h.UsePublicIp == before.UsePublicIp)))
+            foreach (var h in mine.Where(h => (overrideCustom || h.UsePublicIp == before.UsePublicIp)))
             {
                 if (h.UsePublicIp != p.UsePublicIp)
                 {

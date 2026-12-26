@@ -817,7 +817,7 @@ See [chapter 11](#11-sign-in-screen-and-per-account-profiles). Settings are save
 
 ### 12.14 Cloud credential file paths
 
-These are not on the Settings page. Set them with **Change path** in each section of the Cloud page (the standard location is the default). They are applied as `AWS_CONFIG_FILE` for AWS, `GOOGLE_APPLICATION_CREDENTIALS` for GCP, `AZURE_CONFIG_DIR` for Azure and `OCI_CLI_CONFIG_FILE` for OCI, so the CLI started by the Sign in button uses the same path. Claude cannot change them.
+These are not on the Settings page. Set them with **Change path** in each section of the Cloud page (the standard location is the default). They are applied as `AWS_CONFIG_FILE` for AWS, `GOOGLE_APPLICATION_CREDENTIALS` for GCP, `AZURE_CONFIG_DIR` for Azure and `OCI_CLI_CONFIG_FILE` for OCI. The CLI started by the Sign in button uses the same path, except that GCP, Tencent and OCI sign-in always save to the CLI's default location (the path applies to adding profiles and syncing only). Claude cannot change them.
 
 ### 12.15 kubectl path
 

@@ -29,8 +29,10 @@ public static class K8sSync
 
         int added = 0, updated = 0;
         var seen = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var cc in result.Items)
+        foreach (var item in result.Items)
         {
+            // 클러스터 이름·리전은 클라우드 계정 사용자가 정하는 값 — 줄바꿈·양방향 문자를 정리해 저장 (CloudSync 와 같음)
+            var cc = item with { Name = CloudText.Clean(item.Name, CloudText.MaxName), Region = CloudText.Clean(item.Region) };
             if (!seen.Add(cc.Id)) continue;   // 조회 결과에 같은 클러스터가 두 번 와도 한 번만
             if (!byId.TryGetValue(cc.Id, out var c))
             {
