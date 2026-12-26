@@ -293,8 +293,8 @@ public static partial class ReadOnlyCommands
     {
         why = "";
         // _shCwd 는 이 구간이 쓸 수 있는 현재 폴더다 (CheckSh 가 구간마다 정한다: && 로만 이어진 신뢰할 수 있는 cd 뒤가 아니면 null)
-        // autofs 의 /net/호스트 는 열어 보기만 해도 그 이름을 DNS 로 풀고 NFS 로 접속한다 (이름 조회 대상 규칙과 같은 이유, Egress.cs)
-        if (a.SelectMany(DevCandidates).FirstOrDefault(x => LinuxResolve(x, _shCwd).StartsWith("/net/", StringComparison.Ordinal)) is { } net)
+        // autofs 의 /net/호스트 는 열어 보기만 해도 그 이름을 DNS 로 풀고 NFS 로 접속한다 (Automount.cs)
+        if (ShAutomountArg(cmd, a, bareGlobs) is { } net)
         { why = $"/net 아래 (이름을 풀고 원격 서버에 접속하는 자동 마운트): {net}"; return false; }
         if (cmd == "cd")
         {

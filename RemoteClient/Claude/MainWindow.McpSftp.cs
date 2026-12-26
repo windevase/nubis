@@ -118,7 +118,7 @@ public partial class MainWindow
         // 패널이 sudo 권한이거나, 비밀이 든 경로면 승인 창
         var command = $"(SFTP 패널 폴더 이동: {path})";
         var targets = new[] { SessionAuditTarget(tab) };
-        if (McpSftpRules.PanelNavigateNeedsApproval(SettingsStore.Current.AutoApproveReadOnly, panel.RunAs != null, McpHelpers.IsSensitiveRemotePath(path)))
+        if (McpSftpRules.PanelNavigateNeedsApproval(SettingsStore.Current.AutoApproveReadOnly, panel.RunAs != null, McpHelpers.IsSensitiveRemotePath(path) || ReadOnlyCommands.ReachesAutomount(path)))
         {
             var ok = await AskApprovalAsync("sftp_panel_navigate", L.T("Claude 가 SFTP 패널 폴더 이동을 요청합니다"),
                 L.T("승인하면 SFTP 패널이 아래 폴더의 목록을 보여 줍니다. 화면 캡처로 Claude 가 그 목록을 볼 수 있습니다.") +
@@ -290,9 +290,10 @@ public partial class MainWindow
         var path = Arg(a, "path");
         var what = $"폴더 목록: {(path.Length > 0 ? path : "(홈)")}";
         var sensitive = path.Length > 0 && McpHelpers.IsSensitiveRemotePath(path);
-        var preApproved = !SettingsStore.Current.AutoApproveReadOnly || t.Elevated || sensitive;
+        var outside = ReadOnlyCommands.ReachesAutomount(path);   // autofs 의 /net/이름 은 목록만 봐도 그 이름의 서버로 접속한다 (run_command 의 ls 와 같은 규칙)
+        var preApproved = !SettingsStore.Current.AutoApproveReadOnly || t.Elevated || sensitive || outside;
         if (preApproved)
-            await ApproveRemoteRead("sftp_list", t, what, sensitive);
+            await ApproveRemoteRead("sftp_list", t, what, sensitive, outside);
 
         (string dir, string real, string? output) result;
         try

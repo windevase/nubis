@@ -39,7 +39,7 @@ public static partial class ReadOnlyCommands
         @"/proc/pressure/[^/]+",
         @"/proc/self/(?:status|limits)",
         @"/proc/[0-9]+/(?:status|limits|cmdline|stat|io)",
-        @"/etc/(?:os-release|lsb-release|redhat-release|centos-release|system-release|debian_version|issue|issue\.net|hostname|hosts|resolv\.conf|" +
+        @"/etc/(?:os-release|[a-z][a-z0-9-]*-release|debian_version|issue|issue\.net|hostname|hosts|resolv\.conf|" +
             @"nsswitch\.conf|timezone|passwd|group|services|protocols|shells|motd|machine-id|sysctl\.conf|selinux/config|apt/sources\.list)",
         @"/etc/\*-?release",   // 이 글롭 글자 그대로만: cat /etc/*release · /etc/*-release (배포판 정보 파일들)
         @"/etc/ssh/(?:sshd_config|ssh_config)",
@@ -49,6 +49,35 @@ public static partial class ReadOnlyCommands
 
     /// <summary>/proc/sys 의 메모리 · 네트워크 · 파일 시스템 설정값 (와일드카드 없이, 비밀 키 제외 — SysctlNameOk)</summary>
     private static readonly Regex ProcSysRx = new(@"^/proc/sys/((?:vm|net|fs)/[A-Za-z0-9_./-]+)$", ReadOpts);
+
+    /// <summary>/sys 안의 비밀 파일 이름: iSCSI CHAP 비밀번호(…/password · password_in) · NVMe 인증 키(dhchap_secret)</summary>
+    private static readonly Regex SysSecretNameRx = new(@"passw|passphrase|secret|_key$|chap", ReadOpts | RegexOptions.IgnoreCase);
+
+    /// <summary>위의 파일이 들어 있는 폴더 (…/iscsi_session/session1 · …/nvme/nvme0) — 이 안의 와일드카드는 거부</summary>
+    private static readonly Regex SysSecretDirRx = new(@"/(?:session|connection|nvme|host)[0-9]+$", ReadOpts);
+
+    /// <summary>
+    /// /var/log 안에 있지만 로그가 아니라 설정 · 비밀값 파일인 이름 (config.yml · credentials.json · dump.sql.gz · token). 로그 형태 이름(password-reset.log)은 해당 없다.
+    /// 로그 내용에 찍힌 비밀(cloud-init-output.log 의 초기 비밀번호 등)은 이름으로 알 수 없다 — docs/guide 의 한계
+    /// </summary>
+    private static readonly Regex VarLogNotLogRx = new(
+        @"^(?:.*\.(?:ya?ml|sql|dump|conf|cnf|cfg|ini|env|properties|toml)|(?:.*[._-])?(?:tokens?|credentials?|secrets?|passwords?|passwd|passphrase|api[_-]?key|private[_-]?key|kubeconfig|user-data)(?:\.(?:json|txt|xml))?" +
+        @"|(?:.*[._-])?(?:config|settings)\.(?:json|xml))(?:\.(?:gz|bz2|xz|bak|old|orig|save|[0-9]+))*$", ReadOpts | RegexOptions.IgnoreCase);
+
+    /// <summary>와일드카드가 위의 이름으로 펼쳐질 수 있는지 보는 표본 (글자가 하나라도 든 와일드카드만: config.* · cred*)</summary>
+    private static readonly string[] VarLogNotLogSamples =
+        { "config.yml", "config.yaml", "config.json", "credentials", "credentials.json", "secrets.json", "secret", "token", "dump.sql", "password", "user-data" };
+
+    /// <summary>설치 기록 폴더: 자동 설치 응답 파일(계정 해시 · 키)이 함께 있다 (autoinstall-user-data). 그 안의 *.log 는 로그 이름 규칙으로 허용된다</summary>
+    private static bool VarLogNotLog(string n)
+    {
+        if (n == "/var/log/installer" || n.StartsWith("/var/log/installer/", StringComparison.Ordinal)) return true;
+        var last = n[(n.LastIndexOf('/') + 1)..];
+        if (VarLogNotLogRx.IsMatch(last)) return true;   // *.yml 처럼 끝이 정해진 와일드카드 포함
+        if (last.IndexOfAny(GlobChars) < 0 || !last.Any(char.IsAsciiLetterOrDigit)) return false;
+        var rx = new Regex("^" + GlobToRegex(last) + "$", RegexOptions.CultureInvariant);
+        return VarLogNotLogSamples.Any(rx.IsMatch);
+    }
 
     private static readonly Regex SysExcludedRx = new(@"^/sys/(?:firmware|kernel/(?:debug|security|config))(?:/|$)", ReadOpts);
 
@@ -71,12 +100,14 @@ public static partial class ReadOnlyCommands
 
     private static bool LinuxLocationOk(string n)
     {
-        if (IsUnderVarLog(n) || LinuxFixedRx.IsMatch(n)) return true;
+        if (IsUnderVarLog(n)) return !VarLogNotLog(n);
+        if (LinuxFixedRx.IsMatch(n)) return true;
         if (ProcSysRx.Match(n) is { Success: true } sys) return SysctlNameOk(sys.Groups[1].Value.Replace('/', '.'));
         if (n.StartsWith("/etc/ssl/certs/", StringComparison.Ordinal) || n.StartsWith("/usr/share/doc/", StringComparison.Ordinal)) return true;
-        if (!n.StartsWith("/sys/", StringComparison.Ordinal) || SysExcludedRx.IsMatch(n)) return false;
+        if (!n.StartsWith("/sys/", StringComparison.Ordinal) || SysExcludedRx.IsMatch(n) || SysSecretNameRx.IsMatch(n[(n.LastIndexOf('/') + 1)..])) return false;
         if (n.IndexOfAny(GlobChars) >= 0)
         {
+            if (SysSecretDirRx.IsMatch(n[..n.LastIndexOf('/')])) return false;
             // /sys/f* · /sys/kernel/d* 처럼 제외 폴더로 펼쳐질 수 있는 이름
             var slash = n.LastIndexOf('/');
             var rx = new Regex("^" + GlobToRegex(n[(slash + 1)..]) + "$", RegexOptions.CultureInvariant);
@@ -106,7 +137,7 @@ public static partial class ReadOnlyCommands
         if (raw is "-" or "/dev/null") return true;   // 표준 입력 · 버리는 곳
         if (raw.Length == 0) return false;
         var n = LinuxResolve(raw, cwd);
-        if (n.Length == 0 || SecretPathHit(n, windows: false) || !GlobShapeOk(n)) return false;
+        if (n.Length == 0 || SecretPathHit(n, windows: false) || !GlobShapeOk(n) || ReachesAutomount(raw, cwd)) return false;
         if (n.StartsWith('/') && LinuxLocationOk(n)) return true;
         return LinuxLogNameRx.IsMatch(n[(n.LastIndexOf('/') + 1)..]);
     }
