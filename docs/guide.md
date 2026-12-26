@@ -443,6 +443,10 @@ Click **Claude** in the title bar (or press `Ctrl+Shift+A`) to open the official
 2. When you first open the panel, Claude asks whether to trust the working folder (`%APPDATA%\Nubis\claude`). Choose **Yes**.
 3. If you are not signed in, type `/login`.
 
+`CLAUDE.md` in the working folder is your own note to Claude: write there what it should always know. Claude itself cannot edit it, so ask-to-remember requests have to be written by you.
+
+If other users of the PC can change the working folder (for example `NUBIS_DATA_DIR` pointing outside your user profile, or a FAT/exFAT drive), or a data folder outside your profile holds Claude settings that run commands, Nubis warns you before starting the panel. If you continue, Claude starts without reading the settings, hooks, MCP servers and `CLAUDE.md` in that folder.
+
 ### 10.2 What you can ask (examples)
 
 | Goal | Say |
@@ -503,12 +507,18 @@ While Claude runs commands on servers, a **Running · Cancel** bar appears at th
 
 The approval prompt shows the target servers and the full command. It flags risky commands (`rm -rf`, `reboot`, `Stop-Service` and so on), and the run button stays locked for 1.5 seconds after the prompt appears. Only one prompt is shown at a time, and if Claude cancels the request the prompt closes as rejected. Esc rejects. Every request is written to the audit log (the document icon in the panel header).
 
+- A renamed tab is shown by its original name first, followed by the new name and whether Claude changed it.
+- If a terminal reconnects while its prompt is open, the approved input is not sent, because the new shell may be in another folder or signed in as another user.
+- If the `claude` process ends or drops its connection, its open prompts close as rejected.
+- Input sent while the terminal asks for a password or code is written to the audit log as a character count only. For RDP, Claude can mark a `rdp_type` input as secret; the prompt says so and still shows the text.
+
 ### 10.4 What Claude cannot do
 
 - Read or decrypt saved passwords and keys. The account files (`hosts.json`, `vault.json` and others) are blocked from Claude's read tools and shell commands.
 - Put a password or key on a host, a Vault account or a cloud profile. Accounts are attached only by linking a Vault account, and imports never carry passwords. When a secret is needed, Claude opens the dialog and you type it in.
 - Upload the Nubis data folder, `~/.ssh` or private key files to a server, or import from them (`~/.ssh/config` excepted).
 - Change the sign-in screen settings, the SFTP editor path or cloud credential paths, turn on read-only auto-approve, or edit `settings.json` directly.
+- Edit the `CLAUDE.md` instruction files (the panel's working folder and `~/.claude`) or the Claude Code settings.
 - Delete a host key you rejected.
 
 ### 10.5 MCP tools
@@ -840,7 +850,7 @@ Not on the Settings page either. The Kubernetes page shows where `kubectl` was f
 | `claude\` · `claude_audit.log` | Claude panel working folder and audit log |
 | `%LOCALAPPDATA%\Nubis\WebView2\` | Terminal view cache |
 
-Set the `NUBIS_DATA_DIR` environment variable to use a different folder (for portable use or testing).
+Set the `NUBIS_DATA_DIR` environment variable to use a different folder (for portable use or testing). Choose a folder only you can write to, preferably inside your user profile.
 
 ### 13.2 Known Hosts
 
