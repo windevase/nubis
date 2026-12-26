@@ -102,6 +102,7 @@
   "연결이 종료되었습니다. Enter 키를 누르면 다시 연결합니다. (탭 우클릭 → 다시 연결)": "Connection closed. Press Enter to reconnect. (or right-click the tab → Reconnect)",
   "{0}줄을 붙여넣을까요?\n줄마다 Enter 가 들어가 바로 실행될 수 있습니다.": "Paste {0} lines?\nEach line ends with Enter and may run immediately.",
   "여러 줄 붙여넣기": "Multi-line paste",
+  "… (전체 {0:N0}자)": "… ({0:N0} characters in total)",
   "다른 전송이 진행 중입니다. 끝난 뒤 다시 놓아 주세요.": "Another transfer is in progress. Drop again when it finishes.",
   "서버에 같은 이름의 파일이 {0}개 있습니다.": "{0} files with the same name already exist on the server.",
   "덮어쓰기": "Overwrite",

@@ -591,7 +591,7 @@ public sealed partial class XtermView : UserControl
         var lines = text.TrimEnd('\r').Split('\r');
         var multi = lines.Length > 1 || text.EndsWith('\r');
         if (!multi && !strippedControl) return true;
-        var preview = string.Join("\n", lines.Take(12)) + (lines.Length > 12 ? "\n..." : "");
+        var preview = PastePreview(lines);
         var message = multi ? L.F("{0}줄을 붙여넣을까요?\n줄마다 Enter 가 들어가 바로 실행될 수 있습니다.", lines.Length) : "";
         var title = L.T("여러 줄 붙여넣기");
         if (strippedControl)
@@ -601,6 +601,15 @@ public sealed partial class XtermView : UserControl
             title = L.T("제어 문자가 포함된 붙여넣기");
         }
         return Dialog.Show(Window.GetWindow(this), message, title, MessageBoxButton.YesNo, MessageBoxImage.Warning, preview) == MessageBoxResult.Yes;
+    }
+
+    /// <summary>붙여넣기 확인 창의 미리보기: 앞 12줄, 줄마다 앞 500자 — 압축된 JSON 같은 아주 긴 한 줄을 다 그리면 창이 몇 초씩 멈춘다</summary>
+    internal static string PastePreview(string[] lines)
+    {
+        const int maxLines = 12, maxChars = 500;
+        static string Cut(string line) => line.Length <= maxChars ? line
+            : line[..(char.IsHighSurrogate(line[maxChars - 1]) ? maxChars - 1 : maxChars)] + L.F("… (전체 {0:N0}자)", line.Length);
+        return string.Join("\n", lines.Take(maxLines).Select(Cut)) + (lines.Length > maxLines ? "\n..." : "");
     }
 
     private void OnSettingsChanged() => Dispatcher.BeginInvoke(() => { if (!_closed) ApplySettings(); });

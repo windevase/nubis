@@ -58,6 +58,7 @@ internal static class UiTestHost
                 d.Hooks.OperationPosted -= hook;
                 foreach (var op in startup) op.Abort();
                 app.InitializeComponent();
+                TypingActivity.Watch();   // 앱이 시작할 때처럼 이 스레드의 창에 온 키를 본다
             }
             catch (Exception ex) { error = ex; }
             ready.Set();
@@ -81,10 +82,16 @@ internal static class UiTestHost
         finally { TypingActivity.EndFlow(); TypingActivity.Now = saved; }
     });
 
-    public sealed class Clock { public long Now = 1_000_000; }
+    public sealed class Clock
+    {
+        public long Now = 1_000_000;
+        /// <summary>실제 시계에 맞춘다 (그 뒤로는 다시 멈춰 있다 — 느린 PC 에서도 결과가 같게)</summary>
+        public void Sync() => Now = Environment.TickCount64;
+    }
 
     /// <summary>show(모달 창을 띄우고 닫힐 때까지 기다린다)가 띄운 T 창이 화면에 그려지면 act 를 부른다. act 가 실패하면 창을 닫고 그 예외를 올린다</summary>
-    public static TResult WithDialog<T, TResult>(Func<TResult> show, Action<T> act) where T : Window
+    /// <param name="creating">창이 아직 그려지기 전(Loaded)에 부른다 — 창을 만드는 사이에 일어난 일</param>
+    public static TResult WithDialog<T, TResult>(Func<TResult> show, Action<T> act, Action<T>? creating = null) where T : Window
     {
         Exception? error = null;
         var acted = false;
@@ -92,6 +99,7 @@ internal static class UiTestHost
         {
             if (s is not T w || acted) return;
             acted = true;
+            creating?.Invoke(w);
             w.ContentRendered += (_, _) => w.Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, () =>
             {
                 try
@@ -130,12 +138,30 @@ internal static class UiTestHost
 
     public static ButtonBase DefaultButton(DependencyObject root) => Descendants(root).OfType<System.Windows.Controls.Button>().First(b => b.IsDefault);
 
-    /// <summary>창에 키 누름을 보낸다. 창이 버렸으면 true</summary>
+    /// <summary>지금(시계 기준) 친 키를 창에 바로 올린다 — 포커스 · 메시지 큐를 거치지 않는다 (그것까지 보려면 <see cref="Type"/>). 창이 버렸으면 true</summary>
     public static bool Press(Window w, Key key = Key.A)
     {
-        var e = new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(w)!, Environment.TickCount, key) { RoutedEvent = Keyboard.PreviewKeyDownEvent };
+        var e = new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(w)!, unchecked((int)TypingActivity.Now()), key) { RoutedEvent = Keyboard.PreviewKeyDownEvent };
         w.RaiseEvent(e);
         return e.Handled;
+    }
+
+    [DllImport("user32.dll", SetLastError = true)] private static extern bool PostMessage(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam);
+
+    /// <summary>
+    /// 실제 키 메시지(WM_KEYDOWN · WM_KEYUP)를 창의 메시지 큐에 넣는다 — 처리(<see cref="Pump"/>)는 하지 않는다. 숫자, 또는 Enter 하나("\r")만
+    /// (글자 메시지 WM_CHAR 는 큐의 맨 뒤에 붙어, 숫자와 같이 넣은 Enter 가 글자보다 먼저 처리된다).
+    /// 메시지의 시각은 실제 시계이므로 시계를 <see cref="Clock.Sync"/> 로 맞춰 둔다
+    /// </summary>
+    public static void Type(Window w, string keys)
+    {
+        var hwnd = new System.Windows.Interop.WindowInteropHelper(w).Handle;
+        foreach (var vk in keys)
+        {
+            Assert.True(vk is >= '0' and <= '9' || keys == "\r");
+            if (!PostMessage(hwnd, 0x100, vk, 0x00010001) || !PostMessage(hwnd, 0x101, vk, unchecked((nint)0xC0010001)))
+                throw new System.ComponentModel.Win32Exception();
+        }
     }
 
     public static IEnumerable<DependencyObject> Descendants(DependencyObject root)

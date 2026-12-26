@@ -74,7 +74,7 @@ public partial class MessageDialog : Window
         {
             // 서버가 정한 순간에 뜨는 질문 — 다른 곳에 치던 Enter · Space 로 답해지지 않게, 치고 있었으면 멈출 때까지 키를 받지 않고 기본 버튼도 두지 않는다
             dlg.PrimaryButton.IsDefault = false;   // 포커스는 "아니요" 로 (ConfigureButtons 의 Loaded)
-            TypingGuard.Attach(dlg, ready: () => { if (!dlg.IsKeyboardFocusWithin) dlg.SecondaryButton.Focus(); });
+            TypingGuard.Attach(dlg, ready: () => { if (dlg.IsKeyboardFocused || !dlg.IsKeyboardFocusWithin) dlg.SecondaryButton.Focus(); });
         }
 
         Dialog.RestoreIfMinimized(owner);
