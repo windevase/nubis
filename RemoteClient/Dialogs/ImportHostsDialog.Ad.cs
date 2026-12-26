@@ -48,6 +48,7 @@ public partial class ImportHostsDialog
         // 읽는 중이던 파일 결과가 나중에 와도 AD 결과를 덮지 않게 — 반대로 조회 중에 파일을 불러오면 늦게 온 AD 결과를 버린다
         var seq = ++_loadSeq;
         ClearValue(CursorProperty);   // 버려진 파일 읽기의 대기 커서
+        ClearSource();
         AdFetchButton.Content = L.T("조회 취소");
         ShowStatus(L.F("{0} 에서 컴퓨터 목록을 가져오는 중...", domain), false);
         try

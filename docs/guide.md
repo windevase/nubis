@@ -380,10 +380,10 @@ You can also ask Claude to find and add them for you ([10.2](#102-what-you-can-a
 
 | Tab | How to load | What is read |
 |---|---|---|
-| **Paste Excel·CSV** | Copy a table in Excel and paste it (`Ctrl+V`). Pasting into the empty box previews right away; otherwise click **Preview** | Name, address, port, type, group, user, OS, note and jump host. Tab, `;` and `,` separators are detected. The first row is a header when it has known column names (Korean or English, such as `이름`/`name`, `주소`/`IP`/`host`, `포트`/`port`, `그룹`/`group`, `사용자`/`user`). Without a header, columns are guessed by value shape — IP or host name, port number, `ssh`/`rdp`, OS words. A cell like `user@host:port` or `rdp://host` also works. Merged group cells are filled from the row above. Password columns are ignored |
-| **`~/.ssh/config`** | The path is filled in (`%USERPROFILE%\.ssh\config`). **Browse** · **Load** (or Enter) | `HostName` · `Port` · `User` · `ProxyJump` of each `Host`. `Include` is followed (UNC paths are blocked). Wildcard (`*`) Hosts are used only as defaults for other Hosts. For multi-hop ProxyJump only the first jump server is used. `IdentityFile` is not imported (its path goes into the note). Hosts go into the `SSH config` group |
-| **mRemoteNG** | `confCons.xml` (default `%APPDATA%\mRemoteNG\confCons.xml`). **Browse** · **Load** | SSH and RDP connections. Folders become groups (`A / B`), and inherited user, port and protocol are resolved. A fully encrypted file must be re-exported without full-file encryption |
-| **Ansible inventory** | An INI or YAML file, or paste the inventory text (pasted text takes priority) | Groups, `children`, ranges such as `web[01:10]`, `ansible_host` · `ansible_port` · `ansible_user`, and the jump host in `ansible_ssh_common_args` (`-J` / ProxyJump). When loaded from a file, `group_vars/` and `host_vars/` next to it are read too. `ansible_connection: winrm` hosts come in as RDP. Password variables, `!vault` and Jinja values are skipped with a warning |
+| **Paste Excel·CSV** | Copy a table in Excel and paste it (`Ctrl+V`). Pasting into the empty box, or over the whole previous table, previews right away; otherwise click **Preview** | Name, address, port, type, group, user, OS, note and jump host. Tab, `;` and `,` separators are detected. The header row is looked up in the first 10 rows, so title rows above it are fine. Known column names are Korean or English, such as `이름`/`name`, `주소`/`IP`/`host`, `포트`/`port`, `그룹`/`group`, `사용자`/`user`, and columns that are not imported are listed in the warnings. When a table has both an IP and a `Host` column, the IP column is the address (in a vCenter export, `Host` is the ESXi server). Cells such as `-`, `N/A` or `없음` count as empty. Without a header, columns are guessed by value shape — IP or host name, a port number after the address, `ssh`/`rdp`, OS words, and the text before the address as the name (text after the address is not used, because it could be a password). A cell like `user@host:port` or `rdp://host` also works. Merged group cells are filled from the row above. Password columns are ignored, and a password written next to the username (`root/…`, `root:…`) is dropped |
+| **`~/.ssh/config`** | The path is filled in (`%USERPROFILE%\.ssh\config`). **Browse** · **Load** (or Enter) | `HostName` · `Port` · `User` · `ProxyJump` of each `Host`. `Include` is followed (UNC paths are blocked). Wildcard (`*`) Hosts are used only as defaults for other Hosts. `ProxyCommand ssh -W %h:%p bastion` counts as a jump server too. For multi-hop ProxyJump only the first jump server is used. `IdentityFile` is not imported (its path goes into the note). Hosts go into the `SSH config` group |
+| **mRemoteNG** | `confCons.xml` (default `%APPDATA%\mRemoteNG\confCons.xml`). **Browse** · **Load** | SSH and RDP connections. Folders become groups (`A / B`), and inherited user, port, protocol and RD Gateway are resolved. A fully encrypted file must be re-exported without full-file encryption |
+| **Ansible inventory** | An INI or YAML file, or paste the inventory text (pasted text takes priority). For a dynamic inventory, paste the JSON output of `ansible-inventory --list` | Groups, `children`, ranges such as `web[01:10]`, `ansible_host` · `ansible_port` · `ansible_user`, and the jump host in `ansible_ssh_common_args` (`-J` / ProxyJump). When loaded from a file, `group_vars/` and `host_vars/` next to it are read too. `ansible_connection: winrm` hosts come in as RDP. Password variables, `!vault` and Jinja values are skipped with a warning |
 | **Active Directory** | Domain and options, then **Import** ([9.2](#92-active-directory)) | Computer accounts: name, DNS name, OS, OU path as the group |
 | **.rdp files** | **Choose files** (several at once), or drag `.rdp` files onto this window — or straight onto the host list, which opens this preview | One RDP host per file, named after the file. `full address` (including `host:3390`) and `server port`, `username` as written (`AzureAD\user@example.com`, `DOMAIN\user`; a separate `domain` is prefixed), `enablecredsspsupport:i:0` → **Don't use NLA** on the host, `gatewayhostname` → the host's RD Gateway (skipped when `gatewayusagemethod` is 0 or 4, i.e. not used). Imports that enable **Don't use NLA** or set an **RD Gateway** show a security confirmation warning. Saved passwords (`password 51:b:`) are ignored with a warning. UTF-16 and UTF-8 files are read; files over 1 MB or that aren't text are skipped |
 
@@ -399,7 +399,7 @@ Works with Active Directory and Microsoft Entra Domain Services (secure LDAP).
 | Domain controller (optional) | Found automatically when blank. `host:port` fixes the port |
 | Search base OU (optional) | Limits the search to that OU |
 | Sign-in | **Use current Windows sign-in** (on by default). Turn it off to enter `user@domain` and a password, or fill them from **From Vault** (used for this query only, not saved) |
-| Connection | LDAPS 636 first, with normal certificate checks. If 636 can't be reached or TLS fails, LDAP 389 with signing and sealing. Never a plain-text bind. A failed sign-in is not retried (avoids account lockout) |
+| Connection | LDAPS 636, with normal certificate checks. If 636 can't be reached or the certificate can't be verified, the import stops and tells you what to check — it does not switch to 389 on its own. For a domain without LDAPS, enter the domain controller as `dc:389`: LDAP with signing and sealing, plus a warning that the server is not verified by a certificate. Never a plain-text bind. A failed sign-in is not retried (avoids account lockout) |
 | Servers only (Windows Server · Linux) | On by default |
 | Exclude disabled computers | On by default |
 | Signed in within [N] days | On by default, 90 days (1–3650). Based on `lastLogonTimestamp`, which can lag by up to about 14 days |
@@ -414,19 +414,20 @@ Windows computers come in as RDP and everything else as SSH. The OU path becomes
 | Filters | **All** · **New host** · **Exists** · **Duplicates·errors** |
 | Search | `Ctrl+F` focuses the search box (name, address, group, user, note). `Esc` clears it |
 | Picking rows | Click the check box, or press `Space` on a row. **Select all** checks only the rows currently shown (after filter and search); **Clear selection** unchecks all |
-| Status | New host · Exists · Duplicate · Error. Rows with the same address, port and type as an earlier row are duplicates and can't be checked |
+| Status | New host · Exists · Duplicate · Error. Rows with the same address, port and type as an earlier row are duplicates and can't be checked (SSH hosts behind different jump servers are different hosts) |
+| Jump server | The note column shows which server (name and address) the host will be reached through |
 | Warnings | The yellow `N warnings` bar expands or collapses the list (click, or `Enter` / `Space`) |
 
 The bottom of the window shows how many new hosts will be added, how many existing hosts will be updated or skipped, and how many duplicates or errors are excluded.
 
 ### 9.4 Existing hosts
 
-A row counts as an existing host when its **address, port and type** match a host you already have (for cloud hosts, the private and public IP are both compared). The name does not matter.
+A row counts as an existing host when its **address, port and type** match a host you already have (for cloud hosts, the private and public IP are both compared). The name does not matter. SSH hosts with the same private IP behind different jump servers count as different hosts, unless the name is the same.
 
 | Existing hosts | Behavior |
 |---|---|
 | **Skip** (default) | Existing hosts are left alone |
-| **Update name·group** | Updates the name, group and username where the import has a value. Accounts, Vault and other settings are kept. Cloud-synced hosts are never changed |
+| **Update name·group** | Updates the name, group and username where the import has a value. The username is kept when the host has its own saved password or key, and the default groups the importer adds (`SSH config`, `ungrouped`) don't replace your group. Vault and other settings are kept. Cloud-synced hosts are never changed |
 
 ### 9.5 Options and adding
 

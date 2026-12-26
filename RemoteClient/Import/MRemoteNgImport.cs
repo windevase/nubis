@@ -66,6 +66,8 @@ public static class MRemoteNgImport
     public const int MaxXmlDepth = 64;
     /// <summary>가져올 최대 호스트 수</summary>
     public const int MaxHosts = 10_000;
+    /// <summary>요소 하나의 속성 수 한도 (실제 파일은 상속 속성까지 200개 안팎). XElement 는 속성을 더할 때마다 앞의 것을 모두 훑어 수십만 개면 끝나지 않는다</summary>
+    public const int MaxAttributes = 1000;
 
     /// <summary>
     /// XmlReader 로 트리를 만든다 (XDocument.Load 와 같은 결과). 요소 중첩이 MaxXmlDepth 를 넘으면 XmlException —
@@ -83,6 +85,8 @@ public static class MRemoteNgImport
                 case XmlNodeType.Element:
                     if (xr.Depth >= MaxXmlDepth)
                         throw new XmlException(L.F("XML 요소 중첩이 {0}단계를 넘습니다.", MaxXmlDepth));
+                    if (xr.AttributeCount > MaxAttributes)
+                        throw new XmlException(L.F("XML 요소 하나의 속성이 {0}개를 넘습니다.", MaxAttributes));
                     var el = new XElement(XName.Get(xr.LocalName, xr.NamespaceURI));
                     var empty = xr.IsEmptyElement;
                     if (xr.HasAttributes)
@@ -156,13 +160,15 @@ public static class MRemoteNgImport
         }
         if (state.NoAddress > 0)
             result.Warnings.Add(L.F("주소(Hostname)가 없는 연결 {0}개를 건너뛰었습니다.", state.NoAddress));
+        result.Warnings.AddRange(state.BadGateways);
         if (state.PasswordSeen)
             result.Warnings.Add(L.T("mRemoteNG 에 저장된 비밀번호는 가져오지 않습니다. 등록한 뒤 Vault 계정을 지정하세요."));
         return result;
     }
 
     /// <summary>상위 폴더에서 물려받을 값 (상속 해석용). 최상위는 값이 없다</summary>
-    private sealed record Context(string? Group, string? Username, string? Port, string? Protocol, string? Domain, bool IsRoot)
+    private sealed record Context(string? Group, string? Username, string? Port, string? Protocol, string? Domain, bool IsRoot,
+        string? GatewayUse = null, string? GatewayHost = null)
     {
         public static readonly Context Root = new(null, null, null, null, null, true);
     }
@@ -173,6 +179,7 @@ public static class MRemoteNgImport
         public int NoAddress;
         public bool PasswordSeen;
         public bool HostLimitHit;
+        public readonly List<string> BadGateways = new();
     }
 
     /// <summary>
@@ -188,12 +195,14 @@ public static class MRemoteNgImport
             var (nodes, ctx) = stack.Peek();
             if (!nodes.MoveNext()) { nodes.Dispose(); stack.Pop(); continue; }
             var node = nodes.Current;
-            if (!string.IsNullOrEmpty(Attr(node, "Password"))) state.PasswordSeen = true;
+            if (!string.IsNullOrEmpty(Attr(node, "Password")) || !string.IsNullOrEmpty(Attr(node, "RDGatewayPassword"))) state.PasswordSeen = true;
 
             var username = Resolve(node, "Username", ctx.Username, ctx.IsRoot);
             var port = Resolve(node, "Port", ctx.Port, ctx.IsRoot);
             var protocol = Resolve(node, "Protocol", ctx.Protocol, ctx.IsRoot);
             var domain = Resolve(node, "Domain", ctx.Domain, ctx.IsRoot);
+            var gatewayUse = Resolve(node, "RDGatewayUsageMethod", ctx.GatewayUse, ctx.IsRoot);
+            var gatewayHost = Resolve(node, "RDGatewayHostname", ctx.GatewayHost, ctx.IsRoot);
             var name = Cap(Attr(node, "Name")).Trim();
             var hostname = (Attr(node, "Hostname") ?? "").Trim();
 
@@ -205,7 +214,7 @@ public static class MRemoteNgImport
                     : Cap(ctx.Group + " / " + name);
                 var childUser = username == null ? null : Cap(username);
                 var childDomain = domain == null ? null : Cap(domain);
-                stack.Push((node.Elements().Where(IsNode).GetEnumerator(), new Context(group, childUser, port, protocol, childDomain, false)));
+                stack.Push((node.Elements().Where(IsNode).GetEnumerator(), new Context(group, childUser, port, protocol, childDomain, false, gatewayUse, gatewayHost)));
                 continue;
             }
 
@@ -234,7 +243,10 @@ public static class MRemoteNgImport
                 while (stack.Count > 0) stack.Pop().Nodes.Dispose();
                 return;
             }
-            var descr = Cap(Attr(node, "Descr"));
+            var descr = Cap(Attr(node, "Descr")).Trim();
+            var gateway = mapped == Nubis.Protocol.Rdp ? Gateway(gatewayUse, gatewayHost, name.Length > 0 ? name : hostname, state) : null;
+            // 미리보기의 표에는 게이트웨이 칸이 없어 메모에 보여 준다 (.rdp 가져오기와 같음)
+            var note = gateway == null ? descr : descr.Length == 0 ? L.F("RD 게이트웨이 {0}", gateway) : L.F("RD 게이트웨이 {0}", gateway) + " · " + descr;
             hosts.Add(new ImportedHost
             {
                 Name = name.Length > 0 ? name : hostname,
@@ -243,11 +255,27 @@ public static class MRemoteNgImport
                 Protocol = mapped,
                 Group = string.IsNullOrEmpty(ctx.Group) ? null : ctx.Group,
                 Username = user,
-                Note = string.IsNullOrWhiteSpace(descr) ? null : descr.Trim(),
+                RdpGateway = gateway,
+                Note = note.Length == 0 ? null : note,
             });
             // 연결 아래에 Node 가 더 있는 이상한 파일도 놓치지 않는다 (그룹은 그대로)
             if (node.Elements().Any(IsNode)) stack.Push((node.Elements().Where(IsNode).GetEnumerator(), ctx));
         }
+    }
+
+    /// <summary>
+    /// RD 게이트웨이: RDGatewayUsageMethod 가 Always · Detect 일 때만 (Never · 없음이면 쓰지 않음). 주소가 올바르지 않으면 비우고 경고
+    /// </summary>
+    private static string? Gateway(string? usage, string? hostname, string shown, WalkState state)
+    {
+        var use = usage?.Trim() ?? "";
+        if (!use.Equals("Always", StringComparison.OrdinalIgnoreCase) && !use.Equals("Detect", StringComparison.OrdinalIgnoreCase)) return null;
+        if (string.IsNullOrWhiteSpace(hostname)) return null;
+        var gateway = McpHostRules.NormalizeGateway(hostname, out var error);
+        if (error == null && gateway != null) return gateway;
+        state.BadGateways.Add(L.F("{0}: RD 게이트웨이 주소가 올바르지 않아 비워 둡니다: {1}",
+            McpHelpers.VisibleControlChars(Cap(shown)), McpHelpers.VisibleControlChars(hostname.Length > 80 ? hostname[..80] + "…" : hostname)));
+        return null;
     }
 
     private static string Cap(string? s) =>

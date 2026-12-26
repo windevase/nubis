@@ -33,8 +33,8 @@ public class Review8ImportTests
     }
 
     [Theory]
-    [InlineData("10.0.0.1\tdb-01.prod", "db-01.prod")]
-    [InlineData("10.0.0.1\tweb_01", "web_01")]
+    [InlineData("db-01.prod\t10.0.0.1", "db-01.prod")]
+    [InlineData("web_01\t10.0.0.1", "web_01")]
     [InlineData("Web01\t10.0.0.1", "Web01")]          // 주소 앞 칸은 대소문자 · 숫자가 섞여도 이름
     public void 머리글_없는_표_이름_칸(string line, string name)
     {
@@ -43,13 +43,15 @@ public class Review8ImportTests
     }
 
     /// <summary>
-    /// 주소 뒤 "Web01" 같은 대소문자+숫자 이름은 "Welcome1" · "Summer2024" 같은 흔한 비밀번호와 구별할 수 없어 이름으로 쓰지 않는다
+    /// 주소 뒤 "Web01" · "web01" 같은 이름은 "Welcome1" · "qwer1234" 같은 흔한 비밀번호와 구별할 수 없어 이름으로 쓰지 않는다
     /// (비밀번호가 호스트 이름으로 저장 · 동기화되는 것보다 이름이 주소로 보이는 쪽을 택함 — 이름 열을 앞에 두거나 머리글을 붙이면 된다)
     /// </summary>
     [Theory]
     [InlineData("10.0.0.1\tWeb01")]
     [InlineData("10.0.0.1\tWelcome1")]
     [InlineData("10.0.0.1\tSummer2024")]
+    [InlineData("10.0.0.1\tqwer1234")]
+    [InlineData("10.0.0.1\tdb-01.prod")]
     public void 주소_뒤_대소문자_숫자_혼합_칸은_이름으로_쓰지_않는다(string line)
     {
         var h = Assert.Single(TableImport.Parse(line + "\n").Hosts);

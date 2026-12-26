@@ -182,13 +182,37 @@ public static partial class AnsibleInventoryImport
         return (null, false);
     }
 
+    private static string? CleanJump(string? jump, ref bool hadPassword)
+    {
+        if (jump == null) return null;
+        var clean = ImportMerge.CleanJumpSpec(jump, out var pw);
+        hadPassword |= pw;
+        return clean;
+    }
+
     private static string CapJump(string j) =>
         j.Length > ImportMerge.MaxMetadataLength ? j.Substring(0, ImportMerge.MaxMetadataLength) : j;
 
     /// <summary>"ssh -W %h:%p -q -p 2222 user@bastion" → "user@bastion:2222". ssh 가 아니면 null</summary>
-    private static string? FromProxyCommand(string command)
+    private static string? FromProxyCommand(string command) => FromProxyCommand(ShellSplit(command, comments: false));
+
+    /// <summary>
+    /// ssh_config 의 ProxyCommand(이미 낱말로 나뉜 값) → 점프 서버. 접속 대상(%h)을 그대로 넘기는 명령만 —
+    /// "ssh -W 다른서버:22 bastion" 처럼 대상이 고정된 명령은 점프 서버와 뜻이 달라 null
+    /// </summary>
+    internal static string? JumpFromProxyCommand(IReadOnlyList<string> args)
     {
-        var tokens = ShellSplit(command, comments: false);
+        var tokens = args.Count == 1 ? ShellSplit(args[0], comments: false) : args.ToList();
+        if (!tokens.Any(t => t.Contains("%h", StringComparison.Ordinal))) return null;
+        if (FromProxyCommand(tokens) is not { } jump) return null;
+        // "%r@bastion" 의 %r 은 접속할 때 정해지는 값이라 뗀다
+        int at = jump.LastIndexOf('@');
+        if (at >= 0 && jump.IndexOf('%') is var pct && pct >= 0 && pct < at) jump = jump[(at + 1)..];
+        return jump.Contains('%') ? null : CapJump(jump);
+    }
+
+    private static string? FromProxyCommand(List<string> tokens)
+    {
         if (tokens.Count == 0) return null;
         var exe = Path.GetFileName(tokens[0].Replace('\\', '/'));
         if (!exe.Equals("ssh", StringComparison.OrdinalIgnoreCase) && !exe.Equals("ssh.exe", StringComparison.OrdinalIgnoreCase)) return null;

@@ -135,7 +135,6 @@ public class ImportMergeTests
         var old = Existing("old", "10.0.0.1", group: "g0");
         old.VaultId = vault;
         old.Username = "keep";
-        old.KeyPath = @"C:\keys\id";
         var hosts = new List<HostEntry> { old };
         var plan = ImportMerge.Plan(new[] { H("renamed", "10.0.0.1", group: "g1", user: "admin") }, hosts, D with { SshVaultId = Guid.NewGuid() });
         var r = ImportMerge.Apply(plan, plan.Rows, hosts, updateExisting: true);
@@ -147,7 +146,6 @@ public class ImportMergeTests
         Assert.Equal("g1", old.Group);
         Assert.Equal("admin", old.Username);
         Assert.Equal(vault, old.VaultId);
-        Assert.Equal(@"C:\keys\id", old.KeyPath);
         Assert.Equal(22, old.Port);
     }
 

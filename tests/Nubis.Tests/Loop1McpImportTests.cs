@@ -157,6 +157,61 @@ public class Loop1McpImportTests
         Assert.False(u.StillMatches(old));
     }
 
+    // ───────────── 통합: 점프 서버 구별 · 직접 저장한 계정과 승인 내용 ─────────────
+
+    [Fact]
+    public void 다른_점프_서버_뒤의_이름과_주소가_같은_서버도_모두_등록된다()
+    {
+        var hosts = new List<HostEntry>();
+        var plan = ImportMerge.Plan(new[] { H("web", "10.0.0.10", jump: "ba"), H("web", "10.0.0.10", jump: "bb"), H("ba", "1.1.1.1"), H("bb", "2.2.2.2") }, hosts, D);
+        Assert.All(plan.Rows, r => Assert.Equal(ImportStatus.New, r.Status));
+        var r = ImportMerge.Apply(plan, plan.Rows, hosts, updateExisting: true);
+        Assert.Equal((4, 0), (r.Added, r.Updated));
+        Assert.Equal(2, hosts.Where(h => h.Label == "web").Select(h => h.JumpHostId).Distinct().Count());
+    }
+
+    [Fact]
+    public void 같은_호스트를_두_줄이_갱신하면_승인_창에_보인_대로인_첫_줄만_쓴다()
+    {
+        var old = Host("old", "10.0.0.10");
+        var hosts = new List<HostEntry> { old };
+        var plan = ImportMerge.Plan(new[] { H("a", "10.0.0.10", jump: "ba"), H("b", "10.0.0.10", jump: "bb"), H("ba", "1.1.1.1"), H("bb", "2.2.2.2") }, hosts, D);
+        Assert.Same(old, plan.Rows[0].Existing);
+        Assert.Same(old, plan.Rows[1].Existing);
+        var r = ImportMerge.Apply(plan, plan.Rows, hosts, updateExisting: true);
+        Assert.Equal((2, 1), (r.Added, r.Updated));
+        Assert.Equal("a", old.Label);
+    }
+
+    [Fact]
+    public void 비밀번호가_저장된_호스트와_기본_그룹은_승인_창에도_바뀐다고_보이지_않는다()
+    {
+        var old = Host("old", "10.0.0.5", "Prod", "root");
+        old.ProtectedPassword = "x";
+        var hosts = new List<HostEntry> { old };
+        var plan = ImportMerge.Plan(new[] { H("new", "10.0.0.5", "admin", "SSH config") with { GroupIsDefault = true } }, hosts, D);
+        var line = McpImport.ApprovalTargets(plan.Rows).Single();
+        Assert.Contains("old → new", line);
+        Assert.DoesNotContain("admin", line);
+        Assert.DoesNotContain("SSH config", line);
+
+        // 승인을 기다리는 동안 비밀번호를 지우면 사용자명까지 바뀌게 되므로 (승인 창에 없던 변경) 건너뛴다
+        old.ProtectedPassword = null;
+        Assert.Equal(0, ImportMerge.Apply(plan, plan.Rows, hosts, updateExisting: true).Updated);
+        Assert.Equal(("old", "Prod", "root"), (old.Label, old.Group, old.Username));
+    }
+
+    [Fact]
+    public void 클라우드_호스트_줄은_지금_값을_보이고_갱신_값이_없다()
+    {
+        var old = Host("cloud", "10.0.0.5", "AWS", "ec2-user");
+        old.CloudProfileId = Guid.NewGuid();
+        Assert.True(old.IsCloud);
+        var row = ImportMerge.Plan(new[] { H("new", "10.0.0.5", "admin", "G") }, new List<HostEntry> { old }, D).Rows.Single();
+        Assert.Null(row.Update);
+        Assert.Equal(("cloud", "AWS", "ec2-user"), (row.NameText, row.GroupText, row.UserText));
+    }
+
     // ───────────── import-09 인코딩 ─────────────
 
     [Fact]

@@ -106,7 +106,7 @@
                         <ColumnDefinition Width="*"/>
                         <ColumnDefinition Width="Auto"/>
                     </Grid.ColumnDefinitions>
-                    <TextBox x:Name="PasteBox" Style="{StaticResource MultiLineBox}" Height="112" AutomationProperties.Name="{l:Tr '엑셀·CSV 붙여넣기'}"
+                    <TextBox x:Name="PasteBox" Style="{StaticResource MultiLineBox}" Height="112" TextChanged="OnPasteTextChanged" AutomationProperties.Name="{l:Tr '엑셀·CSV 붙여넣기'}"
                              Tag="{l:Tr '엑셀에서 표를 복사해 여기에 붙여 넣으세요 (Ctrl+V). 첫 줄이 머리글(이름 · 주소 · 포트 · 종류 · 그룹 · 사용자)이면 그 순서를 따릅니다.'}"/>
                     <StackPanel Grid.Column="1" Margin="10,0,0,0">
                         <Button Content="{l:Tr '미리보기'}" Style="{StaticResource PrimaryButton}" MinWidth="96" Click="OnPreviewTable"/>
@@ -464,7 +464,7 @@
                             </UniformGrid>
                         </Border>
                         <TextBlock Style="{StaticResource Hint}" Margin="2,6,0,0"
-                                   Text="{l:Tr '주소·포트·종류가 같으면 이미 있는 호스트로 봅니다. 갱신해도 계정·Vault 등 다른 설정은 그대로이고, 클라우드 동기화 호스트는 바꾸지 않습니다.'}"/>
+                                   Text="{l:Tr '주소·포트·종류가 같으면 이미 있는 호스트로 봅니다. 갱신하면 이름·그룹·사용자명만 바꿉니다 (호스트에 비밀번호·키가 저장돼 있으면 사용자명은 그대로). Vault 등 다른 설정과 클라우드 동기화 호스트는 바꾸지 않습니다.'}"/>
                     </StackPanel>
                 </ScrollViewer>
             </Grid>
