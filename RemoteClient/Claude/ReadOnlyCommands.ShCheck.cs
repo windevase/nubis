@@ -52,6 +52,7 @@ public static partial class ReadOnlyCommands
         string? chainCwd = null;
         _shCwd = null;
         _shInDev = false;
+        _shCdBases = null;
         try
         {
             foreach (var (seg, sep) in SplitShSegments(command))
@@ -92,6 +93,7 @@ public static partial class ReadOnlyCommands
                 // ShArgsOk 의 검사(펼치기 전 토큰 기준)가 무의미해진다. 쓰기 옵션이 없는 명령(ShGlobOk)만 허용
                 if (!ShGlobOk.Contains(cmd) && StripQuoted(seg).IndexOfAny(new[] { '*', '?', '[' }) >= 0)
                 { reason = $"따옴표 밖 와일드카드 (펼쳐진 파일명이 옵션이 될 수 있음): {seg}"; return false; }
+                if (ShQuoteInBracket(seg)) { reason = $"[ ] 묶음 안의 따옴표 (펼쳐질 이름을 알 수 없음): {seg}"; return false; }
                 if (!ShArgsOk(cmd, args)) { reason = $"쓰기 가능한 옵션/하위 명령: {seg}"; return false; }
                 if (cmd == "zgrep" && !ShZgrepArgsOk(args)) { reason = $"zgrep 에서 공백으로 분리된 미지원 옵션: {seg}"; return false; }
                 // 파이프의 첫 구간에서 파일 인자 없는 필터 명령(cat · grep x · wc -l …)은 표준 입력을 기다리며 끝나지 않는다
@@ -103,7 +105,7 @@ public static partial class ReadOnlyCommands
                 if (cmd == "cd") chainCwd = !wrapped && sep is "" or "&&" ? _shCwd : null;
             }
         }
-        finally { _shCwd = null; _shInDev = false; }
+        finally { _shCwd = null; _shInDev = false; _shCdBases = null; }
         return true;
     }
 

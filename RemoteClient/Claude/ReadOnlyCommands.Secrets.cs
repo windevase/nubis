@@ -172,7 +172,10 @@ public static partial class ReadOnlyCommands
         }
     }
 
-    /// <summary>글롭(* ? [..])을 정규식으로 (* · ? 는 / 를 넘지 않는다). 이해할 수 없는 [ 는 글자 그대로</summary>
+    /// <summary>
+    /// 글롭(* ? [..])을 정규식으로 (* · ? 는 / 를 넘지 않는다). 비밀 · 제외 이름과 겹칠 수 있는지 보는 데만 쓰므로 실제보다 넓게 잡는다:
+    /// 해석이 갈리는 묶음([^]x] · [[:alpha:]] · [c,])은 그 조각의 마지막 ] 까지 아무 글자, 글자 범위([A-Z])는 로캘마다 달라 아무 영숫자. 닫히지 않은 [ 만 글자 그대로
+    /// </summary>
     private static string GlobToRegex(string g)
     {
         var sb = new StringBuilder();
@@ -183,11 +186,15 @@ public static partial class ReadOnlyCommands
             else if (c == '?') sb.Append("[^/]");
             else if (c == '[')
             {
-                var end = g.IndexOf(']', Math.Min(i + 2, g.Length));
-                var body = end < 0 ? "" : g[(i + 1)..end];
+                var stop = g.IndexOf('/', i);
+                if (stop < 0) stop = g.Length;
+                var last = g.LastIndexOf(']', stop - 1, stop - i);
+                if (last < i + 2) { sb.Append(@"\["); continue; }
+                var end = g.IndexOf(']', i + 2);
+                var body = g[(i + 1)..end];
                 if (body.StartsWith('!')) body = "^" + body[1..];
-                if (end < 0 || !Regex.IsMatch(body, @"^\^?[A-Za-z0-9_.\-]+\z", RegexOptions.CultureInvariant)) { sb.Append(@"\["); continue; }
-                sb.Append('[').Append(body).Append(']');
+                if (!Regex.IsMatch(body, @"^\^?[A-Za-z0-9_.\-]+\z", RegexOptions.CultureInvariant)) { sb.Append("[^/]+"); i = last; continue; }
+                sb.Append(!body.Contains('-') ? "[" + body + "]" : DigitClassRx.IsMatch(body) ? "[0-9]" : AlnumClassRx.IsMatch(body) ? "[A-Za-z0-9]" : "[^/]");
                 i = end;
             }
             else sb.Append(Regex.Escape(c.ToString()));
@@ -301,14 +308,15 @@ public static partial class ReadOnlyCommands
             foreach (var x in a.Where(x => !x.StartsWith('-')))
             {
                 if (SecretPathHit(x, windows: false) || DockerDirRx.IsMatch(NormalizeSecretPath(x, false))) { why = $"비밀 폴더로 이동: {x}"; return false; }
-                if (ShCdReachesDev(x)) _shInDev = true;
+                if (ShCdReachesDev(x, quotedClose)) _shInDev = true;
+                ShAddCdBase(x);
             }
             _shCwd = NextShCwd(a);
             afterCd = true;
             return true;
         }
         // 이름 · 크기 · 해시만 보는 명령은 비밀 경로를 받아도 통과 (파일 내용을 읽는 옵션만 따로 본다)
-        if (ShMetaOnly.Contains(cmd)) return ShMetaReadsOk(cmd, a, out why);
+        if (ShMetaOnly.Contains(cmd)) return ShMetaReadsOk(cmd, a, bareGlobs, quotedClose, out why);
         // 파일이 아닌 낱말(grep 검색어 · awk 프로그램 · tr 문자 집합)의 * ? [ 는 글롭이 아니다 → 와일드카드 겹침 검사에서 뺀다 (이름 자체의 검사는 그대로)
         var texts = new HashSet<string>(StringComparer.Ordinal);
         if (cmd == "tr") texts.UnionWith(a);

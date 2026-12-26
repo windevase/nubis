@@ -117,9 +117,78 @@ public static partial class ReadOnlyCommands
     /// <summary>따옴표 안에 ] 가 있다 — 벗긴 글자로는 [ ] 묶음이 어디서 닫히는지 알 수 없다 (/[a']'n]et = net)</summary>
     private static bool ShQuotedClose(string seg) => QuotedRx.Matches(seg).Any(m => m.Value.Contains(']'));
 
+    /// <summary>
+    /// 따옴표 밖에서 연 [ ] 묶음 안에 따옴표로 감싼 글자가 있다: ["^"c] 의 ^ 와 [a']'c] 의 ] 는 글자인데 따옴표를 벗기면 묶음의 뜻이 달라져
+    /// 펼쳐질 이름을 판정할 수 없다. 묶음 밖의 따옴표(app[1-2]/"my dir")는 해당 없다
+    /// </summary>
+    private static bool ShQuoteInBracket(string seg)
+    {
+        char quote = '\0';
+        var open = -1;   // 묶음 안에서 지나온 글자 수 (-1 = 묶음 밖)
+        foreach (var c in seg)
+        {
+            if (quote != '\0') { if (c == quote) quote = '\0'; continue; }
+            if (BothQuotes.IndexOf(c) >= 0) { if (open >= 0) return true; quote = c; }
+            else if (c is ' ' or '\t' or '\n' or '\r' or '/') open = -1;
+            else if (open < 0) { if (c == '[') open = 0; }
+            else if (c == ']' && open > 0) open = -1;   // 맨 앞의 ] 는 글자
+            else if (open > 0 || c is not ('^' or '!')) open++;
+        }
+        return false;
+    }
+
     // ================================================================ /dev 아래 대상 (메타 명령도 거부)
 
     [ThreadStatic] private static bool _shInDev;
+
+    /// <summary>
+    /// 앞의 cd 들이 옮겼을 수 있는 폴더 (글자 그대로, 와일드카드 포함). 현재 폴더를 확실히 모를 때(_shCwd == null) 상대 경로를 이 모두와 합쳐 본다
+    /// (cd /; wc dev/sda · cd /[d]ev &amp;&amp; wc sda). cd 가 실패했을 수도 있어 앞의 후보를 버리지 않는다
+    /// </summary>
+    [ThreadStatic] private static List<string>? _shCdBases;
+
+    private static void ShAddCdBase(string raw)
+    {
+        var bases = _shCdBases ??= new List<string>();
+        var p = ExpandHomeVar(raw);
+        if (p.Contains('$')) return;   // 모르는 변수는 ShCdReachesDev 가 본다
+        foreach (var b in p.StartsWith('/') || p.StartsWith('~') ? new List<string> { p } : bases.Select(b => b + "/" + p).ToList())
+            if (!bases.Contains(b)) bases.Add(b);
+        if (bases.Count > 32) { bases.Clear(); _shInDev = true; }   // 상대 cd 를 거듭해 후보가 너무 많다 → 어디든 될 수 있다고 본다
+    }
+
+    private static readonly string[] ProcLinkNames = { "root", "cwd", "exe", "fd", "task", "map_files" };
+
+    /// <summary>
+    /// 경로가 장치나 끝나지 않는 파일에 닿을 수 있다: /dev 아래(/dev/null 제외) · /proc/PID/root 같은 링크(ProcLinkRx) · /proc/kmsg · /proc/kcore · 추적 폴더의 trace_pipe.
+    /// 조각마다 와일드카드가 그 이름으로 펼쳐질 수 있는지 본다 (/[d]ev/zero · /d*/sda · /???/zero). 링크 뒤의 .. 는 글자대로 접히지 않아
+    /// (/var/run/../dev = /dev) .. 뒤의 조각도 맨 앞처럼 본다. 폴더 자체(/dev · /d*)는 해당 없다
+    /// </summary>
+    internal static bool ReachesDevice(string raw, string? cwd = null, bool literalStar = false, bool quotedClose = false)
+    {
+        var p = ExpandHomeVar(raw);
+        if (!p.StartsWith('/') && !p.StartsWith('~') && cwd != null) p = cwd + "/" + p;
+        if (p.StartsWith('~')) { var s = p.IndexOf('/'); p = "/home/u" + (s < 0 ? "" : p[s..]); }
+        var c = p.Split('/').Where(x => x.Length > 0 && x != ".").ToList();
+        bool May(int i, string name) => i < c.Count && GlobMayBe(c[i], name, literalStar, quotedClose);
+        var up = false;   // 앞 조각에 .. 이 있을 수 있다 → 이 조각이 / 바로 아래일 수 있다
+        for (var i = 0; i < c.Count; i++)
+        {
+            if (up || (i == 0 && p.StartsWith('/')))
+            {
+                if (i + 1 < c.Count && May(i, "dev") && !(i + 2 == c.Count && c[i] == "dev" && c[i + 1] == "null")) return true;
+                if (May(i, "proc") && (ProcLinkNames.Any(x => May(i + 2, x)) || (i + 2 == c.Count && (May(i + 1, "kmsg") || May(i + 1, "kcore"))))) return true;
+                if (May(i, "sys") && May(i + 1, "kernel"))
+                {
+                    var t = i + 2;
+                    while (t < c.Count && !May(t, "tracing")) t++;
+                    for (var k = t + 1; k < c.Count; k++) if (May(k, "trace_pipe") || May(k, "trace_pipe_raw")) return true;
+                }
+            }
+            up |= May(i, "..");
+        }
+        return false;
+    }
 
     /// <summary>대상을 열어 읽을 수 있는 메타 명령. ls · ll · stat 은 장치를 열지 않고 이름·메타데이터만 봐서 뺐다 (ls -l /dev/sd* · ls /proc/1234/fd)</summary>
     private static readonly HashSet<string> ShDevMeta = new(StringComparer.Ordinal)
@@ -137,13 +206,14 @@ public static partial class ReadOnlyCommands
     private static bool UnderDev(string n) => n.StartsWith("/dev/", StringComparison.Ordinal);
 
     /// <summary>cd 의 대상이 /dev 이거나 그 아래로 이어질 수 있다 (이후의 상대 경로가 장치가 될 수 있음)</summary>
-    private static bool ShCdReachesDev(string raw)
+    private static bool ShCdReachesDev(string raw, bool quotedClose)
     {
         var n = LinuxResolve(raw, _shCwd);
         if (n.Length == 0) return raw.Contains("dev", StringComparison.OrdinalIgnoreCase) || raw.Contains("..", StringComparison.Ordinal);   // $변수가 든 경로
         if (n.StartsWith('/')) return n == "/dev" || UnderDev(n) || ProcLinkRx.IsMatch(n);
         // 현재 폴더를 모르는 상태의 상대 경로: .. 로 올라가거나 dev 라는 이름이면 /dev 에 닿을 수 있다
-        return n.StartsWith("..", StringComparison.Ordinal) || n.Split('/').Any(c => c.Equals("dev", StringComparison.OrdinalIgnoreCase));
+        return n.StartsWith("..", StringComparison.Ordinal) || n.Split('/').Any(c => c.Equals("dev", StringComparison.OrdinalIgnoreCase) ||
+            GlobMayBe(c, "dev", quotedClose: quotedClose) || GlobMayBe(c, "..", quotedClose: quotedClose));
     }
 
     /// <summary>낱말에서 경로일 수 있는 부분: 일반 낱말 · &lt; 를 뗀 것 · --옵션=값 의 값 · -f/경로 · +D/경로 (붙여 쓴 절대 경로). -la 같은 옵션 낱말 자체는 경로가 아니다</summary>
@@ -162,14 +232,17 @@ public static partial class ReadOnlyCommands
 
     /// <summary>
     /// 크기·해시·종류를 보는 메타 명령(ls · stat 제외)이라도 대상이 /dev 아래(/dev/null 제외)면 거부한다: wc · md5sum 은 /dev/zero 를 끝없이 읽고 /dev/watchdog · /dev/ttyS0 은 열기만 해도 부작용이 있다.
-    /// 정규화한 경로로 보므로 /dev/shm/../zero · /dev/zer[o] · /dev/z* 도 걸린다. 폴더 자체(/dev)는 허용
+    /// 정규화한 경로로 보므로 /dev/shm/../zero · /dev/zer[o] · /dev/z* 도 걸리고, 폴더 이름을 와일드카드로 적은 것(/[d]ev/zero)은 ReachesDevice 가 본다. 폴더 자체(/dev)는 허용
     /// </summary>
-    private static bool ShDevPathsOk(string cmd, List<string> a, out string why)
+    private static bool ShDevPathsOk(string cmd, List<string> a, HashSet<string> bareGlobs, bool quotedClose, out string why)
     {
         why = "";
         if (!ShDevMeta.Contains(cmd)) return true;
-        foreach (var x in a)
+        for (var i = 0; i < a.Count; i++)
         {
+            var x = a[i];
+            var literalStar = !bareGlobs.Contains(x);   // 따옴표 안의 * 는 펼쳐지지 않는다 (Automount.cs 와 같은 기준)
+            var namePattern = literalStar && IsNamePattern(cmd, a, i);   // find -path "/*/x" 는 이름과 비교만 한다
             foreach (var cand in DevCandidates(x))
             {
                 if (cand.Length == 0 || cand == "-") continue;
@@ -179,6 +252,11 @@ public static partial class ReadOnlyCommands
                 if (n.Length == 0) bad = cand.Contains('$') && (cand.Contains("..", StringComparison.Ordinal) || cand.Contains("dev", StringComparison.OrdinalIgnoreCase));
                 else if (n.StartsWith('/')) bad = (UnderDev(n) && n != "/dev/null") || ProcLinkRx.IsMatch(n);
                 else bad = (n.StartsWith("..", StringComparison.Ordinal) && n.Split('/').Any(c => c is "dev" or "proc")) || (!x.StartsWith('-') && _shInDev);   // /dev 안으로 cd 한 뒤의 상대 경로 (cwd 를 모를 때)
+                if (!bad && !namePattern)
+                {
+                    var bases = _shCwd == null && !cand.StartsWith('/') ? _shCdBases : null;
+                    bad = ReachesDevice(cand, _shCwd, literalStar, quotedClose) || (bases != null && bases.Any(b => ReachesDevice(cand, b, literalStar && !b.Contains('*'), quotedClose)));
+                }
                 if (bad) { why = $"/dev 아래 장치(끝나지 않거나 열면 부작용이 있는 대상): {x}"; return false; }
             }
         }

@@ -108,6 +108,7 @@ public static partial class ReadOnlyCommands
         if (n.IndexOfAny(GlobChars) >= 0)
         {
             if (SysSecretDirRx.IsMatch(n[..n.LastIndexOf('/')])) return false;
+            if (ReachesDevice(n, quotedClose: true)) return false;   // /sys/kernel/tracing/trace_p* — 끝나지 않는 trace_pipe
             // /sys/f* · /sys/kernel/d* 처럼 제외 폴더로 펼쳐질 수 있는 이름
             var slash = n.LastIndexOf('/');
             var rx = new Regex("^" + GlobToRegex(n[(slash + 1)..]) + "$", RegexOptions.CultureInvariant);
@@ -407,12 +408,12 @@ public static partial class ReadOnlyCommands
     }
 
     /// <summary>이름 · 크기 · 해시만 보는 메타 명령 중 파일 내용을 읽는 옵션을 쓴 것을 가려낸다</summary>
-    private static bool ShMetaReadsOk(string cmd, List<string> a, out string why)
+    private static bool ShMetaReadsOk(string cmd, List<string> a, HashSet<string> bareGlobs, bool quotedClose, out string why)
     {
         why = "";
         foreach (var p in ShExtraPathOptions(cmd, a))
             if (p == "-" || !ReadAllowedLinux(p, _shCwd)) { why = $"파일 목록·내용을 읽는 옵션의 대상이 허용 위치가 아님: {p}"; return false; }
-        return ShDevPathsOk(cmd, a, out why);
+        return ShDevPathsOk(cmd, a, bareGlobs, quotedClose, out why);
     }
 
     /// <summary>내용을 읽는 명령의 파일 인자가 모두 허용 위치이고, 재귀 검색이면 /var/log 하위이다</summary>
