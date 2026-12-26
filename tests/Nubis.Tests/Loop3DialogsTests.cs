@@ -106,11 +106,12 @@ public class Loop3DialogsTests
     });
 
     [Fact]
-    public void 치고_있지_않다가_창이_뜬_뒤에_시작한_입력은_바로_모두_받는다() => Run(clock =>
+    public void 치고_있지_않다가_창을_보고_시작한_입력은_바로_모두_받는다() => Run(clock =>
     {
         clock.Sync();
         var r = AskCredential(w =>
         {
+            WaitSeen(clock);
             Assert.Same(Field<PasswordBox>(w, "PassBox"), Keyboard.FocusedElement);
             Type(w, "123456");
             Pump();
@@ -146,9 +147,14 @@ public class Loop3DialogsTests
     });
 
     /// <summary>실제로 치던 입력이 멈춘 것으로 볼 만큼 기다린다 (메시지의 시각은 실제 시계다)</summary>
-    private static void WaitQuiet(Clock clock)
+    private static void WaitQuiet(Clock clock) => WaitReal(clock, 2 * TypingGuard.QuietMs);
+
+    /// <summary>실제로 창을 볼 만큼 기다린다</summary>
+    private static void WaitSeen(Clock clock) => WaitReal(clock, TypingGuard.SubmitGuardMs + 50);
+
+    private static void WaitReal(Clock clock, int ms)
     {
-        for (var until = Environment.TickCount64 + 2 * TypingGuard.QuietMs; Environment.TickCount64 < until; Pump())
+        for (var until = Environment.TickCount64 + ms; Environment.TickCount64 < until; Pump())
         {
             System.Threading.Thread.Sleep(20);
             clock.Sync();   // 잠금을 푸는 타이머도 시간이 흐른 것을 보게
@@ -223,15 +229,106 @@ public class Loop3DialogsTests
         Assert.True(g.OnKey(typed: 1090, 0));
         g = new TypingGuard(1000, 0);
         g.Shown(1100, 0);
-        Assert.False(g.OnKey(typed: 1100, 0));       // 그려진 뒤에 시작한 입력은 바로
+        Assert.False(g.OnKey(typed: 1100 + TypingGuard.SubmitGuardMs, 0));   // 창을 보고 시작한 입력은 바로
         Assert.False(g.Dropped);
+    }
+
+    // ---------- 루프5: 창이 그려진 직후(사람이 볼 수 없는 사이)에 시작한 입력 ----------
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(15)]
+    [InlineData(62)]
+    [InlineData(199)]
+    public void 창이_그려진_직후에_치기_시작한_비밀번호는_Enter_까지_버리고_다시_친_것만_받는다(int after) => Run(clock =>
+    {
+        clock.Sync();
+        var r = AskCredential(w =>
+        {
+            var pass = Field<PasswordBox>(w, "PassBox");
+            Assert.Same(pass, Keyboard.FocusedElement);   // 치고 있지 않았으므로 잠겨 있지 않다
+            clock.Now += after;
+            for (var i = 0; i < 5; i++, clock.Now += 50) { Type(w, "4"); Pump(); }
+            Type(w, "\r");
+            Pump();
+            Assert.True(w.IsVisible);
+            Assert.Equal("", pass.Password);
+            Assert.Equal(TypingGuard.LockedText, Hint(w));
+            WaitQuiet(clock);
+            Assert.Equal(TypingGuard.DroppedText, Hint(w));
+            Type(w, "123456");
+            Pump();
+            Assert.Equal("123456", pass.Password);
+            Type(w, "\r");
+            Pump();
+            Assert.True(w.IsVisible);                      // 첫 확인은 붙잡는다
+            Assert.Equal(TypingGuard.HeldText, Hint(w));
+            Type(w, "\r");
+            Pump();
+        });
+        Assert.Equal("123456", r!.Value.Password);
+    });
+
+    [Fact]
+    public void 인증_질문_창도_그려진_직후에_치기_시작한_글자를_받지_않는다() => Run(clock =>
+    {
+        clock.Sync();
+        var req = new AuthPromptRequest("인증", "", [new AuthPromptField("Code:", false)]);
+        Assert.Null(WithDialog<AuthPromptDialog, string[]?>(() => AuthPromptDialog.Ask(null, "root@web", req), w =>
+        {
+            clock.Now += 60;
+            Type(w, "456");
+            Pump();
+            clock.Now += TypingGuard.SubmitGuardMs;
+            Type(w, "\r");
+            Pump();
+            Assert.True(w.IsVisible);
+            Assert.Equal("", ((TextBox)Field<List<Control>>(w, "_inputs")[0]).Text);
+            Assert.Contains(TypingGuard.LockedText, Field<TextBlock>(w, "HintText").Text);
+            w.Close();
+        }));
+    });
+
+    [Fact]
+    public void 호스트키_확인은_그려진_직후에_친_Enter_로_답해지지_않는다() => Run(clock =>
+    {
+        clock.Sync();
+        var r = WithDialog<MessageDialog, MessageBoxResult>(() => Dialog.AskUnprompted(null, "처음 보는 서버", "호스트키", MessageBoxImage.Warning), w =>
+        {
+            clock.Now += 60;
+            Type(w, "\r");
+            Pump();
+            Assert.True(w.IsVisible);                      // "아니요" 로 답하면 그 키가 거부한 키로 남는다
+            WaitQuiet(clock);
+            Assert.Same(Field<Button>(w, "SecondaryButton"), Keyboard.FocusedElement);
+            Type(w, "\r");
+            Pump();
+        });
+        Assert.Equal(MessageBoxResult.No, r);
+    });
+
+    [Fact]
+    public void 창이_그려진_뒤_볼_수_있을_때까지만_첫_키를_버린다()
+    {
+        var g = new TypingGuard(now: 1000, lastTyping: 0);
+        g.Shown(1100, 0);
+        Assert.False(g.Locked);
+        Assert.True(g.OnKey(typed: 1299, 0));
+        Assert.True(g.Dropped);
+        Assert.True(g.OnKey(typed: 1700, 0));        // 이어 친 글자
+        Assert.False(g.TrySettle(2199, 0));
+        Assert.True(g.TrySettle(2200, 0));
+        Assert.False(g.OnKey(typed: 2200, 0));
+        Assert.True(g.HoldSubmit(2300, out var warn));
+        Assert.True(warn);
+        Assert.False(g.HoldSubmit(2400, out _));
     }
 
     [Fact]
     public void 치던_창이_저절로_닫히고_다음_창이_떠도_이어서_친_글자를_받지_않는다() => Run(clock =>
     {
         clock.Sync();
-        AskCredential(w => { Type(w, "12"); Pump(); Assert.Equal("12", Field<PasswordBox>(w, "PassBox").Password); w.Close(); });
+        AskCredential(w => { WaitSeen(clock); Type(w, "12"); Pump(); Assert.Equal("12", Field<PasswordBox>(w, "PassBox").Password); w.Close(); });
         AskCredential(w =>
         {
             Type(w, "34");
@@ -271,8 +368,8 @@ public class Loop3DialogsTests
         // 다른 곳에 친 글자가 늦게 알려져도 그때부터 막는다
         g = new TypingGuard(1000, 0);
         g.Shown(1200, 0);
-        Assert.False(g.OnKey(1210, 0));
-        Assert.True(g.OnKey(1300, elsewhere: 1250));
+        Assert.False(g.OnKey(1410, 0));
+        Assert.True(g.OnKey(1500, elsewhere: 1450));
         Assert.True(g.Locked);
     }
 

@@ -58,13 +58,13 @@ public class Loop2DialogsTests
         Assert.Null(WithDialog<AuthPromptDialog, string[]?>(() => AuthPromptDialog.Ask(null, "root@web", Otp()), w => w.Close()));
     });
 
-    // ---------- a1-01: 창이 뜬 뒤에 시작한 입력은 버리지 않는다 ----------
+    // ---------- a1-01: 창을 보고(그려지고 SubmitGuardMs 뒤) 시작한 입력은 버리지 않는다 ----------
 
     [Theory]
-    [InlineData(0, 150)]
+    [InlineData(TypingGuard.SubmitGuardMs, 150)]
     [InlineData(300, 300)]
     [InlineData(500, 150)]
-    public void 치고_있지_않았으면_뜨자마자_빠르게_쳐도_모두_받는다(int start, int gap) => Run(clock => AskCredential(w =>
+    public void 치고_있지_않았으면_창을_보자마자_빠르게_쳐도_모두_받는다(int start, int gap) => Run(clock => AskCredential(w =>
     {
         Assert.Same(Field<PasswordBox>(w, "PassBox"), FocusManager.GetFocusedElement(w));
         clock.Now += start;
@@ -167,9 +167,9 @@ public class Loop2DialogsTests
         // 이 창에 이미 치기 시작했으면 그 글자 때문에 잠기지 않는다
         g = new TypingGuard(1000, 0);
         g.Shown(1100, 0);
-        Assert.False(g.OnKey(1100, 0));
-        Assert.True(g.TrySettle(1200, 0));
-        Assert.False(g.OnKey(1210, 0));
+        Assert.False(g.OnKey(1300, 0));
+        Assert.True(g.TrySettle(1400, 0));
+        Assert.False(g.OnKey(1410, 0));
     }
 
     [Theory]

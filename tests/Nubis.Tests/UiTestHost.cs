@@ -78,6 +78,8 @@ internal static class UiTestHost
         var saved = TypingActivity.Now;
         TypingActivity.Now = () => clock.Now;
         TypingActivity.EndFlow();
+        // 앞 테스트가 Enter 로 창을 닫았으면 그 KEYUP 이 닫힌 창과 함께 사라져, WPF 가 다음 테스트의 첫 Enter 를 누르고 있던 키의 반복으로 본다
+        typeof(KeyboardDevice).GetField("_previousKey", Any)!.SetValue(Keyboard.PrimaryDevice, Key.None);
         try { body(clock); }
         finally { TypingActivity.EndFlow(); TypingActivity.Now = saved; }
     });
