@@ -400,15 +400,16 @@ public partial class MainWindow
             AuditLog.Write("vault_delete", auditTargets, command, "승인 (대기 중 이미 지워짐)");
             return $"Vault 계정 '{v.Name}' 은 이미 지워져 있습니다.";
         }
-        try { DeleteVaultAndRefs(v.Id); }
+        bool saved;
+        try { saved = DeleteVaultAndRefs(v.Id); }
         catch (Exception ex)
         {
             AuditLog.Write("vault_delete", auditTargets, command, "승인·실패: " + ex.Message);
             throw new McpToolException("Vault 계정을 지우지 못했습니다: " + ex.Message);
         }
-        AuditLog.Write("vault_delete", auditTargets, command, "승인·삭제");
+        AuditLog.Write("vault_delete", auditTargets, command, "승인·삭제" + McpSaveNote.Audit(saved));
         return $"Vault 계정 '{v.Name}' 을 지웠습니다. 연결 해제: 호스트 {hosts.Count}개, 클라우드 프로필 {refs.Profiles.Count}개" +
-               $"{(refs.SshDefault ? ", SSH 기본 계정" : "")}{(refs.RdpDefault ? ", RDP 기본 계정" : "")}.";
+               $"{(refs.SshDefault ? ", SSH 기본 계정" : "")}{(refs.RdpDefault ? ", RDP 기본 계정" : "")}." + McpSaveNote.Result(saved);
     }
 
     private async Task<string> DeleteKnownHostFromClaude(string spec)

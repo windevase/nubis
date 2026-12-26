@@ -257,14 +257,16 @@ public partial class MainWindow
 
     private static bool Contains(string? s, string q) => s?.Contains(q, StringComparison.OrdinalIgnoreCase) == true;
 
-    private void SaveHosts()
+    /// <summary>호스트 목록 저장. 실패하면 화면에 알리고 false — 메모리의 변경은 그대로 두므로 MCP 도구는 이 값으로 "저장 실패" 를 결과·감사 로그에 적는다</summary>
+    private bool SaveHosts()
     {
         // 대기 중인 디바운스 저장은 이 저장이 대신한다 (같은 _hosts 전체를 쓴다). 실패하면 대기 표시를 남겨 다음 저장·종료 때 다시 쓴다
         // (동기화 결과는 메모리 비교로 '변경 없음'이 되면 다시 저장을 요청하지 않는다)
-        try { HostStore.Save(_hosts); _hostSavePending = false; }
+        try { HostStore.Save(_hosts); _hostSavePending = false; return true; }
         catch (Exception ex)
         {
             if (SafeFile.ShouldNotifySaveFailure(AppPaths.HostsFile)) Dialog.Show(this, L.F("호스트 목록 저장 실패: {0}", ex.Message), "Nubis");
+            return false;
         }
     }
 
@@ -446,11 +448,11 @@ public partial class MainWindow
         var dependents = JumpDependents(_hosts, deleting);
         if (dependents.Count == 0) return "";
         return "\n\n" + L.F("이 호스트를 점프 서버로 쓰는 호스트 {0}개는 점프 서버를 다시 고를 때까지 연결되지 않습니다:", dependents.Count) + "\n" +
-               string.Join("\n", dependents.Take(10).Select(x => "  " + x.DisplayName)) + (dependents.Count > 10 ? "\n  ..." : "");
+               string.Join("\n", dependents.Take(10).Select(x => "  " + TextSanitizer.OneLine(x.DisplayName))) + (dependents.Count > 10 ? "\n  ..." : "");
     }
 
-    /// <summary>확인 없이 삭제 (확인은 호출하는 쪽에서). 클라우드 호스트는 다음 동기화에서도 다시 나타나지 않게 숨긴다</summary>
-    private void RemoveHosts(IEnumerable<HostEntry> hosts)
+    /// <summary>확인 없이 삭제 (확인은 호출하는 쪽에서). 클라우드 호스트는 다음 동기화에서도 다시 나타나지 않게 숨긴다. 저장까지 됐으면 true</summary>
+    private bool RemoveHosts(IEnumerable<HostEntry> hosts)
     {
         var profilesChanged = false;
         foreach (var h in hosts.ToList())
@@ -463,10 +465,11 @@ public partial class MainWindow
             }
             _hosts.Remove(h);
         }
-        if (profilesChanged) SaveProfiles();
-        SaveHosts();
+        var saved = !profilesChanged || SaveProfiles();
+        saved &= SaveHosts();
         UpdateProfileCounts();
         RefreshHosts();
+        return saved;
     }
 
     private void OnNewHost(object sender, RoutedEventArgs e) => OpenEditor(null);

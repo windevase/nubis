@@ -106,9 +106,10 @@ public partial class MainWindow
 
     /// <summary>
     /// Vault 계정을 지우고 참조를 정리한다 (Vault 화면 · MCP vault_delete 공통, 확인 창 없음).
-    /// 먼저 지우고, 성공했을 때만 참조를 정리한다 (지우기에 실패했는데 호스트·기본 계정 연결만 끊기지 않게). 실패하면 예외
+    /// 먼저 지우고, 성공했을 때만 참조를 정리한다 (지우기에 실패했는데 호스트·기본 계정 연결만 끊기지 않게). 실패하면 예외.
+    /// 참조를 정리한 호스트·프로필 목록까지 저장됐으면 true
     /// </summary>
-    private void DeleteVaultAndRefs(Guid id)
+    private bool DeleteVaultAndRefs(Guid id)
     {
         try { VaultStore.Remove(id); }
         catch { RefreshVault(); throw; }
@@ -121,7 +122,7 @@ public partial class MainWindow
             if (p.SshVaultId == id) { p.SshVaultId = null; profilesChanged = true; }
             if (p.RdpVaultId == id) { p.RdpVaultId = null; profilesChanged = true; }
         }
-        if (profilesChanged) SaveProfiles();
+        var saved = !profilesChanged || SaveProfiles();
         // 기본 계정이었을 때만 설정을 쓴다 — 매번 쓰면 settings.json 을 다시 쓰고 열린 모든 터미널에 설정을 다시 보낸다
         var cur = SettingsStore.Current;
         if (cur.DefaultSshVaultId == id || cur.DefaultRdpVaultId == id)
@@ -130,9 +131,10 @@ public partial class MainWindow
                 if (s.DefaultSshVaultId == id) s.DefaultSshVaultId = null;
                 if (s.DefaultRdpVaultId == id) s.DefaultRdpVaultId = null;
             });
-        if (users.Count > 0) SaveHosts();
+        if (users.Count > 0) saved &= SaveHosts();
         RefreshHosts();
         RefreshVault();
+        return saved;
     }
 
     private void OnVaultDelete(object sender, RoutedEventArgs e)

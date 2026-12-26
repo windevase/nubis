@@ -201,7 +201,8 @@ public class McpCloudProfileTests
     {
         var dir = AppContext.BaseDirectory;
         while (dir != null && !File.Exists(Path.Combine(dir, "RemoteClient", "Nubis.csproj"))) dir = Path.GetDirectoryName(dir);
-        var src = File.ReadAllText(Path.Combine(dir!, "RemoteClient", "Claude", "MainWindow.McpCloudProfiles.cs"), Encoding.UTF8);
+        var src = string.Join("\n", new[] { "MainWindow.McpCloudProfiles.cs", "MainWindow.McpCloudProfileUpdate.cs" }
+            .Select(n => File.ReadAllText(Path.Combine(dir!, "RemoteClient", "Claude", n), Encoding.UTF8)));
         Assert.DoesNotContain("default_password = new", src);
         Assert.DoesNotContain("DefaultPassword =", src);
         Assert.DoesNotContain("DefaultPassword}", src);

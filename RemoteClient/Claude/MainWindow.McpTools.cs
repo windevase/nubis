@@ -55,19 +55,24 @@ public partial class MainWindow
         return string.IsNullOrWhiteSpace(h.Group) ? "Hosts" : h.Group;
     }
 
+    /// <summary>
+    /// list_hosts 한 줄. 이름·그룹·용도·OS 는 클라우드 태그 등 외부 값이라 한 줄로 정리한다 (줄바꿈으로 가짜 호스트 줄·지시문을 끼우지 못하게)
+    /// </summary>
     private string HostLine(HostEntry h) =>
-        $"{h.Id.ToString()[..8]} | {h.DisplayName} | {GroupLabel(h)} | {h.ProtocolText.ToLowerInvariant()} {h.PrimaryAddress}:{h.Port}" +
-        (h.HasPublicIp ? $" (공인 {h.PublicIp}{(h.UsePublicIp ? ", 기본 접속" : "")})" : "") +
-        $" | {(h.IsCloud ? h.CloudState ?? "" : "-")} | {h.Purpose ?? ""} | {h.Os ?? ""}" +
+        $"{h.Id.ToString()[..8]} | {One(h.DisplayName)} | {One(GroupLabel(h))} | {h.ProtocolText.ToLowerInvariant()} {One(h.PrimaryAddress)}:{h.Port}" +
+        (h.HasPublicIp ? $" (공인 {One(h.PublicIp)}{(h.UsePublicIp ? ", 기본 접속" : "")})" : "") +
+        $" | {(h.IsCloud ? One(h.CloudState) : "-")} | {One(h.Purpose)} | {One(h.Os)}" +
         // 접속해 알아낸 배포판 (있을 때만, OS 칸 뒤 [ ] — os-release ID·ID_LIKE 소문자 낱말)
-        (string.IsNullOrWhiteSpace(h.OsDistro) ? "" : $" [{h.OsDistro}]") +
+        (string.IsNullOrWhiteSpace(h.OsDistro) ? "" : $" [{One(h.OsDistro)}]") +
         // 있을 때만 붙인다 (대부분의 호스트는 줄 길이 그대로)
         (h.Favorite ? " | ★즐겨찾기" : "") +
         (h.JumpHostId != null ? $" | 점프 {JumpName(h.JumpHostId)}" : "") +
-        (h.RdpGateway != null ? $" | 게이트웨이 {h.RdpGateway}" : "") +
-        (h.TagsText.Length > 0 ? $" | 태그 {h.TagsText}" : "") +
+        (h.RdpGateway != null ? $" | 게이트웨이 {One(h.RdpGateway)}" : "") +
+        (h.TagsText.Length > 0 ? $" | 태그 {One(h.TagsText)}" : "") +
         // 실제로 쓰이는 Vault 계정과 출처 (직접/프로필 기본/설정 기본, HostEntry.ResolveVault)
         McpHostParity.AccountSuffix(h, h.CloudProfileId is { } pid ? _profiles.FirstOrDefault(p => p.Id == pid) : null);
+
+    private static string One(string? s) => TextSanitizer.OneLine(s);
 
     /// <summary>
     /// 호스트 지정 해석: "group:이름"(그룹·클라우드 프로필 전체), ID(앞 8자리 가능), 정확한 이름, IP, 그다음 부분 일치.
@@ -372,9 +377,10 @@ public partial class MainWindow
             throw new McpToolException($"settings.json 에 저장하지 못해 설정을 바꾸지 않았습니다: {reason}");
         }
         var note = "";
+        var hostsSaved = true;
         if (ports.Count > 0)
         {
-            if (!ApplyDefaultPorts(newSsh, newRdp, moveCloudHosts, out var moved))
+            if (!ApplyDefaultPorts(newSsh, newRdp, moveCloudHosts, out var moved, out hostsSaved))
             {
                 // settings.json 에 쓰지 못함 — 기본 포트 값은 되돌렸고 클라우드 호스트 포트는 건드리지 않았다. 바꾼 것처럼 알리거나 기록하지 않는다
                 var portReason = SettingsStore.LastWriteError ?? "알 수 없음";
@@ -387,9 +393,9 @@ public partial class MainWindow
         }
         if (SettingsPage.Visibility == Visibility.Visible) RefreshSettingsPage();
         AfterClaudeSettingsChange(plan);   // 최근 접속 표시 · 클라우드 자동 동기화 타이머 (MainWindow.McpVault.cs)
-        AuditLog.Write("update_settings", new[] { "Nubis 설정" }, command, security || portMoves > 0 ? "승인·변경" : "변경");
+        AuditLog.Write("update_settings", new[] { "Nubis 설정" }, command, (security || portMoves > 0 ? "승인·변경" : "변경") + McpSaveNote.Audit(hostsSaved));
         if (plan.Any(p => p.Def.Key == nameof(AppSettings.TerminalGpu))) note += "\nGPU 가속은 앱을 다시 시작해야 적용됩니다.";
-        return "설정을 바꿨습니다:\n" + command + note;
+        return "설정을 바꿨습니다:\n" + command + note + McpSaveNote.Result(hostsSaved);
     }
 
     /// <summary>

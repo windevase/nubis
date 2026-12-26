@@ -35,7 +35,7 @@ public partial class MainWindow
         }
         if (hit.Count > 1)
             throw new McpToolException($"'{spec}' 가 클라우드 그룹 {hit.Count}개와 일치합니다. '[공급자] 이름' 으로 지정하세요: " +
-                                       string.Join(", ", hit.Select(p => $"[{p.ProviderText}] {p.GroupName}")));
+                                       string.Join(", ", hit.Select(CloudProfileLabel)));
         throw new McpToolException($"'{spec}' 그룹을 찾을 수 없습니다. list_groups 로 확인하세요.");
     }
 
@@ -49,9 +49,11 @@ public partial class MainWindow
 
     private async Task<string> SetGroupDefaultsFromClaude(JsonElement a)
     {
-        var g = ResolveGroupSpec(Arg(a, "group"));
-        var clearOwn = BoolArg(a, "clear_own_credentials") == true;
-        var overrideHostVault = BoolArg(a, "override_host_vault") == true;
+        var g = ResolveGroupSpec(McpArgs.Text(a, "group"));
+        // 프로필 설정 창이 열려 있으면 창의 OK 가 프로필 기본값을 옛 값으로 덮어써 호스트와 어긋난다 (cloud_update_profile 과 같은 규칙)
+        if (g.Profile != null && _editingProfile == g.Profile) throw new McpToolException("사용자가 이 그룹의 클라우드 프로필 설정 창을 열어 두었습니다. 창을 닫은 뒤 다시 요청하세요.");
+        var clearOwn = McpArgs.Flag(a, "clear_own_credentials");
+        var overrideHostVault = McpArgs.Flag(a, "override_host_vault");
         if (!g.IsCloud && (clearOwn || overrideHostVault))
             throw new McpToolException("clear_own_credentials · override_host_vault 는 클라우드 그룹에만 씁니다 (직접 등록한 그룹은 고른 Vault 계정이 호스트에 적힌 값보다 우선). 직접 적은 값을 지우려면 bulk_update_hosts 의 clear_own_credentials 를 쓰세요.");
 
@@ -61,14 +63,16 @@ public partial class MainWindow
         foreach (var (arg, proto) in new[] { ("ssh_vault", Protocol.Ssh), ("rdp_vault", Protocol.Rdp) })
         {
             if (!Has(a, arg)) continue;
-            var spec = Arg(a, arg).Trim();
+            var spec = McpArgs.Text(a, arg).Trim();
             var v = spec.Length == 0 || spec.Equals("none", StringComparison.OrdinalIgnoreCase) ? null : ResolveVault(spec);
             // 직접 등록한 그룹에 그 프로토콜 호스트가 없으면 바꿀 것이 없다 (클라우드는 프로필 기본값이 앞으로 추가될 서버에 쓰임)
             if (!g.IsCloud && !members.Any(h => h.Protocol == proto))
                 throw new McpToolException($"'{g.Name}' 에 {(proto == Protocol.Rdp ? "RDP" : "SSH")} 호스트가 없습니다.");
             vaultPlan.Add((proto, v));
         }
-        bool? usePublic = Has(a, "use_public_ip") ? BoolArg(a, "use_public_ip") ?? throw new McpToolException("use_public_ip 는 true/false 입니다.") : null;
+        if (McpHostRules.ClearOwnError(vaultPlan.Any(p => p.Vault != null), ("clear_own_credentials", clearOwn), ("override_host_vault", overrideHostVault)) is { } flagErr)
+            throw new McpToolException(flagErr);
+        var usePublic = McpArgs.Bool(a, "use_public_ip");
         if (vaultPlan.Count == 0 && usePublic == null) throw new McpToolException("바꿀 항목이 없습니다 (ssh_vault · rdp_vault · use_public_ip).");
         if (usePublic != null && !g.IsCloud && !members.Any(h => h.HasPublicIp))
             throw new McpToolException($"'{g.Name}' 에 공인 IP 가 있는 호스트가 없습니다.");
@@ -87,9 +91,9 @@ public partial class MainWindow
                                     : L.F("{0} Vault 계정: 지정 해제 (호스트 {1}개)", name, targets.Count));
                 continue;
             }
-            lines.Add($"{name} Vault 계정: {v.Name} (호스트 {targets.Count}개{(g.IsCloud ? ", 프로필 기본 계정" : "")})");
-            shown.Add(g.IsCloud ? L.F("{0} Vault 계정: {1} (호스트 {2}개, 프로필 기본 계정)", name, v.Name, targets.Count)
-                                : L.F("{0} Vault 계정: {1} (호스트 {2}개)", name, v.Name, targets.Count));
+            lines.Add($"{name} Vault 계정: {TextSanitizer.OneLine(v.Name)} (호스트 {targets.Count}개{(g.IsCloud ? ", 프로필 기본 계정" : "")})");
+            shown.Add(g.IsCloud ? L.F("{0} Vault 계정: {1} (호스트 {2}개, 프로필 기본 계정)", name, TextSanitizer.OneLine(v.Name), targets.Count)
+                                : L.F("{0} Vault 계정: {1} (호스트 {2}개)", name, TextSanitizer.OneLine(v.Name), targets.Count));
             if (!g.IsCloud) continue;
             var keep = GroupVaultKeep(targets, v.Id, isCloud: true, overrideHostVault);
             var other = HostsWithOtherVault(targets, v.Id);
@@ -118,7 +122,7 @@ public partial class MainWindow
                                 : (up ? L.F("접속 IP: 공인 (공인 IP 가 있는 호스트 {0}개)", n) : L.F("접속 IP: 사설 (공인 IP 가 있는 호스트 {0}개)", n)));
         }
 
-        var groupLabel = g.IsCloud ? $"[{g.Profile!.ProviderText}] {g.Name}" : g.Name;
+        var groupLabel = TextSanitizer.OneLine(g.IsCloud ? $"[{g.Profile!.ProviderText}] {g.Name}" : g.Name);
         var command = string.Join("\n", lines);
         var desc = (g.IsCloud
                        ? L.F("'{0}' 그룹의 기본값을 바꿉니다. 클라우드 프로필에 저장되어 앞으로 동기화로 추가되는 서버에도 적용됩니다.", groupLabel)
@@ -136,6 +140,11 @@ public partial class MainWindow
             AuditLog.Write("set_group_defaults", new[] { groupLabel }, command, "승인 후 취소 (대기 중 프로필이 지워짐)");
             throw new McpToolException("승인을 기다리는 동안 클라우드 프로필이 지워져 바꾸지 않았습니다.");
         }
+        if (g.Profile != null && _editingProfile == g.Profile)
+        {
+            AuditLog.Write("set_group_defaults", new[] { groupLabel }, command, "승인 후 취소 (프로필 설정 창이 열려 있음)");
+            throw new McpToolException("승인을 기다리는 동안 사용자가 이 그룹의 클라우드 프로필 설정 창을 열어 바꾸지 않았습니다. 창을 닫은 뒤 다시 요청하세요.");
+        }
         if (vaultPlan.Any(p => p.Vault != null && VaultStore.Get(p.Vault.Id) == null))
         {
             AuditLog.Write("set_group_defaults", new[] { groupLabel }, command, "승인 후 취소 (대기 중 Vault 계정이 지워짐)");
@@ -143,22 +152,28 @@ public partial class MainWindow
         }
 
         var result = new List<string>();
+        var saved = true;   // 단계마다 목록 전체를 저장하므로 마지막 저장 결과가 전체의 결과다
         foreach (var (proto, v) in vaultPlan)
         {
             var name = proto == Protocol.Rdp ? "RDP" : "SSH";
-            if (v == null) result.Add($"{name} Vault 계정 지정 해제: 호스트 {ClearGroupVaultCore(g, proto)}개" + (g.IsCloud ? " + 프로필 기본 계정" : ""));
-            else result.Add($"{name} Vault 계정 '{v.Name}' 지정: 호스트 {ApplyGroupVaultCore(g, proto, v.Id, clearOwn, overrideHostVault)}개" + (g.IsCloud ? " + 프로필 기본 계정" : ""));
+            (var n, saved) = v == null ? ClearGroupVaultCore(g, proto) : ApplyGroupVaultCore(g, proto, v.Id, clearOwn, overrideHostVault);
+            result.Add((v == null ? $"{name} Vault 계정 지정 해제: 호스트 {n}개" : $"{name} Vault 계정 '{TextSanitizer.OneLine(v.Name)}' 지정: 호스트 {n}개") +
+                       (g.IsCloud ? " + 프로필 기본 계정" : ""));
         }
-        if (usePublic is { } u) result.Add($"{(u ? "공인" : "사설")} IP 접속: 호스트 {SetGroupPublicIpCore(g, u)}개" + (g.IsCloud ? " + 프로필 기본값" : ""));
-        AuditLog.Write("set_group_defaults", new[] { groupLabel }, command, "승인·변경");
-        return $"'{groupLabel}' 그룹을 바꿨습니다:\n" + string.Join("\n", result);
+        if (usePublic is { } u)
+        {
+            (var n, saved) = SetGroupPublicIpCore(g, u);
+            result.Add($"{(u ? "공인" : "사설")} IP 접속: 호스트 {n}개" + (g.IsCloud ? " + 프로필 기본값" : ""));
+        }
+        AuditLog.Write("set_group_defaults", new[] { groupLabel }, command, "승인·변경" + McpSaveNote.Audit(saved));
+        return $"'{groupLabel}' 그룹을 바꿨습니다:\n" + string.Join("\n", result) + McpSaveNote.Result(saved);
     }
 
     // =================== rename_group ===================
 
     private async Task<string> RenameGroupFromClaude(JsonElement a)
     {
-        var g = ResolveGroupSpec(Arg(a, "group"));
+        var g = ResolveGroupSpec(McpArgs.Text(a, "group"));
         if (!g.IsLocal || g.GroupName.Length == 0)
             throw new McpToolException("직접 등록한 그룹만 이름을 바꿀 수 있습니다 (클라우드 그룹은 프로필 설정, 'Hosts' 는 그룹 없음).");
         var name = VisibleArg(a, "new_name");
@@ -170,25 +185,26 @@ public partial class MainWindow
         // 대소문자만 다른 같은 그룹이 아니라 다른 기존 그룹과 이름이 같으면 합쳐진다
         var merge = CanonicalGroupNames(_hosts).TryGetValue(name, out var existing) && !existing.Equals(oldName, StringComparison.CurrentCultureIgnoreCase)
             ? existing : null;
-        var command = $"그룹 이름: {oldName} → {name} (호스트 {count}개)" + (merge != null ? $"\n기존 그룹 '{merge}' 와 합쳐집니다." : "");
-        var shown = L.F("그룹 이름: {0} → {1} (호스트 {2}개)", oldName, name, count) + (merge != null ? "\n" + L.F("기존 그룹 '{0}' 와 합쳐집니다.", merge) : "");
+        var oldShown = TextSanitizer.OneLine(oldName);
+        var command = $"그룹 이름: {oldShown} → {name} (호스트 {count}개)" + (merge != null ? $"\n기존 그룹 '{TextSanitizer.OneLine(merge)}' 와 합쳐집니다." : "");
+        var shown = L.F("그룹 이름: {0} → {1} (호스트 {2}개)", oldShown, name, count) + (merge != null ? "\n" + L.F("기존 그룹 '{0}' 와 합쳐집니다.", TextSanitizer.OneLine(merge)) : "");
         if (!await AskApprovalAsync("rename_group", L.T("Claude 가 그룹 이름 변경을 요청합니다"),
                 L.T("직접 등록한 그룹의 이름을 바꿉니다. 서버에는 영향이 없습니다."), new[] { oldName }, shown))
         {
             AuditLog.Write("rename_group", new[] { oldName }, command, "거부");
             throw new McpToolException("사용자가 그룹 이름 변경을 거부했습니다.");
         }
-        var n = RenameGroupCore(g, name);
-        AuditLog.Write("rename_group", new[] { oldName }, command, $"승인·변경 {n}개");
-        return n == 0 ? $"승인을 기다리는 동안 '{oldName}' 그룹의 호스트가 없어져 바뀐 것이 없습니다." : $"그룹 이름을 바꿨습니다: {oldName} → {name} (호스트 {n}개)" + (merge != null ? $", 기존 그룹 '{merge}' 와 합쳐짐" : "");
+        var (n, saved) = RenameGroupCore(g, name);
+        AuditLog.Write("rename_group", new[] { oldName }, command, $"승인·변경 {n}개" + McpSaveNote.Audit(saved));
+        return n == 0 ? $"승인을 기다리는 동안 '{oldShown}' 그룹의 호스트가 없어져 바뀐 것이 없습니다." : $"그룹 이름을 바꿨습니다: {oldShown} → {name} (호스트 {n}개)" + (merge != null ? $", 기존 그룹 '{TextSanitizer.OneLine(merge)}' 와 합쳐짐" : "") + McpSaveNote.Result(saved);
     }
 
     // =================== set_group_collapsed ===================
 
     private string SetGroupCollapsedFromClaude(JsonElement a)
     {
-        var collapsed = BoolArg(a, "collapsed") ?? throw new McpToolException("collapsed 는 true/false 입니다.");
-        var spec = Arg(a, "group").Trim();
+        var collapsed = McpArgs.Bool(a, "collapsed") ?? throw new McpToolException("collapsed 는 true/false 입니다.");
+        var spec = McpArgs.Text(a, "group").Trim();
         var verb = collapsed ? "접기" : "펼치기";
         if (spec.Equals("all", StringComparison.OrdinalIgnoreCase))
         {
@@ -205,7 +221,7 @@ public partial class MainWindow
         SetGroupCollapsed(g, collapsed);
         RebuildRows();
         SaveGroupState();
-        var label = g.IsCloud ? $"[{g.Profile!.ProviderText}] {g.Name}" : g.Name;
+        var label = TextSanitizer.OneLine(g.IsCloud ? $"[{g.Profile!.ProviderText}] {g.Name}" : g.Name);
         AuditLog.Write("set_group_collapsed", new[] { label }, verb, "실행");
         return $"'{label}' 그룹을 {(collapsed ? "접었습니다" : "폈습니다")}." +
                (SearchBox.Text.Trim().Length > 0 ? " (지금 검색 중이라 검색을 지울 때까지 모든 그룹이 펼쳐져 보입니다)" : "");

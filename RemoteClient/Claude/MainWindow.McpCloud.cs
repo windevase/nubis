@@ -154,7 +154,7 @@ public partial class MainWindow
                 try
                 {
                     var (_, mrBytes) = ReadImportBytes(mrPath, McpImportSource.MRemoteNg, McpImport.MaxFileBytes);
-                    var sample = DecodeImportText(mrBytes);
+                    var sample = ImportText.Decode(mrBytes);
                     if (McpImport.LooksLikePrivateKey(sample))
                         lines.Add($"- mRemoteNG 연결 파일: 있음 ({mrPath}) — 읽기 실패: 개인키가 들어 있는 파일");
                     else
@@ -219,7 +219,7 @@ public partial class MainWindow
             {
                 var isAdded = addedSet.Contains(c.Name);
                 var display = c.DisplayName.Equals(c.Name, StringComparison.OrdinalIgnoreCase) ? c.Name : $"{c.Name} ({c.DisplayName})";
-                sb.AppendLine($"  - {display} — {(isAdded ? "추가됨" : "추가 안 됨")}");
+                sb.AppendLine($"  - {TextSanitizer.OneLine(display)} — {(isAdded ? "추가됨" : "추가 안 됨")}");
             }
             if (page.Remaining > 0)
             {
@@ -279,8 +279,8 @@ public partial class MainWindow
                                  string.Join(", ", candidates.Take(30).Select(c => c.Name)) + (candidates.Count > 30 ? " ..." : ""));
             if (sel.Pick.Count == 0) return "추가할 프로필이 없습니다.\n" + notes;
 
-            string Target(CloudCandidate c) =>
-                c.DisplayName.Equals(c.Name, StringComparison.OrdinalIgnoreCase) ? $"[{label}] {c.Name}" : $"[{label}] {c.DisplayName} ({c.Name})";
+            string Target(CloudCandidate c) => TextSanitizer.OneLine(
+                c.DisplayName.Equals(c.Name, StringComparison.OrdinalIgnoreCase) ? $"[{label}] {c.Name}" : $"[{label}] {c.DisplayName} ({c.Name})");
             var targets = sel.Pick.Select(Target).ToList();
             var command = $"cloud_add_profile {McpCloudHelpers.ProviderKey(kind)}";
             if (!await AskApprovalAsync("cloud_add_profile", L.F("Claude 가 클라우드 프로필 {0}개 추가를 요청합니다", sel.Pick.Count),
@@ -302,18 +302,25 @@ public partial class MainWindow
                 return "추가할 프로필이 없습니다.\n" + notes;
             }
 
-            var added = await AddProfilesAsync(section, pick);
+            var (added, saved) = await AddProfilesAsync(section, pick, ct);
             string Line(CloudProfile p)
             {
                 var hosts = _hosts.Where(h => h.CloudProfileId == p.Id).ToList();
-                return $"[{p.ProviderText}] {p.GroupName} ({p.Name}) — 서버 {hosts.Count}대 (실행 {hosts.Count(h => !h.IsStopped)})" +
-                       string.Concat(new[] { p.LastResult, p.StatusText }.Where(s => s.Length > 0).Select(s => " · " + s));
+                return $"{CloudProfileLabel(p)} ({TextSanitizer.OneLine(p.Name)}) — 서버 {hosts.Count}대 (실행 {hosts.Count(h => !h.IsStopped)})" +
+                       string.Concat(new[] { p.LastResult, p.StatusText }.Where(s => s.Length > 0).Select(s => " · " + TextSanitizer.OneLine(s)));
+            }
+            if (ct.IsCancellationRequested)
+            {
+                // 승인받아 추가한 프로필은 남긴다 (동기화만 그만둠 — 다음 자동 동기화나 cloud_sync 로 채워진다)
+                AuditLog.Write("cloud_add_profile", added.Select(p => $"[{p.ProviderText}] {p.GroupName} ({p.Name})"), command,
+                    $"승인·추가 {added.Count}개, 동기화 취소 (요청 취소)" + McpSaveNote.Audit(saved));
+                throw new McpToolException($"프로필 {added.Count}개는 추가했지만 Claude 쪽에서 요청이 취소되어 동기화는 끝내지 않았습니다. 서버 목록은 cloud_sync 로 가져오세요." + McpSaveNote.Result(saved));
             }
             var result = string.Join("\n", added.Select(Line));
             AuditLog.Write("cloud_add_profile", added.Select(p => $"[{p.ProviderText}] {p.GroupName} ({p.Name})"), command,
-                raced.Count == 0 ? "승인·추가" : $"승인·추가 {added.Count}개 (대기 중 이미 추가됨 {raced.Count}개)");
+                (raced.Count == 0 ? "승인·추가" : $"승인·추가 {added.Count}개 (대기 중 이미 추가됨 {raced.Count}개)") + McpSaveNote.Audit(saved));
             return $"프로필 {added.Count}개를 추가하고 동기화했습니다:\n{result}" + (notes.Length > 0 ? "\n" + notes : "") +
-                   "\n동기화가 실패한 프로필은 로그인이 필요할 수 있습니다 (cloud_login 후 cloud_sync).";
+                   "\n동기화가 실패한 프로필은 로그인이 필요할 수 있습니다 (cloud_login 후 cloud_sync)." + McpSaveNote.Result(saved);
         });
     }
 

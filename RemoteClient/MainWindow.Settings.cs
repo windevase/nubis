@@ -305,7 +305,7 @@ public partial class MainWindow
             }
             moveHosts = pick == 0;
         }
-        if (ApplyDefaultPorts(ssh, rdp, moveHosts, out _)) return;
+        if (ApplyDefaultPorts(ssh, rdp, moveHosts, out _, out _)) return;
         // settings.json 에 쓰지 못함 — 값은 되돌렸고 클라우드 호스트 포트도 그대로다. 입력란을 저장돼 있는 값으로 되돌리고 알린다
         DefSshPortBox.Text = oldSsh.ToString();
         DefRdpPortBox.Text = oldRdp.ToString();
@@ -337,11 +337,12 @@ public partial class MainWindow
 
     /// <summary>
     /// 기본 포트 변경. moveHosts 면 포트를 따로 지정하지 않은 클라우드 프로필의 호스트 중 이전 기본 포트를 쓰던 것도 함께 바꾼다.
-    /// 설정 저장에 실패하면 false — 값은 되돌렸고 호스트 포트는 건드리지 않았다. moved 는 바뀐 호스트 수.
+    /// 설정 저장에 실패하면 false — 값은 되돌렸고 호스트 포트는 건드리지 않았다. moved 는 바뀐 호스트 수, hostsSaved 는 그 호스트들이 파일에 저장됐는지.
     /// </summary>
-    private bool ApplyDefaultPorts(int ssh, int rdp, bool moveHosts, out int moved)
+    private bool ApplyDefaultPorts(int ssh, int rdp, bool moveHosts, out int moved, out bool hostsSaved)
     {
         moved = 0;
+        hostsSaved = true;
         var (oldSsh, oldRdp) = (HostEntry.PreferredPort(Protocol.Ssh), HostEntry.PreferredPort(Protocol.Rdp));
         if (oldSsh == ssh && oldRdp == rdp) return true;
         // 바꿀 호스트는 기본 포트를 바꾸기 전에 고른다 (사용자가 호스트별로 바꾼 포트는 유지)
@@ -356,7 +357,7 @@ public partial class MainWindow
                 h.ResetDetectedOsOnTargetChange();
             }
         }
-        if (targets.Count > 0) { SaveHosts(); RefreshHosts(); }
+        if (targets.Count > 0) { hostsSaved = SaveHosts(); RefreshHosts(); }
         moved = targets.Count;
         return true;
     }
