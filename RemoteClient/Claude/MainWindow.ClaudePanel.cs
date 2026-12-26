@@ -189,7 +189,7 @@ public partial class MainWindow
                 L.T("이 PC 의 다른 사용자가 Claude 패널이 읽는 폴더나 파일을 바꿀 수 있습니다. 거기에 심어 둔 명령이 내 권한으로 실행될 수 있습니다.\n\n계속하면 이 폴더의 Claude 설정 · 훅 · MCP 서버 · CLAUDE.md 를 읽지 않고 시작합니다. 데이터 폴더를 사용자 프로필 안으로 옮기는 것이 안전합니다.\n\n시작할까요?"),
                 "Nubis", MessageBoxButton.YesNo, MessageBoxImage.Warning, string.Join("\n", check.Open.Concat(check.Unverified))) == MessageBoxResult.Yes;
         var choice = Dialog.Choose(this,
-            L.T("Claude 패널 작업 폴더를 예전에 이 PC 의 다른 사용자가 바꿨을 수 있습니다 (지금은 막혀 있습니다). 아래 파일은 Claude 가 지침으로 따르거나 확인 없이 명령을 실행하게 할 수 있습니다.\n\n모두 직접 만든 내용인지 파일을 열어 확인하세요. 모르겠으면 읽지 않고 시작하세요."),
+            L.T("Claude 패널 작업 폴더를 예전에 이 PC 의 다른 사용자가 바꿨을 수 있거나, 내용이 다른 폴더에서 옮겨 온 것입니다 (지금은 다른 사용자가 바꿀 수 없습니다). 아래 파일은 Claude 가 지침으로 따르거나 확인 없이 명령을 실행하게 할 수 있습니다.\n\n모두 직접 만든 내용인지 파일을 열어 확인하세요. 모르겠으면 읽지 않고 시작하세요."),
             "Nubis", L.T("읽지 않고 시작"), L.T("모두 내가 만든 것 — 읽고 시작"), icon: MessageBoxImage.Warning, detail: string.Join("\n", check.Unverified));
         if (choice < 0) return false;
         if (choice == 1 && !ClaudeWorkFolder.Accept(ClaudeWorkDir))

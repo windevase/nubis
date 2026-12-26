@@ -129,12 +129,11 @@ public static class ClaudeGuard
             rules.Add($"Edit({b}/claude/{FileName})");
             rules.Add($"Edit({b}/claude/{ActiveContextFile})");
             // claude 는 작업 폴더(<data>\claude\)의 프로젝트 설정(.claude\settings*.json · .mcp.json)도 읽는다.
-            // 한 번 편집을 승인받아 hook·allow 규칙을 써 넣으면 이 규칙들을 우회할 수 있으므로 고치지 못하게 한다
+            // 한 번 편집을 승인받아 hook·allow 규칙을 써 넣으면 이 규칙들을 우회할 수 있으므로 고치지 못하게 한다.
+            // CLAUDE.md 등은 실행할 때마다 지침으로 읽힌다 — 서버 출력에 속은 Claude 가 여기 써 두면 다음 대화에도 남는다. 사용자가 손으로 고치는 것은 영향 없음
             rules.Add($"Edit({b}/claude/.claude/**)");
-            rules.Add($"Edit({b}/claude/.mcp.json)");
-            rules.Add($"Edit({b}/claude/CLAUDE.local.md)");
-            // 실행할 때마다 지침으로 읽히는 파일 — 서버 출력에 속은 Claude 가 여기 써 두면 다음 대화에도 남는다. 사용자가 손으로 고치는 것은 영향 없음
-            rules.Add($"Edit({b}/claude/CLAUDE.md)");
+            foreach (var f in ClaudeWorkFolder.WorkFiles) rules.Add($"Edit({b}/claude/{f})");
+            AddParentInstructions(rules, b);
             // 앱 설정은 update_settings(검증·승인)로만 — 파일을 직접 고쳐 자동 승인을 켜는 우회를 막는다
             rules.Add($"Read({b}/settings.json*)");
             rules.Add($"Edit({b}/settings.json*)");
@@ -147,8 +146,13 @@ public static class ClaudeGuard
             if (ToRulePath(Path.Combine(localBase, SecureTempFile.K8sDirName)) is { } k8sRun)
                 foreach (var tool in new[] { "Read", "Edit" })
                     if (!rules.Contains($"{tool}({k8sRun}/**)")) rules.Add($"{tool}({k8sRun}/**)");
-        // 데이터 폴더가 열려 있었다는 기록 — 지우면 심어 둔 설정·지침을 다음 실행이 의심하지 않는다
-        if (ToRulePath(DataDirTrust.StoreDir) is { } trust) rules.Add($"Edit({trust}/**)");
+        // 작업 폴더의 모든 상위 폴더에서도 지침을 읽는다 (C:\Users\나\CLAUDE.md 등) — 데이터 폴더와 그 위
+        foreach (var dir in new[] { dataDir, rootDir }.OfType<string>().SelectMany(d => PathVariants(d).Prepend(Path.GetFullPath(d))))
+            for (var d = Path.GetDirectoryName(dir.TrimEnd('\\')); !string.IsNullOrEmpty(d); d = Path.GetDirectoryName(d))
+                if (ToRulePath(d) is { } above) AddParentInstructions(rules, above);
+        // 데이터 폴더가 열려 있었다는 기록 — 지우면 심어 둔 설정·지침을 다음 실행이 의심하지 않는다. 폴더가 아직 없을 수 있어 8.3 짧은 이름은 상위 폴더로 구한다
+        foreach (var dir in PathVariants(ExistingParent(DataDirTrust.StoreDir, out var below)).Select(v => Path.Combine(v, below)).Prepend(DataDirTrust.StoreDir))
+            if (ToRulePath(dir) is { } trust && !rules.Contains($"Edit({trust}/**)")) rules.Add($"Edit({trust}/**)");
         rules.Add($"Bash(*{DataDirTrust.DirName}*)");
         rules.Add($"PowerShell(*{DataDirTrust.DirName}*)");
         // 감사 로그(claude_audit.log · 회전 파일 .1)와 MCP 토큰 설정을 셸로 읽거나 덮어쓰는 것도 막는다 (2차 안전장치)
@@ -179,7 +183,7 @@ public static class ClaudeGuard
         foreach (var f in GlobalClaudeSettings) rules.Add($"Edit({f})");
         // CLAUDE_CONFIG_DIR 을 쓰면 전역 설정이 ~/.claude 가 아니라 그 폴더에 있다 (claude 는 이 앱의 환경 변수를 물려받는다)
         if (ClaudeConfigDirRule() is { } cfgDir)
-            foreach (var f in new[] { "settings.json", "settings.local.json", ".claude.json", "CLAUDE.md" })
+            foreach (var f in UserConfigRules.Append(".claude.json"))
                 rules.Add($"Edit({cfgDir}/{f})");
         // 셸로 앱 settings.json 을 고치는 것도 막는다 — Nubis 경로가 들어간 명령 · 작업 폴더(<data>\claude)에서 본 상위 폴더만 (2차 안전장치)
         foreach (var pat in new[] { "*Nubis*settings.json*", "*../settings.json*", @"*..\settings.json*" })
@@ -196,8 +200,29 @@ public static class ClaudeGuard
         return rules;
     }
 
-    /// <summary>사용자 전역 Claude Code 설정·지침 파일 (권한 규칙의 ~/ 표기 — 홈 폴더 기준)</summary>
-    internal static readonly string[] GlobalClaudeSettings = { "~/.claude/settings.json", "~/.claude/settings.local.json", "~/.claude.json", "~/.claude/CLAUDE.md" };
+    /// <summary>사용자 전역 설정 폴더 안에서 claude 가 스스로 읽는 것 (ClaudeWorkFolder 와 같은 목록)</summary>
+    private static readonly string[] UserConfigRules = ClaudeWorkFolder.UserFiles.Concat(ClaudeWorkFolder.UserDirs.Select(d => d + "/**")).ToArray();
+
+    /// <summary>사용자 전역 Claude Code 설정·지침 (권한 규칙의 ~/ 표기 — 홈 폴더 기준)</summary>
+    internal static readonly string[] GlobalClaudeSettings = UserConfigRules.Select(f => "~/.claude/" + f).Append("~/.claude.json").ToArray();
+
+    /// <summary>폴더 하나에서 claude 가 작업 폴더의 상위 폴더로서 스스로 읽는 지침 (ClaudeWorkFolder 가 점검하는 것과 같은 목록)</summary>
+    private static void AddParentInstructions(List<string> rules, string folderRule)
+    {
+        foreach (var f in ClaudeWorkFolder.ParentFiles.Concat(ClaudeWorkFolder.ParentDirs.Select(d => d + "/**")))
+            if ($"Edit({folderRule}/{f.Replace('\\', '/')})" is var rule && !rules.Contains(rule)) rules.Add(rule);
+    }
+
+    /// <summary>path 자신이나 있는 가장 가까운 상위 폴더와, 거기서부터의 나머지 경로</summary>
+    private static string ExistingParent(string path, out string below)
+    {
+        var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+        var d = full;
+        while (!Directory.Exists(d) && Path.GetDirectoryName(d) is { Length: > 0 } up) d = up;
+        below = Path.GetRelativePath(d, full);
+        if (below == ".") below = "";
+        return d;
+    }
 
     /// <summary>CLAUDE_CONFIG_DIR 환경 변수가 가리키는 폴더의 규칙 경로 (없거나 잘못된 경로면 null)</summary>
     private static string? ClaudeConfigDirRule()

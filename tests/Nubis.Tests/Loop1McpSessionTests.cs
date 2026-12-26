@@ -299,7 +299,8 @@ public class Loop1McpSessionTests
     [InlineData("{\"permissions\":{\"additionalDirectories\":\"D:\\\\work\"}}", true)]
     [InlineData("{\"outputStyle\":{\"x\":1}}", true)]
     [InlineData("{\"outputStyle\":\"x\",\"env\":{\"A\":\"b\"}}", true)]
-    [InlineData("{\"hooks\":{}}", true)]
+    [InlineData("{\"hooks\":{}}", false)]   // 비어 있으면 아무것도 실행하지 않는다 (GrantsAnything 과 같은 판단)
+    [InlineData("{\"hooks\":{\"Stop\":[]}}", true)]
     [InlineData("{\"permissions\":{\"defaultMode\":\"bypassPermissions\"}}", true)]
     [InlineData("{\"mcpServers\":{\"x\":{\"command\":\"x\"}}}", true)]
     [InlineData("{\"statusLine\":{\"type\":\"command\",\"command\":\"x\"}}", true)]
@@ -309,6 +310,7 @@ public class Loop1McpSessionTests
         var path = Path.Combine(d.FullName, "settings.json");
         File.WriteAllText(path, json);
         Assert.Equal(expected, ClaudeWorkFolder.RunsCode(path));
+        Assert.True(!expected || ClaudeWorkFolder.GrantsAnything(path));   // 느슨한 판단이 막는 것은 엄격한 판단도 막는다
     });
 
     // =================== ClaudeGuard ===================

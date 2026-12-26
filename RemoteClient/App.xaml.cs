@@ -179,7 +179,7 @@ public partial class App : Application
 
     /// <summary>다른 사용자가 바꿨을 수 있는 설정을 보여 주고, 내가 정한 값인지 묻는다 (아니요 · Esc 면 되돌린다)</summary>
     private static bool ConfirmUntrustedSettings(string path, IReadOnlyList<string> values) =>
-        Dialog.Show(null, L.T("이 PC 의 다른 사용자가 Nubis 설정 파일을 고칠 수 있었습니다. 아래 설정은 프로그램을 실행하거나 확인 창을 건너뛰게 하는데, 이 Windows 계정으로 저장한 것인지 확인되지 않습니다.\n\n모두 직접 정한 값이면 '예' 를 눌러 그대로 쓰세요. 모르는 값이 있으면 '아니요' 를 누르세요 — 이 계정으로 마지막에 저장한 값(없으면 기본값)으로 되돌립니다."),
+        Dialog.Show(null, L.T("Nubis 설정 파일을 이 PC 의 다른 사용자가 고칠 수 있었거나 다른 폴더에서 옮겨 왔습니다. 아래 설정은 프로그램을 실행하거나 확인 창을 건너뛰게 하는데, 이 Windows 계정으로 저장한 것인지 확인되지 않습니다.\n\n모두 직접 정한 값이면 '예' 를 눌러 그대로 쓰세요. 모르는 값이 있으면 '아니요' 를 누르세요 — 이 계정으로 마지막에 저장한 값(없으면 기본값)으로 되돌립니다."),
             "Nubis", MessageBoxButton.YesNo, MessageBoxImage.Warning, string.Join("\n", values) + "\n\n" + path) == MessageBoxResult.Yes;
 
     private static void ShowPreviousStillRunning()

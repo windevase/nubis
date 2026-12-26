@@ -33,8 +33,20 @@ internal static class ClaudeWorkFolder
     private const int MaxFiles = 2000;
     private const long MaxFileBytes = 1024 * 1024;
 
-    /// <summary>claude 가 작업 폴더와 모든 상위 폴더에서 스스로 읽는 지침</summary>
-    private static readonly string[] Memory = { "CLAUDE.md", "CLAUDE.local.md", @".claude\CLAUDE.md", @".claude\rules" };
+    // ClaudeGuard 도 이 목록으로 Claude 의 편집을 막는다 — 스스로 읽는 것이 늘면 여기만 고친다
+
+    /// <summary>claude 가 작업 폴더와 모든 상위 폴더에서 스스로 읽는 지침 파일</summary>
+    internal static readonly string[] ParentFiles = { "CLAUDE.md", "CLAUDE.local.md", @".claude\CLAUDE.md" };
+
+    /// <summary>claude 가 작업 폴더와 모든 상위 폴더에서 스스로 읽는 지침 폴더 (스킬은 allowed-tools 로 도구까지 허용할 수 있다)</summary>
+    internal static readonly string[] ParentDirs = { @".claude\rules", @".claude\skills", @".claude\agents", @".claude\commands" };
+
+    /// <summary>작업 폴더에서만 읽는 것 (.claude 아래는 모두)</summary>
+    internal static readonly string[] WorkFiles = { "CLAUDE.md", "CLAUDE.local.md", ".mcp.json" };
+
+    /// <summary>사용자 전체 설정 폴더(<see cref="UserConfigDir"/>)에서 스스로 읽는 파일 · 폴더</summary>
+    internal static readonly string[] UserFiles = { "settings.json", "settings.local.json", "CLAUDE.md" };
+    internal static readonly string[] UserDirs = { "rules", "skills", "commands", "agents" };
 
     /// <summary>믿을 수 없는 경로 목록 (비어 있으면 정상)</summary>
     public static List<string> Concerns(string dataDir, string workDir)
@@ -50,15 +62,17 @@ internal static class ClaudeWorkFolder
     {
         var open = new List<string>();
         foreach (var dir in new[] { dataDir, workDir }) if (DataDirGuard.CanOthersWrite(dir)) open.Add(dir);
+        // 확인을 남길 수 있는 조건(DataDirTrust.MarkReviewed)과 같은 범위 — 프로필 폴더를 쓰면 공통 폴더까지. 다르면 고를 수 없는 "읽고 시작" 을 권하게 된다
+        open.AddRange(DataDirGuard.OpenPaths(workDir));
         var files = AutoLoaded(workDir, out var tooMany);
-        open.AddRange(files.Where(DataDirGuard.CanOthersWrite));
-        // 상위 폴더의 CLAUDE.md 도 읽는다 — D:\ 처럼 누구나 파일을 만들 수 있는 곳이면 데이터 폴더 권한과 상관없이 심을 수 있다
+        open.AddRange(files.Where(OthersCanChange));
         for (var d = Path.GetDirectoryName(DataDirTrust.KeyOf(workDir)); !string.IsNullOrEmpty(d); d = Path.GetDirectoryName(d))
-            open.AddRange(Memory.Select(m => Path.Combine(d, m)).Where(p => (File.Exists(p) || Directory.Exists(p)) && DataDirGuard.CanOthersWrite(p)));
+            open.AddRange(OpenInParent(d));
 
         var profile = profileDir ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         var inProfile = profile.Length > 0 && Path.GetFullPath(dataDir).StartsWith(profile.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase);
-        // 프로필 밖 데이터 폴더는 열려 있었다는 기록이 없어도 한 번은 확인한다 — 기록이 생기기 전에 사용자가 직접 권한을 좁혔을 수 있다
+        // 프로필 밖 데이터 폴더는 열려 있었다는 기록이 없어도 한 번은 확인한다 — 기록이 생기기 전에 사용자가 직접 권한을 좁혔을 수 있다.
+        // 프로필 안이라도 다른 곳에서 옮겨 온 폴더면 DataDirTrust 가 확인할 것으로 본다 (NoteArrival)
         var unknown = !inProfile && !DataDirTrust.IsReviewed(workDir);
         var strict = DataDirTrust.NeedsReview(workDir) || (unknown && (overridden ?? AppPaths.IsOverridden));
         var unverified = new List<string>();
@@ -68,9 +82,39 @@ internal static class ClaudeWorkFolder
             if (tooMany) unverified.Add(Path.Combine(workDir, ".claude"));
         }
         else if (unknown)
-            unverified.AddRange(files.Where(f => IsProjectSettings(workDir, f) && RunsCode(f)));
+            unverified.AddRange(files.Where(f => IsProjectSettings(workDir, f) && RunsCode(f)));   // 폴더 리디렉션된 기본 위치
         return new Result(Unique(open), Unique(unverified.Except(open, StringComparer.OrdinalIgnoreCase)), UserConfigConcerns(userConfigDir), strict || unknown);
     }
+
+    /// <summary>
+    /// 상위 폴더 하나에서 claude 가 읽는 것 중 다른 사용자가 바꿀 수 있는 것. D:\ 처럼 누구나 파일을 만들 수 있는 곳이면 데이터 폴더 권한과 상관없이 심을 수 있다.
+    /// 폴더는 권한이 막혀 있어도 안의 파일만 남의 것일 수 있어 그 아래까지 본다. 다 볼 수 없으면(너무 많음 · 읽을 수 없음) 그 폴더를 넣는다
+    /// </summary>
+    private static List<string> OpenInParent(string dir)
+    {
+        var claude = Path.Combine(dir, ".claude");
+        // 홈 폴더의 .claude 는 사용자 전체 설정이다 — 작업 폴더를 읽지 않게 해도 읽히므로 여기 넣지 않고 UserConfig 가 따로 알린다
+        var userConfig = string.Equals(DataDirTrust.KeyOf(claude), DataDirTrust.KeyOf(UserConfigDir), StringComparison.OrdinalIgnoreCase);
+        List<string> Present(IEnumerable<string> names) =>
+            names.Select(n => Path.Combine(dir, n)).Where(p => Exists(p) && !(userConfig && p.StartsWith(claude + "\\", StringComparison.OrdinalIgnoreCase))).ToList();
+        var found = Present(ParentFiles);
+        var folders = Present(ParentDirs);
+        var open = new List<string>();
+        if (folders.Concat(found).Any(p => p.StartsWith(claude + "\\", StringComparison.OrdinalIgnoreCase))) found.Insert(0, claude);
+        foreach (var folder in folders)
+        {
+            found.AddRange(Walk(folder, out var tooMany));
+            if (tooMany) open.Add(folder);
+        }
+        open.AddRange(found.Where(OthersCanChange));
+        return open;
+    }
+
+    private static bool Exists(string path) => File.Exists(path) || Directory.Exists(path);
+
+    /// <summary>링크·정션은 가리키는 곳의 권한이 보이므로, 링크를 바꿔치기할 수 있는지는 링크가 놓인 폴더로 본다</summary>
+    private static bool OthersCanChange(string path) =>
+        DataDirGuard.CanOthersWrite(path) || (IsLink(path) && Path.GetDirectoryName(path) is { } parent && DataDirGuard.CanOthersWrite(parent));
 
     private static List<string> Unique(IEnumerable<string> paths) => paths.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
 
@@ -85,23 +129,23 @@ internal static class ClaudeWorkFolder
     private static List<string> UserConfigConcerns(string? dir)
     {
         if (dir == null || !Directory.Exists(dir)) return new();
-        return new[] { "", "settings.json", "settings.local.json", "CLAUDE.md", "rules", "skills", "commands", "agents" }
-            .Select(n => n.Length == 0 ? dir : Path.Combine(dir, n))
-            .Where(p => (File.Exists(p) || Directory.Exists(p)) && DataDirGuard.CanOthersWrite(p)).ToList();
+        return UserFiles.Concat(UserDirs).Select(n => Path.Combine(dir, n)).Prepend(dir).Where(p => Exists(p) && DataDirGuard.CanOthersWrite(p)).ToList();
     }
 
     /// <summary>
     /// claude 가 작업 폴더에서 스스로 읽는 것: CLAUDE.md · CLAUDE.local.md · .mcp.json 과 .claude 아래 모든 파일·폴더 (설정 · 훅 스크립트 · rules · skills · commands · agents).
     /// 링크·정션은 따라가지 않고 그 자체를 넣는다
     /// </summary>
-    private static List<string> AutoLoaded(string workDir, out bool tooMany)
+    private static List<string> AutoLoaded(string workDir, out bool tooMany) =>
+        WorkFiles.Select(n => Path.Combine(workDir, n)).Where(Exists).Concat(Walk(Path.Combine(workDir, ".claude"), out tooMany)).ToList();
+
+    /// <summary>폴더와 그 아래 모든 파일·폴더. 개수가 한도를 넘거나 읽을 수 없는 폴더가 있으면 tooMany</summary>
+    private static List<string> Walk(string root, out bool tooMany)
     {
         tooMany = false;
         var found = new List<string>();
-        foreach (var name in new[] { "CLAUDE.md", "CLAUDE.local.md", ".mcp.json" })
-            if (Path.Combine(workDir, name) is var p && (File.Exists(p) || Directory.Exists(p))) found.Add(p);
         var pending = new Stack<string>();
-        pending.Push(Path.Combine(workDir, ".claude"));
+        pending.Push(root);
         while (pending.TryPop(out var path))
         {
             if (File.Exists(path)) { found.Add(path); continue; }
@@ -196,49 +240,46 @@ internal static class ClaudeWorkFolder
 
     /// <summary>
     /// 설정 파일이 거부(deny)·확인(ask) 규칙과 보기 전용 허용 말고 다른 것을 담고 있는가: 셸·쓰기 허용, 훅, MCP 서버, 환경 변수, 권한 모드 등.
-    /// 모르는 키 · 읽을 수 없음 · JSON 이 아님도 true
+    /// 다른 사용자가 고칠 수 있었던 폴더에 쓴다. 모르는 키 · 읽을 수 없음 · JSON 이 아님도 true
     /// </summary>
-    internal static bool GrantsAnything(string path)
+    internal static bool GrantsAnything(string path) => HasUnsafe(path, ownRules: false);
+
+    /// <summary>
+    /// 권한 목록 말고 다른 것(훅 · MCP 서버 · 상태 줄 명령 · 기본 권한 모드 등)을 담고 있는가. <see cref="GrantsAnything"/> 에서 claude 가 스스로 쓰는 것만 더 봐준다:
+    /// "다시 묻지 않기" 의 permissions allow, /add-dir 의 additionalDirectories, 출력 스타일 이름(outputStyle).
+    /// 열려 있었다는 기록이 없는 기본 위치(파일 서버로 리디렉션)에만 쓴다 — 여기서 걸리는 것은 GrantsAnything 에서도 반드시 걸린다
+    /// </summary>
+    internal static bool RunsCode(string path) => HasUnsafe(path, ownRules: true);
+
+    // 두 판단은 이 함수 하나다: 허용하는 키를 따로 적으면 한쪽만 고쳐져 빠져나갈 길이 생긴다
+    private static bool HasUnsafe(string path, bool ownRules)
     {
         try
         {
+            if (new FileInfo(path).Length > MaxFileBytes) return true;
             using var doc = ParseJson(path);
             return doc.RootElement.ValueKind != JsonValueKind.Object || doc.RootElement.EnumerateObject().Any(p => p.Name switch
             {
                 "$schema" => false,
+                "outputStyle" => !ownRules || p.Value.ValueKind != JsonValueKind.String,
                 "hooks" or "mcpServers" => p.Value.ValueKind != JsonValueKind.Object || p.Value.EnumerateObject().Any(),
                 "permissions" => p.Value.ValueKind != JsonValueKind.Object || p.Value.EnumerateObject().Any(x => x.Name switch
                 {
                     "deny" or "ask" => false,
                     "allow" => x.Value.ValueKind != JsonValueKind.Array ||
-                               x.Value.EnumerateArray().Any(r => r.ValueKind != JsonValueKind.String || !IsViewOnlyRule(r.GetString())),
+                               x.Value.EnumerateArray().Any(r => r.ValueKind != JsonValueKind.String || (!ownRules && !IsViewOnlyRule(r.GetString()))),
+                    "additionalDirectories" => !ownRules || !LocalFolders(x.Value),
                     _ => true,
                 }),
                 _ => true,
             });
         }
+        // InvalidOperationException: 짝 없는 서로게이트가 든 문자열
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException) { return true; }
     }
 
-    /// <summary>
-    /// 프로젝트 설정이 권한 목록 말고 다른 것(훅 · MCP 서버 · 상태 줄 명령 · 기본 권한 모드 등)을 담고 있는가.
-    /// claude 가 스스로 쓰는 것은 "다시 묻지 않기" 의 permissions allow · deny · ask, /add-dir 의 additionalDirectories, 출력 스타일 이름(outputStyle)이다.
-    /// 추가 폴더가 네트워크 경로면 여는 것만으로 내 계정 해시가 나갈 수 있어 걸리게 둔다. 읽을 수 없거나 JSON 이 아니면 true
-    /// </summary>
-    internal static bool RunsCode(string path)
-    {
-        try
-        {
-            using var doc = ParseJson(path);
-            return doc.RootElement.ValueKind != JsonValueKind.Object || doc.RootElement.EnumerateObject().Any(p =>
-                p.Name != "$schema" && !(p.Name == "outputStyle" && p.Value.ValueKind == JsonValueKind.String) &&
-                (p.Name != "permissions" || p.Value.ValueKind != JsonValueKind.Object || p.Value.EnumerateObject().Any(x =>
-                    x.Name is not ("allow" or "deny" or "ask") && !(x.Name == "additionalDirectories" && LocalFolders(x.Value)))));
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException) { return true; }
-    }
-
+    /// <summary>추가 폴더가 네트워크 경로면 여는 것만으로 내 계정 해시가 나갈 수 있다</summary>
     private static bool LocalFolders(JsonElement list) =>
         list.ValueKind == JsonValueKind.Array && list.EnumerateArray().All(d =>
-            d.ValueKind == JsonValueKind.String && d.GetString() is { } s && !(s.Length > 1 && s[0] is '\\' or '/' && s[1] is '\\' or '/'));
+            d.ValueKind == JsonValueKind.String && d.GetString()!.TrimStart() is var s && !(s.Length > 1 && s[0] is '\\' or '/' && s[1] is '\\' or '/' or '?'));
 }

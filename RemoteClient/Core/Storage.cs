@@ -61,6 +61,7 @@ public static class AppPaths
         try
         {
             if (OverrideDir != null) DataDirGuard.Prepare(dir);
+            else DataDirTrust.NoteArrival(dir, overridden: false);   // 열려 있던 NUBIS_DATA_DIR 폴더에서 기본 위치로 옮겨 온 것일 수 있다
             Directory.CreateDirectory(dir);
             // 다른 PC 나 다시 설치하기 전의 Windows 에서 권한을 좁힌 폴더는 열 수 없다 — 빈 목록으로 시작해 아무것도 저장하지 못하는 대신 이유를 알린다
             if (OverrideDir != null) _ = Directory.EnumerateFileSystemEntries(dir).Any();
@@ -899,7 +900,7 @@ public sealed class AppSettings
     public string SftpEditor { get; set; } = "";
     /// <summary>kubectl.exe 경로 ("" = PATH·흔한 설치 위치에서 찾기). Claude 의 update_settings 대상이 아니다 (실행 파일 경로)</summary>
     public string KubectlPath { get; set; } = "";
-    /// <summary>실행 경로·보안 설정을 이 Windows 사용자가 저장했다는 표시 (NUBIS_DATA_DIR 폴더에서만 씀 — SettingsSeal)</summary>
+    /// <summary>실행 경로·보안 설정을 이 Windows 사용자가 저장했다는 표시 (다른 사용자가 고칠 수 있었던 폴더와 거기서 옮겨 온 폴더에서만 비교한다 — SettingsSeal)</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? TrustSeal { get; set; }
     /// <summary>시작하기 안내를 이미 보여줬는지 (계정별 프로필마다 처음 한 번)</summary>
     public bool OnboardingShown { get; set; }
@@ -996,7 +997,7 @@ public static class SettingsStore
     // 사용자가 직접 고치는 파일이라 끝 쉼표·주석은 받아들인다 (하나 때문에 모든 설정이 기본값이 되지 않게)
     private static readonly JsonSerializerOptions ReadOptions = new() { AllowTrailingCommas = true, ReadCommentHandling = JsonCommentHandling.Skip };
     // 정적 초기화(LoadGlobal) 중에 채워질 수 있다 — 초기값을 주지 않는다 (ReportStartupIssues 가 화면 언어를 정한 뒤 문구를 만든다)
-    private static List<(string Path, AppSettings Settings, List<string> Reset, Action Keep)>? _untrusted;
+    private static List<(string Path, AppSettings Settings, List<SettingsSeal.Change> Reset, Action? Keep)>? _untrusted;
     /// <summary>
     /// 다른 사용자가 바꿨을 수 있는 설정(파일 경로, 값 목록)을 사용자에게 보여 주고 직접 정한 값이면 true (App 이 창을 연결). 없으면 묻지 않고 되돌린 채 시작 경고로만 알린다
     /// </summary>
@@ -1020,15 +1021,18 @@ public static class SettingsStore
     internal static AppSettings Load(string path, out bool failed, bool restoreBackup = false)
     {
         var s = SafeFile.Load(path, Parse, () => new AppSettings(), out failed, restoreBackup);
-        if (AppPaths.IsOverridden && !failed) DropUntrusted(path, s, DataDirGuard.MayBeTampered(path));
+        // 프로필 설정(restoreBackup)의 로그인 설정은 아무도 읽지 않는다 — 예전 버전이 남긴 사본을 확인해 달라고 묻지 않게 먼저 비운다
+        if (restoreBackup) StripGlobalOnly(s);
+        // 기본 위치는 프로필 권한으로 보호된다 — 열려 있던 폴더에서 옮겨 왔을 때만 확인한다
+        if (!failed) DropUntrusted(path, s, AppPaths.IsOverridden ? DataDirGuard.MayBeTampered(path) : DataDirTrust.NeedsReview(path));
         return s;
     }
 
     /// <summary>다른 사용자가 고쳤을 수 있는 settings.json 이면, 이 사용자가 저장한 것이 아닌 실행 경로·보안 설정을 되돌린다 (되돌린 값의 목록)</summary>
-    internal static List<string> DropUntrusted(string path, AppSettings s, bool mayBeTampered)
+    internal static List<SettingsSeal.Change> DropUntrusted(string path, AppSettings s, bool mayBeTampered)
     {
-        if (!mayBeTampered) return new List<string>();
-        var reset = SettingsSeal.ResetUntrusted(s, out var keep);
+        if (!mayBeTampered) return new();
+        var reset = SettingsSeal.ResetUntrusted(s, out var keep, path);
         (_untrusted ??= new()).Add((path, s, reset, keep));   // 되돌린 것이 없어도: 확인을 끝냈다고 남긴다
         return reset;
     }
@@ -1051,8 +1055,9 @@ public static class SettingsStore
         var keptAny = false;
         foreach (var (path, settings, reset, keep) in list)
         {
-            var asked = reset.Count > 0 && ConfirmUntrusted != null;
-            if (asked && ConfirmUntrusted!(path, reset)) { keep(); keptAny = true; }
+            var texts = reset.ConvertAll(c => c.Text);
+            var asked = keep != null && ConfirmUntrusted != null;
+            if (asked && ConfirmUntrusted!(path, texts)) { keep!(); keptAny = true; }
             // 폴더가 지금도 열려 있으면 표시로 매번 확인한다 — 다시 쓸 것이 없다. 파일에만 남의 권한이 걸린 것은 새로 쓰면 없어진다
             if (reset.Count == 0 && DataDirGuard.IsOpenNow(Path.GetDirectoryName(path) ?? path)) continue;
             bool written;
@@ -1062,8 +1067,8 @@ public static class SettingsStore
             lock (SafeFile.LoadWarnings)
             {
                 if (!asked)
-                    SafeFile.LoadWarnings.Add(L.F("데이터 폴더를 이 PC 의 다른 사용자가 고칠 수 있어, 이 Windows 계정으로 저장한 것인지 확인되지 않는 설정을 되돌렸습니다:\n{0}\n\n직접 정한 값이면 Nubis 에서 다시 지정하세요.\n({1})",
-                        string.Join("\n", reset), path));
+                    SafeFile.LoadWarnings.Add(L.F("설정 파일을 이 PC 의 다른 사용자가 고칠 수 있었거나 다른 폴더에서 옮겨 와서, 이 Windows 계정으로 저장한 것인지 확인되지 않는 설정을 되돌렸습니다:\n{0}\n\n직접 정한 값이면 Nubis 에서 다시 지정하세요.\n({1})",
+                        string.Join("\n", texts), path));
                 else if (!written)
                     SafeFile.LoadWarnings.Add(L.F("확인한 설정을 {0} 에 저장하지 못했습니다. 다음에 시작할 때 다시 묻습니다.\n({1})", path, LastWriteError ?? ""));
             }
@@ -1193,8 +1198,9 @@ public static class SettingsStore
         {
             if (!SafeFile.EnsureOriginalPreserved(path))
                 throw new IOException(SafeFile.BlockedSaveMessage(path, L.F("{0} 을(를) 읽지 못했고 원본 사본도 만들지 못해, 덮어쓰지 않도록 저장하지 않았습니다.", Path.GetFileName(path))));
-            settings.TrustSeal = AppPaths.IsOverridden ? SettingsSeal.Create(settings) : null;
+            settings.TrustSeal = SettingsSeal.Create(settings);
             SafeFile.WriteDurable(path, new UTF8Encoding(false).GetBytes(JsonSerializer.Serialize(settings, WriteOptions)), keepBackup);
+            if (AppPaths.IsOverridden) SettingsSeal.Remember(path, settings);
             LastWriteError = null;
             _lastLoggedError = null;
             return true;

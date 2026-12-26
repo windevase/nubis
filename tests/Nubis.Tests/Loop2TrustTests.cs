@@ -236,9 +236,11 @@ public sealed class Loop2TrustTests : IDisposable
         SettingsStore.Load(file, out _);
         SettingsStore.ReportStartupIssues();
         Assert.False(DataDirTrust.NeedsReview(file));
-        var record = Assert.Single(Directory.GetFiles(DataDirTrust.StoreDir));
-        Assert.True(SafeFile.IsProtected(File.ReadAllBytes(record)));
-        File.WriteAllText(record, "{\"Dir\":\"x\",\"Exposed\":false,\"Reviewed\":[]}");   // 암호화되지 않은 것은 우리가 쓴 것이 아니다
+        foreach (var record in Directory.GetFiles(DataDirTrust.StoreDir))
+        {
+            Assert.True(SafeFile.IsProtected(File.ReadAllBytes(record)));
+            File.WriteAllText(record, "{\"Dir\":\"x\",\"Exposed\":false,\"Reviewed\":[]}");   // 암호화되지 않은 것은 우리가 쓴 것이 아니다
+        }
         Assert.True(DataDirTrust.NeedsReview(file));
     }
 
@@ -390,11 +392,11 @@ public sealed class Loop2TrustTests : IDisposable
         bad.Login.Provider = LoginProviderKind.None;
         bad.Login.OwnerKey = "x\n가짜 줄";
         var texts = SettingsSeal.ResetUntrusted(bad, out var keep);
-        Assert.Equal(5, texts.Count);
-        Assert.DoesNotContain(texts, t => t.Contains('\n'));
+        Assert.Equal(6, texts.Count);   // 로그인 설정은 바뀐 항목마다 한 줄
+        Assert.DoesNotContain(texts, t => t.Text.Contains('\n'));
         Assert.True(bad.RdpCertWarning && bad.SshHostKeyPrompt && bad.ConfirmMultilinePaste && bad.Login.Enabled);
         Assert.Equal(vault, bad.DefaultSshVaultId);
-        keep();
+        keep!();
         Assert.False(bad.RdpCertWarning || bad.SshHostKeyPrompt || bad.ConfirmMultilinePaste || bad.Login.Enabled);
 
         // 표시가 없는 예전 설정: 로그인·기본 Vault 계정은 지우지 않고, 더 안전하게 바꾼 것은 묻지 않는다
@@ -403,7 +405,7 @@ public sealed class Loop2TrustTests : IDisposable
         Assert.Empty(SettingsSeal.ResetUntrusted(old, out _));
         Assert.True(old.Login.Enabled && old.SshHostKeyPrompt);
         old.RdpCertWarning = false;
-        Assert.Equal(new[] { "RdpCertWarning = false" }, SettingsSeal.ResetUntrusted(old, out _));
+        Assert.Equal(new[] { "RdpCertWarning = false" }, SettingsSeal.ResetUntrusted(old, out _).Select(c => c.Text));
     }
 
     [Theory]
