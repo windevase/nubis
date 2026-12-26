@@ -46,11 +46,33 @@ internal sealed record ShellPrompt(string User, string Host, string? Folder, boo
     /// <summary>안전망: 정규식은 줄 길이에 비례해 끝나게 만들었지만, 그래도 오래 걸리면 그만두고 프롬프트가 아닌 것으로 본다 (UI 스레드가 멈추지 않게)</summary>
     private static readonly TimeSpan Limit = TimeSpan.FromMilliseconds(500);
 
+    /// <summary>이 클래스의 정규식 전부 (Warm 용) — Make 가 채우므로 정규식보다 먼저 만들어져야 한다</summary>
+    private static readonly List<Regex> All = [];
+
     private static Regex Make(string pattern)
     {
         var rx = new Regex(pattern, RegexOptions.Compiled | RegexOptions.CultureInvariant, Limit);
-        try { rx.IsMatch(""); } catch (RegexMatchTimeoutException) { }   // 첫 실행의 컴파일 시간이 한도에 들어가지 않게 미리 한 번
+        All.Add(rx);
         return rx;
+    }
+
+    /// <summary>Warm 이 돌려 보는 글자 — 정규식마다 적어도 하나는 맞아야 한다 (맞지 않는 글자는 매칭 코드까지 가지 않아 준비가 되지 않는다)</summary>
+    private static readonly string[] WarmSamples =
+    [
+        "u@web:~/x (main)$", "u@web:x (main)$", "[u@web ~] (main)$", "[u@web:ORCL ~]$", "[u@web:~]$", "u@web x (main) %", " u@web \uE0B0 ~ \uE0B0",
+        "└─$", "$", "┌──(u㉿web)-[~]", "u@web:~/x", "u@web ~", "u in web in ~", "➜  x", "~/x (main)",
+    ];
+
+    /// <summary>
+    /// 정규식의 매칭 코드는 처음 맞춰 볼 때 만들어진다(하나에 수십 ms, 시간 한도에도 들어간다) — 첫 프롬프트·첫 Enter 때 UI 스레드가
+    /// 멈칫하지 않게 배경 스레드에서 미리 한 번씩 돌린다
+    /// </summary>
+    internal static void Warm()
+    {
+        foreach (var rx in All)
+            foreach (var s in WarmSamples)
+                try { rx.IsMatch(s); }
+                catch (RegexMatchTimeoutException) { }   // 느린 PC: 만드는 시간이 한도를 넘어도 만든 것은 남는다
     }
 
     // ---------- 한 줄 프롬프트 ----------
@@ -63,15 +85,23 @@ internal sealed record ShellPrompt(string User, string Host, string? Folder, boo
     private const string Name = @"[^\s~/:$#%>()\[\]{}<‹][^\s/:]*?";
     private const string NameEnd = @"(?<![=*^!'""?-])";
     private static readonly Regex ColonName = Make($@"(?!.*\s\d{{1,3}}%$){Pre}{User_}@{Host_}:(?<n>{Name}{NameEnd}{LineTails})\s*[$#%]$");
-    /// <summary>"[user@host 폴더]$" (RHEL) — 닫는 괄호 뒤에 꼬리가 와도 된다</summary>
-    private static readonly Regex Bracket = Make($@"{Pre}\[{User_}@{Host_} (?<n>[^\]]+)\]{LineTails}\s*{End}$");
+    /// <summary>"[user@host:값 폴더]$" 의 값 — PS1 의 $ORACLE_SID · \l(터미널 번호). 경로(BracketColon)가 아니다</summary>
+    private const string HostValue = @":[^\s\]~/][^\s\]]*";
+    /// <summary>
+    /// "[user@host 폴더]$" (RHEL) · "[user@host:값 폴더]$" (Oracle 서버) — 닫는 괄호 뒤에 꼬리가 와도 된다.
+    /// 값이 붙은 모양은 끝 글자가 $ # % 일 때만 (MySQL 의 "[root@db:3306 mydb]&gt;" 와 헷갈리지 않게)
+    /// </summary>
+    private static readonly Regex Bracket =
+        Make($@"{Pre}\[{User_}@{Host_}(?:{HostValue}(?=.*[$#%]$))? (?<n>[^\]]+)\]{LineTails}\s*{End}$");
     /// <summary>"[user@host:경로]$"</summary>
     private static readonly Regex BracketColon = Make($@"{Pre}\[{User_}@{Host_}:(?<p>[~/][^\]]*)\]{LineTails}\s*{End}$");
     /// <summary>공백 뒤의 폴더 이름. 괄호로 시작하면 폴더가 아니다 (MySQL 의 "root@localhost [(none)]&gt;")</summary>
     private const string Word = @"[^\s~/()\[\]{}<‹]\S*?";
+    /// <summary>MySQL 의 "root@localhost mydb&gt;" (프롬프트를 \u@\h \d&gt; 로 정한 것) — 끝이 &gt; 인 셸(fish)은 폴더를 ~ · / 부터 그린다</summary>
+    private const string NotDb = @"(?!\S*@localhost\s(?>(?:in\s)?)[^~/\s<][^$#%<>❯➜λ»]*>(?:\s|$))";
     /// <summary>"user@host 폴더 %" (macOS zsh) · "user@host ~/x (main)>" (fish). 폴더는 줄여 그린 것일 수 있어 ~ 와 / 만 믿는다</summary>
     private static readonly Regex Spaced =
-        Make($@"(?!.*\s\d{{1,3}}%$){Pre}{User_}@{Host_}\s(?:in\s)?(?:(?<p>[~/])|[~/]{Text}|{Word}{LineTails})\s*{End}$");
+        Make($@"(?!.*\s\d{{1,3}}%$){Pre}{NotDb}{User_}@{Host_}\s(?:in\s)?(?:(?<p>[~/])|[~/]{Text}|{Word}{LineTails})\s*{End}$");
     /// <summary>powerline (agnoster 등) — 칸 사이와 끝이 화살 글자</summary>
     private static readonly Regex Powerline = Make($@"^[\s\uE0B0-\uE0D4]*{User_}@{Host_}\s*[\uE0B0-\uE0D4].*[\uE0B0-\uE0D4]$");
 
@@ -143,8 +173,8 @@ internal sealed record ShellPrompt(string User, string Host, string? Folder, boo
     private const string EndThenText = End + @"(?:\s|$)";
     private static readonly Regex Leading = Make(
         $@"{Pre}(?:{User_}@{Host_}:(?:[~/].*?{EndThenText}|{Name}{NameEnd}{Tails(EndThenText)}\s*[$#%](?:\s|$))" +
-        $@"|\[{User_}@{Host_}[ :][^\]]+\]{Tails(End)}\s*{End}" +
-        $@"|{User_}@{Host_}\s(?:[~/]{Text}|{Word}{Tails(EndThenText)})\s*{EndThenText})");
+        $@"|\[{User_}@{Host_}(?:(?: [^\]]+|:[~/][^\]]*)\]{Tails(End)}\s*{End}|:[^\]~/][^\]]*\]{Tails(End)}\s*[$#%])" +
+        $@"|{NotDb}{User_}@{Host_}\s(?:in\s)?(?:[~/]{Text}|{Word}{Tails(EndThenText)})\s*{EndThenText})");
 
     /// <summary>줄 맨 앞의 프롬프트 — 뒤에 명령이 있어도 된다 ("ubuntu@web:~$ ssh db"). 프롬프트가 없으면 null</summary>
     internal static (string User, string Host)? AtLineStart(string line)
@@ -155,8 +185,11 @@ internal sealed record ShellPrompt(string User, string Host, string? Folder, boo
         catch (RegexMatchTimeoutException) { return null; }
     }
 
-    /// <summary>호스트가 보이지 않는 셸 프롬프트로 보이는 줄: "$" · "bash-5.1$" · "web%" · "❯" · oh-my-zsh 의 "➜  폴더 …". 진행률("45%")은 아니다</summary>
-    private static readonly Regex Hostless = Make(@"^(?:➜\s.*|[^\s@]{0,40}(?:[$#❯➜λ»]|(?<!\d)%))$");
+    /// <summary>
+    /// 호스트가 보이지 않는 셸 프롬프트로 보이는 줄: "$" · "bash-5.1$" · "web%" · "❯" · oh-my-zsh 의 "➜  폴더 …" · SUSE root 의 "web:/etc #" ·
+    /// alpine 의 "/app #". 진행률("45%")은 아니다
+    /// </summary>
+    private static readonly Regex Hostless = Make(@"^(?:➜\s.*|[^\s@]{0,40}(?:[$#❯➜λ»]|(?<!\d)%)|(?:[\w.-]+:)?[~/]\S*\s[$#])$");
 
     /// <summary>
     /// 커서 줄이 사용자·호스트·폴더를 알 수 없는 셸 프롬프트로 보이는가. 그러면 전에 다른 프롬프트에서 읽은 폴더는 지금 폴더가 아닐 수 있다

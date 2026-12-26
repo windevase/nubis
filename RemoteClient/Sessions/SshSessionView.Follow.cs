@@ -24,6 +24,8 @@ public sealed partial class SshSessionView
     private string? _otherHost;
     /// <summary>다른 서버에 있는 동안 화면에서 "Connection to … closed." 를 봤다 (그 뒤로 호스트가 보이는 프롬프트는 아직)</summary>
     private bool _closedSeen;
+    /// <summary>프롬프트를 지켜보지 않는 동안 Enter 줄로 다른 서버에 들어간 것을 알았다 — 다음에 프롬프트를 볼 때 알린다</summary>
+    private bool _enteredByLine;
     /// <summary>
     /// 다른 서버(_otherHost)에 들어갔다가 나온 것 같은데 프롬프트에 호스트가 보이지 않아(oh-my-zsh 기본 테마 · "$") 지금 어디인지 모른다 —
     /// 폴더·사용자는 계속 따라가지 않되, 옛 호스트 안에 있다고 단정하지 않는다
@@ -39,18 +41,25 @@ public sealed partial class SshSessionView
         _commandEntered = false;
         _otherHost = null;
         _closedSeen = false;
+        _enteredByLine = false;
         _promptSeq++;   // 앞 연결의 프롬프트로 서버에 묻던 것은 버린다
         ResetUserFollow();
         _userSwitch.Reset();
     }
 
-    /// <summary>Enter 를 친 줄에 호스트가 보이면 지금 어디인지 안다 — 프롬프트를 지켜보지 않을 때(패널이 닫힘)도 옛 판단이 남지 않게</summary>
+    /// <summary>
+    /// Enter 를 친 줄에 호스트가 보이면 지금 어디인지 안다 — 프롬프트를 지켜보지 않을 때(패널이 닫힘)도 옛 판단이 남지 않고,
+    /// 다른 서버에서 띄운 프로그램(mysql · 비밀번호 질문)의 화면에서도 그 서버를 안다. 로그인한 서버의 이름을 모르면
+    /// CheckOtherHost 처럼 떠났을 수 있을 때만 다른 서버로 본다
+    /// </summary>
     private void NoteEnterLine(string? enterLine)
     {
         if (enterLine == null || TerminalCwd.LeadingPrompt(enterLine) is not { } p) return;
         _userSwitch.AtKnownPrompt();
         _closedSeen = false;
-        if (_otherHost != null) _otherHost = _loginHost != null && TerminalCwd.SameHost(p.Host, _loginHost) ? null : p.Host;
+        var other = _loginHost != null ? !TerminalCwd.SameHost(p.Host, _loginHost) : _otherHost != null || _userSwitch.MayHaveLeft;
+        if (other && _otherHost == null) _enteredByLine = true;
+        _otherHost = other ? p.Host : null;
     }
 
     /// <summary>
@@ -67,7 +76,7 @@ public sealed partial class SshSessionView
     /// <summary>연결 직후 첫 프롬프트가 그려지길 기다려 그 호스트 이름을 기억한다 (최대 약 15초)</summary>
     private async Task CaptureLoginHostAsync(int gen)
     {
-        _ = Task.Run(() => ShellPrompt.Read("$"));   // 정규식을 준비하는 시간(0.2초쯤)을 UI 스레드에서 쓰지 않게 첫 프롬프트를 기다리는 동안
+        _ = Task.Run(ShellPrompt.Warm);   // 첫 프롬프트를 기다리는 동안
         for (var i = 0; i < 30 && _loginHost == null; i++)
         {
             await Task.Delay(500);
@@ -165,11 +174,22 @@ public sealed partial class SshSessionView
     /// 패널이 스스로 따라가도 되는 폴더인가. autofs 의 /net/이름 · 네트워크 경로(//서버/공유)는 열어 보기만 해도 서버가 그 이름의 다른 서버로 접속한다 —
     /// 폴더는 서버 출력(OSC 7 · 프롬프트)이 정하므로 자동 승인된 printf 하나로도 그 접속을 일으킬 수 있다. 사용자가 패널에서 직접 가는 것은 막지 않는다
     /// </summary>
-    internal static bool MayAutoFollow(string path) =>
-        !ReadOnlyCommands.ReachesAutomount(path, cd: true) && !McpSftpRules.LooksLikeNetworkPath(path);
+    /// <param name="home">패널의 홈 폴더 — 홈이 /net/이름 아래인 서버는 로그인할 때 이미 그 이름에 접속했으므로 같은 이름 아래는 따라간다</param>
+    internal static bool MayAutoFollow(string path, string home)
+    {
+        if (McpSftpRules.LooksLikeNetworkPath(path)) return false;
+        if (AutomountRoot(home) is { } root && (path == root || path.StartsWith(root + "/", StringComparison.Ordinal)) && !path.Split('/').Contains(".."))
+            path = path[root.Length..];   // 그 아래에 또 있는 net 은 아래에서 그대로 본다
+        return !ReadOnlyCommands.ReachesAutomount(path, cd: true);
+    }
+
+    /// <summary>"/net/fs1/home/u" → "/net/fs1". 그런 홈이 아니면 null</summary>
+    private static string? AutomountRoot(string home) =>
+        home.Split('/') is ["", "net", { Length: > 0 } name, ..] && name is not ("." or "..") ? "/net/" + name : null;
 
     /// <summary>터미널을 따라 패널을 옮긴다 — 모든 자동 이동은 이것을 거친다</summary>
-    private static Task AutoFollowAsync(SftpPanel panel, string path) => MayAutoFollow(path) ? panel.FollowAsync(path) : Task.CompletedTask;
+    private static Task AutoFollowAsync(SftpPanel panel, string path) =>
+        MayAutoFollow(path, panel.Home) ? panel.FollowAsync(path) : Task.CompletedTask;
 
     private async Task FollowHostlessCwdAsync(string cwd, int gen)
     {
@@ -195,7 +215,8 @@ public sealed partial class SshSessionView
         _closedSeen = false;
         LearnLoginHostFromPrompt(screen);
         var other = TerminalCwd.OtherHost(screen, _loginHost, _userSwitch.MayHaveLeft);
-        var entered = other != null && _otherHost == null;
+        var entered = other != null && (_otherHost == null || _enteredByLine);
+        _enteredByLine = false;
         _otherHost = other;
         if (other == null) return false;
         _lastCwd = null;   // 다른 서버가 알린 폴더일 수 있다. 돌아오면 이 서버의 셸이 다시 알려 주거나 프롬프트로 읽는다
@@ -203,13 +224,28 @@ public sealed partial class SshSessionView
         return true;
     }
 
+    /// <summary>ssh 가 끝나거나(exit) 끊기며(오래 두어 Broken pipe · Timeout) 남기는 문구</summary>
+    private const string ClosedText =
+        @"(?:(?:Shared connection|Connection) to \S+ closed(?: by remote host)?\.?" +
+        @"|(?:client_loop|(?:ssh_)?packet_write_(?:wait|poll)|Read from remote host \S+): \S.*|Write failed: Broken pipe" +
+        @"|Timeout, server \S+ not responding\.?|Connection (?:reset|closed) by (?:user \S+ )?\S+ port \d+)$";
+    /// <summary>끊긴 문구가 줄 맨 앞이나, 두 줄 프롬프트의 커서 줄("└─$ ") · 호스트 없는 프롬프트("$ ") 바로 뒤에 있다</summary>
     private static readonly Regex ConnectionClosed =
-        new(@"^(?:Shared connection|Connection) to \S+ closed(?: by remote host)?\.?$", RegexOptions.Compiled | RegexOptions.CultureInvariant);
+        new(@"^(?:(?:[└╰][─\-╼>]*\s*)?[$#%❯➜λ»]\s+)?" + ClosedText, RegexOptions.Compiled | RegexOptions.CultureInvariant);
+    /// <summary>끊긴 문구가 커서가 기다리던 프롬프트에 이어서 나왔다 ("u@db:~$ client_loop: send disconnect: Broken pipe")</summary>
+    private static readonly Regex ClosedAtPrompt = new(@"[$#%>❯➜λ»]\s*" + ClosedText, RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
-    /// <summary>ssh 가 끝나며 남긴 "Connection to db closed." 가 보이고, 그 아래에 호스트가 보이는 프롬프트가 없는가</summary>
-    internal static bool SawConnectionClosed(string screen) =>
-        screen.Replace("\r", "").Split('\n').Reverse()
-            .TakeWhile(l => TerminalCwd.LeadingPrompt(l) == null).Any(l => ConnectionClosed.IsMatch(l.TrimEnd()));
+    /// <summary>ssh 가 끝나며 남긴 "Connection to db closed." 나 끊긴 문구가 보이고, 그 아래에 호스트가 보이는 프롬프트가 없는가</summary>
+    internal static bool SawConnectionClosed(string screen)
+    {
+        foreach (var raw in screen.Replace("\r", "").Split('\n').Reverse())
+        {
+            var line = raw.TrimEnd();
+            if (TerminalCwd.LeadingPrompt(line) != null) return ClosedAtPrompt.IsMatch(line);
+            if (ConnectionClosed.IsMatch(line)) return true;
+        }
+        return false;
+    }
 
     /// <summary>터미널이 이 서버로 돌아왔는지 모름을 알린다 (사용자가 경로를 눌러 이 서버에서 열 때)</summary>
     private void ShowMaybeBackNotice() =>

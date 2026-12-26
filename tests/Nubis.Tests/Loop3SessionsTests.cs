@@ -21,7 +21,7 @@ public class Loop3SessionsTests
     public static TheoryData<string, string> 되짚기를_부르는_줄()
     {
         var data = new TheoryData<string, string>();
-        foreach (var head in new[] { "a@b x", "[a@b x]", "[a@b:~/x]", "a@b:x" })
+        foreach (var head in new[] { "a@b x", "[a@b x]", "[a@b:~/x]", "a@b:x", "[a@b:x x]", "a@localhost x" })
             foreach (var unit in new[] { " on a", " <>", " ✗", " (a)", "()", " \uE0A0", " git:", " *(a)" })
                 data.Add(head, unit);
         return data;

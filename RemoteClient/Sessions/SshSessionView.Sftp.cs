@@ -178,7 +178,7 @@ public sealed partial class SshSessionView
     private async Task<PickedFolder?> CheckedFolderAsync(string screen, SftpPanel panel)
     {
         if (TerminalCwd.Ambiguous(screen, panel.Home) is not { } candidates) return null;
-        if (!candidates.Paths.All(MayAutoFollow)) return new(null);   // 있는지 묻기만 해도 다른 서버로 접속할 수 있는 경로
+        if (!candidates.Paths.All(p => MayAutoFollow(p, panel.Home))) return new(null);   // 있는지 묻기만 해도 다른 서버로 접속할 수 있는 경로
         var runAs = panel.RunAs;
         if (_pickedFolder is { } known && known.First == candidates.Paths[0] && known.RunAs == runAs) return new(known.Folder);
         var folder = await panel.PickFolderAsync(candidates);
