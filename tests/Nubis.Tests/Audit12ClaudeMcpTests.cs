@@ -7,6 +7,7 @@ using Xunit;
 
 namespace Nubis.Tests;
 
+[Collection("settings")]
 public class Audit12ClaudeMcpTests
 {
     private static bool Sh(string cmd) => ReadOnlyCommands.IsReadOnly(cmd, CommandShell.Sh);
