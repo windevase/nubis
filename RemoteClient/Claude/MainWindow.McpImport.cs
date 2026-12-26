@@ -295,6 +295,8 @@ public partial class MainWindow
                       (args.ActiveWithinDays is { } days ? $" active_within_days={days}" : "") + $" resolve_ip={args.ResolveIp}";
 
         string? user = null, password = null;
+        // 636 이 막혔을 때의 안내("dc:389")를 보고 Claude 가 포트를 바꿔 다시 부를 수 있다 — 인증서로 서버를 확인하지 않는다는 것을 인증 전에 알린다
+        var plainPort = ActiveDirectoryImport.PlainPortNotice(args.Server, domain) is { } notice ? "\n\n" + notice : "";
         // 현재 Windows 로그인(Negotiate)으로 Claude 가 정한 서버·다른 도메인에 접속하면 그 서버가 이 PC 사용자의 Windows 인증(NTLM)을 받는다
         // (네트워크 경로(UNC)를 읽지 않는 것과 같은 이유) — 이 PC 의 도메인을 DNS 로 찾는 기본 조회가 아니면 조회 전에 승인
         if (args.AdVault == null && (args.Server != null || ownDomain == null || !domain.TrimEnd('.').Equals(ownDomain.TrimEnd('.'), StringComparison.OrdinalIgnoreCase)))
@@ -307,7 +309,7 @@ public partial class MainWindow
                 // 미리보기 때 승인한 것과 같은 조회(같은 도메인·서버·조건)를 apply 에서 다시 하는 경우는 한 번만 승인을 재사용한다
                 if (args.Apply && TakeAdApproval(approvalKey)) { reused = true; return true; }
                 var yes = await AskApprovalAsync("import_hosts", L.T("Claude 가 현재 Windows 로그인으로 Active Directory 조회를 요청합니다"),
-                    L.T("이 PC 의 도메인이 아니거나 서버를 직접 지정한 조회입니다. 현재 Windows 로그인 정보로 아래 서버에 인증해 컴퓨터 목록을 읽습니다. 사내 도메인 컨트롤러가 아니면 그 서버가 Windows 인증(NTLM)을 받게 되니 주소를 확인하세요."),
+                    L.T("이 PC 의 도메인이 아니거나 서버를 직접 지정한 조회입니다. 현재 Windows 로그인 정보로 아래 서버에 인증해 컴퓨터 목록을 읽습니다. 사내 도메인 컨트롤러가 아니면 그 서버가 Windows 인증(NTLM)을 받게 되니 주소를 확인하세요.") + plainPort,
                     new[] { L.F("도메인: {0}", domain), L.F("도메인 컨트롤러: {0}", args.Server ?? domain) }, command);
                 if (yes && !args.Apply) RememberAdApproval(approvalKey);
                 return yes;
@@ -332,7 +334,7 @@ public partial class MainWindow
                 var approvalKey = $"{command}|vault:{v.Id}|{v.Username}";
                 var reused = args.Apply && TakeAdApproval(approvalKey);
                 if (!reused && !await AskApprovalAsync("import_hosts", L.T("Claude 가 Vault 계정으로 Active Directory 조회를 요청합니다"),
-                        L.T("아래 Vault 계정의 사용자명·비밀번호로 도메인 컨트롤러에 로그인해 컴퓨터 목록을 읽습니다. 서버가 사내 도메인 컨트롤러가 맞는지 확인하세요. 비밀번호는 Claude 에 전달되지 않습니다."),
+                        L.T("아래 Vault 계정의 사용자명·비밀번호로 도메인 컨트롤러에 로그인해 컴퓨터 목록을 읽습니다. 서버가 사내 도메인 컨트롤러가 맞는지 확인하세요. 비밀번호는 Claude 에 전달되지 않습니다.") + plainPort,
                         new[] { L.F("Vault 계정: {0} ({1})", v.Name, v.Username), L.F("도메인 컨트롤러: {0}", args.Server ?? domain) }, command))
                 {
                     AuditLog.Write("import_hosts", auditTargets, command, "AD 조회 거부");

@@ -81,8 +81,13 @@ public sealed class ImportRow : INotifyPropertyChanged
     public string Message { get; }
     /// <summary>점프 서버로 연결될 호스트 (ImportedHost · HostEntry, 찾지 못했으면 null)</summary>
     internal object? JumpTarget { get; init; }
+    /// <summary>등록하면 거치게 될 점프 서버 "bastion (2.2.2.2)". "" = 거치지 않음 (찾지 못함 · 한 단계 제한), null = 계산하지 않은 줄</summary>
+    internal string? JumpLabel { get; init; }
     /// <summary>등록하면 거치게 될 점프 서버 안내 ("점프 서버 bastion (2.2.2.2)", 없으면 null)</summary>
-    internal string? JumpText { get; init; }
+    internal string? JumpText => JumpLabel is { Length: > 0 } j ? L.F("점프 서버 {0}", j) : null;
+    /// <summary>사설 · 공인 IP 를 둘 다 읽은 새 호스트에서 접속 주소가 아닌 쪽 ("공인 1.2.3.4", 없으면 null)</summary>
+    internal string? OtherAddressText => Status != ImportStatus.New || Host is not { HasPublicIp: true } h ? null
+        : h.UsePublicIp ? L.F("사설 {0}", h.Address) : L.F("공인 {0}", h.PublicIp);
 
     /// <summary>체크할 수 있는 줄 — 새 호스트, 또는 클라우드가 아닌 기존 호스트 (갱신 옵션용)</summary>
     public bool IsSelectable => Status == ImportStatus.New || (Status == ImportStatus.Existing && Existing is { IsCloud: false });
@@ -106,7 +111,7 @@ public sealed class ImportRow : INotifyPropertyChanged
     // 가져온 그룹이 없으면 기존 그룹이 남고(앞에 붙일 이름만으로 바뀌지 않음), 고른 Vault 는 새 호스트에만 연결된다
     public string NameText => (Update?.NewLabel ?? Existing?.DisplayName) is { Length: > 0 } now ? now : Host?.Label is { Length: > 0 } l ? l
         : (ImportMerge.CleanText(Source.Name).Trim().Length > 0 ? ImportMerge.CleanText(Source.Name).Trim() : ImportMerge.CleanText(Source.Address).Trim());
-    public string AddressText => Host?.Address ?? ImportMerge.CleanText(Source.Address).Trim();
+    public string AddressText => Host?.EffectiveAddress ?? ImportMerge.CleanText(Source.Address).Trim();
     public string PortText => Host?.Port.ToString() ?? Source.Port?.ToString() ?? "";
     public string ProtocolText => Host != null ? Host.ProtocolText : Source.Protocol switch
     {
@@ -127,8 +132,8 @@ public sealed class ImportRow : INotifyPropertyChanged
         ImportStatus.Duplicate => L.T("중복"),
         _ => L.T("오류"),
     };
-    /// <summary>메모 칸: 경고가 있으면 앞에, 그다음 점프 서버 · 원본 메모·OS</summary>
-    public string DetailText => string.Join(" · ", new[] { Message, JumpText, Source.Note, Source.Os }.Where(s => !string.IsNullOrWhiteSpace(s)).Select(s => ImportMerge.CleanText(s).Trim()));
+    /// <summary>메모 칸: 경고가 있으면 앞에, 그다음 점프 서버 · 사설/공인 IP · 원본 메모·OS</summary>
+    public string DetailText => string.Join(" · ", new[] { Message, JumpText, OtherAddressText, Source.Note, Source.Os }.Where(s => !string.IsNullOrWhiteSpace(s)).Select(s => ImportMerge.CleanText(s).Trim()));
 
     /// <summary>줄 툴팁 (메모가 없으면 null — 빈 툴팁을 띄우지 않게)</summary>
     public string? DetailTip => DetailText is { Length: > 0 } t ? t : null;

@@ -27,7 +27,7 @@ public static partial class TableImport
     /// <summary>행당 저장할 최대 열 수</summary>
     public const int MaxColumns = 128;
 
-    private enum Field { Name, Address, Host, Id, Port, Protocol, Group, User, Os, Note, Jump, Password }
+    private enum Field { Name, Address, WeakAddress, Host, Id, Port, Protocol, Group, User, Os, Note, Jump, Password }
 
     /// <summary>머리글 동의어 (정규화한 형태로 비교: 소문자, 공백 · _ · - · . 등 제거)</summary>
     private static readonly Dictionary<string, Field> HeaderNames = BuildHeaderNames();
@@ -48,7 +48,7 @@ public static partial class TableImport
         Add(Field.Group, "group", "그룹", "분류", "환경", "folder", "폴더", "env", "environment", "category", "카테고리", "구분",
             "project", "프로젝트");
         Add(Field.User, "user", "username", "user name", "사용자", "사용자명", "계정", "계정명", "login", "login id", "account", "user id", "userid",
-            "아이디", "접속 id", "로그인 id", "ssh id", "login user", "로그인 계정", "접속 사용자");
+            "아이디", "사용자 id", "계정 id", "접속 id", "로그인 id", "ssh id", "login user", "로그인 계정", "접속 사용자");
         Add(Field.Os, "os", "운영체제", "운영 체제", "platform", "플랫폼", "os type", "os name", "operating system",
             "os 종류", "os 버전", "os version", "운영체제 종류", "운영체제 버전", "os 정보", "guest os", "게스트 os", "platform details", "플랫폼 세부 정보");
         Add(Field.Note, "note", "notes", "설명", "비고", "description", "purpose", "용도", "memo", "메모", "comment", "comments",
@@ -90,73 +90,75 @@ public static partial class TableImport
         if (first < 0) return result;
 
         var (headerRow, map, _) = FindHeader(rows);
-        bool noAddressColumn = false;
-        bool passwordWarned = false;
-        if (map != null)
-        {
-            if (map.ContainsKey(Field.Password))
-            {
-                result.Warnings.Add(L.T("비밀번호 열은 가져오지 않습니다. 계정은 등록할 때 Vault 로 지정하세요."));
-                passwordWarned = true;
-            }
-            if (!map.ContainsKey(Field.Address))
-            {
-                noAddressColumn = true;
-                result.Warnings.Add(L.T("주소(IP) 열을 찾지 못했습니다. 이름 열이 주소 형태인 줄만 가져옵니다."));
-            }
-            else UseHostWhenNoIp(rows, headerRow, map);
-            var unused = UnusedHeaders(rows[headerRow], map);
-            const int maxShown = 15;
-            if (unused.Count > 0)
-                result.Warnings.Add(L.F("가져오지 않은 열: {0}", string.Join(", ", unused.Take(maxShown)) + (unused.Count > maxShown ? ", …" : "")));
-        }
+        var sections = map != null ? SplitSections(rows, headerRow, map) : new List<Section>();
+        bool passwordWarned = sections.Any(s => s.Map.ContainsKey(Field.Password));
+        if (passwordWarned)
+            result.Warnings.Add(L.T("비밀번호 열은 가져오지 않습니다. 계정은 등록할 때 Vault 로 지정하세요."));
+        if (sections.Any(s => s.NoAddressColumn))
+            result.Warnings.Add(L.T("주소(IP) 열을 찾지 못했습니다. 이름 열이 주소 형태인 줄만 가져옵니다."));
+        var unused = sections.SelectMany(s => UnusedHeaders(rows, s)).Distinct().ToList();
+        if (unused.Count > 0) result.Warnings.Add(L.F("가져오지 않은 열: {0}", JoinHeaders(unused)));
         var serial = map == null ? SerialColumns(rows) : new HashSet<int>();
 
         var missing = new List<int>();
         var badPort = new List<int>();
         var badUser = new List<int>();
-        var notes = new RowNotes();
+        var badNote = new List<int>();
+        var unnamed = new List<int>();
+        var extraIp = new List<int>();
+        bool urlPassword = false, jumpSecret = false;
         // 엑셀에서 병합한 그룹 칸은 복사하면 첫 줄에만 값이 있고 나머지는 빈 칸 → 위 줄의 그룹으로 채운다
         // 병합 셀은 붙어 있는 줄에만 걸치므로 빈 줄을 만나면 끊는다 (빈 줄로 나눈 다음 묶음은 그룹이 없는 게 의도일 수 있음).
         // 주소가 없어 건너뛴 줄이라도 그룹 칸에 값이 있으면 그 값부터 아래로 채운다
         string? lastGroup = null;
         int filledGroups = 0;
-        bool fillGroups = map != null && map.ContainsKey(Field.Group);
         bool hostLimitHit = false;
+        int sectionIndex = -1;
         for (int i = first; i < rows.Count; i++)
         {
-            if (i == headerRow) continue;
+            if (sectionIndex + 1 < sections.Count && i == sections[sectionIndex + 1].HeaderRow) { sectionIndex++; lastGroup = null; continue; }
             if (IsBlank(rows[i])) { lastGroup = null; continue; }
             var cells = rows[i].Select(c => Narrow(c).Trim()).ToList();
             int rowNo = i + 1;   // 표의 행 번호 (머리글 · 빈 줄 포함, 1부터)
-            notes.PortBad = notes.UserSecret = false;
-            // 머리글보다 위: 제목 줄은 조용히 넘기고, IP 칸이 있는 줄만 머리글 없는 줄로 읽는다 (데이터를 말없이 버리지 않게)
-            bool aboveHeader = i < headerRow;
-            if (aboveHeader && !cells.Any(c => IsIpLiteral(c))) continue;
-            var host = map != null && !aboveHeader ? FromHeader(cells, map, noAddressColumn, notes) : FromCells(cells, serial, notes);
+            var notes = new RowNotes();
+            // 첫 머리글보다 위: 제목 줄은 조용히 넘기고, 주소 칸이 있는 줄만 머리글 없는 줄로 읽는다 (데이터를 말없이 버리지 않게)
+            var section = sectionIndex >= 0 ? sections[sectionIndex] : null;
+            if (section == null && map != null && !IsRowAboveHeader(cells)) continue;
+            var host = section != null ? FromHeader(cells, section, notes) : FromCells(cells, serial, notes);
             if (notes.PortBad) badPort.Add(rowNo);
             if (notes.UserSecret) badUser.Add(rowNo);
-            if (fillGroups && !aboveHeader)
+            if (notes.NoteSecret) badNote.Add(rowNo);
+            if (notes.UnnamedCell) unnamed.Add(rowNo);
+            if (notes.ExtraIp) extraIp.Add(rowNo);
+            urlPassword |= notes.UrlPassword;
+            jumpSecret |= notes.JumpSecret;
+            bool fillGroups = section != null && section.Map.ContainsKey(Field.Group);
+            if (fillGroups)
             {
-                if (CapMeta(NormalizeGroup(CapMeta(Cell(cells, map!, Field.Group)))) is { } rowGroup) lastGroup = rowGroup;
+                if (CapMeta(NormalizeGroup(CapMeta(Cell(cells, section!.Map, Field.Group)))) is { } rowGroup) lastGroup = rowGroup;
                 // "-" 처럼 그룹이 없다고 적은 줄은 위 줄의 그룹으로 채우지 않는다 (빈 칸 = 병합된 셀일 때만)
-                else if (map![Field.Group].Any(g => g < cells.Count && cells[g].Length > 0)) lastGroup = null;
+                else if (section.Map[Field.Group].Any(g => g < cells.Count && cells[g].Length > 0)) lastGroup = null;
             }
             if (host == null) { missing.Add(rowNo); continue; }
             if (result.Hosts.Count >= MaxHosts) { hostLimitHit = true; break; }
             if (fillGroups && host.Group == null && lastGroup != null) { host = host with { Group = lastGroup }; filledGroups++; }
             result.Hosts.Add(host);
         }
-        if (notes.UrlPassword && !passwordWarned)
+        var droppedAddress = sections.SelectMany(s => Enumerable.Range(0, s.Header.Count).Where(c => s.DroppedAddress[c]).Select(c => ShownHeader(s, c))).OfType<string>().Distinct().ToList();
+        if (droppedAddress.Count > 0)
+            result.Warnings.Add(L.F("주소 열이 여러 개라 한 줄에 하나만 접속 주소로 씁니다. 쓰지 않은 값이 있는 열: {0}", JoinHeaders(droppedAddress)));
+        if (extraIp.Count > 0)
+            result.Warnings.Add(L.F("IP 가 여러 개라 첫 번째만 접속 주소로 쓴 줄 ({0}개): {1}", extraIp.Count, FormatRows(extraIp)));
+        if (urlPassword && !passwordWarned)
             result.Warnings.Add(L.T("비밀번호 열은 가져오지 않습니다. 계정은 등록할 때 Vault 로 지정하세요."));
         if (badUser.Count > 0)
             result.Warnings.Add(L.F("사용자 칸에 비밀번호로 보이는 값이 함께 있어 사용자명만 가져온 줄 ({0}개): {1}", badUser.Count, FormatRows(badUser)));
-        if (notes.JumpSecret)
+        if (jumpSecret)
             result.Warnings.Add(L.T("점프 서버 표기에 들어 있던 비밀번호는 가져오지 않았습니다."));
-        if (notes.NoteSecret)
-            result.Warnings.Add(L.T("비밀번호가 적힌 메모는 가져오지 않았습니다."));
-        if (notes.UnnamedCell)
-            result.Warnings.Add(L.T("머리글이 없어 비밀번호일 수 있는 칸은 이름으로 쓰지 않고 주소를 이름으로 했습니다. 이름을 가져오려면 첫 줄에 열 이름(이름 · IP 등)을 넣으세요."));
+        if (badNote.Count > 0)
+            result.Warnings.Add(L.F("비밀번호가 적힌 메모를 가져오지 않은 줄 ({0}개): {1}", badNote.Count, FormatRows(badNote)));
+        if (unnamed.Count > 0)
+            result.Warnings.Add(L.F("머리글이 없어 비밀번호일 수 있는 칸은 이름으로 쓰지 않고 주소를 이름으로 한 줄 ({0}개): {1}. 이름을 가져오려면 첫 줄에 열 이름(이름 · IP 등)을 넣으세요.", unnamed.Count, FormatRows(unnamed)));
         if (hostLimitHit)
             result.Warnings.Add(L.F("호스트가 {0}개를 넘어 나머지는 가져오지 않았습니다.", MaxHosts));
         if (filledGroups > 0)
