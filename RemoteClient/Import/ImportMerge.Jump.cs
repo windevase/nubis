@@ -73,7 +73,7 @@ public static partial class ImportMerge
         var (address, addrPort) = SplitHostPort(h.Address);
         var port = h.Port ?? addrPort ?? d.SshPort;
         var site = SiteOf(h);
-        return index.Find(Protocol.Ssh, address, port, site, CleanText(h.Name))?.Id.ToString("N") ?? "new:" + Key(Protocol.Ssh, address, port) + "|" + site;
+        return index.Find(Protocol.Ssh, address, port, site, CleanText(h.Name))?.Id.ToString("N") ?? "new:" + Key(Protocol.Ssh, address, port) + "|" + site.Ip;
     }
 
     /// <summary>미리보기 · 승인 창에 보일 점프 서버 "이름 (주소:포트)" — 이름만으로는 어떤 서버를 거치는지 알 수 없다</summary>
@@ -118,23 +118,20 @@ public static partial class ImportMerge
         return (s, null);
     }
 
-    /// <summary>점프 서버로 쓸 호스트(가져온 ImportedHost · 기존 HostEntry)를 찾는다 — 미리보기 안내용. 못 찾으면 null</summary>
-    private static object? ResolveJumpTarget(string spec, Dictionary<string, ImportedHost> imported, ref SshLookup? existingSsh, IReadOnlyList<HostEntry> existing, IReadOnlySet<string> sharedIps)
+    /// <summary>
+    /// 점프 서버로 쓸 호스트(가져온 ImportedHost · 기존 HostEntry)를 찾는다 — 미리보기 안내용. 못 찾으면 null.
+    /// site = 이 점프 서버를 거칠 줄의 공인 IP ("" = 모름). 이름 · 주소가 같은 서버가 여러 곳에 있으면 같은 곳의 것만 고른다
+    /// </summary>
+    private static object? ResolveJumpTarget(string spec, string site, SiteMap<ImportedHost> imported, ref SshLookup? existingSsh, IReadOnlyList<HostEntry> existing, IReadOnlySet<string> sharedIps)
     {
         spec = spec.Trim();
-        ImportedHost? t = null;
-        if (!imported.TryGetValue("n:" + spec, out t))
+        if (!imported.TryFind("n:" + spec, site, out var t))
         {
             var (host, port) = ParseJumpSpec(spec);
-            if (host.Length > 0 && !imported.TryGetValue("n:" + host, out t))
-            {
-                var key = port == null ? "a:" + host : "a:" + host + "|" + port.Value.ToString(System.Globalization.CultureInfo.InvariantCulture);
-                imported.TryGetValue(key, out t);
-            }
+            if (host.Length > 0 && !imported.TryFind("n:" + host, site, out t) && !imported.TryFind("a:" + (port is { } p ? PortKey(host, p) : host), site, out t))
+                return ResolveJump(spec, site, existingSsh ??= new SshLookup(existing, sharedIps));
         }
-        if (t != null) return t;
-        existingSsh ??= new SshLookup(existing, sharedIps);
-        return ResolveJump(spec, existingSsh);
+        return t;
     }
 
     private static bool CanResolveJump(string spec, HashSet<string> names, JumpAddressSet addrs)

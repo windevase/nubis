@@ -307,6 +307,7 @@ public partial class MainWindow
         copy.SshBannerOs = null;
         copy.OsDistro = null;
         copy.Os = null;
+        copy.SharedPublicIp = null;
         if (src.IsCloud) copy.Purpose = null;
     }
 

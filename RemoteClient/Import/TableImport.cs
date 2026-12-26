@@ -116,7 +116,7 @@ public static partial class TableImport
         int sectionIndex = -1;
         for (int i = first; i < rows.Count; i++)
         {
-            if (sectionIndex + 1 < sections.Count && i == sections[sectionIndex + 1].HeaderRow) { sectionIndex++; lastGroup = null; continue; }
+            if (sectionIndex + 1 < sections.Count && i == sections[sectionIndex + 1].FirstRow) { i = sections[++sectionIndex].HeaderRow; lastGroup = null; continue; }
             if (IsBlank(rows[i])) { lastGroup = null; continue; }
             var cells = rows[i].Select(c => Narrow(c).Trim()).ToList();
             int rowNo = i + 1;   // 표의 행 번호 (머리글 · 빈 줄 포함, 1부터)

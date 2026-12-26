@@ -29,6 +29,7 @@ public static partial class ImportMerge
             Address = privateIp ?? address,
             PublicIp = publicIp,
             UsePublicIp = privateIp != null,
+            SharedPublicIp = privateIp == null && publicIp == null ? h.SharedPublicIp : null,
             Protocol = proto,
             Port = h.Port ?? addrPort ?? (proto == Protocol.Rdp ? d.RdpPort : d.SshPort),
             Group = ResolveGroup(CleanText(h.Group), d),
@@ -138,14 +139,14 @@ public static partial class ImportMerge
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var addrs = new JumpAddressSet();
         // 가져온 SSH 호스트 색인 (점프 서버가 또 점프 서버를 거치는지 미리 보기 위함) — 이름 · 주소 · 주소|포트
-        var importedJump = new Dictionary<string, ImportedHost>(StringComparer.OrdinalIgnoreCase);
+        var importedJump = new SiteMap<ImportedHost>();
         foreach (var h in list)
         {
             // 점프 서버는 SSH 호스트만 될 수 있다 (등록할 때도 SSH 만 찾음) — RDP 항목 이름으로 "찾음" 이라 미리 보이지 않게
             // 주소가 잘못돼 등록되지 않을 줄도 점프 서버가 될 수 없다
             if (InferProtocol(h) != Protocol.Ssh || AddressError(h) != null) continue;
             var cleanName = CapMetadata(h.Name).Trim();
-            if (cleanName.Length > 0) { names.Add(cleanName); importedJump.TryAdd("n:" + cleanName, h); }
+            if (cleanName.Length > 0) { names.Add(cleanName); importedJump.Add("n:" + cleanName, KnownSite(h), h); }
             if (!string.IsNullOrWhiteSpace(h.Address))
             {
                 var (ha, hp) = SplitHostPort(h.Address);
@@ -153,9 +154,9 @@ public static partial class ImportMerge
                 {
                     var pp = h.Port ?? hp ?? d.SshPort;
                     addrs.Add(ha, pp);
-                    firstByKey.TryAdd(Key(Protocol.Ssh, ha, pp) + "|" + SiteOf(h), (firstByKey.Count, h));
-                    importedJump.TryAdd("a:" + ha, h);
-                    importedJump.TryAdd("a:" + ha + "|" + pp.ToString(System.Globalization.CultureInfo.InvariantCulture), h);
+                    firstByKey.TryAdd(Key(Protocol.Ssh, ha, pp) + "|" + SiteOf(h).Ip, (firstByKey.Count, h));
+                    importedJump.Add("a:" + ha, KnownSite(h), h);
+                    importedJump.Add("a:" + PortKey(ha, pp), KnownSite(h), h);
                 }
             }
         }
@@ -170,8 +171,8 @@ public static partial class ImportMerge
             if (others.IsShared(ip)) continue;
             var port = h.Port ?? SplitHostPort(h.Address).Port ?? d.SshPort;
             addrs.Add(ip, port);
-            importedJump.TryAdd("a:" + ip, h);
-            importedJump.TryAdd("a:" + PortKey(ip, port), h);
+            importedJump.Add("a:" + ip, KnownSite(h), h);
+            importedJump.Add("a:" + PortKey(ip, port), KnownSite(h), h);
         }
         SshLookup? existingSsh = null;
         var keptJump = new HashSet<object>(ReferenceEqualityComparer.Instance);    // 점프가 남는 가져온 줄
@@ -207,19 +208,20 @@ public static partial class ImportMerge
                 else jumpCandidate = true;
             }
 
-            var target = jumpCandidate ? ResolveJumpTarget(jumpSpec, importedJump, ref existingSsh, existing, sharedIps) : null;
+            var target = jumpCandidate ? ResolveJumpTarget(jumpSpec, KnownSite(h).Ip, importedJump, ref existingSsh, existing, sharedIps) : null;
+            if (jumpCandidate && target == null) notes.Add(L.F("점프 서버 '{0}' 에 맞는 서버가 여러 곳에 있어 비워 둡니다.", TruncateSpec(jumpSpec)));
             if (target is ImportedHost t)
             {
                 var (ta, tp) = SplitHostPort(t.Address);
                 var targetKey = Key(Protocol.Ssh, ta, t.Port ?? tp ?? d.SshPort) + "|";
                 // 공인 IP 가 적히지 않은 줄은 같은 주소의 어느 줄과도 중복이다 — 둘 중 먼저 나온 줄이 등록된다
-                var same = new[] { targetKey, targetKey + SiteOf(t) }.Where(firstByKey.ContainsKey).Select(k => firstByKey[k]).ToList();
+                var same = new[] { targetKey, targetKey + SiteOf(t).Ip }.Where(firstByKey.ContainsKey).Select(k => firstByKey[k]).ToList();
                 if (same.Count > 0) target = same.MinBy(x => x.Order).Host;
             }
             var jumpId = JumpId(target, index, d);
 
             // 다른 점프 서버를 거치거나 공인 IP 가 다르면 주소가 같아도 다른 서버
-            var duplicate = !seen.TryAdd(Key(host), SiteOf(h), jumpId);
+            var duplicate = !seen.TryAdd(Key(host), SiteOf(h).Ip, jumpId);
             lines.Add(new PlanLine(h, host, null, notes, target, jumpId, duplicate, sharedNotes[i]));
         }
 
@@ -266,6 +268,7 @@ public static partial class ImportMerge
                 continue;
             }
             if (line.SharedIpNote != null) notes.Add(line.SharedIpNote);
+            if (OtherSiteNote(host, index) is { } siteNote) notes.Add(siteNote);
             // 점프 한 단계 규칙을 Apply 와 같은 순서(줄 순서, 먼저 연결한 쪽이 남음)로 미리 계산한다 — 새로 추가될 줄만
             var jumpLabel = "";
             if (target != null)
@@ -376,7 +379,7 @@ public static partial class ImportMerge
             {
                 // 표의 다른 줄이 이미 맞은 호스트라 건너뛴 줄이면 목록에서 주소로
                 if (!registered.TryGetValue(t, out jump) && taken.Contains(t))
-                    jump = (ssh ??= new SshLookup(existing, plan.SharedIps)).ByAddress(SplitHostPort(t.Address).Host, t.Port ?? SplitHostPort(t.Address).Port ?? plan.Defaults.SshPort);
+                    jump = (ssh ??= new SshLookup(existing, plan.SharedIps)).ByAddress(SplitHostPort(t.Address).Host, t.Port ?? SplitHostPort(t.Address).Port ?? plan.Defaults.SshPort, KnownSite(t).Ip);
                 if (jump == null)
                 {
                     warnings.Add(L.F("{0}: 점프 서버 '{1}' 를 함께 등록하지 않아 비워 두었습니다.", host.DisplayName, TruncateSpec(spec)));

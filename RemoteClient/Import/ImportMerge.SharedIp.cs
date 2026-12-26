@@ -17,9 +17,11 @@ public static partial class ImportMerge
         private readonly Dictionary<string, string> _first = new(StringComparer.Ordinal);
         private readonly HashSet<string> _shared = new(StringComparer.Ordinal);
 
-        public void Add(string ip, string server)
+        /// <summary>기억하고, 다른 서버도 쓰는 주소면 true</summary>
+        public bool Add(string ip, string server)
         {
             if (!_first.TryAdd(ip, server) && _first[ip] != server) _shared.Add(ip);
+            return IsShared(ip);
         }
 
         public bool IsShared(string ip) => _shared.Contains(ip);
@@ -48,7 +50,10 @@ public static partial class ImportMerge
 
     /// <summary>
     /// 가져온 줄에서 여러 서버가 함께 쓰는 공인 IP 를 뺀다: 같은 공인 IP 가 사설 IP 가 다른 여러 줄에 있거나, 목록의 다른 서버가 이미 쓰는 주소.
-    /// 그 줄은 사설 IP 로만 등록한다. 공인 IP 가 접속 주소인 표에서 줄마다 포트가 다르면(NAT 포트 포워딩) 그 주소 · 포트로만 등록한다.
+    /// 그 줄은 사설 IP 로만 등록하고 공인 IP 는 어느 곳의 서버인지 구별할 때만 쓴다(SharedPublicIp).
+    /// 공인 IP 가 접속 주소인 표이고 포트가 줄마다 적혀 있으며 모두 다르면(NAT 포트 포워딩) 그 주소 · 포트로만 등록한다.
+    /// 그 공인 IP 를 쓰는 줄 전체를 보고 정한다 — 한 대만 종류 · 포트가 다르다고 그 서버의 사설 IP 를 버리지 않게.
+    /// 22 · 3389 로만 갈린 표는 기본 포트를 적은 것이라 NAT 로 보지 않는다.
     /// Notes = 줄마다 미리보기에 보일 이유 (없으면 null), Shared = 같은 호스트인지 볼 때 쓰지 않을 공인 IP
     /// </summary>
     private static (List<ImportedHost> Hosts, string?[] Notes, IReadOnlySet<string> Shared) DropSharedPublicIps(
@@ -57,17 +62,27 @@ public static partial class ImportMerge
         var list = hosts.ToList();
         var notes = new string?[list.Count];
         var rowIps = new IpOwners();
-        var rowPorts = new IpOwners();
-        int PortOf(ImportedHost h) => h.Port ?? SplitHostPort(h.Address).Port ?? (InferProtocol(h) == Protocol.Rdp ? d.RdpPort : d.SshPort);
+        var ports = new IpOwners();
+        var notNat = new HashSet<string>(StringComparer.Ordinal);       // 포트로 나눠 쓰지 않는 공인 IP
+        var customPort = new HashSet<string>(StringComparer.Ordinal);   // 22 · 3389 가 아닌 포트가 있는 공인 IP
+        int? WrittenPort(ImportedHost h) => h.Port ?? SplitHostPort(h.Address).Port;
+        void AddPort(string ip, int port, string server)
+        {
+            if (port is not (22 or 3389)) customPort.Add(ip);
+            if (ports.Add(PortKey(ip, port), server)) notNat.Add(ip);
+        }
         foreach (var h in list)
         {
             var p = PairOf(h);
             if (p.Public.Length == 0) continue;
             rowIps.Add(p.Public, p.Private ?? "");
-            rowPorts.Add(PortKey(p.Public, PortOf(h)), p.Private ?? "");
+            AddPort(p.Public, WrittenPort(h) ?? (InferProtocol(h) == Protocol.Rdp ? d.RdpPort : d.SshPort), p.Private ?? "");
+            if (p.Private != null && p.Private != p.Public && WrittenPort(h) == null) notNat.Add(p.Public);
         }
 
         var listIps = new IpOwners();
+        ports = new IpOwners();   // 목록의 호스트끼리만 — 표의 줄과는 아래에서 IsOtherServer 로 비교한다
+        var dropped = new HashSet<string>(StringComparer.Ordinal);   // 앞서 가져올 때 이미 여러 서버가 쓴다고 본 공인 IP
         var users = new Dictionary<string, List<HostEntry>>(StringComparer.Ordinal);       // 주소 → 그 주소를 쓰는 목록의 호스트
         var portUsers = new Dictionary<string, List<HostEntry>>(StringComparer.Ordinal);   // 주소|포트 → 〃
         foreach (var e in existing)
@@ -75,6 +90,11 @@ public static partial class ImportMerge
             var primary = IpKey(e.PrimaryAddress);
             if (e.HasPublicIp) listIps.Add(IpKey(e.PublicIp), IpKey(e.PublicIp) == primary ? "" : primary);
             else if (primary.Length > 0) listIps.Add(primary, "");
+            if (SiteOf(e) is { Ip.Length: > 0 } site && site.Ip != primary)
+            {
+                AddPort(site.Ip, e.Port, primary);
+                if (site.Shared) { dropped.Add(site.Ip); notNat.Add(site.Ip); }
+            }
             foreach (var a in Addresses(e).Select(IpKey).Distinct())
             {
                 AddTo(users, a, e);
@@ -83,29 +103,34 @@ public static partial class ImportMerge
         }
 
         var shared = rowIps.Shared.Concat(listIps.Shared).ToHashSet(StringComparer.Ordinal);
+        foreach (var h in list)
+        {
+            var p = PairOf(h);
+            if (p is { Private: not null, PublicFirst: true } && WrittenPort(h) is { } port
+                && portUsers.GetValueOrDefault(PortKey(p.Public, port))?.Exists(e => IsOtherServer(e, p, h.Name)) == true) notNat.Add(p.Public);
+        }
         for (var i = 0; i < list.Count; i++)
         {
             var h = list[i];
             var p = PairOf(h);
             if (p.Private == null || p.Private == p.Public) continue;
-            var rowShared = rowIps.IsShared(p.Public);
+            var rowShared = rowIps.IsShared(p.Public) || dropped.Contains(p.Public);
             var other = rowShared ? null : users.GetValueOrDefault(p.Public)?.Find(e => IsOtherServer(e, p, h.Name));
             if (!rowShared && other == null) continue;
             shared.Add(p.Public);
 
             if (p.PublicFirst)
             {
-                var portKey = PortKey(p.Public, PortOf(h));
-                if (!rowPorts.IsShared(portKey) && portUsers.GetValueOrDefault(portKey)?.Exists(e => IsOtherServer(e, p, h.Name)) != true)
+                if (customPort.Contains(p.Public) && !notNat.Contains(p.Public))
                 {
                     list[i] = h with { PrivateIp = null };
                     notes[i] = L.F("공인 IP {0} 를 여러 서버가 포트로 나눠 쓰므로 이 주소와 포트로만 등록하고 사설 IP {1} 는 저장하지 않습니다.", p.Public, p.Private);
                     continue;
                 }
                 // 이름 칸이 없어 공인 IP 를 이름으로 채운 줄은 이름도 사설 IP 로 (여러 호스트가 같은 공인 IP 를 이름으로 갖지 않게)
-                list[i] = h with { Address = h.PrivateIp!, PrivateIp = null, Port = h.Port ?? SplitHostPort(h.Address).Port, Name = IsAddressName(h.Name, h.Address) ? h.PrivateIp! : h.Name };
+                list[i] = h with { Address = h.PrivateIp!, PrivateIp = null, SharedPublicIp = p.Public, Port = WrittenPort(h), Name = IsAddressName(h.Name, h.Address) ? h.PrivateIp! : h.Name };
             }
-            else list[i] = h with { PublicIp = null };
+            else list[i] = h with { PublicIp = null, SharedPublicIp = p.Public };
             notes[i] = other != null
                 ? L.F("공인 IP {0} 는 목록의 '{1}' 도 쓰는 주소라 저장하지 않고 사설 IP 로만 등록합니다.", p.Public, other.DisplayName)
                 : L.F("공인 IP {0} 는 여러 서버가 함께 쓰는 주소라 저장하지 않고 사설 IP 로만 등록합니다.", p.Public);
@@ -132,15 +157,55 @@ public static partial class ImportMerge
     }
 
     /// <summary>
-    /// 사설 IP 는 같지만 서로 다른 곳의 서버인가 (사이트마다 겹치는 사설 IP): 공인 IP 를 둘 다 알고 서로 다를 때.
-    /// 이름이 같으면 공인 IP 가 바뀐 같은 서버로 보고, 바꾸지 않는 클라우드 호스트는 전처럼 주소만 본다
+    /// 서버가 있는 곳 — 접속 주소가 같은(사설 IP 가 겹치는) 서버끼리 구별하는 공인 IP. "" = 모름.
+    /// Shared = 여러 서버가 함께 쓰는 공인 IP 라 접속에는 쓰지 않는 값
     /// </summary>
-    private static bool IsOtherSite(string? publicIp, string name, HostEntry e) =>
-        !e.IsCloud && !string.IsNullOrWhiteSpace(publicIp) && e.HasPublicIp && !e.Label.Trim().Equals(name.Trim(), StringComparison.OrdinalIgnoreCase)
-        && IpKey(publicIp) != IpKey(e.PublicIp);
+    private readonly record struct Site(string Ip, bool Shared)
+    {
+        public static readonly Site Unknown = new("", false);
+    }
 
-    /// <summary>사설 IP 로 접속하는 줄에 함께 적힌 공인 IP ("" = 없음) — 접속 주소가 같은 줄끼리 구별할 때 쓴다</summary>
-    private static string SiteOf(ImportedHost h) => PairOf(h) is { Private: not null, PublicFirst: false } p ? p.Public : "";
+    /// <summary>사설 IP 로 접속하는 줄에 함께 적힌 공인 IP</summary>
+    private static Site SiteOf(ImportedHost h) =>
+        h.SharedPublicIp != null ? new Site(IpKey(h.SharedPublicIp), true)
+        : PairOf(h) is { Private: not null, PublicFirst: false } p ? new Site(p.Public, false) : Site.Unknown;
+
+    /// <summary>줄에 적힌 공인 IP (공인 IP 로 접속하는 줄도) — 이름 · 사설 IP 가 같은 점프 서버를 구별할 때 쓴다</summary>
+    private static Site KnownSite(ImportedHost h) =>
+        PairOf(h) is { Private: not null, PublicFirst: true } p ? new Site(p.Public, false) : SiteOf(h);
+
+    /// <summary>목록 호스트의 공인 IP (접속에 쓰는 값, 없으면 가져올 때 구별용으로 남긴 값)</summary>
+    private static Site SiteOf(HostEntry e) =>
+        e.HasPublicIp ? new Site(IpKey(e.PublicIp), false)
+        : !string.IsNullOrWhiteSpace(e.SharedPublicIp) ? new Site(IpKey(e.SharedPublicIp), true) : Site.Unknown;
+
+    /// <summary>
+    /// 주소(사설 IP)는 같지만 서로 다른 곳의 서버인가 (사이트마다 겹치는 사설 IP). site · name · address = 가져온 줄.
+    /// 한 서버만 쓰는 공인 IP: 둘 다 알고 서로 다를 때 — 이름이 같으면 공인 IP 가 바뀐 같은 서버로 보고, 바꾸지 않는 클라우드 호스트는 주소만 본다.
+    /// 여러 서버가 함께 쓰는 공인 IP: 그 값이 다르면 언제나 다른 곳이고, 목록의 호스트가 공인 IP 를 모르면 이름이 같을 때만 같은 서버로 본다 —
+    /// 구별할 수 없는데 맞추면 다른 곳의 호스트 이름을 바꾸거나 다른 곳의 점프 서버를 거쳐 로그인한다
+    /// </summary>
+    private static bool IsOtherSite(Site site, string name, string address, HostEntry e)
+    {
+        if (site.Ip.Length == 0) return false;
+        var own = SiteOf(e).Ip;
+        if (site.Shared && own.Length > 0) return own != site.Ip;
+        var sameName = e.Label.Trim().Equals(name.Trim(), StringComparison.OrdinalIgnoreCase);
+        return site.Shared ? !sameName && !IsAddressName(name, address) : !e.IsCloud && own.Length > 0 && !sameName && own != site.Ip;
+    }
+
+    /// <summary>새 호스트로 본 줄과 주소가 같은 다른 곳의 호스트가 목록에 있으면 그 안내 (없으면 null)</summary>
+    private static string? OtherSiteNote(HostEntry host, ExistingIndex index)
+    {
+        var site = SiteOf(host);
+        if (site.Ip.Length == 0) return null;
+        foreach (var e in index.Candidates(host, samePublic: false))
+            if (IsOtherSite(site, host.Label, host.Address, e))
+                return SiteOf(e).Ip.Length > 0
+                    ? L.F("목록의 '{0}' 와 사설 IP 는 같지만 공인 IP 가 달라 다른 서버로 봅니다. 같은 서버면 선택을 해제하세요.", e.DisplayName)
+                    : L.F("목록의 '{0}' 와 사설 IP 는 같지만 같은 서버인지 알 수 없어 새 호스트로 봅니다. 같은 서버면 선택을 해제하세요.", e.DisplayName);
+        return null;
+    }
 
     /// <summary>
     /// 앞 줄과의 중복 판정. 종류 · 주소 · 포트가 같아도 점프 서버를 둘 다 알고 서로 다르거나, 공인 IP 를 둘 다 알고 서로 다르면 다른 서버다
