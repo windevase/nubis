@@ -88,8 +88,11 @@ public static partial class McpHelpers
     internal static string SecretForAudit(string text, string why) =>
         $"({why} — 원문 가림, {text.Length}자)";
 
+    /// <summary>다른 서버 이름, 아니면 돌아왔는지 확인되지 않는 상태 표시, 둘 다 아니면 null (TerminalMovedReason 에 넘기는 값)</summary>
+    internal static string? TerminalPlaceMark(string? otherHost, bool unsure) => otherHost ?? (unsure ? "(돌아왔는지 확인되지 않음)" : null);
+
     /// <summary>
-    /// 승인을 물을 때와 보내기 직전의 "터미널이 들어가 있는 다른 서버·컨테이너" (SshSessionView.OtherHostNameAsync, 없으면 null)가 다르면 그 사유, 같으면 null.
+    /// 승인을 물을 때와 보내기 직전의 "터미널이 들어가 있는 다른 서버·컨테이너" (SshSessionView.OtherHostStateAsync 를 TerminalPlaceMark 로 옮긴 값, 없으면 null)가 다르면 그 사유, 같으면 null.
     /// 감사 로그 · 도구 결과용이라 번역하지 않는다
     /// </summary>
     internal static string? TerminalMovedReason(string? approved, string? now) =>

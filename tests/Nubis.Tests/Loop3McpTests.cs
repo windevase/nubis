@@ -233,7 +233,7 @@ public class Loop3McpTests
         var approved = src.IndexOf("사용자가 입력을 거부했습니다.", StringComparison.Ordinal);
         Assert.True(approved > 0 && send > approved);
         var between = src[approved..send];
-        Assert.Contains("OtherHostNameAsync()", between);
+        Assert.Contains("OtherHostStateAsync()", between);
         var generation = between.LastIndexOf("SessionGeneration != generation", StringComparison.Ordinal);
         Assert.True(generation > 0);
         Assert.DoesNotContain("await ", between[generation..]);

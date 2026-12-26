@@ -52,6 +52,7 @@ public partial class AuthPromptDialog : Window
             HintText.Visibility = text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         }
         void GuardHint(string text) => Hint((notice.Length > 0 ? notice + "\n" : "") + text);
+        _guardHint = GuardHint;   // OnOk 도 같은 경고(다른 탭의 서버가 보낸 질문)를 앞에 붙인다
         Hint(notice);
         // 창은 SSH 연결 스레드의 요청으로 뜬다 — 다른 창이 앞에 있어도 입력이 이 창으로 가게 활성화하되, 질문을 보내는 순간은 서버가 정하므로
         // 그 순간 다른 탭에 글자(sudo 비밀번호 등)를 치고 있었으면 이 서버로 가지 않게 입력이 잠시 멈춘 뒤에 첫 칸에 포커스를 준다 (TypingGuard)
@@ -100,12 +101,14 @@ public partial class AuthPromptDialog : Window
         return dlg._answers;
     }
 
+    private System.Action<string> _guardHint = _ => { };
+
     private void OnOk(object sender, RoutedEventArgs e)
     {
         // 창이 방금 떴으면(다른 곳을 누르던 클릭) 무시하고, 버린 글자가 있으면 한 번 붙잡아 알린다
         if (_guard.HoldSubmit(out var warn))
         {
-            if (warn) { HintText.Text = TypingGuard.HeldText; HintText.Visibility = Visibility.Visible; }
+            if (warn) _guardHint(TypingGuard.HeldText);
             return;
         }
         // 가려진 칸(OTP·비밀번호)이 비어 있으면 한 번은 그 칸으로 보낸다 — 여러 칸에서 첫 칸 Enter 로 바로 보내지거나

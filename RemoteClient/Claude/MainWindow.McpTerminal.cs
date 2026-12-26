@@ -231,7 +231,8 @@ public partial class MainWindow
                     EnsureStillConnected();
                     // 화면을 다시 읽는 await 를 먼저 모두 끝내고, 아래 확인부터 SendText 까지는 await 없이 이어 간다 (그사이 상태가 바뀌지 않게)
                     var before = await tab.Session.ReadTerminalAsync(200) ?? "";
-                    var otherHostNow = tab.View is SshSessionView svNow ? await svNow.OtherHostNameAsync() : null;
+                    var (otherHostNow0, unsureNow) = tab.View is SshSessionView svNow ? await svNow.OtherHostStateAsync() : (null, false);
+                    var otherHostNow = McpHelpers.TerminalPlaceMark(otherHostNow0, unsureNow);
                     var atSecretPromptNow = await tab.Session.IsAtSecretPromptAsync();
                     EnsureStillConnected();
                     // 그사이 끊겼다 다시 연결됐으면 폴더·사용자가 다른 새 셸이다 — 승인한 명령을 거기서 실행하지 않는다
@@ -241,7 +242,7 @@ public partial class MainWindow
                         throw new McpToolException("기다리는 동안 세션이 다시 연결되어 입력하지 않았습니다 (새 셸이라 현재 폴더·사용자가 다를 수 있음). get_terminal_info 로 확인한 뒤 다시 요청하세요.");
                     }
                     // 승인을 기다리는 사이 앞서 친 ssh 로그인이 끝났거나(또는 빠져나왔거나) 하면 사용자가 승인한 서버가 아닌 곳에서 실행된다
-                    if (McpHelpers.TerminalMovedReason(otherHost, otherHostNow) is { } moved)
+                    if (McpHelpers.TerminalMovedReason(McpHelpers.TerminalPlaceMark(otherHost, placeUnsure), otherHostNow) is { } moved)
                     {
                         AuditLog.Write("send_to_terminal", new[] { target }, logged, (auto ? "취소" : "승인 후 취소") + $" ({moved})");
                         throw new McpToolException($"기다리는 동안 터미널이 있는 곳이 바뀌어 입력하지 않았습니다 ({moved}). get_terminal_info 로 확인한 뒤 다시 요청하세요.");
