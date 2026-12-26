@@ -262,7 +262,7 @@ When you drag out, the download starts the moment you release the mouse button. 
 1. Double-click a file (or right-click → **Edit**).
 2. Nubis downloads it to a temporary folder and opens it in [the editor you set](#129-sftp).
 3. Each time you save in the editor and the content has changed, Nubis uploads it to the same path ("Saved → uploaded to server").
-4. If the file on the server changed while you were editing (modification time or size), Nubis asks whether to overwrite it. If you choose **No**, that save is not uploaded.
+4. If the file on the server changed while you were editing (modification time or size), Nubis asks whether to overwrite it. If you choose **No**, that save is not uploaded. If the file changes again while you decide, Nubis asks only once more.
 5. If the connection drops, saves made meanwhile are uploaded automatically once the terminal reconnects, even if the SFTP panel is hidden. If a file was opened as a user you switched to with `sudo` and the login account cannot write it, it is uploaded when the terminal switches to that user again.
 6. Some files are overwritten in place (for example, files owned by another user). If the connection drops during that upload, the file on the server may be cut off. Nubis uploads it again after reconnecting, and if it never succeeds, closing the tab tells you where the copy on this PC is.
 
@@ -273,6 +273,8 @@ Double-clicking a file that is already open checks the server first: if the file
 Right-click → **Open read-only copy** downloads and opens the file without ever uploading it.
 
 If you close a tab (or Nubis) while files from it are still open for editing, Nubis always asks first: changes saved so far are uploaded, but saves made after closing are not.
+
+When you close Nubis, it waits up to 10 seconds for edits still being uploaded, including those from tabs you just closed. If it is overwriting a file on the server in place, it waits longer so the file is not cut off, and after 2 minutes asks whether to close anyway. Overwrites that have not started yet are not started; Nubis tells you which files were not uploaded and where the copies on this PC are.
 
 ---
 

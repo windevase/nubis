@@ -84,6 +84,9 @@ public partial class SftpPanel
             temps.AddRange(TakePanelTempDirs().Where(d => !IsEditTempDir(d)));
             DeleteTempDirs(temps.Distinct(StringComparer.OrdinalIgnoreCase));
         }
+        // 앱 종료가 기다릴 것: 마지막 업로드 + 못 올렸다는 알림을 사용자가 닫을 때까지 (업로드만 기다리면 바로 실패한 편집의 알림이 뜨기 전에 앱이 끝난다)
+        var told = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (sessions.Count > 0) TrackEditFlush(told.Task);
         _closeTask = Task.Run(async () =>
         {
             var failures = new List<string>();
@@ -103,7 +106,12 @@ public partial class SftpPanel
                 if (uploading || sessions.Count > 0)
                 {
                     try { locked = await _clientLock.WaitAsync(Timeout.InfiniteTimeSpan, budget.Token); }
-                    catch (OperationCanceledException) { }
+                    catch (OperationCanceledException)
+                    {
+                        // 원본에 바로 쓰는 중인 업로드가 잠금을 쥐고 있음 — 연결을 닫으면 서버 파일이 잘리므로 그것만은 끝까지 기다린다 (자기 시간 제한이 있다)
+                        if (c != null) await ServerWriteGuard.App.WhenIdleAsync(c);
+                        locked = await _clientLock.WaitAsync(TimeSpan.FromSeconds(5));
+                    }
                 }
                 SftpClient? reopened = null;
                 try
@@ -138,7 +146,7 @@ public partial class SftpPanel
                     }
                     var flushClient = locked ? (reopened ?? c) : null;
                     foreach (var s in sessions)
-                        if (await FlushEditOnCloseAsync(flushClient, s, locked, budget.Token) is { } err) failures.Add(err);
+                        if (await FlushEditOnCloseAsync(flushClient, s, locked, budget.Token) is { } err) { failures.Add(err); retired.Remove(s); }   // 이 PC 에 남아 있다고 알릴 사본은 지우지 않는다
                 }
                 finally
                 {
@@ -148,6 +156,7 @@ public partial class SftpPanel
             catch (Exception ex) { Debug.WriteLine($"SFTP 패널 닫기 중 편집 업로드 실패: {ex.Message}"); }
             finally
             {
+                if (c != null) await ServerWriteGuard.App.WhenIdleAsync(c);   // 취소한 전송이 원래 내용을 되돌리는 중이면 끝난 뒤에 닫는다
                 SshAuth.DisposeClient(c);
                 if (locked) try { _clientLock.Release(); } catch { }
             }
@@ -155,7 +164,8 @@ public partial class SftpPanel
             foreach (var s in retired) DeletePristine(s);
             try { DeletePanelTemps(); } catch { }   // 위에서 못 지웠거나(전송이 아직 쓰던 중) 그 뒤 생긴 것
             cleaned.TrySetResult();
-            if (failures.Count > 0)
+            if (failures.Count == 0) told.TrySetResult();
+            else
             {
                 try
                 {
@@ -169,15 +179,38 @@ public partial class SftpPanel
                                 L.T("편집 업로드"), MessageBoxButton.OK, MessageBoxImage.Warning, string.Join("\n\n", failures));
                         }
                         catch (Exception ex) { Debug.WriteLine($"편집 업로드 실패 알림을 띄우지 못함: {ex.Message}"); }
+                        finally { told.TrySetResult(); }
                     });
                 }
-                catch { /* 앱 종료 중 — Dispatcher 가 이미 멈춤 */ }
+                catch { told.TrySetResult(); /* 앱 종료 중 — Dispatcher 가 이미 멈춤 */ }
             }
         });
         return _closeTask;
     }
 
     private Task? _closeTask;
+
+    private static readonly List<Task> EditFlushes = [];
+
+    /// <summary>편집 중이던 패널의 마지막 업로드(와 실패 알림) — 탭을 닫고 곧바로 앱을 닫아도 앱 종료가 기다리게</summary>
+    internal static void TrackEditFlush(Task flush)
+    {
+        lock (EditFlushes)
+        {
+            EditFlushes.RemoveAll(t => t.IsCompleted);
+            if (!flush.IsCompleted) EditFlushes.Add(flush);
+        }
+    }
+
+    /// <summary>아직 끝나지 않은 편집 마지막 업로드들 (이미 닫은 탭의 것도)</summary>
+    internal static List<Task> PendingEditFlushes()
+    {
+        lock (EditFlushes)
+        {
+            EditFlushes.RemoveAll(t => t.IsCompleted);
+            return [.. EditFlushes];
+        }
+    }
 
     /// <summary>
     /// 닫을 때 기존 SFTP 클라이언트가 끊겼거나 비어 있고 저장된 미업로드 편집본이 있으면,
@@ -193,7 +226,10 @@ public partial class SftpPanel
         return reopen();
     }
 
-    /// <summary>탭을 닫을 때 연결 잠금 대기 + 마지막 편집 업로드에 쓰는 전체 시간 (SshSessionView 는 이 안에 SSH 연결을 닫는다)</summary>
+    /// <summary>
+    /// 탭을 닫을 때 연결 잠금 대기 + 마지막 편집 업로드에 쓰는 전체 시간 (SshSessionView 는 이 안에 SSH 연결을 닫는다).
+    /// 서버의 원본에 바로 쓰는 중이었으면 그 쓰기나 되돌리기가 끝날 때까지 더 걸릴 수 있다 (<see cref="ServerWriteGuard"/>)
+    /// </summary>
     public static readonly TimeSpan CloseBudget = TimeSpan.FromMinutes(2);
 
     /// <summary>

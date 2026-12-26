@@ -75,6 +75,8 @@ public partial class SftpPanel
         public string? WaitingForUser { get; set; }
         /// <summary>끊겨서 미뤘던 것을 다시 올리는 중 — 패널이 숨겨져 있어도 올라갔음을 토스트로 알린다</summary>
         public bool Retrying { get; set; }
+        /// <summary>터미널은 살아 있는데 SFTP 만 끊겨 새 채널로 다시 올려 보는 중 — 한 번만 (다시 저장하거나 올라가면 false 로)</summary>
+        public bool ChannelRetried { get; set; }
         /// <summary>읽기(IOException) 연속 실패 횟수 — MaxReadRetries 부터는 느린 간격으로 재시도, 감시 이벤트가 오면 0 으로</summary>
         public int ReadFailures { get; set; }
         public FileSystemWatcher? Watcher { get; set; }
@@ -225,6 +227,7 @@ public partial class SftpPanel
                 Volatile.Write(ref queued, 0);
                 if (s.Disposed) return;   // 정리된 뒤 도착 — 타이머를 다시 켜지 않는다
                 s.ReadFailures = 0;       // 파일이 다시 바뀜 — 읽기 재시도 횟수를 새로 센다
+                s.ChannelRetried = false;
                 debounce.Stop();
                 debounce.Interval = EditDebounce;   // 느린 재시도 중이었으면 빠른 간격으로 되돌린다
                 debounce.Start();

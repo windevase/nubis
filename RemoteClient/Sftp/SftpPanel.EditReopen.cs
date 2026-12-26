@@ -119,7 +119,9 @@ public partial class SftpPanel
         catch (Exception ex) { Debug.WriteLine($"옛 편집 사본 정리 실패: {ex.Message}"); }
     }
 
-    private static bool IsPristine(EditSession s) => !s.Server.Damaged && IsPristineCopy(s.Local, s.OpenedHash);
+    /// <summary>받은 그대로이고 그 내용이 서버에도 있는가 — 저장해 올린 뒤 원래 내용으로 되돌려 저장했는데 못 올린 사본은 내용이 같아도 아니다</summary>
+    internal static bool IsPristine(EditServerState server, string local, string openedHash) => !server.Unsent(openedHash) && IsPristineCopy(local, openedHash);
+    private static bool IsPristine(EditSession s) => IsPristine(s.Server, s.Local, s.OpenedHash);
 
     /// <summary>받은 그대로인 사본의 폴더를 지운다 — 지우기 직전에 한 번 더 본다 (세션은 정리된 뒤여야 한다)</summary>
     private static void DeletePristine(EditSession s)
