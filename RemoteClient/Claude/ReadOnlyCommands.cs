@@ -54,8 +54,8 @@ public static partial class ReadOnlyCommands
         // 줄바꿈: 자동 승인은 한 줄 명령만이다 — 줄마다 읽기 전용이어도(df -h⏎free -m) 승인 창으로 보낸다 (의도된 결정, ReadOnlyBypassTests 가 고정).
         // 여러 조회는 ; 나 && 로 이으면 된다. 아래 분해기들의 줄바꿈 처리는 이 검사가 바뀌어도 안전하도록 남겨 둔 것이다
         if (command.IndexOfAny(new[] { '\r', '\n' }) >= 0) { reason = "줄바꿈 (여러 줄 명령)"; return false; }
-        // 인자에 실린 값도 서버로 가는 데이터다 (grep <인코딩한 비밀> /var/log/syslog) — 길고 뜻 없는 낱말은 승인 창으로
-        if (HasOpaqueWord(command, shell, out var opaque)) { reason = $"길거나 인코딩한 값처럼 보이는 낱말: {opaque}"; return false; }
+        // 인자에 실린 값도 서버로 가는 데이터다 (grep <인코딩한 비밀> /var/log/syslog) — 길고 뜻 없는 낱말 · 글자가 많은 인자는 승인 창으로
+        if (CarriesData(command, shell, out reason)) return false;
         return shell switch
         {
             CommandShell.Sh => CheckSh(command, out reason),

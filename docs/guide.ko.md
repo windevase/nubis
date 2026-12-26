@@ -680,7 +680,13 @@ Claude 는 `capture_screen` 으로 화면을 보고 사람처럼 조작합니다
 | PowerShell | `Get-Service`, `Get-Process`, `Get-EventLog`, `Test-Path` 같은 조회 cmdlet, 파이프 뒤의 `Select-/Where-/Sort-/Format-*` | `Invoke-*`, 메서드·.NET 호출, 모르는 명령 — 그리고 `Test-NetConnection`, `Test-Connection`, 파일 읽기(`Get-Content`), 레지스트리(`HKLM:`), `Env:`, `Get-Credential` |
 | cmd · 공통 | `ipconfig` `sc query` `netstat` `tasklist` | `reg query` (레지스트리 조회는 항상 승인), `ipconfig /release` 같은 쓰기 옵션 |
 
-**인자로 값이 나가는 길** — 명령의 인자도 그 서버(또는 DNS)로 나가는 데이터입니다. 그래서 `ping`·`traceroute`·`dig`·`nslookup`·`host`·`getent hosts`·`Resolve-DnsName` 은 대상이 IP·`localhost`·등록된 호스트의 주소일 때만 자동 승인하고(임의 도메인 이름은 승인 창), 300자를 넘는 명령이나 인코딩한 값처럼 보이는 긴 낱말이 든 명령(전체 컨테이너 ID·UUID 도 해당)은 승인 창을 띄웁니다. 여러 줄 명령도 승인 창으로 가므로 여러 조회는 `;` 나 `&&` 로 이으세요. 짧고 읽을 수 있는 낱말까지 가려낼 수는 없습니다 — 믿을 수 없는 서버와 중요한 서버를 함께 다룰 때는 자동 승인을 끄세요.
+**인자로 값이 나가는 길** — 명령의 인자도 그 서버(또는 DNS)로 나가는 데이터입니다. 그래서 `ping`·`traceroute`·`dig`·`nslookup`·`host`·`getent hosts`·`Resolve-DnsName` 은 대상이 IPv4 주소·`localhost`·`::1`·등록된 호스트의 주소일 때만 자동 승인합니다. 임의 도메인 이름과 그 밖의 IPv6 주소(주소 뒤쪽에 값을 실을 수 있음)는 승인 창이 뜨고, `dig` 는 조회 대상이 하나일 때만 자동입니다. 이름만 열어도 그 서버로 접속하는 자동 마운트 폴더 `/net/…` 도 승인 창입니다. 다음 명령도 승인 창을 띄웁니다.
+
+- 200자를 넘는 명령, 여러 줄 명령 (여러 조회는 `;` 나 `&&` 로 이으세요)
+- 명령 이름을 뺀 인자의 영숫자가 모두 합쳐 100자(PowerShell 은 140자)를 넘는 명령
+- 80자를 넘는 낱말, 구분자 없이 24자 이상 이어진 낱말, 인코딩한 값처럼 보이는 낱말 (전체 컨테이너 ID·UUID 도 해당), `사용자:비밀번호@` 가 든 주소
+
+**이 검사는 한 번에 나가는 양을 줄일 뿐 완전히 막지는 못합니다.** 값을 짧게 끊거나 글자만 쓰도록 바꾸면 한 명령에 수십 바이트까지 실을 수 있고, 명령을 여러 번 나눠 보내거나 공인 IPv4 주소의 숫자·포트·패킷 크기에 조금씩 싣는 것도 가려내지 못합니다. 로그에 찍힌 비밀값(예: `/var/log/cloud-init-output.log` 의 초기 비밀번호)도 로그 읽기로 허용됩니다 — 이름이 설정·키·덤프 파일(`config.yml`·`credentials.json`·`*.sql` 등)인 것만 승인 창입니다. 믿을 수 없는 서버와 중요한 서버를 함께 다룰 때는 자동 승인을 끄세요.
 
 위험한 명령은 설정과 상관없이 항상 승인을 묻고, 자동 실행한 명령도 감사 로그에 "자동 승인(읽기 전용)" 으로 남습니다.
 

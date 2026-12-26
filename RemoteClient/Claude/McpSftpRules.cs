@@ -334,9 +334,9 @@ public static class McpSftpRules
     public static bool ReadAutoApprovable(string path) =>
         path is not ("-" or "/dev/null") && ReadOnlyCommands.ReadAllowedLinux(path, null) && !McpHelpers.IsSensitiveRemotePath(path);
 
-    /// <summary>허용 위치의 시스템 파일이 배포판에서 흔히 가리키는 실제 파일 (/etc/os-release → /usr/lib/os-release 등) — 실제 경로 판단에만 쓴다</summary>
+    /// <summary>허용 위치의 시스템 파일이 배포판에서 흔히 가리키는 실제 파일 (/etc/os-release → /usr/lib/os-release, RHEL 9 의 /etc/nsswitch.conf → /etc/authselect/nsswitch.conf, /proc/net → /proc/PID/net 등) — 실제 경로 판단에만 쓴다</summary>
     private static readonly System.Text.RegularExpressions.Regex SystemLinkTargetRx = new(
-        @"^(?:/usr/lib/os-release|/run/systemd/resolve/(?:stub-)?resolv\.conf|/run/(?:resolvconf|NetworkManager)/resolv\.conf|/proc/[0-9]+/(?:mounts|net/(?:dev|tcp6?|udp6?|route|arp|sockstat)))\z",
+        @"^(?:/usr/lib/(?:[a-z][a-z0-9-]*-release|issue|issue\.net)|/etc/authselect/nsswitch\.conf|/run/systemd/resolve/(?:stub-)?resolv\.conf|/run/(?:resolvconf|NetworkManager)/resolv\.conf|/proc/[0-9]+/(?:mounts|net/(?:dev|tcp6?|udp6?|route|arp|sockstat|bonding/[^/]+)))\z",
         System.Text.RegularExpressions.RegexOptions.CultureInvariant);
 
     /// <summary>

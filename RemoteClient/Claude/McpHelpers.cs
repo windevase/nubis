@@ -808,12 +808,14 @@ public static partial class McpHelpers
     {
         var raw = path.Replace('\\', '/').Trim();
         var rawSegs = raw.Split('/');
+        // /sys 의 장치 폴더 이름에는 PCI 주소가 들어간다 (/sys/devices/pci0000:00/0000:00:05.0/net/eth0/…) — ':' 는 Windows 경로의 대체 스트림 · 장치 이름일 때만 의심한다
+        var sysfs = path.StartsWith("/sys/", StringComparison.Ordinal) && Array.IndexOf(rawSegs, "..") < 0;
         var strippedSegs = new string[rawSegs.Length];
         for (var i = 0; i < rawSegs.Length; i++)
         {
             var seg = rawSegs[i];
             if (Regex.IsMatch(seg, @"~\d")) return true;
-            if (seg.Contains(':') && !(i == 0 && seg.Length == 2 && char.IsAsciiLetter(seg[0]) && seg[1] == ':')) return true;
+            if (seg.Contains(':') && !sysfs && !(i == 0 && seg.Length == 2 && char.IsAsciiLetter(seg[0]) && seg[1] == ':')) return true;
             strippedSegs[i] = seg is "." or ".." ? seg : seg.TrimEnd('.', ' ');
         }
         var stripped = string.Join("/", strippedSegs);

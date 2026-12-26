@@ -208,7 +208,7 @@ public class ReadOnlyLoop1Tests
         Assert.False(Sh("ls /var/log/" + string.Join("-", Enumerable.Repeat("word", 40))));
         var longLine = string.Join("; ", Enumerable.Repeat("uptime", 60));
         Assert.False(Sh(longLine));
-        Assert.True(Sh(string.Join("; ", Enumerable.Repeat("uptime", 30))));
+        Assert.True(Sh(string.Join("; ", Enumerable.Repeat("uptime", 25))));
         Assert.False(Ps("Write-Output AKIAIOSFODNN7EXAMPLE"));
         Assert.False(Cmd("echo AKIAIOSFODNN7EXAMPLE"));
     }
