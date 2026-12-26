@@ -50,6 +50,12 @@ reviews:
         - 심볼릭 링크 삭제·이름 바꾸기는 `SftpRaw` 로(REALPATH 없이). `DeleteFile`/`RenameFile` 을 링크에 쓰면 안 된다.
         - 포트 포워딩 리스너는 127.0.0.1 에만 바인드해야 한다.
         - 스레드·잠금 순서, 연결·채널·포워딩의 수명(탭 닫기·재연결·앱 종료)에서 누수가 없는지 본다.
+    - path: "RemoteClient/Sessions/**"
+      instructions: |
+        터미널 화면의 글자(프롬프트·OSC 7)는 서버가 마음대로 만들 수 있고, 읽는 코드는 UI 스레드에서 돈다.
+        - `ShellPrompt` 의 정규식은 되풀이되는 조각을 원자 그룹으로 묶고 `matchTimeout` 을 둔다(지수 시간 방지).
+        - SFTP 패널의 자동 이동은 모두 `AutoFollowAsync`(`MayAutoFollow`: autofs `/net/…`·네트워크 경로 제외)를 거쳐야 하고, 다른 서버·컨테이너의 프롬프트는 따라가면 안 된다.
+        - `IsRemoteShellPrompt`(자동 승인 조건)를 sh 가 아닌 프롬프트로 넓히면 안 된다.
     - path: "RemoteClient/Core/Storage.cs"
       instructions: |
         DPAPI 엔트로피 문자열 "RemoteClient.v1"(Secret)과 "Nubis.DataFile.v1"(SafeFile)은 바꾸면 기존 데이터를 복호화할 수 없다 — 바뀌면 반드시 지적.

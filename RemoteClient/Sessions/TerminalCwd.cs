@@ -9,7 +9,7 @@ namespace Nubis;
 /// 셸이 OSC 7 을 보내지 않을 때 화면에서 터미널 현재 폴더를 알아내기 (SFTP 패널 따라가기용).
 ///  - "user@host:/경로$" (Debian·Ubuntu 기본): 프롬프트에서 바로 읽는다. git 브랜치 같은 꼬리가 붙어 폴더 이름과 구별되지 않으면
 ///    Resolve 는 null 이고, 후보(Ambiguous)를 서버에 물어 고른다.
-///  - "[user@host 폴더]$" (RHEL·Amazon Linux·CentOS 기본): 폴더 이름만 보이므로 직전 줄의 cd 명령으로
+///  - "[user@host 폴더]$" (RHEL·Amazon Linux·CentOS 기본) · "user@host:폴더$" (PS1 의 \W): 폴더 이름만 보이므로 직전 줄의 cd 명령으로
 ///    경로를 계산하고, 계산한 경로의 마지막 이름이 새 프롬프트의 폴더 이름과 같을 때만 믿는다.
 /// 알 수 없으면 null (따라가지 않음).
 /// </summary>
@@ -18,6 +18,9 @@ public static class TerminalCwd
     /// <summary>"[user@host 폴더]$" 줄 — 뒤에 친 명령이 있어도 된다 (cd 를 찾는 용도)</summary>
     private static readonly Regex BracketPrompt =
         new(@"^(?:\([^)]*\)\s*)*\[[^@\s\]]+@[^\s\]]+ (?<d>[^\]]+)\][^$#%>]*[$#%>](?<cmd>.*)$", RegexOptions.Compiled);
+    /// <summary>"user@host:폴더$ 명령" 줄 — 마지막 폴더 이름만 보이는 프롬프트(PS1 의 \W)에서 cd 를 찾는 용도</summary>
+    private static readonly Regex ColonPrompt =
+        new(@"^(?:\([^()]*\)\s*)*[^@\s\[\]]+@[^\s:\[\]]+:[^$#%>]*[$#%](?<cmd>.*)$", RegexOptions.Compiled);
     private static readonly Regex FirstArg = new(@"^\s*(?:""(?<a>[^""]*)""|'(?<a>[^']*)'|(?<a>[^\s;&|]+))", RegexOptions.Compiled);
 
     /// <param name="screen">커서 줄까지의 마지막 몇 줄 (XtermView.ReadBufferAsync)</param>
@@ -45,9 +48,10 @@ public static class TerminalCwd
         // 새 프롬프트 바로 위쪽 프롬프트 줄에서 친 cd 의 대상. cd 가 아니거나 기준 폴더를 모르면 null
         string? CdTarget()
         {
+            var form = BracketPrompt.IsMatch(lines[^1]) ? BracketPrompt : ColonPrompt;
             for (var i = lines.Count - 2; i >= 0; i--)
             {
-                var m = BracketPrompt.Match(lines[i]);
+                var m = form.Match(lines[i]);
                 if (!m.Success) continue;
                 var cmd = m.Groups["cmd"].Value.Trim();
                 if (current == null) return null;

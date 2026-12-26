@@ -165,8 +165,9 @@ public partial class MainWindow
                         throw new McpToolException($"session {tab.Id} 은 연결이 끊겨 있어 입력할 수 없습니다.");
                     // 탭 이름의 보이지 않는 제어·양방향 문자는 승인 창에서 드러낸다 (다른 서버처럼 보이게 꾸민 이름)
                     // 터미널에서 ssh·docker exec 로 다른 곳에 들어가 있으면 실제로 실행되는 곳은 탭의 서버가 아니다 — 로그의 대상에도 적고 자동 승인하지 않는다
-                    var otherHost = tab.View is SshSessionView sv ? await sv.OtherHostNameAsync() : null;
-                    var target = SessionAuditTarget(tab) + (otherHost != null ? $" — 터미널은 다른 서버·컨테이너({otherHost}) 안" : "");
+                    var (otherHost, placeUnsure) = tab.View is SshSessionView sv ? await sv.OtherHostStateAsync() : (null, false);
+                    var target = SessionAuditTarget(tab) + (otherHost != null ? $" — 터미널은 다른 서버·컨테이너({otherHost}) 안"
+                        : placeUnsure ? " — 터미널이 다른 서버·컨테이너에서 이 서버로 돌아왔는지 확인되지 않음" : "");
                     // 승인(또는 자동 승인 판정)한 셸과 입력하는 셸이 같은지 비교할 연결 번호
                     var generation = tab.Session.SessionGeneration;
                     var shell = tab.Protocol == Protocol.Local ? CommandShell.PowerShell : CommandShell.Sh;
@@ -196,7 +197,7 @@ public partial class MainWindow
                     var auto = McpHelpers.CanAutoApproveTerminalInput(SettingsStore.Current.AutoApproveReadOnly, text, enter,
                         atPromptBefore, t => ReadOnlyCommands.IsReadOnly(t, shell, McpHelpers.HostAddresses(_hosts)), localTerminal: tab.Protocol == Protocol.Local,
                         windowsHost: McpHelpers.ShellNotKnownSh(McpHelpers.EffectiveOsForShellCheck(isCloud, sessionOs), bannerOs),
-                        mustAsk: secret || atSecretPrompt || otherHost != null);
+                        mustAsk: secret || atSecretPrompt || otherHost != null || placeUnsure);
                     // 승인 창은 제어 문자를 \xNN 으로 보여 준다 (ApprovalDialog). 탭은 창에서 공백처럼 보이므로 설명에 따로 알린다
                     var description = L.T("아래 세션의 터미널에 텍스트를 입력합니다.");
                     if (text.Contains('\t'))
@@ -204,6 +205,8 @@ public partial class MainWindow
                     description += McpHelpers.TerminalSecretNotice(secret, atSecretPrompt);
                     if (otherHost != null)
                         description += "\n" + L.F("⚠ 터미널이 지금 이 탭의 서버가 아닌 다른 서버·컨테이너({0}) 안에 있습니다. 입력은 그쪽에서 실행됩니다.", otherHost);
+                    if (placeUnsure)
+                        description += "\n" + L.T("⚠ 터미널에서 다른 서버·컨테이너에 들어갔다가 나온 것으로 보이지만, 프롬프트에 호스트 이름이 없어 이 탭의 서버인지 확인할 수 없습니다. 입력은 터미널이 지금 있는 곳에서 실행됩니다.");
                     if (!auto && !await AskApprovalAsync("send_to_terminal", L.T("Claude 가 터미널 입력을 요청합니다"),
                             description, new[] { SessionTargetForUser(tab) }, text, logged, auditTargets: new[] { target }))
                     {

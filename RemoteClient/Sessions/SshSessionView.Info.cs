@@ -28,12 +28,14 @@ public sealed partial class SshSessionView
         if (CheckOtherHost(screen))
         {
             var where = McpHelpers.VisibleControlChars(_otherHost ?? "");
-            var seen = _loginHost == null
+            var seen = MaybeBack
+                ? "터미널이 다른 서버·컨테이너에 들어갔다가 나온 것으로 보이지만, 프롬프트에 호스트 이름이 없어 이 탭의 서버인지 확인되지 않음"
+                : _loginHost == null
                 ? $"터미널이 이 탭의 서버에 있는지 알 수 없음 (프롬프트의 호스트: {where}, 다른 서버·컨테이너일 수 있음)"
                 : $"터미널이 이 탭의 서버가 아닌 다른 서버·컨테이너에 있는 것으로 보임 (프롬프트의 호스트: {where}, 로그인 때는 {McpHelpers.VisibleControlChars(_loginHost)})";
             lines.Add($"주의: {seen} — send_to_terminal 은 터미널이 지금 있는 곳에서 실행되고, SFTP 패널·run_command·sftp_* 는 이 탭의 서버를 씀");
             var there = onCursor ? TerminalCwd.Resolve(screen, "~", null) : null;
-            lines.Add(there != null ? $"현재 폴더: {there} ({where} 의 폴더, 프롬프트에서 읽은 값)" : "현재 폴더: 알 수 없음 (다른 서버·컨테이너)");
+            lines.Add(there != null ? $"현재 폴더: {there} ({where} 의 폴더, 프롬프트에서 읽은 값)" : MaybeBack ? "현재 폴더: 알 수 없음" : "현재 폴더: 알 수 없음 (다른 서버·컨테이너)");
             if (promptUser != null) lines.Add($"현재 셸 사용자: {promptUser}");
             lines.Add(promptUser != null ? "상태: 셸 프롬프트 (명령 입력 대기)" : "상태: 프롬프트가 보이지 않음 — 명령 실행 중이거나 프로그램·질문 화면일 수 있음");
             return Finish();
@@ -61,7 +63,7 @@ public sealed partial class SshSessionView
         else
         {
             cwd = onCursor ? CwdFromPrompt(screen, home ?? "~", _promptCwd ?? home, _promptCwd) : _promptCwd;
-            how = cwd == null ? "" : "프롬프트에서 읽은 값";
+            how = promptUser != null ? "프롬프트에서 읽은 값" : "마지막으로 본 프롬프트의 값 — 지금은 새 프롬프트가 보이지 않아 바뀌었을 수 있음";
         }
         lines.Add(cwd != null ? $"현재 폴더: {cwd} ({how})" : "현재 폴더: 알 수 없음 (프롬프트에 경로가 없고 셸이 알려주지 않음 — read_terminal 로 화면을 보거나 사용자 승인 후 pwd)");
 
@@ -74,12 +76,16 @@ public sealed partial class SshSessionView
         string Finish() => string.Join("\n", lines.Select(McpHelpers.OneLine));   // 폴더·사용자 이름은 서버가 보낸 값 — 다른 줄을 꾸미지 못하게
     }
 
-    /// <summary>터미널이 지금 다른 서버·컨테이너 안에 있으면 그 이름 (한 줄로 정리, 60자까지), 아니면 null — send_to_terminal 의 승인 창·감사 로그용</summary>
-    internal async Task<string?> OtherHostNameAsync()
+    /// <summary>
+    /// 터미널이 지금 다른 서버·컨테이너 안에 있으면 그 이름 (한 줄로 정리, 60자까지), 아니면 null — send_to_terminal 의 승인 창·감사 로그용.
+    /// Unsure: 들어갔다가 나온 것 같은데 이 탭의 서버인지 확인할 수 없다 (Host 는 null — 옛 이름을 대상으로 적지 않는다)
+    /// </summary>
+    internal async Task<(string? Host, bool Unsure)> OtherHostStateAsync()
     {
-        if (_status != SessionStatus.Connected || !CheckOtherHost(await _term.ReadPromptScreenAsync(8))) return null;
+        if (_status != SessionStatus.Connected || !CheckOtherHost(await _term.ReadPromptScreenAsync(8))) return (null, false);
+        if (MaybeBack) return (null, true);
         var name = McpHelpers.OneLine(_otherHost);
-        return name.Length > 60 ? name[..60] + "…" : name;
+        return (name.Length > 60 ? name[..60] + "…" : name, false);
     }
 
     /// <summary>화면에 셸 프롬프트가 보이는가 (send_to_terminal 의 읽기 전용 자동 승인 조건)</summary>

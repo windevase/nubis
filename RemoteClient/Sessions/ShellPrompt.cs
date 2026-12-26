@@ -7,10 +7,11 @@ namespace Nubis;
 
 /// <summary>
 /// 커서 줄의 새 셸 프롬프트에서 읽은 것 (TerminalCwd 가 쓴다 — 형식별 예는 PromptFixtureTests).
-/// 폴더는 화면에 실제 경로가 다 보이는 형식에서만 읽는다: fish·powerline 처럼 줄여 그리는 형식은 사용자·호스트만 (Folder = null)
+/// 폴더는 화면에 실제 경로가 다 보이는 형식에서만 읽는다: fish·powerline 처럼 줄여 그리는 형식은 사용자·호스트만 (Folder = null).
+/// 화면의 줄은 서버가 마음대로 만들 수 있고 이 코드는 UI 스레드에서 돈다 — 되풀이되는 조각은 원자 그룹으로 묶어 되짚지 않게 한다 (지수 시간 방지)
 /// </summary>
 /// <param name="Folder">프롬프트에 보이는 폴더 글자 그대로 — 뒤에 git 브랜치 같은 꼬리가 붙어 있을 수 있다. 알 수 없으면 null</param>
-/// <param name="NameOnly">Folder 가 경로가 아니라 마지막 폴더 이름만인가 ("[user@host 폴더]$")</param>
+/// <param name="NameOnly">Folder 가 경로가 아니라 마지막 폴더 이름만인가 ("[user@host 폴더]$" · "user@host:폴더$")</param>
 internal sealed record ShellPrompt(string User, string Host, string? Folder, bool NameOnly = false)
 {
     // ---------- 조각 ----------
@@ -18,30 +19,59 @@ internal sealed record ShellPrompt(string User, string Host, string? Folder, boo
     private const string End = "[$#%>❯➜λ»]";
     /// <summary>앞머리: (venv) · (base) · (chroot) · 시각</summary>
     private const string Pre = @"^(?:(?:\([^()]*\)|\[?\d{1,2}:\d{2}(?::\d{2})?(?:\s[AP]M)?\]?(?=\s))\s*)*";
-    private const string User_ = @"(?<u>[^@\s\[\]()㉿\uE0A0-\uE0D4]+)";
-    private const string Host_ = @"(?<h>[^:\s\[\]()\uE0A0-\uE0D4]+)";
+    /// <summary>사용자 — AD 에 가입한 서버(sssd)는 "me@corp.local" 처럼 이름에 @ 가 든다: 마지막 @ 앞까지가 사용자다</summary>
+    private const string User_ = @"(?<u>[^@\s\[\]()㉿\uE0A0-\uE0D4]+(?:@[^@:/~\s\[\]()㉿\uE0A0-\uE0D4]+)*)";
+    /// <summary>호스트 — 경로(/srv · ~/x)는 아니다</summary>
+    private const string Host_ = @"(?<h>[^@:/~\s\[\]()\uE0A0-\uE0D4]+)";
     /// <summary>
-    /// 꼬리 하나: (main) · git:(main) · [main *] · {x} · ‹main› · &lt;main&gt; · 시각 · on main · 가지 아이콘+이름 · 기호(✗ * ±)
+    /// 꼬리들: (main) · git:(main) · [main *] · {x} · ‹main› · &lt;main&gt; · 시각 · 가지 아이콘+이름 · 기호(✗ * ±), 끝으로 "on main …".
+    /// 한 번 읽은 꼬리는 되짚지 않는다(원자 그룹) — 그래서 글자가 정해지지 않은 조각은 끝 글자(stop)를 삼키지 않게 하고,
+    /// 뒤를 모두 삼키는 "on …" 은 되풀이하지 않고 마지막에 한 번만 본다
     /// </summary>
-    private const string TailItem =
-        @"(?:(?:git:)?\((?:[^()]|\([^()]*\))*\)|\[[^\[\]]*\]|\{[^{}]*\}|‹[^‹›]*›|<[^<>]*>" +
-        @"|(?<=\s)(?:git:\S+|on\s\S.*|[\uE0A0\uE725\uF126\uF418]\s?\S+|\d{1,2}:\d{2}(?::\d{2})?(?:\s?[AP]M)?|[^\p{L}\p{N}\s/~._()\[\]{}-]+))";
-    private const string Tails = @"(?:\s*" + TailItem + ")";
+    /// <param name="stop">꼬리가 아니라 프롬프트의 끝인 자리 (빈 글자면 줄 끝까지 모두 꼬리)</param>
+    private static string Tails(string stop, bool atLeastOne = false)
+    {
+        var ch = stop.Length > 0 ? $"(?!{stop})" : "";
+        var item = @"(?:(?:git:)?\((?>(?:[^()]|\([^()]*\))*)\)|\[[^\[\]]*\]|\{[^{}]*\}|‹[^‹›]*›|<[^<>]*>" +
+                   $@"|(?<=\s)(?:git:(?:{ch}\S)+|[\uE0A0\uE725\uF126\uF418]\s?(?:{ch}\S)+|\d{{1,2}}:\d{{2}}(?::\d{{2}})?(?:\s?[AP]M)?" +
+                   $@"|(?:{ch}[^\p{{L}}\p{{N}}\s/~._()\[\]{{}}<‹-])+))";
+        const string on = @"\s+on\s\S.*?(?<!\s)";   // 낱말 끝에서만 멈춘다 — 긴 공백의 칸마다 뒤를 다시 읽지 않게
+        return atLeastOne ? $@"(?:(?>(?:\s*{item})+)(?:{on})?|{on})" : $@"(?>(?:\s*{item})*)(?:{on})?";
+    }
+    /// <summary>줄 끝의 프롬프트에 붙은 꼬리</summary>
+    private static readonly string LineTails = Tails(End + "$");
     /// <summary>프롬프트 끝 글자 뒤 공백("$ ")·공백 두 개가 끼지 않는 글자 — 끼면 명령을 입력 중인 줄이거나 표 같은 출력이다</summary>
     private const string Text = @"(?:(?!" + End + @"\s|\s\s).)*?";
 
-    private static Regex Make(string pattern) => new(pattern, RegexOptions.Compiled | RegexOptions.CultureInvariant);
+    /// <summary>안전망: 정규식은 줄 길이에 비례해 끝나게 만들었지만, 그래도 오래 걸리면 그만두고 프롬프트가 아닌 것으로 본다 (UI 스레드가 멈추지 않게)</summary>
+    private static readonly TimeSpan Limit = TimeSpan.FromMilliseconds(500);
+
+    private static Regex Make(string pattern)
+    {
+        var rx = new Regex(pattern, RegexOptions.Compiled | RegexOptions.CultureInvariant, Limit);
+        try { rx.IsMatch(""); } catch (RegexMatchTimeoutException) { }   // 첫 실행의 컴파일 시간이 한도에 들어가지 않게 미리 한 번
+        return rx;
+    }
 
     // ---------- 한 줄 프롬프트 ----------
     /// <summary>"user@host:경로$" (Debian·Ubuntu) · "user@host:경로>" (SUSE) · "user@host:경로%" (tcsh·zsh). "a@b:/x 45%" 같은 진행률은 아니다</summary>
     private static readonly Regex Colon = Make($@"(?!.*\s\d{{1,3}}%$){Pre}{User_}@{Host_}:(?<p>[~/]{Text})\s*{End}$");
+    /// <summary>
+    /// "user@host:폴더$" — PS1 의 \W 처럼 마지막 폴더 이름만 보이는 것. DB 프롬프트("root@localhost:mydb&gt;" · "postgres@h:mydb=#")와
+    /// 헷갈리지 않게 끝 글자는 $ # % 만, 이름이 = 같은 기호로 끝나면 아니다
+    /// </summary>
+    private const string Name = @"[^\s~/:$#%>()\[\]{}<‹][^\s/:]*?";
+    private const string NameEnd = @"(?<![=*^!'""?-])";
+    private static readonly Regex ColonName = Make($@"(?!.*\s\d{{1,3}}%$){Pre}{User_}@{Host_}:(?<n>{Name}{NameEnd}{LineTails})\s*[$#%]$");
     /// <summary>"[user@host 폴더]$" (RHEL) — 닫는 괄호 뒤에 꼬리가 와도 된다</summary>
-    private static readonly Regex Bracket = Make($@"{Pre}\[{User_}@{Host_} (?<n>[^\]]+)\]{Tails}*\s*{End}$");
+    private static readonly Regex Bracket = Make($@"{Pre}\[{User_}@{Host_} (?<n>[^\]]+)\]{LineTails}\s*{End}$");
     /// <summary>"[user@host:경로]$"</summary>
-    private static readonly Regex BracketColon = Make($@"{Pre}\[{User_}@{Host_}:(?<p>[~/][^\]]*)\]{Tails}*\s*{End}$");
+    private static readonly Regex BracketColon = Make($@"{Pre}\[{User_}@{Host_}:(?<p>[~/][^\]]*)\]{LineTails}\s*{End}$");
+    /// <summary>공백 뒤의 폴더 이름. 괄호로 시작하면 폴더가 아니다 (MySQL 의 "root@localhost [(none)]&gt;")</summary>
+    private const string Word = @"[^\s~/()\[\]{}<‹]\S*?";
     /// <summary>"user@host 폴더 %" (macOS zsh) · "user@host ~/x (main)>" (fish). 폴더는 줄여 그린 것일 수 있어 ~ 와 / 만 믿는다</summary>
     private static readonly Regex Spaced =
-        Make($@"(?!.*\s\d{{1,3}}%$){Pre}{User_}@{Host_}\s(?:in\s)?(?:(?<p>[~/])|[~/]{Text}|[^\s~/]\S*?{Tails}*)\s*{End}$");
+        Make($@"(?!.*\s\d{{1,3}}%$){Pre}{User_}@{Host_}\s(?:in\s)?(?:(?<p>[~/])|[~/]{Text}|{Word}{LineTails})\s*{End}$");
     /// <summary>powerline (agnoster 등) — 칸 사이와 끝이 화살 글자</summary>
     private static readonly Regex Powerline = Make($@"^[\s\uE0B0-\uE0D4]*{User_}@{Host_}\s*[\uE0B0-\uE0D4].*[\uE0B0-\uE0D4]$");
 
@@ -51,18 +81,27 @@ internal sealed record ShellPrompt(string User, string Host, string? Folder, boo
     private static readonly Regex BareEnd = Make("^[$#%❯➜λ»]$");
     /// <summary>"┌──(kali㉿kali)-[~]" (Kali) · "┌─[user@parrot]─[~]" (Parrot)</summary>
     private static readonly Regex BoxHead =
-        Make(@"^[┌╭][─\-]*(?:[(\[][^()\[\]]*[)\]][─\-]*)*?[(\[](?<u>[^@㉿\s()\[\]]+?)(?:@|㉿|💀)(?<h>[^:\s()\[\]]+)[)\]][─\-]*\[(?<p>[^\[\]]+)\]");
+        Make(@"^[┌╭][─\-]*(?:[(\[][^()\[\]]*[)\]][─\-]*)*?[(\[](?<u>[^@㉿\s()\[\]]+?(?:@[^@㉿\s()\[\]]+)*?)(?:@|㉿|💀)(?<h>[^@㉿\uDC80:/~\s()\[\]]+)[)\]][─\-]*\[(?<p>[^\[\]]+)\]");
     private static readonly Regex Corner = Make(@"^[┌╭][─\-]*\s*");
     private static readonly Regex ColonHead = Make($"{Pre}{User_}@{Host_}:(?<p>[~/]{Text})$");
     private static readonly Regex SpacedHead = Make($@"{Pre}{User_}@{Host_}\s(?:in\s)?(?:(?<p>[~/])|[~/]{Text})$");
-    /// <summary>starship: "user in 🌐 host in ~/x on main"</summary>
-    private static readonly Regex StarshipHead = Make($@"^{User_}\s(?:in|on|at)\s(?:🌐\s*)?{Host_}\s(?:in|on)\s\S.*$");
+    /// <summary>
+    /// starship: "user in 🌐 host in ~/x on main". 호스트를 감춘 "root in app on main" 의 app 은 폴더다 — 🌐 가 없으면 뒤에 in 이 와야 호스트로 본다
+    /// </summary>
+    private static readonly Regex StarshipHead = Make($@"^{User_}\s(?:in|on|at)\s(?:🌐\s*{Host_}\s(?:in|on)|{Host_}\sin)\s\S.*$");
 
     /// <summary>이보다 긴 줄은 프롬프트로 보지 않는다 (서버가 보낸 매우 긴 줄에 정규식을 돌리지 않게)</summary>
     private const int MaxLine = 1024;
 
     /// <summary>화면의 마지막 줄(빈 줄 제외)이 새 프롬프트면 그 내용. 명령을 입력 중이거나 프롬프트가 아니면 null</summary>
     internal static ShellPrompt? Read(string screen)
+    {
+        try { return Parse(screen); }
+        catch (RegexMatchTimeoutException) { return null; }
+    }
+
+    /// <summary>Read 의 본체 — 정규식이 시간 한도를 넘기면 예외 (테스트가 한도에 닿지 않는지 본다)</summary>
+    internal static ShellPrompt? Parse(string screen)
     {
         string? last = null, above = null;
         foreach (var raw in screen.Replace("\r", "").Split('\n').Reverse())
@@ -74,6 +113,8 @@ internal sealed record ShellPrompt(string User, string Host, string? Folder, boo
         }
         if (last == null || last.Length > MaxLine) return null;
         if (Colon.Match(last) is { Success: true } c) return Of(c);
+        if (ColonName.Match(last) is { Success: true } cn)
+            return new(cn.Groups["u"].Value, cn.Groups["h"].Value, cn.Groups["n"].Value.TrimEnd(), NameOnly: true);
         if (Bracket.Match(last) is { Success: true } b)
         {
             var name = b.Groups["n"].Value;
@@ -99,19 +140,44 @@ internal sealed record ShellPrompt(string User, string Host, string? Folder, boo
     private static ShellPrompt Of(Match m) =>
         new(m.Groups["u"].Value, m.Groups["h"].Value, m.Groups["p"] is { Success: true } p ? p.Value.TrimEnd() : null);
 
+    private const string EndThenText = End + @"(?:\s|$)";
     private static readonly Regex Leading = Make(
-        $@"{Pre}(?:{User_}@{Host_}:[~/].*?{End}(?:\s|$)|\[{User_}@{Host_}[ :][^\]]+\]{Tails}*\s*{End}|{User_}@{Host_}\s(?:[~/]{Text}|[^\s~/]\S*?{Tails}*)\s*{End}(?:\s|$))");
+        $@"{Pre}(?:{User_}@{Host_}:(?:[~/].*?{EndThenText}|{Name}{NameEnd}{Tails(EndThenText)}\s*[$#%](?:\s|$))" +
+        $@"|\[{User_}@{Host_}[ :][^\]]+\]{Tails(End)}\s*{End}" +
+        $@"|{User_}@{Host_}\s(?:[~/]{Text}|{Word}{Tails(EndThenText)})\s*{EndThenText})");
 
     /// <summary>줄 맨 앞의 프롬프트 — 뒤에 명령이 있어도 된다 ("ubuntu@web:~$ ssh db"). 프롬프트가 없으면 null</summary>
-    internal static (string User, string Host)? AtLineStart(string line) =>
-        line.Length <= 8 * MaxLine && Leading.Match(line) is { Success: true } m ? (m.Groups["u"].Value, m.Groups["h"].Value) : null;
+    internal static (string User, string Host)? AtLineStart(string line)
+    {
+        if (line.Length > 8 * MaxLine) return null;
+        if (line.Length > MaxLine) line = line[..MaxLine];   // 뒤는 친 명령이다
+        try { return Leading.Match(line) is { Success: true } m ? (m.Groups["u"].Value, m.Groups["h"].Value) : null; }
+        catch (RegexMatchTimeoutException) { return null; }
+    }
+
+    /// <summary>호스트가 보이지 않는 셸 프롬프트로 보이는 줄: "$" · "bash-5.1$" · "web%" · "❯" · oh-my-zsh 의 "➜  폴더 …". 진행률("45%")은 아니다</summary>
+    private static readonly Regex Hostless = Make(@"^(?:➜\s.*|[^\s@]{0,40}(?:[$#❯➜λ»]|(?<!\d)%))$");
+
+    /// <summary>
+    /// 커서 줄이 사용자·호스트·폴더를 알 수 없는 셸 프롬프트로 보이는가. 그러면 전에 다른 프롬프트에서 읽은 폴더는 지금 폴더가 아닐 수 있다
+    /// (bash 로그인 뒤 zsh · sh 로 바꾼 경우)
+    /// </summary>
+    internal static bool LooksHostless(string screen)
+    {
+        var last = screen.Replace("\r", "").Split('\n')[^1].TrimEnd();
+        try { return last.Length is > 0 and <= MaxLine && Hostless.IsMatch(last); }
+        catch (RegexMatchTimeoutException) { return false; }
+    }
 
     // ---------- 폴더 꼬리 ----------
-    private static readonly Regex TailSplit = Make($"^(?<p>.+?){Tails}+$");
+    private static readonly Regex TailSplit = Make($"^(?<p>.+?){Tails("", atLeastOne: true)}$");
 
     /// <summary>폴더 글자에서 꼬리(git 브랜치·시각·기호)로 보이는 뒷부분을 뗀 것. 꼬리가 없으면 null. "보고서 (사본)" 같은 진짜 폴더 이름일 수도 있다</summary>
-    internal static string? WithoutTail(string folder) =>
-        TailSplit.Match(folder) is { Success: true } m ? m.Groups["p"].Value.TrimEnd() : null;
+    internal static string? WithoutTail(string folder)
+    {
+        try { return TailSplit.Match(folder) is { Success: true } m ? m.Groups["p"].Value.TrimEnd() : null; }
+        catch (RegexMatchTimeoutException) { return null; }
+    }
 
     /// <summary>
     /// 프롬프트의 폴더일 수 있는 경로들 (home 은 ~ 를 바꿀 폴더). 첫째는 보이는 글자 그대로, 다음은 꼬리를 뗀 것 —

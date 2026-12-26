@@ -1,4 +1,6 @@
 using System;
+using System.Linq;
+using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 
 namespace Nubis;
@@ -20,6 +22,13 @@ public sealed partial class SshSessionView
     private bool _commandEntered;
     /// <summary>마지막으로 본 프롬프트가 다른 서버·컨테이너의 것이었으면 그 호스트</summary>
     private string? _otherHost;
+    /// <summary>다른 서버에 있는 동안 화면에서 "Connection to … closed." 를 봤다 (그 뒤로 호스트가 보이는 프롬프트는 아직)</summary>
+    private bool _closedSeen;
+    /// <summary>
+    /// 다른 서버(_otherHost)에 들어갔다가 나온 것 같은데 프롬프트에 호스트가 보이지 않아(oh-my-zsh 기본 테마 · "$") 지금 어디인지 모른다 —
+    /// 폴더·사용자는 계속 따라가지 않되, 옛 호스트 안에 있다고 단정하지 않는다
+    /// </summary>
+    private bool MaybeBack => _otherHost != null && (_userSwitch.ExitTyped || _closedSeen);
     private readonly UserSwitchWatch _userSwitch = new();
 
     private void ResetFollowState()
@@ -29,8 +38,19 @@ public sealed partial class SshSessionView
         _loginUser = null;
         _commandEntered = false;
         _otherHost = null;
+        _closedSeen = false;
+        _promptSeq++;   // 앞 연결의 프롬프트로 서버에 묻던 것은 버린다
         ResetUserFollow();
         _userSwitch.Reset();
+    }
+
+    /// <summary>Enter 를 친 줄에 호스트가 보이면 지금 어디인지 안다 — 프롬프트를 지켜보지 않을 때(패널이 닫힘)도 옛 판단이 남지 않게</summary>
+    private void NoteEnterLine(string? enterLine)
+    {
+        if (enterLine == null || TerminalCwd.LeadingPrompt(enterLine) is not { } p) return;
+        _userSwitch.AtKnownPrompt();
+        _closedSeen = false;
+        if (_otherHost != null) _otherHost = _loginHost != null && TerminalCwd.SameHost(p.Host, _loginHost) ? null : p.Host;
     }
 
     /// <summary>
@@ -47,6 +67,7 @@ public sealed partial class SshSessionView
     /// <summary>연결 직후 첫 프롬프트가 그려지길 기다려 그 호스트 이름을 기억한다 (최대 약 15초)</summary>
     private async Task CaptureLoginHostAsync(int gen)
     {
+        _ = Task.Run(() => ShellPrompt.Read("$"));   // 정규식을 준비하는 시간(0.2초쯤)을 UI 스레드에서 쓰지 않게 첫 프롬프트를 기다리는 동안
         for (var i = 0; i < 30 && _loginHost == null; i++)
         {
             await Task.Delay(500);
@@ -68,8 +89,8 @@ public sealed partial class SshSessionView
             _loginHost = host;
             if (!_commandEntered) _loginUser = LoginPromptUser(TerminalCwd.PromptUser(screen)!, _authUser);
         }
-        if (_loginUser == null && _authUser != null && TerminalCwd.PromptUser(screen) == _authUser
-            && TerminalCwd.PromptHost(screen) is { } h && TerminalCwd.SameHost(h, _loginHost)) _loginUser = _authUser;
+        if (_loginUser == null && _authUser != null && TerminalCwd.PromptUser(screen) is { } u && IsLoginAccount(u, _authUser)
+            && TerminalCwd.PromptHost(screen) is { } h && TerminalCwd.SameHost(h, _loginHost)) _loginUser = u;
     }
 
     /// <summary>
@@ -86,10 +107,26 @@ public sealed partial class SshSessionView
     internal static string? LoginPromptUser(string promptUser, string? authUser) =>
         promptUser == "root" && authUser != "root" ? null : promptUser;
 
-    /// <summary>프롬프트에 보인 이름이 로그인 계정인가 — 도메인 계정(CORP\me · me@corp)은 셸에 "me" 로 보일 수 있다</summary>
-    internal static bool IsLoginAccount(string? promptUser, string authUser) =>
-        promptUser is { Length: > 0 } u && (u == authUser
-            || authUser.EndsWith("\\" + u, StringComparison.OrdinalIgnoreCase) || authUser.StartsWith(u + "@", StringComparison.OrdinalIgnoreCase));
+    /// <summary>
+    /// 프롬프트에 보인 이름이 로그인 계정인가 — 도메인 계정은 로그인 이름과 셸의 이름이 me · CORP\me · me@corp.local 중 서로 다른 모양일 수 있다.
+    /// 둘 다 같은 모양의 도메인이 붙었으면 도메인도 같아야 한다
+    /// </summary>
+    internal static bool IsLoginAccount(string? promptUser, string authUser)
+    {
+        if (promptUser is not { Length: > 0 }) return false;
+        if (promptUser == authUser) return true;
+        var (a, b) = (SplitAccount(promptUser), SplitAccount(authUser));
+        if (a.Domain == null && b.Domain == null || a.Name.Length == 0) return false;
+        return string.Equals(a.Name, b.Name, StringComparison.OrdinalIgnoreCase)
+            && (a.Form != b.Form || string.Equals(a.Domain, b.Domain, StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>"CORP\me" · "me@corp.local" → 이름 · 도메인 · 모양('\\' · '@'). 도메인이 없으면 null</summary>
+    private static (string Name, string? Domain, char Form) SplitAccount(string account)
+    {
+        if (account.IndexOf('\\') is >= 0 and var i) return (account[(i + 1)..], account[..i], '\\');
+        return account.IndexOf('@') is > 0 and var j ? (account[..j], account[(j + 1)..], '@') : (account, null, ' ');
+    }
 
     /// <summary>
     /// 처음 온 OSC 7 의 호스트를 이 서버의 것으로 기억해도 되는가. 로그인 셸이 OSC 7 을 보낸다면 첫 프롬프트부터 보낸다 —
@@ -121,8 +158,18 @@ public sealed partial class SshSessionView
     {
         _lastCwd = cwd;
         _cwdSinceEnter = true;
-        if (SettingsStore.Current.SftpFollowTerminal && _sftp is { IsVisible: true }) _ = _sftp.FollowAsync(cwd);
+        if (SettingsStore.Current.SftpFollowTerminal && _sftp is { IsVisible: true }) _ = AutoFollowAsync(_sftp, cwd);
     }
+
+    /// <summary>
+    /// 패널이 스스로 따라가도 되는 폴더인가. autofs 의 /net/이름 · 네트워크 경로(//서버/공유)는 열어 보기만 해도 서버가 그 이름의 다른 서버로 접속한다 —
+    /// 폴더는 서버 출력(OSC 7 · 프롬프트)이 정하므로 자동 승인된 printf 하나로도 그 접속을 일으킬 수 있다. 사용자가 패널에서 직접 가는 것은 막지 않는다
+    /// </summary>
+    internal static bool MayAutoFollow(string path) =>
+        !ReadOnlyCommands.ReachesAutomount(path, cd: true) && !McpSftpRules.LooksLikeNetworkPath(path);
+
+    /// <summary>터미널을 따라 패널을 옮긴다 — 모든 자동 이동은 이것을 거친다</summary>
+    private static Task AutoFollowAsync(SftpPanel panel, string path) => MayAutoFollow(path) ? panel.FollowAsync(path) : Task.CompletedTask;
 
     private async Task FollowHostlessCwdAsync(string cwd, int gen)
     {
@@ -135,11 +182,17 @@ public sealed partial class SshSessionView
 
     /// <summary>
     /// 커서 줄의 프롬프트가 다른 서버·컨테이너의 것인지 보고 상태를 갱신한다. 다른 곳이면 true — 폴더·사용자를 따라가지 않는다.
-    /// 프롬프트가 보이지 않으면(명령 실행 중 등) 마지막 판단을 그대로 둔다
+    /// 프롬프트가 보이지 않으면(명령 실행 중 등) 마지막 판단을 그대로 둔다 — 그 서버에서 나왔을 수 있으면 MaybeBack
     /// </summary>
     private bool CheckOtherHost(string screen)
     {
-        if (!TerminalCwd.CursorLineHasText(screen) || TerminalCwd.PromptHost(screen) == null) return _otherHost != null;
+        if (!TerminalCwd.CursorLineHasText(screen) || TerminalCwd.PromptHost(screen) == null)
+        {
+            if (_otherHost != null && SawConnectionClosed(screen)) _closedSeen = true;
+            return _otherHost != null;
+        }
+        _userSwitch.AtKnownPrompt();
+        _closedSeen = false;
         LearnLoginHostFromPrompt(screen);
         var other = TerminalCwd.OtherHost(screen, _loginHost, _userSwitch.MayHaveLeft);
         var entered = other != null && _otherHost == null;
@@ -149,6 +202,19 @@ public sealed partial class SshSessionView
         if (entered && SettingsStore.Current.SftpFollowTerminal && _sftp is { IsVisible: true }) ShowOtherHostNotice(other);
         return true;
     }
+
+    private static readonly Regex ConnectionClosed =
+        new(@"^(?:Shared connection|Connection) to \S+ closed(?: by remote host)?\.?$", RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+    /// <summary>ssh 가 끝나며 남긴 "Connection to db closed." 가 보이고, 그 아래에 호스트가 보이는 프롬프트가 없는가</summary>
+    internal static bool SawConnectionClosed(string screen) =>
+        screen.Replace("\r", "").Split('\n').Reverse()
+            .TakeWhile(l => TerminalCwd.LeadingPrompt(l) == null).Any(l => ConnectionClosed.IsMatch(l.TrimEnd()));
+
+    /// <summary>터미널이 이 서버로 돌아왔는지 모름을 알린다 (사용자가 경로를 눌러 이 서버에서 열 때)</summary>
+    private void ShowMaybeBackNotice() =>
+        Toast.Show(L.F("터미널이 이 서버로 돌아왔는지 알 수 없습니다(프롬프트에 호스트 이름이 없음). 패널의 파일은 {0} 의 것입니다.", _host.DisplayName),
+            ToastKind.Warning, 6000);
 
     /// <summary>터미널과 SFTP 패널이 서로 다른 서버를 보고 있음을 알린다 (호스트 이름은 서버가 보낸 글자라 제어 문자를 드러내고 줄인다)</summary>
     private void ShowOtherHostNotice(string other)

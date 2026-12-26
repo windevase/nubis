@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
@@ -32,7 +33,7 @@ public sealed partial class SshSessionView
             NotifyOtherUser(user);   // 다른 사용자의 셸 — 그 사용자의 ~ 는 패널의 홈이 아니다 (SshSessionView.User.cs)
             known = null;
         }
-        if ((known ?? await TerminalCwdAsync()) is { } cwd) await panel.FollowAsync(cwd);
+        if ((known ?? await TerminalCwdAsync()) is { } cwd) await AutoFollowAsync(panel, cwd);
     }
 
     /// <summary>
@@ -66,8 +67,14 @@ public sealed partial class SshSessionView
         var screen = await _term.ReadPromptScreenAsync(8);
         if (CheckOtherHost(screen))
         {
-            if (!_closed) ShowOtherHostNotice(_otherHost ?? "");
-            return;
+            if (_closed) return;
+            // exit 를 쳐서 나온 것 같으면 누른 경로는 열되, 어느 서버의 파일인지 알린다
+            if (!_userSwitch.ExitTyped)
+            {
+                ShowOtherHostNotice(_otherHost ?? "");
+                return;
+            }
+            ShowMaybeBackNotice();
         }
         // 다른 사용자(root)의 셸에 보이는 ~ 를 패널 사용자의 홈으로 열지 않는다
         if (clicked.TrimStart().StartsWith('~') && OtherShellUser(screen) is { } user)
@@ -95,10 +102,10 @@ public sealed partial class SshSessionView
 
     /// <summary>
     /// 화면 프롬프트의 폴더. 프롬프트는 보이는데 폴더를 알아낼 수 없으면(cd - 등) null — 전에 알던 폴더(known)를 지금 폴더처럼 돌려주지 않는다.
-    /// 프롬프트가 보이지 않으면(명령 실행 중) known
+    /// 호스트 없는 다른 셸의 프롬프트("➜  nginx" · "$")도 마찬가지. 프롬프트가 보이지 않으면(명령 실행 중) known
     /// </summary>
     internal static string? CwdFromPrompt(string screen, string home, string? current, string? known) =>
-        TerminalCwd.Resolve(screen, home, current) ?? (TerminalCwd.PromptUser(screen) != null ? null : known);
+        TerminalCwd.Resolve(screen, home, current) ?? (TerminalCwd.PromptUser(screen) != null || ShellPrompt.LooksHostless(screen) ? null : known);
 
     /// <summary>Enter 친 뒤: OSC 7 을 보내지 않는 셸(대부분의 서버 기본 bash)이면 새 프롬프트가 그려지길 기다린다</summary>
     private void OnCommandEntered()
@@ -121,6 +128,7 @@ public sealed partial class SshSessionView
         _lastPromptScreen = screen;
         // 커서가 빈 줄(명령 출력 뒤)이면 아직 새 프롬프트가 아니다 — 출력에 섞인 "root@db:~#" 를 사용자 전환·폴더 이동으로 오해하지 않게
         if (!TerminalCwd.CursorLineHasText(screen)) return;
+        if (TerminalCwd.PromptUser(screen) != null) _promptSeq++;
         // 패널의 사용자를 바꾸는 중 — 홈이 아직 앞 사용자의 것이다. 전환이 끝나면 이어서 본다 (SwitchSftpUserAsync)
         if (_switchingUser) { _screenWhileSwitching = screen; return; }
         if (CheckOtherHost(screen)) return;   // ssh 로 들어간 다른 서버 · 컨테이너의 프롬프트
@@ -133,21 +141,28 @@ public sealed partial class SshSessionView
         _ = FollowPromptFolderAsync(screen, _sftp, back);
     }
 
+    /// <summary>
+    /// 새 프롬프트마다 하나씩 느는 번호 — 서버에 물어보는 사이 더 새 프롬프트가 왔는지 가린다. 화면 글자로 비교하면
+    /// 기다리는 동안 다음 명령을 치기만 해도 결과가 버려져 패널이 옛 폴더에 남는다
+    /// </summary>
+    private int _promptSeq;
+
     /// <param name="back">다른 사용자의 셸에서 돌아왔다 — 폴더가 전과 같아도 패널을 다시 그 폴더로</param>
     private async Task FollowPromptFolderAsync(string screen, SftpPanel panel, bool back)
     {
         string? cwd;
+        var seq = _promptSeq;
         if (await CheckedFolderAsync(screen, panel) is { } checkedFolder)
         {
             // 서버에 물어보는 사이 새 프롬프트가 왔거나 다시 연결됐으면 그쪽이 맞다
-            if (_closed || screen != _lastPromptScreen) return;
+            if (_closed || seq != _promptSeq) return;
             cwd = checkedFolder.Folder;
         }
         else cwd = TerminalCwd.Resolve(screen, panel.Home, _promptCwd ?? panel.Home);
         if (cwd == null) return;   // 아직 명령 실행 중 · 폴더를 알 수 없음
         if (cwd == _promptCwd && !back) return;   // 폴더 그대로 (패널에서 직접 옮겨 둔 위치는 건드리지 않음)
         _promptCwd = cwd;
-        if (_lastCwd == null && SettingsStore.Current.SftpFollowTerminal && panel.IsVisible) await panel.FollowAsync(cwd);
+        if (_lastCwd == null && SettingsStore.Current.SftpFollowTerminal && panel.IsVisible) await AutoFollowAsync(panel, cwd);
     }
 
     /// <param name="Folder">고른 폴더 (알 수 없으면 null)</param>
@@ -163,6 +178,7 @@ public sealed partial class SshSessionView
     private async Task<PickedFolder?> CheckedFolderAsync(string screen, SftpPanel panel)
     {
         if (TerminalCwd.Ambiguous(screen, panel.Home) is not { } candidates) return null;
+        if (!candidates.Paths.All(MayAutoFollow)) return new(null);   // 있는지 묻기만 해도 다른 서버로 접속할 수 있는 경로
         var runAs = panel.RunAs;
         if (_pickedFolder is { } known && known.First == candidates.Paths[0] && known.RunAs == runAs) return new(known.Folder);
         var folder = await panel.PickFolderAsync(candidates);

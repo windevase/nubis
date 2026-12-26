@@ -32,6 +32,18 @@ internal sealed class UserSwitchWatch
     /// </summary>
     public bool MayHaveLeft { get; private set; }
 
+    /// <summary>
+    /// 셸을 끝내는 명령(exit · logout · 빈 줄의 Ctrl+D)을 쳤고 그 뒤로 호스트가 보이는 프롬프트를 아직 못 봤다 —
+    /// 다른 서버에 들어가 있었다면 이제 나왔을 수 있다 (SshSessionView.Follow.cs)
+    /// </summary>
+    public bool ExitTyped { get; private set; }
+
+    /// <summary>호스트가 보이는 프롬프트를 봤다 — 어디에 있는지 다시 안다</summary>
+    public void AtKnownPrompt() => ExitTyped = false;
+
+    /// <summary>이 로그인에서 셸에 명령을 친 적이 있다 (로그인 스크립트의 질문에 답한 것은 아님)</summary>
+    private bool _shellUsed;
+
     /// <summary>전환을 따라갔다 — 다음 전환은 다시 명령을 쳐야 한다</summary>
     public void Done() => _left = 0;
 
@@ -42,6 +54,8 @@ internal sealed class UserSwitchWatch
         _left = 0;
         Ever = false;
         MayHaveLeft = false;
+        ExitTyped = false;
+        _shellUsed = false;
     }
 
     /// <param name="input">터미널에 들어간 글자</param>
@@ -49,18 +63,25 @@ internal sealed class UserSwitchWatch
     public void Input(string input, string? enterLine = null)
     {
         if (input is "\x1b[I" or "\x1b[O") return;   // 포커스 알림 (키 입력이 아님)
+        var first = true;   // enterLine 은 첫 Enter 때의 커서 줄이다
         foreach (var c in input)
         {
             switch (c)
             {
                 case '\r' or '\n':
                     var line = _edited ? AfterPrompt(enterLine ?? "") : _typed.ToString();
-                    if (_edited && string.IsNullOrWhiteSpace(enterLine) || !StaysHere(line)) MayHaveLeft = true;   // 무엇을 실행했는지 모르면 갔을 수 있다
+                    if (IsExit(line)) ExitTyped = true;
+                    // 첫 프롬프트 전에 로그인 스크립트가 물은 것(접속 메뉴 · 키 암호)에 답했다 — 명령이 아니다
+                    var answer = first && !_shellUsed && !_edited && IsAnswer(enterLine, line) && !Leaves(line);
+                    first = false;
+                    if (!answer && line.Trim().Length > 0) _shellUsed = true;
+                    if (!answer && (_edited && string.IsNullOrWhiteSpace(enterLine) || !StaysHere(line))) MayHaveLeft = true;   // 무엇을 실행했는지 모르면 갔을 수 있다
                     ClearLine();
                     if (IsSwitchCommand(line)) Arm();
                     else if (_left > 0) _left--;
                     break;
                 case '\x04' when _typed.Length == 0 && !_edited:   // 빈 줄의 Ctrl+D = 셸 끝내기
+                    ExitTyped = true;
                     Arm();
                     break;
                 case '\x03' or '\x15':   // Ctrl+C · Ctrl+U: 줄을 비움
@@ -93,6 +114,28 @@ internal sealed class UserSwitchWatch
     private static readonly Regex PromptEnd = new(@"^[^$#%>❯]*[$#%>❯]\s+", RegexOptions.Compiled);
 
     private static string AfterPrompt(string line) => PromptEnd.Replace(line, "", 1);
+
+    /// <summary>Enter 를 친 줄이 셸 프롬프트가 아니라 질문("Select account: 1" · "Enter passphrase for key …:")인가. 확실하지 않으면 false</summary>
+    internal static bool IsAnswer(string? enterLine, string typed)
+    {
+        var q = (enterLine ?? "").TrimEnd();
+        typed = typed.TrimEnd();
+        if (typed.Length > 0 && q.EndsWith(typed, StringComparison.Ordinal)) q = q[..^typed.Length].TrimEnd();   // 암호는 화면에 보이지 않는다
+        return q.Length > 0 && q[^1] is ':' or '?' && q.IndexOfAny(['$', '#', '%', '>', '❯', '➜', 'λ', '»']) < 0;
+    }
+
+    private static readonly string[] LeaveCommands =
+        ["ssh", "slogin", "autossh", "sshpass", "mosh", "telnet", "rlogin", "docker", "podman", "nerdctl", "kubectl", "oc", "crictl", "lxc", "incus",
+         "machinectl", "nsenter", "chroot", "vagrant", "virsh", "gcloud", "aws", "az"];
+
+    /// <summary>다른 서버·컨테이너로 가는 것으로 알려진 명령이 들어 있는가</summary>
+    private static bool Leaves(string line) =>
+        line.Split([' ', '\t', ';', '|', '&'], StringSplitOptions.RemoveEmptyEntries).Any(w => LeaveCommands.Contains(Name(w)));
+
+    /// <summary>셸을 끝내는 명령 줄인가 (exit · logout)</summary>
+    private static bool IsExit(string line) =>
+        line.Split([';', '|', '&'], StringSplitOptions.RemoveEmptyEntries)
+            .Any(s => s.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries) is ["exit" or "logout", ..]);
 
     private static readonly string[] Shells = ["sh", "bash", "zsh", "fish", "dash", "ksh", "ash", "csh", "tcsh"];
 
