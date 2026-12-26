@@ -6,17 +6,28 @@ using Xunit;
 
 namespace Nubis.Tests;
 
-/// <summary>테스트가 사용자 데이터(%APPDATA%\Nubis)를 건드리지 않게 데이터 폴더를 임시 폴더로 바꾼다 (AppPaths 초기화 전에 실행)</summary>
+/// <summary>
+/// 테스트가 사용자 데이터(%APPDATA%\Nubis)를 건드리지 않게 데이터 폴더를 임시 폴더로 바꾼다 (AppPaths 초기화 전에 실행).
+/// SFTP 임시 폴더(%TEMP%\Nubis — 사용자가 편집 중인 파일이 있을 수 있다)는 NUBIS_DATA_DIR 로 바뀌지 않으므로 TEMP · TMP 도 이 프로세스에서만 바꾼다
+/// </summary>
 internal static class TestDataDir
 {
+    /// <summary>바꾸기 전의 진짜 임시 폴더 — 테스트가 그 아래 Nubis 폴더를 쓰지 않는지 확인하는 데만 쓴다</summary>
+    internal static string UserTemp { get; private set; } = "";
+
     [ModuleInitializer]
     internal static void Init()
     {
         var parent = Path.Combine(Path.GetTempPath(), "Nubis.Tests");
         PruneOldDirs(parent);
-        var dir = Path.Combine(parent, Guid.NewGuid().ToString("N")[..8]);
+        // 데이터 폴더를 임시 폴더 아래에 둔다 (반대로 두면 테스트가 임시 폴더에 만든 파일이 "데이터 폴더 안" 으로 거부된다)
+        var temp = Path.Combine(parent, Guid.NewGuid().ToString("N")[..8]);
+        var dir = Path.Combine(temp, "Nubis.Tests", "data");
         Directory.CreateDirectory(dir);
         Environment.SetEnvironmentVariable("NUBIS_DATA_DIR", dir);
+        UserTemp = Path.GetTempPath();
+        Environment.SetEnvironmentVariable("TEMP", temp);
+        Environment.SetEnvironmentVariable("TMP", temp);
     }
 
     /// <summary>

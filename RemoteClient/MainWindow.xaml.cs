@@ -224,6 +224,8 @@ public partial class MainWindow : Window
 
     /// <summary>앱을 닫을 때 SFTP 편집 마지막 업로드를 기다리는 최대 시간</summary>
     internal static readonly TimeSpan AppCloseFlushWait = TimeSpan.FromSeconds(10);
+    /// <summary>앱을 닫을 때 받아 연 SFTP 사본 삭제를 기다리는 최대 시간 (평소 / 로그오프·다시 시작)</summary>
+    internal static readonly TimeSpan TempCleanupWait = TimeSpan.FromSeconds(2), TempCleanupWaitOnExit = TimeSpan.FromSeconds(1);
     private bool _appCloseWaiting, _appCloseDone, _sessionEnding;
     internal bool _restarting;
 
@@ -273,11 +275,36 @@ public partial class MainWindow : Window
         ShutdownClaude();
         // 포트 포워딩을 멈추며 맡긴 kubectl 종료 · 임시 kubeconfig 삭제가 끝나기를 잠깐 기다린다 (백그라운드 정리가 끝나기 전에 앱이 끝나면 복호화한 파일이 남는다)
         try { K8sForward.WaitForPendingCleanups(2500); } catch { }
-        // Windows 로그오프 · 종료 중에는 기다릴 수 없다 (닫기를 막으면 강제 종료됨)
-        if (flushing.Count == 0 || _sessionEnding || _restarting) return;
+        // SFTP 로 받아 연 사본(sudo 로 읽은 파일 포함)의 삭제 — 끝나기 전에 프로세스가 끝나면 이 PC 에 남는다
+        var tempCleanup = SftpPanel.PendingTempCleanupTask();
+        // Windows 로그오프 · 종료 · 다시 시작에서는 닫기를 미룰 수 없다 (닫기를 막으면 강제 종료됨) — 삭제만 잠깐 기다린다
+        if (_sessionEnding || _restarting)
+        {
+            try { tempCleanup?.Wait(TempCleanupWaitOnExit); } catch { }
+            return;
+        }
+        if (flushing.Count == 0 && tempCleanup == null) return;
         // 정리 Task 는 백그라운드에서 돌고 UI 스레드를 막지 않는다 — 닫기를 잠시 미루고 끝나면(최대 10초) 다시 닫는다
         e.Cancel = true;
-        _ = WaitFlushThenCloseAsync(flushing);
+        _ = flushing.Count > 0 ? WaitFlushThenCloseAsync(flushing) : WaitTempCleanupThenCloseAsync(tempCleanup!);
+    }
+
+    /// <summary>받아 연 SFTP 사본의 삭제를 짧게(최대 <see cref="TempCleanupWait"/>) 기다린 뒤 닫는다 — 알림 없이</summary>
+    private async Task WaitTempCleanupThenCloseAsync(Task cleanup)
+    {
+        _appCloseWaiting = true;
+        try
+        {
+            IsEnabled = false;
+            await WaitForFlushAsync([cleanup], TempCleanupWait);
+            await Task.Yield();   // 이미 끝난 Task 면 여기까지 동기로 온다 — 닫는 처리(Closing) 안에서 Close 를 다시 부르지 않게
+        }
+        catch { }
+        finally
+        {
+            _appCloseDone = true;
+            Close();
+        }
     }
 
     private async Task WaitFlushThenCloseAsync(List<Task> flushing)
@@ -299,6 +326,7 @@ public partial class MainWindow : Window
                 Dialog.Show(this, L.T("SFTP 로 편집한 파일을 시간 안에 서버에 올리지 못했습니다. 편집한 파일은 이 PC 의 임시 폴더에 7일 동안 남아 있습니다."),
                     L.T("편집 업로드"), MessageBoxButton.OK, MessageBoxImage.Warning,
                     SftpPanel.EditTempRoot);
+            if (SftpPanel.PendingTempCleanupTask() is { } cleanup) await WaitForFlushAsync([cleanup], TempCleanupWait);
         }
         catch { }
         finally

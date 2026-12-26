@@ -194,6 +194,8 @@
                     <Style TargetType="ListBoxItem">
                         <Setter Property="Foreground" Value="{StaticResource TextPrimary}"/>
                         <Setter Property="FocusVisualStyle" Value="{StaticResource RowFocusRing}"/>
+                        <!-- 화면 낭독기·UI 자동화가 읽는 행 이름 (없으면 모든 행이 "Nubis.SftpItem") -->
+                        <Setter Property="AutomationProperties.Name" Value="{Binding Name, Mode=OneTime}"/>
                         <Setter Property="Template">
                             <Setter.Value>
                                 <ControlTemplate TargetType="ListBoxItem">

@@ -22,11 +22,29 @@ public partial class SftpPanel
         try
         {
             var path = Combine(cwd, name);
-            await WithClientLockAsync(c => Task.Run(() => { c.CreateDirectory(path); return true; }));
+            await WithClientLockAsync(c => Task.Run(() => { ExplainNameError(c, path, () => c.CreateDirectory(path)); return true; }));
             if (!_closed) await NavigateAsync(cwd, select: path);   // 만든 폴더를 골라 보이게 (수천 개 목록에서 찾지 않아도 되게)
         }
         catch (Exception ex) { if (!_closed) Dialog.Show(Window.GetWindow(this)!, ex.Message, L.T("새 폴더")); }
     }
+
+    /// <summary>
+    /// 이름을 만들거나 바꾸는 작업 — 서버는 "이미 있음"도 "Failure" 한 단어로만 알리므로, 실패하면 그 이름이 있는지 보고 이유와 경로를 붙인다
+    /// </summary>
+    private static void ExplainNameError(SftpClient c, string path, Action work)
+    {
+        try { work(); }
+        catch (Renci.SshNet.Common.SftpException ex)
+        {
+            var exists = false;
+            if (IsRemoteItemError(ex))
+                try { exists = SftpRaw.LStatSupported && path.StartsWith('/') ? TryLStatAttributes(c, path) != null : c.Exists(path); } catch { }
+            throw new System.IO.IOException(NameErrorText(path, exists, ex.Message), ex);
+        }
+    }
+
+    internal static string NameErrorText(string path, bool exists, string reason) =>
+        exists ? L.F("같은 이름이 이미 있습니다: {0}", path) : $"{path}\n{reason}";
 
     private async void OnRename(object sender, RoutedEventArgs e)
     {
@@ -43,8 +61,11 @@ public partial class SftpPanel
             // 링크 아닌 항목도 SftpRaw 를 쓸 수 있으면 항상 그쪽으로 (못 쓰는 버전의 링크는 SftpRaw 가 거부)
             await WithClientLockAsync(c => Task.Run(() =>
             {
-                if (SftpRaw.UseRawRename(item.IsLink, SftpRaw.Supported)) SftpRaw.Rename(c, item.FullName, newPath);
-                else c.RenameFile(item.FullName, newPath);
+                ExplainNameError(c, newPath, () =>
+                {
+                    if (SftpRaw.UseRawRename(item.IsLink, SftpRaw.Supported)) SftpRaw.Rename(c, item.FullName, newPath);
+                    else c.RenameFile(item.FullName, newPath);
+                });
                 return true;
             }));
             if (!_closed) await NavigateAsync(cwd, select: newPath);   // 정렬 위치가 바뀐 항목을 골라 보이게
@@ -77,7 +98,12 @@ public partial class SftpPanel
             try
             {
                 var c = await ClientAsync();
-                await Task.Run(() => { foreach (var i in items) SftpRaw.DeleteTree(c, i.FullName, i.IsDir && !i.IsLink, i.IsLink, ct); }, ct);
+                await Task.Run(() =>
+                {
+                    foreach (var i in items)
+                        try { SftpRaw.DeleteTree(c, i.FullName, i.IsDir && !i.IsLink, i.IsLink, ct); }
+                        catch (Renci.SshNet.Common.SftpException ex) { throw new System.IO.IOException($"{i.FullName}\n{ex.Message}", ex); }   // 어느 항목인지
+                }, ct);
                 result = L.F("삭제 완료: {0}개", items.Count);
                 kind = ToastKind.Success;
             }
