@@ -838,10 +838,17 @@ Settings 페이지가 아니라 Cloud 페이지의 섹션마다 **경로 변경*
 | `hosts.json` · `vault.json` · `cloud_profiles.json` · `known_hosts.json` | 호스트 · Vault · 클라우드 프로필 · 호스트키 (**파일 전체 암호화**) |
 | `k8s_clusters.json` | 쿠버네티스 클러스터 (**파일 전체 암호화**, 클러스터마다 kubeconfig 를 그 안에서 한 번 더 암호화) |
 | `k8s-run\` (`%LOCALAPPDATA%\Nubis\` 아래 — 로밍되는 데이터 폴더가 아님) | 클러스터 탭이나 `kubectl` 이 실행되는 동안에만 두는 복호화된 kubeconfig (현재 Windows 계정만 읽을 수 있고, 닫으면 지움) |
-| `claude\` · `claude_audit.log` | Claude 패널 작업 폴더 · 감사 로그 |
+| `claude\` · `claude_audit.log` | Claude 패널 작업 폴더 · 감사 로그 (평문, 실행한 명령 전문 포함. 넘긴 파일 `.1` ~ `.5` 까지 보관) |
+| `error.log` | 예상 밖 오류, 그리고 `claude_audit.log` 에 쓸 수 없는 동안의 감사 기록 (평문) |
 | `%LOCALAPPDATA%\Nubis\WebView2\` | 터미널 화면 캐시 |
 
-환경변수 `NUBIS_DATA_DIR` 를 지정하면 다른 폴더를 씁니다 (포터블 실행·테스트).
+환경변수 `NUBIS_DATA_DIR` 를 지정하면 다른 폴더를 씁니다 (포터블 실행·테스트). 사용자 프로필 밖(예: `D:\Nubis`)의 새 폴더는 보통 같은 PC 의 다른 사용자도 고칠 수 있어, Nubis 가 그 폴더를 보호합니다.
+
+- Nubis 가 만든 폴더나 Nubis 파일만 들어 있는 폴더는 현재 Windows 계정(과 SYSTEM · Administrators)만 쓸 수 있게 권한을 좁힙니다.
+- 다른 파일이 섞인 폴더나 권한이 없는 드라이브(FAT/exFAT USB)는 그대로 두고 시작할 때 경고합니다.
+- 다른 사용자가 `settings.json` 을 고쳤을 수 있으면, 프로그램을 실행하거나 승인을 건너뛰게 하는 설정(SFTP 편집기 · kubectl 경로 · 클라우드 인증 경로 · 읽기 전용 자동 승인)은 이 Windows 계정의 Nubis 가 저장한 값일 때만 씁니다. 아니면 기본값으로 되돌리고 시작 경고에 그 값을 보여 줍니다.
+
+`settings.json` 을 읽지 못하면(직접 고치다 틀린 경우 등) 기본 설정으로 시작하고, 마지막 정상본을 `settings.json.last-good` 으로 남깁니다. 주석과 끝 쉼표는 써도 됩니다.
 
 ### 13.2 Known Hosts
 

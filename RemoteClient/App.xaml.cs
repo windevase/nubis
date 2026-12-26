@@ -41,6 +41,9 @@ public partial class App : Application
         _initialCloudEnv ??= CloudEnvKeys.ToDictionary(k => k, Environment.GetEnvironmentVariable);
         base.OnStartup(e);
         DispatcherUnhandledException += OnUnhandled;
+        // UI 스레드 밖의 예외: 앱이 바로 끝나거나(스레드) 조용히 묻히므로(버려진 Task) 이유만 error.log 에 남긴다 (화면은 건드리지 않는다)
+        AppDomain.CurrentDomain.UnhandledException += (_, ev) => ErrorLog.Write($"처리되지 않은 예외 (앱 종료: {ev.IsTerminating}) {ev.ExceptionObject}");
+        System.Threading.Tasks.TaskScheduler.UnobservedTaskException += (_, ev) => { ErrorLog.Write($"버려진 작업의 예외 {ev.Exception}"); ev.SetObserved(); };
 
         try
         {
@@ -49,30 +52,40 @@ public partial class App : Application
             var restarted = Array.Exists(e.Args, a => a.Equals(WaitPreviousArg, StringComparison.OrdinalIgnoreCase));
             if (!SingleInstance.TryAcquire(AppPaths.RootDir, restarted ? RestartWaitMs : 0))
             {
-                L.Init(SettingsStore.Global.Language);
+                var acquired = false;
                 if (restarted)
                 {
                     // 다시 시작: 끝나 가는 이전 프로세스에 명령줄을 넘기면 "넘김 성공" 으로 이쪽이 끝나고 곧 이전 것도 끝나 앱이 사라진다.
                     // 그래서 넘기지 않고, 이전 프로세스가 끝나지 않으면 알리고 끝낸다
-                    Dialog.Show(L.T("이전 Nubis 가 끝나지 않아 다시 시작하지 못했습니다.\n작업 관리자에서 남아 있는 Nubis.exe 가 끝났는지 확인한 뒤 직접 실행하세요."),
-                        "Nubis", MessageBoxButton.OK, MessageBoxImage.Warning);
+                    ShowPreviousStillRunning();
                 }
                 else
                 {
                     switch (SingleInstance.Forward(AppPaths.RootDir, Environment.GetCommandLineArgs()))
                     {
                         case ForwardResult.Delivered: break;
+                        case ForwardResult.Closing:
+                            // 닫히는 중(SFTP 편집분 업로드 대기): 넘기면 함께 사라지므로, 끝나기를 기다렸다가 이쪽이 시작한다.
+                            // 설정은 이전 프로세스가 끝난 뒤에 읽는다
+                            acquired = SingleInstance.TryAcquire(AppPaths.RootDir, RestartWaitMs);
+                            if (!acquired) ShowPreviousStillRunning();
+                            break;
                         case ForwardResult.NoResponse:
+                            L.Init(SettingsStore.Global.Language);
                             Dialog.Show(L.T("Nubis 가 응답하지 않습니다 (이미 실행 중인 프로세스가 멈췄거나 창 없이 남아 있습니다).\n작업 관리자에서 남아 있는 Nubis.exe 를 끝낸 뒤 다시 실행하세요."),
                                 "Nubis", MessageBoxButton.OK, MessageBoxImage.Warning);
                             break;
                         default:
+                            L.Init(SettingsStore.Global.Language);
                             Dialog.Show(L.T("Nubis 가 이미 실행 중입니다. 실행 중인 창을 사용하세요."), "Nubis", MessageBoxButton.OK, MessageBoxImage.Information);
                             break;
                     }
                 }
-                Shutdown();
-                return;
+                if (!acquired)
+                {
+                    Shutdown();
+                    return;
+                }
             }
             SingleInstance.StartServer(AppPaths.RootDir, AcceptForwardedArgs);
 
@@ -82,6 +95,8 @@ public partial class App : Application
             LanguageWindow.EnsureChosen();
             L.Init(SettingsStore.Global.Language);
             AppPaths.ReportLegacyLeftovers();   // 예전 폴더에 지우지 못하고 남은 평문 서버·계정 파일 (시작 경고로)
+            SettingsStore.ReportStartupIssues();
+            AuditLog.WriteFailed += OnAuditWriteFailed;
 
             // 시작 화면 로그인 (설정한 경우). 로그인에 실패·취소하면 메인 창을 열지 않고 종료
             if (!LoginWindow.EnsureAtStartup(out var signedIn, out var pendingLoginAudit))
@@ -116,6 +131,7 @@ public partial class App : Application
                     dir = Profiles.DirForRun(cfg, dir, AppPaths.UsersDir, claimed: false);
                 AppPaths.UseDataDir(dir);
                 SettingsStore.UseProfile(inheritGlobal: owner);
+                SettingsStore.ReportStartupIssues();
                 // 클라우드 인증 경로는 계정별 설정(CloudPaths)이다 — 위 처음 적용은 공통 설정 기준이라 프로필 설정으로 다시 적용
                 // (AWS 자격 체인 · OCI_CLI_CONFIG_FILE 등 환경변수가 다른 프로필 값으로 남지 않게)
                 CloudPaths.Apply();
@@ -138,6 +154,7 @@ public partial class App : Application
             ShutdownMode = ShutdownMode.OnMainWindowClose;
             SettingsStore.SaveBlocked += OnSettingsSaveBlocked;
             main.Loaded += (_, _) => Dispatcher.BeginInvoke(ShowSettingsSaveBlockedToast, DispatcherPriority.ApplicationIdle);
+            main.Loaded += (_, _) => Dispatcher.BeginInvoke(() => OnMainReady(main), DispatcherPriority.ApplicationIdle);
             main.Show();
             _startupDone = true;
         }
@@ -148,6 +165,42 @@ public partial class App : Application
             Shutdown();
         }
     }
+
+    protected override void OnExit(ExitEventArgs e)
+    {
+        AuditLog.Flush();   // 잠겨 있어 못 쓴 감사 기록을 한 번 더
+        base.OnExit(e);
+    }
+
+    private static void ShowPreviousStillRunning()
+    {
+        L.Init(SettingsStore.Global.Language);
+        Dialog.Show(L.T("이전 Nubis 가 끝나지 않아 다시 시작하지 못했습니다.\n작업 관리자에서 남아 있는 Nubis.exe 가 끝났는지 확인한 뒤 직접 실행하세요."),
+            "Nubis", MessageBoxButton.OK, MessageBoxImage.Warning);
+    }
+
+    /// <summary>메인 창이 뜬 뒤 한 번: 창이 없던 동안 생긴 알림과, 언어·로그인 화면이 떠 있을 때 다른 실행이 넘긴 명령줄을 처리한다</summary>
+    private void OnMainReady(Nubis.MainWindow main)
+    {
+        if (AuditLog.HasPending) OnAuditWriteFailed(_auditInErrorLog);
+        if (DataDirGuard.IsOpenToOthers(AppPaths.DataDir) || DataDirGuard.IsOpenToOthers(AppPaths.RootDir))
+            Toast.Show(L.F("이 PC 의 다른 사용자가 데이터 폴더를 고칠 수 있습니다: {0}\n본인만 쓸 수 있는 폴더로 옮기세요.", AppPaths.RootDir), ToastKind.Warning, 10000);
+        var waiting = _waitingArgs.ToArray();
+        _waitingArgs.Clear();
+        foreach (var args in waiting)
+            if (main.IsLoaded) main.HandleForwardedArgs(args);
+    }
+
+    /// <summary>감사 로그를 쓰지 못함 (어느 스레드든) — 메인 창이 아직 없으면 OnMainReady 가 알린다</summary>
+    private void OnAuditWriteFailed(bool inErrorLog) => Dispatcher.BeginInvoke(() =>
+    {
+        _auditInErrorLog = inErrorLog;
+        Toast.Show(inErrorLog
+            ? L.T("감사 로그(claude_audit.log)에 쓸 수 없습니다. 이 파일을 연 프로그램을 닫으세요. 그동안의 기록은 error.log 에 남습니다.")
+            : L.T("감사 로그(claude_audit.log)에 쓸 수 없고 error.log 에도 남기지 못했습니다. 디스크 공간과 데이터 폴더 권한을 확인하세요."), ToastKind.Error, 12000);
+    });
+
+    private bool _auditInErrorLog = true;
 
     private bool _settingsBlockedToastShown;
 
@@ -178,25 +231,39 @@ public partial class App : Application
         !startupFailed && (!startupDone || hasVisibleWindow);
 
     /// <summary>
-    /// 파이프 서버 스레드에서 부른다: UI 스레드가 명령을 받아 처리하기 시작하면 true (응답 바이트 1).
-    /// UI 스레드가 멈췄거나(4초 안에 실행되지 않음) 시작이 끝났는데 보이는 창이 없으면(창 없이 남은 프로세스) false —
+    /// 파이프 서버 스레드에서 부른다: UI 스레드가 명령을 받아 처리하기 시작하면 Accepted, 닫히는 중이면 Closing.
+    /// UI 스레드가 멈췄거나(4초 안에 실행되지 않음) 시작이 끝났는데 보이는 창이 없으면(창 없이 남은 프로세스) NotHandled —
     /// 새로 띄운 쪽이 "응답하지 않음" 안내를 보여준다. 처리 자체(접속·대화 상자)는 기다리지 않는다.
     /// </summary>
-    private bool AcceptForwardedArgs(string[] args)
+    private ForwardReply AcceptForwardedArgs(string[] args)
     {
-        var accepted = false;
+        var reply = ForwardReply.NotHandled;
         var ready = new System.Threading.ManualResetEventSlim();   // 시간 초과 뒤 UI 스레드가 Set 할 수 있어 Dispose 하지 않는다
         try
         {
             Dispatcher.InvokeAsync(() =>
             {
-                accepted = ShouldAcceptForwardedArgs(_startupDone, _startupFailed, HasVisibleWindow());
+                reply = ReplyFor(ShouldAcceptForwardedArgs(_startupDone, _startupFailed, HasVisibleWindow()),
+                    MainWindow is Nubis.MainWindow { IsClosingAfterUpload: true });
                 ready.Set();
-                if (accepted) OnForwardedArgs(args);
+                if (reply != ForwardReply.NotHandled) OnForwardedArgs(args);   // 닫히는 중이면 창만 앞으로 (업로드 상태·실패 안내가 보이게)
             });
         }
-        catch { return false; }   // Dispatcher 가 이미 종료됨
-        return ready.Wait(4000) && accepted;
+        catch { return ForwardReply.NotHandled; }   // Dispatcher 가 이미 종료됨
+        return ready.Wait(4000) ? reply : ForwardReply.NotHandled;
+    }
+
+    internal static ForwardReply ReplyFor(bool accept, bool closing) =>
+        !accept ? ForwardReply.NotHandled : closing ? ForwardReply.Closing : ForwardReply.Accepted;
+
+    // 메인 창이 뜨기 전에 다른 실행이 넘긴 명령줄 (OnMainReady 가 처리)
+    private readonly List<string[]> _waitingArgs = new();
+
+    /// <summary>처리할 것이 있는 명령줄만 둔다. 기다리는 동안 같은 바로 가기를 여러 번 눌러도 한 번만 접속하게 같은 것은 버린다</summary>
+    internal static void KeepForLater(List<string[]> waiting, string[] args)
+    {
+        if (args.Length <= 1 || waiting.Count >= 16 || waiting.Any(w => w.Skip(1).SequenceEqual(args.Skip(1)))) return;
+        waiting.Add(args);
     }
 
     private bool HasVisibleWindow()
@@ -206,10 +273,11 @@ public partial class App : Application
         return false;
     }
 
-    /// <summary>다른 인스턴스가 넘긴 명령줄: 메인 창이 있으면 앞으로 가져와 처리, 아직 로그인 화면이면 그 창만 앞으로</summary>
+    /// <summary>다른 인스턴스가 넘긴 명령줄: 메인 창이 있으면 앞으로 가져와 처리, 아직 로그인 화면이면 그 창만 앞으로 가져오고 명령줄은 메인 창이 뜬 뒤 처리</summary>
     private void OnForwardedArgs(string[] args)
     {
         if (MainWindow is Nubis.MainWindow main && main.IsLoaded) { main.HandleForwardedArgs(args); return; }
+        KeepForLater(_waitingArgs, args);
         foreach (Window w in Windows)
         {
             if (!w.IsVisible) continue;
@@ -256,16 +324,40 @@ public partial class App : Application
 
     private static void ReportUnhandled(Exception ex)
     {
-        try
+        ErrorLog.Write(ex.ToString());
+        ShowErrorOnce(() =>
         {
-            LogFiles.Rotate(Path.Combine(AppPaths.DataDir, "error.log"));
-            File.AppendAllText(Path.Combine(AppPaths.DataDir, "error.log"),
-                $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] {ex}\r\n\r\n");
-        }
-        catch { /* 로그 실패는 무시 */ }
-
-        Dialog.Show(ex.Message, L.T("Nubis 오류"), MessageBoxButton.OK, MessageBoxImage.Error);
+            // 데이터 폴더가 없으면 저장된 언어도 읽을 수 없다 — Windows 언어로
+            if (Unwrap(ex) is DataDirUnavailableException)
+                L.Init(System.Globalization.CultureInfo.CurrentUICulture.TwoLetterISOLanguageName == "ko" ? L.Korean : L.English);
+            Dialog.Show(UserMessage(ex), L.T("Nubis 오류"), MessageBoxButton.OK, MessageBoxImage.Error);
+        });
     }
+
+    private static bool _errorShown;
+
+    /// <summary>오류 창이 떠 있는 동안 난 다른 오류는 창을 겹쳐 띄우지 않는다 (error.log 에는 모두 남는다). UI 스레드에서만 부른다. 띄웠으면 true</summary>
+    internal static bool ShowErrorOnce(Action show)
+    {
+        if (_errorShown) return false;
+        _errorShown = true;
+        try { show(); }
+        finally { _errorShown = false; }
+        return true;
+    }
+
+    /// <summary>정적 초기화 실패("The type initializer for … threw an exception")의 진짜 원인</summary>
+    private static Exception Unwrap(Exception ex)
+    {
+        while (ex is TypeInitializationException { InnerException: { } inner }) ex = inner;
+        return ex;
+    }
+
+    internal static string UserMessage(Exception ex) => Unwrap(ex) switch
+    {
+        DataDirUnavailableException d => L.F("데이터 폴더를 열거나 만들 수 없습니다: {0}\n({1})\n\n드라이브가 연결돼 있는지, 환경 변수 NUBIS_DATA_DIR 의 경로가 맞는지 확인한 뒤 다시 실행하세요.", d.Dir, d.Message.Split('\n')[0].Trim()),
+        var e => e.Message,
+    };
 
     private void OnUnhandled(object sender, DispatcherUnhandledExceptionEventArgs e)
     {
@@ -277,157 +369,4 @@ public partial class App : Application
             Shutdown();
         }
     }
-}
-
-/// <summary>
-/// 데이터 폴더(AppPaths.RootDir)당 한 인스턴스: 이름 있는 Mutex(폴더 경로 해시) + 명령줄을 넘기는 이름 있는 파이프.
-/// NUBIS_DATA_DIR 로 다른 폴더를 쓰는 테스트 인스턴스는 이름이 달라 같이 뜬다. 계정별 프로필은 RootDir 아래라 함께 잠긴다.
-/// 파이프는 같은 Windows 사용자만 연결할 수 있다 (CurrentUserOnly).
-/// </summary>
-internal static class SingleInstance
-{
-    private static System.Threading.Mutex? _mutex;   // 프로세스가 끝날 때까지 잡고 있는다 (끝나면 OS 가 풀어 준다)
-    private const int MaxMessage = 64 * 1024;
-
-    /// <summary>폴더 경로 → 이름 (대소문자·끝 구분자 무시)</summary>
-    internal static string Id(string rootDir)
-    {
-        var norm = Path.GetFullPath(rootDir).TrimEnd('\\', '/').ToUpperInvariant();
-        var hash = System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(norm));
-        return "Nubis-" + Convert.ToHexString(hash, 0, 12);
-    }
-
-    /// <summary>
-    /// 이 프로세스가 그 폴더의 주인이 되면 true. waitMs 동안 이전 인스턴스가 끝나기를 기다린다 (재시작).
-    /// Global\ 이름: 같은 Windows 사용자가 콘솔과 RDP 등 다른 세션에서 같은 폴더로 두 개를 띄우지 못하게 (파이프 이름도 세션 구분이 없다).
-    /// 뮤텍스는 일반 사용자도 Global\ 에 만들 수 있지만, 막힌 환경이면 Local\ 로 물러선다.
-    /// </summary>
-    public static bool TryAcquire(string rootDir, int waitMs)
-    {
-        System.Threading.Mutex m;
-        try { m = new System.Threading.Mutex(false, @"Global\" + Id(rootDir)); }
-        catch (UnauthorizedAccessException) { m = new System.Threading.Mutex(false, @"Local\" + Id(rootDir)); }
-        bool owned;
-        try { owned = m.WaitOne(waitMs); }
-        catch (System.Threading.AbandonedMutexException) { owned = true; }   // 이전 인스턴스가 비정상 종료 — 잠금은 넘겨받음
-        if (!owned) { m.Dispose(); return false; }
-        _mutex = m;
-        return true;
-    }
-
-    /// <summary>받는 쪽이 처리를 시작했다고 알릴 때까지 기다리는 시간</summary>
-    private const int AckTimeoutMs = 5000;
-
-    /// <summary>
-    /// 실행 중인 인스턴스에 명령줄을 넘긴다. 형식: 길이(4바이트, little-endian) + UTF-8 본문('\0' 구분) → 받는 쪽이 응답 1바이트(1 = 받아서 처리 시작).
-    /// 응답이 없거나 0 이면 NoResponse (멈췄거나 창 없이 남은 프로세스) — 조용히 "성공" 으로 끝나지 않게.
-    /// </summary>
-    public static ForwardResult Forward(string rootDir, string[] args)
-    {
-        var bytes = System.Text.Encoding.UTF8.GetBytes(string.Join('\0', args));
-        if (bytes.Length > MaxMessage) return ForwardResult.NoServer;
-        System.IO.Pipes.NamedPipeClientStream client;
-        try
-        {
-            client = new System.IO.Pipes.NamedPipeClientStream(".", Id(rootDir) + "-args", System.IO.Pipes.PipeDirection.InOut,
-                System.IO.Pipes.PipeOptions.CurrentUserOnly | System.IO.Pipes.PipeOptions.Asynchronous);
-        }
-        catch { return ForwardResult.NoServer; }
-        using (client)
-        {
-            // 파이프가 없을 때도 시간 초과로 끝나 "없음" 과 "바쁨" 을 구분할 수 없다 — 둘 다 NoServer (실행 중 안내).
-            // 멈춘 프로세스도 파이프 스레드는 살아 있어 연결은 되므로, 그 경우는 아래 응답 대기에서 NoResponse 가 된다
-            try { client.Connect(3000); }
-            catch { return ForwardResult.NoServer; }
-            try
-            {
-                // 받는 쪽이 창을 앞으로 가져올 수 있게 (백그라운드 프로세스는 포그라운드를 가져올 수 없다)
-                AllowSetForegroundWindow(-1);
-                using var cts = new System.Threading.CancellationTokenSource(AckTimeoutMs);
-                client.WriteAsync(BitConverter.GetBytes(bytes.Length), cts.Token).AsTask().GetAwaiter().GetResult();
-                client.WriteAsync(bytes, cts.Token).AsTask().GetAwaiter().GetResult();
-                client.FlushAsync(cts.Token).GetAwaiter().GetResult();
-                var ack = new byte[1];
-                var n = client.ReadAsync(ack, cts.Token).AsTask().GetAwaiter().GetResult();
-                return n == 1 && ack[0] == 1 ? ForwardResult.Delivered : ForwardResult.NoResponse;
-            }
-            catch { return ForwardResult.NoResponse; }
-        }
-    }
-
-    /// <summary>받는 쪽: 연결한 클라이언트가 명령줄을 다 보낼 때까지 기다리는 최대 시간</summary>
-    private const int ReadTimeoutMs = 5000;
-
-    /// <summary>count 바이트를 다 읽으면 true. 시간 초과·연결 끊김이면 false (연결만 하고 보내지 않는 클라이언트가 서버를 붙잡지 못하게)</summary>
-    private static bool ReadExactly(Stream s, byte[] buf, int count, System.Threading.CancellationToken ct)
-    {
-        var read = 0;
-        try
-        {
-            while (read < count)
-            {
-                var n = s.ReadAsync(buf.AsMemory(read, count - read), ct).AsTask().GetAwaiter().GetResult();
-                if (n <= 0) return false;
-                read += n;
-            }
-        }
-        catch (OperationCanceledException) { return false; }
-        catch (IOException) { return false; }
-        return true;
-    }
-
-    /// <summary>
-    /// 다른 인스턴스가 넘긴 명령줄을 받는다 (백그라운드 스레드에서 onArgs 호출).
-    /// onArgs 가 true(받아서 처리 시작)면 응답 1, 아니면 0 을 돌려준다.
-    /// </summary>
-    public static void StartServer(string rootDir, Func<string[], bool> onArgs)
-    {
-        var name = Id(rootDir) + "-args";
-        var thread = new System.Threading.Thread(() =>
-        {
-            while (true)
-            {
-                try
-                {
-                    using var server = new System.IO.Pipes.NamedPipeServerStream(name, System.IO.Pipes.PipeDirection.InOut, 1,
-                        System.IO.Pipes.PipeTransmissionMode.Byte,
-                        System.IO.Pipes.PipeOptions.CurrentUserOnly | System.IO.Pipes.PipeOptions.Asynchronous);   // 읽기 시간 제한(취소)을 쓰려고 비동기 핸들
-                    server.WaitForConnection();
-                    using var readCts = new System.Threading.CancellationTokenSource(ReadTimeoutMs);
-                    var head = new byte[4];
-                    if (!ReadExactly(server, head, 4, readCts.Token)) continue;
-                    var len = BitConverter.ToInt32(head, 0);
-                    if (len < 0 || len > MaxMessage) continue;
-                    var body = new byte[len];
-                    if (!ReadExactly(server, body, len, readCts.Token)) continue;
-                    var text = System.Text.Encoding.UTF8.GetString(body);
-                    var ok = false;
-                    try { ok = onArgs(text.Length == 0 ? Array.Empty<string>() : text.Split('\0')); } catch { }
-                    server.WriteByte(ok ? (byte)1 : (byte)0);
-                    server.Flush();
-                    try { server.WaitForPipeDrain(); } catch { }
-                }
-                catch
-                {
-                    System.Threading.Thread.Sleep(1000);   // 파이프를 만들 수 없는 상태에서 헛돌지 않게
-                }
-            }
-        })
-        { IsBackground = true, Name = "Nubis single instance" };
-        thread.Start();
-    }
-
-    [System.Runtime.InteropServices.DllImport("user32.dll")]
-    private static extern bool AllowSetForegroundWindow(int processId);
-}
-
-/// <summary>SingleInstance.Forward 결과</summary>
-internal enum ForwardResult
-{
-    /// <summary>실행 중인 인스턴스가 받아서 처리하기 시작함</summary>
-    Delivered,
-    /// <summary>파이프에 연결하지 못함 (받는 쪽이 아직 서버를 열지 않았거나 없음)</summary>
-    NoServer,
-    /// <summary>연결은 됐지만(또는 잠금은 잡혀 있는데) 응답이 없음 — 멈췄거나 창 없이 남은 프로세스</summary>
-    NoResponse,
 }

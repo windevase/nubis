@@ -1,0 +1,9 @@
+{
+  "GitHub 가 Organization 멤버 확인을 거부했습니다 (HTTP 403). Organization 관리자가 이 OAuth 앱을 승인했는지 확인하세요. 요청이 많아 잠시 제한된 것일 수도 있습니다.": "GitHub refused the organization membership check (HTTP 403). Make sure an organization admin has approved this OAuth app. It may also be a temporary rate limit.",
+  "이 PC 의 다른 사용자가 데이터 폴더를 고칠 수 있습니다: {0}\n본인만 쓸 수 있는 폴더로 옮기세요.": "Other users of this PC can modify the data folder: {0}\nMove it to a folder only you can write to.",
+  "감사 로그(claude_audit.log)에 쓸 수 없습니다. 이 파일을 연 프로그램을 닫으세요. 그동안의 기록은 error.log 에 남습니다.": "Can't write to the audit log (claude_audit.log). Close the program that has it open. Until then, entries are kept in error.log.",
+  "감사 로그(claude_audit.log)에 쓸 수 없고 error.log 에도 남기지 못했습니다. 디스크 공간과 데이터 폴더 권한을 확인하세요.": "Can't write to the audit log (claude_audit.log) or to error.log. Check the disk space and the data folder permissions.",
+  "데이터 폴더를 열거나 만들 수 없습니다: {0}\n({1})\n\n드라이브가 연결돼 있는지, 환경 변수 NUBIS_DATA_DIR 의 경로가 맞는지 확인한 뒤 다시 실행하세요.": "The data folder can't be opened or created: {0}\n({1})\n\nCheck that the drive is connected and that the path in the NUBIS_DATA_DIR environment variable is correct, then start Nubis again.",
+  "마지막으로 정상 저장된 설정은 {0} 에 남겨 두었습니다. 되돌리려면 Nubis 를 닫고 이 파일을 settings.json 으로 복사하세요.": "The last settings that were saved correctly are kept in {0}. To restore them, close Nubis and copy this file over settings.json.",
+  "데이터 폴더를 이 PC 의 다른 사용자가 고칠 수 있어, 이 Windows 계정으로 저장한 것인지 확인되지 않는 설정을 기본값으로 되돌렸습니다:\n{0}\n\n직접 정한 값이면 Nubis 에서 다시 지정하세요.\n({1})": "Other users of this PC can modify the data folder, so settings that could not be confirmed as saved by this Windows account were reset to their defaults:\n{0}\n\nIf you chose these values yourself, set them again in Nubis.\n({1})"
+}

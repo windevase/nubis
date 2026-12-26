@@ -838,10 +838,17 @@ Not on the Settings page either. The Kubernetes page shows where `kubectl` was f
 | `hosts.json` · `vault.json` · `cloud_profiles.json` · `known_hosts.json` | Hosts, Vault, cloud profiles, host keys (**whole file encrypted**) |
 | `k8s_clusters.json` | Kubernetes clusters (**whole file encrypted**; each cluster's kubeconfig is encrypted once more inside) |
 | `k8s-run\` (under `%LOCALAPPDATA%\Nubis\`, not the roaming data folder) | Decrypted kubeconfigs, only while a cluster tab or `kubectl` is running (readable only by your Windows account, deleted when closed) |
-| `claude\` · `claude_audit.log` | Claude panel working folder and audit log |
+| `claude\` · `claude_audit.log` | Claude panel working folder and audit log (plain text, including the full commands; up to five rotated files `.1`–`.5` are kept) |
+| `error.log` | Unexpected errors, and audit entries while `claude_audit.log` cannot be written (plain text) |
 | `%LOCALAPPDATA%\Nubis\WebView2\` | Terminal view cache |
 
-Set the `NUBIS_DATA_DIR` environment variable to use a different folder (for portable use or testing).
+Set the `NUBIS_DATA_DIR` environment variable to use a different folder (for portable use or testing). Outside your user profile (for example `D:\Nubis`), Windows usually lets other users of the PC modify new folders, so Nubis protects that folder:
+
+- A folder Nubis creates, or an existing one that holds nothing but Nubis files, is restricted to your Windows account (plus SYSTEM and Administrators).
+- A folder that also holds other files, or a drive without permissions (FAT/exFAT USB), is left as it is and Nubis warns you at startup.
+- If other users could have changed `settings.json`, the settings that start programs or skip approval (SFTP editor, kubectl path, cloud credential paths, read-only auto-approve) are used only when they were saved by Nubis under your Windows account. Otherwise they are reset, and the startup warning lists them.
+
+If `settings.json` cannot be read (for example after a mistake while editing it by hand), Nubis starts with default settings and keeps the last good copy as `settings.json.last-good`. Comments and trailing commas are accepted.
 
 ### 13.2 Known Hosts
 

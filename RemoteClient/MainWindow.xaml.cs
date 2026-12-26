@@ -107,6 +107,7 @@ public partial class MainWindow : Window
             StartCloudAutoSync(startup: true);
             StartUpdateCheck();
         };
+        Activated += (_, _) => RecheckUpdateIfDue();   // 며칠씩 켜 두어도 하루 한 번은 확인하게
         XtermView.Hotkey += OnTerminalHotkey;
     }
 
@@ -226,14 +227,18 @@ public partial class MainWindow : Window
     private bool _appCloseWaiting, _appCloseDone, _sessionEnding;
     internal bool _restarting;
 
+    /// <summary>닫기를 눌러 마지막 업로드를 기다리는 중 — 이때 다시 실행한 Nubis 는 넘기지 않고 끝나기를 기다렸다 시작한다</summary>
+    internal bool IsClosingAfterUpload => _appCloseWaiting;
+
     private void OnWindowClosing(object? sender, CancelEventArgs e)
     {
         if (_appCloseDone) return;   // 업로드 대기를 마치고 다시 닫는 중 — 확인 · 정리는 이미 했다
         if (_appCloseWaiting) { e.Cancel = true; return; }   // 대기 중에 닫기를 또 누름
         // 디바운스로 미뤄 둔 호스트 · 프로필 저장을 확인 창보다 먼저 쓴다 — Windows 종료 · 로그오프 때 확인 창에서 멈춘 채 강제 종료돼도 남게
         FlushPendingHostSave();
-        // 재시작(App.Restart) 중에는 종료 확인 창을 띄우지 않고 정리(SaveWindowState·Flush·CloseSession·ShutdownClaude)만 실행한다
-        if (!_restarting)
+        // 재시작(App.Restart) 중에는 종료 확인 창을 띄우지 않고 정리(SaveWindowState·Flush·CloseSession·ShutdownClaude)만 실행한다.
+        // Windows 로그오프 · 종료 중에도 — 이때 닫기는 취소할 수 없고, 확인 창에서 멈추면 정리 전에 강제 종료된다
+        if (!_restarting && !_sessionEnding)
         {
             // SFTP 로 편집 중인 파일이 있으면 설정과 상관없이 묻는다 (닫은 뒤 저장분은 올라가지 않음) — 이 확인이 세션 확인을 대신한다
             if (ConfirmCloseWithSftpEdits(_tabs, closingApp: true) is { } ok)
