@@ -100,8 +100,13 @@ public sealed class DeviceFlow
     {
         var token = await PollTokenAsync(code, ct);
         var who = await IdentityAsync(token, ct);
-        var member = _cfg.Provider == LoginProviderKind.GitHub && _cfg.GitHubOrg.Trim().Length > 0 &&
-                     await IsGitHubOrgMemberAsync(Str(token, "access_token")!, ct);
+        var member = false;
+        if (_cfg.Provider == LoginProviderKind.GitHub && _cfg.GitHubOrg.Trim().Length > 0)
+        {
+            try { member = await IsGitHubOrgMemberAsync(Str(token, "access_token")!, ct); }
+            // 허용 계정 목록에 직접 있는 계정은 멤버 조회가 실패해도(서버 장애 · 앱 미승인) 들어갈 수 있다 — 멤버로 기록하지는 않는다
+            catch (Exception ex) when (!ct.IsCancellationRequested && ex is (LoginException or HttpRequestException or TaskCanceledException) && _cfg.IsAllowed(who, orgMember: false)) { }
+        }
         return (who, member);
     }
 
@@ -116,15 +121,39 @@ public sealed class DeviceFlow
         };
         if (_cfg.Provider == LoginProviderKind.Google) form["client_secret"] = _cfg.ClientSecret;
 
+        return await PollAsync(code, c => PostFormAsync(tokenUrl, form, c), Task.Delay, () => DateTime.UtcNow, ct);
+    }
+
+    /// <summary>
+    /// 승인될 때까지 폴링한다. 기다리는 동안의 네트워크 오류(Wi-Fi 전환 · 절전 복귀 · 제공자 5xx · 시간 초과)는 로그인을 끝내지 않고
+    /// 간격을 늘려 계속한다 (RFC 8628 3.5) — 끝내면 사용자가 브라우저에서 이미 승인한 코드를 버리게 된다.
+    /// 만료될 때까지 마지막 시도도 네트워크 오류였으면 그 오류를 던진다 (오프라인 진입 안내가 나오게).
+    /// </summary>
+    internal static async Task<JsonElement> PollAsync(DeviceCodeInfo code, Func<CancellationToken, Task<JsonElement>> post,
+        Func<TimeSpan, CancellationToken, Task> delay, Func<DateTime> utcNow, CancellationToken ct)
+    {
         var interval = TimeSpan.FromSeconds(code.IntervalSec);
-        var deadline = DateTime.UtcNow.AddSeconds(code.ExpiresInSec);
-        while (DateTime.UtcNow < deadline)
+        var backoff = TimeSpan.Zero;
+        var deadline = utcNow().AddSeconds(code.ExpiresInSec);
+        System.Runtime.ExceptionServices.ExceptionDispatchInfo? network = null;
+        while (utcNow() < deadline)
         {
-            await Task.Delay(interval, ct);
-            var (token, slow) = ParseTokenPoll(await PostFormAsync(tokenUrl, form, ct));
+            await delay(interval + backoff, ct);
+            JsonElement response;
+            try { response = await post(ct); }
+            catch (Exception ex) when (!ct.IsCancellationRequested && ex is (HttpRequestException or TaskCanceledException))
+            {
+                network = System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(ex);
+                if (backoff < TimeSpan.FromSeconds(20)) backoff += TimeSpan.FromSeconds(5);
+                continue;
+            }
+            network = null;
+            backoff = TimeSpan.Zero;
+            var (token, slow) = ParseTokenPoll(response);
             if (slow) interval += TimeSpan.FromSeconds(5);
             if (token is { } t) return t;
         }
+        network?.Throw();
         throw new LoginException(L.T("로그인 코드가 만료되었습니다. 다시 시도하세요."));
     }
 
@@ -212,9 +241,21 @@ public sealed class DeviceFlow
         using var req = new HttpRequestMessage(HttpMethod.Get, $"https://api.github.com/user/memberships/orgs/{Uri.EscapeDataString(org)}");
         Prepare(req, accessToken);
         using var res = await Http.SendAsync(req, ct);
-        if (!res.IsSuccessStatusCode) return false;
-        using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync(ct));
-        return Str(doc.RootElement, "state") == "active";
+        return ParseOrgMembership((int)res.StatusCode, await res.Content.ReadAsStringAsync(ct));
+    }
+
+    /// <summary>
+    /// 멤버 조회 응답 해석. 멤버가 아니라는 답(404)만 false — 서버 장애(5xx) · 요청 제한(429)은 연결 실패로, 거부(403)는 이유를 알려
+    /// 실제 멤버에게 "멤버가 아님" 이라고 하지 않는다. 어떤 실패도 허용(true)이 되지 않는다.
+    /// </summary>
+    internal static bool ParseOrgMembership(int status, string body)
+    {
+        if (status is >= 500 or 429) throw new HttpRequestException(L.F("로그인 서버 오류 (HTTP {0})", status));
+        if (status == 404) return false;
+        if (status == 403) throw new LoginException(L.T("GitHub 가 Organization 멤버 확인을 거부했습니다 (HTTP 403). Organization 관리자가 이 OAuth 앱을 승인했는지 확인하세요. 요청이 많아 잠시 제한된 것일 수도 있습니다."));
+        if (status is < 200 or >= 300) throw new LoginException(L.F("계정 정보를 읽지 못했습니다 (HTTP {0}).", status));
+        try { return Str(ParseClone(body), "state") == "active"; }
+        catch (JsonException) { throw new HttpRequestException(L.F("로그인 서버 응답을 읽을 수 없습니다 (HTTP {0}). 네트워크 상태를 확인하세요.", status)); }
     }
 
     private static void Prepare(HttpRequestMessage req, string accessToken)
