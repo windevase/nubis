@@ -289,12 +289,12 @@ public static partial class ReadOnlyCommands
     private static readonly Regex SingleNameGlobRx = new(@"^(?:[^*?\[\]]|\[[A-Za-z0-9]\])+\z", RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
     /// <summary>sh 한 구간(명령 + 인자)이 비밀값을 읽지 않는다. bareGlobs 는 따옴표 밖 와일드카드가 든 낱말, afterCd 는 앞 구간에 cd 가 있었는지(갱신)</summary>
-    private static bool ShSecretOk(string cmd, List<string> a, HashSet<string> bareGlobs, ref bool afterCd, out string why)
+    private static bool ShSecretOk(string cmd, List<string> a, HashSet<string> bareGlobs, bool quotedClose, ref bool afterCd, out string why)
     {
         why = "";
         // _shCwd 는 이 구간이 쓸 수 있는 현재 폴더다 (CheckSh 가 구간마다 정한다: && 로만 이어진 신뢰할 수 있는 cd 뒤가 아니면 null)
         // autofs 의 /net/호스트 는 열어 보기만 해도 그 이름을 DNS 로 풀고 NFS 로 접속한다 (Automount.cs)
-        if (ShAutomountArg(cmd, a, bareGlobs) is { } net)
+        if (ShAutomountArg(cmd, a, bareGlobs, quotedClose) is { } net)
         { why = $"/net 아래 (이름을 풀고 원격 서버에 접속하는 자동 마운트): {net}"; return false; }
         if (cmd == "cd")
         {
