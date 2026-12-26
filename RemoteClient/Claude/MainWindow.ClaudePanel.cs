@@ -114,7 +114,9 @@ public partial class MainWindow
         var want = open ?? !isOpen;
         if (want == isOpen)
         {
-            if (want) _claudeView?.FocusSession();
+            if (!want) return;
+            if (_claudeView == null) StartClaudeOrClose();   // 열려 있지만 시작하지 못한 패널
+            _claudeView?.FocusSession();
             return;
         }
 
@@ -124,7 +126,7 @@ public partial class MainWindow
             ClaudeColumn.MinWidth = 320;
             ClaudeSplitter.Visibility = Visibility.Visible;
             ClaudePanel.Visibility = Visibility.Visible;
-            EnsureClaude();
+            if (!StartClaudeOrClose()) return;
             Dispatcher.BeginInvoke(() => _claudeView?.FocusSession(), System.Windows.Threading.DispatcherPriority.Input);
         }
         else
@@ -156,7 +158,7 @@ public partial class MainWindow
         }
         // 위 취소와 프로세스 종료 사이에 옛 claude 가 더 보낸 요청도 취소한다
         _mcp?.CancelAll();
-        EnsureClaude();
+        StartClaudeOrClose();
         UpdateClaudeIndicator();
     }
 
@@ -170,6 +172,25 @@ public partial class MainWindow
         return _claudeFolderAccepted = Dialog.Show(this,
             L.T("이 PC 의 다른 사용자가 Claude 패널 작업 폴더를 바꿀 수 있거나, 확인되지 않은 설정이 들어 있습니다. 거기에 심어 둔 명령이 내 권한으로 실행될 수 있습니다.\n\n계속하면 이 폴더의 Claude 설정 · 훅 · MCP 서버 · CLAUDE.md 를 읽지 않고 시작합니다. 데이터 폴더를 사용자 프로필 안으로 옮기는 것이 안전합니다.\n\n시작할까요?"),
             "Nubis", MessageBoxButton.YesNo, MessageBoxImage.Warning, string.Join("\n", concerns)) == MessageBoxResult.Yes;
+    }
+
+    // 시작하는 중 (작업 폴더 경고 · 오류 창이 떠 있는 동안 --claude 등으로 다시 불려 창이 겹치지 않게)
+    private bool _claudeStarting;
+
+    /// <summary>
+    /// claude 를 띄운다. 띄우지 못하면(경고에 "아니요" · 설정 파일 오류) 빈 패널이 남지 않게 닫고, 넘기려던 첫 질문도 버린다 —
+    /// 남겨 두면 나중에 패널을 열 때 옛 질문이 불쑥 전송된다. 띄웠거나 이미 떠 있으면 true
+    /// </summary>
+    private bool StartClaudeOrClose()
+    {
+        if (_claudeStarting) return false;
+        _claudeStarting = true;
+        try { EnsureClaude(); }
+        finally { _claudeStarting = false; }
+        if (_claudeView != null) return true;
+        _pendingClaudePrompt = null;
+        ToggleClaude(false);
+        return false;
     }
 
     private void EnsureClaude()

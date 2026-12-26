@@ -72,9 +72,9 @@ public partial class MessageDialog : Window
         ConfigureButtons(dlg, buttons, icon);
         if (guardTyping)
         {
-            // 서버가 정한 순간에 뜨는 질문 — 다른 곳에 치던 Enter · Space 로 답해지지 않게, 치던 입력이 멈출 때까지 키를 받지 않고 기본 버튼도 두지 않는다
+            // 서버가 정한 순간에 뜨는 질문 — 다른 곳에 치던 Enter · Space 로 답해지지 않게, 치고 있었으면 멈출 때까지 키를 받지 않고 기본 버튼도 두지 않는다
             dlg.PrimaryButton.IsDefault = false;   // 포커스는 "아니요" 로 (ConfigureButtons 의 Loaded)
-            TypingGuard.Attach(dlg, ready: () => { });
+            TypingGuard.Attach(dlg, ready: () => { if (!dlg.IsKeyboardFocusWithin) dlg.SecondaryButton.Focus(); });
         }
 
         Dialog.RestoreIfMinimized(owner);
@@ -175,6 +175,12 @@ public partial class MessageDialog : Window
 
         // 경고성 질문은 Enter 로 바로 승인되지 않게 (버튼을 직접 눌러야 함), 그 외에는 Enter = 기본 버튼
         dlg._mustReadAll = icon == MessageBoxImage.Warning && buttons != MessageBoxButton.OK;
+        if (dlg._mustReadAll)
+        {
+            // 상세 칸이 따로 스크롤하면 그 안의 가려진 줄은 "끝까지 봤는지" 에 잡히지 않는다 — 승인 창처럼 펼쳐 본문 하나로 스크롤한다
+            dlg.DetailBox.MaxHeight = double.PositiveInfinity;
+            dlg.DetailBox.VerticalScrollBarVisibility = System.Windows.Controls.ScrollBarVisibility.Hidden;
+        }
         dlg.PrimaryButton.IsDefault = !dlg._mustReadAll;
         dlg.Loaded += (_, _) => (dlg.PrimaryButton.IsDefault ? dlg.PrimaryButton : (UIElement)dlg.SecondaryButton).Focus();
     }

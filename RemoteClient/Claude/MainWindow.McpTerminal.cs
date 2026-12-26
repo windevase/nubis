@@ -143,6 +143,7 @@ public partial class MainWindow
                 var ct = McpRequest.Token;
                 var text = Arg(a, "text");
                 var enter = BoolArg(a, "press_enter") != false;
+                if (McpHelpers.TooLongToApprove(text) is { } tooLong) throw new McpToolException(tooLong);
                 var waitSec = Math.Clamp(NumArg(a, "wait_sec") ?? 10, 0, 120);
                 var lines = Math.Clamp(IntArg(a, "lines") ?? 60, 1, 2000);
                 var tab = FindSession(a) ?? throw new McpToolException("세션을 찾을 수 없습니다.");

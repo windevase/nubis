@@ -26,7 +26,18 @@ public static partial class McpHelpers
 
     /// <summary>한 줄 칸(이름·제목·태그)에 넣을 외부 값: 보이지 않는 문자를 드러내고 줄바꿈·탭도 \n · \t 로 바꿔 다른 줄·칸을 꾸미지 못하게 한다</summary>
     internal static string OneLine(string? text) =>
-        text == null ? "" : VisibleControlChars(text, showTabs: true).Replace("\n", "\\n");
+        TextSanitizer.OneLine(text);
+
+    /// <summary>
+    /// 승인 창에 다 보이기에 너무 긴 명령이면 거부 안내, 아니면 null. 승인 창은 잘라 보이지 않고 전체를 펼치므로 수만 줄이면 앱이 10초 넘게 멈춘다.
+    /// 한도는 sftp_write 의 변경 내용 표시와 같다
+    /// </summary>
+    internal static string? TooLongToApprove(string command)
+    {
+        var lines = command.AsSpan().Count('\n') + 1;
+        return lines <= SftpWriteDiff.MaxLines && command.Length <= SftpWriteDiff.MaxChars ? null
+            : $"명령이 너무 길어 사용자가 승인 창에서 확인할 수 없습니다 ({lines:N0}줄 · {command.Length:N0}자, 한도 {SftpWriteDiff.MaxLines:N0}줄 · {SftpWriteDiff.MaxChars:N0}자). 나눠서 실행하거나 스크립트 파일로 올린 뒤 실행하세요.";
+    }
 
     /// <summary>
     /// 터미널에 보낼 줄바꿈을 Enter(\r)로 맞춘다. ConPTY 는 \n 을 Ctrl+Enter 로 넘기고 PowerShell(PSReadLine)은 그것을 "윗줄에 삽입" 으로 처리해

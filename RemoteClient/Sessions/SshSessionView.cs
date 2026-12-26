@@ -134,8 +134,11 @@ public sealed partial class SshSessionView : UserControl, ISessionView
             }
         }
         else if (_status == SessionStatus.Disconnected && !_connecting && d.Contains('\r'))
+        {
+            TypingActivity.EndFlow();   // 사용자가 스스로 다시 연결함 — 바로 뜨는 계정 입력 창에 이어서 칠 수 있게
             // 키 입력은 WebView2 의 WebMessageReceived 처리 중에 온다 — 계정 입력 창(모달)을 그 안에서 띄우지 않게 한 박자 늦춘다
             Dispatcher.BeginInvoke(() => { if (!_closed && _status == SessionStatus.Disconnected && !_connecting) _ = ConnectAsync(); });
+        }
     }
 
     /// <summary>

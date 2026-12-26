@@ -56,28 +56,40 @@ internal static class DataDirGuard
     }
 
     /// <summary>
-    /// 다른 일반 사용자가 아닌지: 현재 사용자 · SYSTEM · Administrators · TrustedInstaller. CREATOR OWNER · OWNER RIGHTS 는 소유자를 따로 보므로 믿고,
+    /// 다른 일반 사용자가 아닌지: 현재 사용자 · SYSTEM · Administrators · Domain Admins(도메인 PC 의 관리자) · 서비스(S-1-5-80-*, TrustedInstaller 포함). CREATOR OWNER · OWNER RIGHTS 는 소유자를 따로 보므로 믿고,
     /// 앱 컨테이너(S-1-15-*)는 사용자 권한도 함께 있어야 접근되므로 다른 사용자로 보지 않는다
     /// </summary>
     internal static bool IsTrusted(SecurityIdentifier sid) =>
-        sid == LocalSystem || sid == Administrators || sid == CurrentUser ||
+        sid == LocalSystem || sid == Administrators || sid == CurrentUser || sid.IsWellKnown(WellKnownSidType.AccountDomainAdminsSid) ||
         sid.Value is "S-1-3-0" or "S-1-3-4" || sid.Value.StartsWith("S-1-15-", StringComparison.Ordinal) ||
-        sid.Value.StartsWith("S-1-5-80-956008885-", StringComparison.Ordinal);
+        sid.Value.StartsWith("S-1-5-80-", StringComparison.Ordinal);
 
-    /// <summary>다른 사용자가 이 폴더·파일(폴더면 새로 생길 하위 항목 포함)을 고칠 수 있는지. 권한을 읽지 못하면 true</summary>
-    internal static bool CanOthersWrite(string path) => Grants(path, WriteMask);
+    /// <summary>누구나 해당하는 넓은 그룹</summary>
+    private static bool IsBroadGroup(SecurityIdentifier sid) =>
+        sid.IsWellKnown(WellKnownSidType.WorldSid) || sid.IsWellKnown(WellKnownSidType.AuthenticatedUserSid) || sid.IsWellKnown(WellKnownSidType.BuiltinUsersSid) ||
+        sid.IsWellKnown(WellKnownSidType.InteractiveSid) || sid.IsWellKnown(WellKnownSidType.AccountDomainUsersSid);
 
-    private static bool Grants(string path, int mask)
+    /// <summary>다른 사용자가 이 폴더·파일(폴더면 새로 생길 하위 항목 포함)을 고칠 수 있는지. 권한을 읽지 못하거나 권한이 없는 파일 시스템(FAT)이면 true</summary>
+    /// <param name="broadGroupsOnlyOnNetwork">
+    /// 네트워크 경로에서는 넓은 그룹만 다른 사용자로 본다 — 회사의 폴더 리디렉션은 관리 그룹이 다양해 기본 위치를 쓰는 사용자에게 늘 경고가 뜬다
+    /// </param>
+    internal static bool CanOthersWrite(string path, bool broadGroupsOnlyOnNetwork = false) => Grants(path, WriteMask, broadGroupsOnlyOnNetwork);
+
+    private static bool Grants(string path, int mask, bool broadGroupsOnlyOnNetwork = false)
     {
         try
         {
+            path = Path.GetFullPath(path);
+            var network = path.StartsWith(@"\\", StringComparison.Ordinal);
+            if (!network && new DriveInfo(Path.GetPathRoot(path)!).DriveFormat is not ("NTFS" or "ReFS")) return true;
+            Func<SecurityIdentifier, bool> other = network && broadGroupsOnlyOnNetwork ? IsBroadGroup : sid => !IsTrusted(sid);
             FileSystemSecurity acl = Directory.Exists(path)
                 ? new DirectoryInfo(path).GetAccessControl(AccessControlSections.Access | AccessControlSections.Owner)
                 : new FileInfo(path).GetAccessControl(AccessControlSections.Access | AccessControlSections.Owner);
             // 소유자는 권한 목록과 상관없이 권한을 다시 바꿀 수 있다
-            if (acl.GetOwner(typeof(SecurityIdentifier)) is not SecurityIdentifier owner || !IsTrusted(owner)) return true;
+            if (acl.GetOwner(typeof(SecurityIdentifier)) is not SecurityIdentifier owner || other(owner)) return true;
             foreach (FileSystemAccessRule r in acl.GetAccessRules(true, true, typeof(SecurityIdentifier)))
-                if (r.AccessControlType == AccessControlType.Allow && ((int)r.FileSystemRights & mask) != 0 && !IsTrusted((SecurityIdentifier)r.IdentityReference))
+                if (r.AccessControlType == AccessControlType.Allow && ((int)r.FileSystemRights & mask) != 0 && other((SecurityIdentifier)r.IdentityReference))
                     return true;
             return false;
         }

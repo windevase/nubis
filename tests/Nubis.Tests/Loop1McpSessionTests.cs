@@ -292,6 +292,13 @@ public class Loop1McpSessionTests
     [Theory]
     [InlineData("{\"permissions\":{\"allow\":[\"Bash(ls:*)\"],\"deny\":[]}}", false)]
     [InlineData("{}", false)]
+    // claude 가 /add-dir · 출력 스타일 고르기로 스스로 쓰는 값
+    [InlineData("{\"outputStyle\":\"Explanatory\",\"permissions\":{\"allow\":[],\"additionalDirectories\":[\"D:\\\\work\",\"../x\"]}}", false)]
+    [InlineData("{\"permissions\":{\"additionalDirectories\":[\"\\\\\\\\host\\\\share\"]}}", true)]
+    [InlineData("{\"permissions\":{\"additionalDirectories\":[\"//host/share\"]}}", true)]
+    [InlineData("{\"permissions\":{\"additionalDirectories\":\"D:\\\\work\"}}", true)]
+    [InlineData("{\"outputStyle\":{\"x\":1}}", true)]
+    [InlineData("{\"outputStyle\":\"x\",\"env\":{\"A\":\"b\"}}", true)]
     [InlineData("{\"hooks\":{}}", true)]
     [InlineData("{\"permissions\":{\"defaultMode\":\"bypassPermissions\"}}", true)]
     [InlineData("{\"mcpServers\":{\"x\":{\"command\":\"x\"}}}", true)]

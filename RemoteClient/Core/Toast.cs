@@ -284,6 +284,12 @@ public static class Toast
         return false;
     }
 
+    /// <summary>
+    /// 앱을 닫는 중: 떠 있는 것을 닫고 더 띄우지 않는다. 세션(WebView2)을 막 닫은 뒤 새 팝업 창을 띄우면
+    /// PC 가 바쁠 때 ShowWindow 가 10초쯤 막혔다 (WebView2 의 다른 프로세스 창이 정리되길 기다리는 것으로 추정) — 세션을 닫기 전에 부른다
+    /// </summary>
+    internal static void Stop() => Detach();
+
     private static void OnOwnerClosed(object? sender, EventArgs e) => Detach();
 
     private static void Detach()

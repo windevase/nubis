@@ -45,6 +45,8 @@ public partial class App : Application
         AppDomain.CurrentDomain.UnhandledException += (_, ev) => ErrorLog.Write($"처리되지 않은 예외 (앱 종료: {ev.IsTerminating}) {ev.ExceptionObject}");
         System.Threading.Tasks.TaskScheduler.UnobservedTaskException += (_, ev) => { ErrorLog.Write($"버려진 작업의 예외 {ev.Exception}"); ev.SetObserved(); };
 
+        TypingActivity.Watch();
+
         try
         {
             // 같은 데이터 폴더에는 한 인스턴스만 — 두 개가 각자 들고 있는 목록으로 저장하면 서로의 변경을 덮어쓴다.

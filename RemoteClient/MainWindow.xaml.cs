@@ -275,6 +275,7 @@ public partial class MainWindow : Window
         SaveWindowState();
         FlushPendingHostSave();   // 디바운스로 미뤄 둔 호스트 · 프로필 저장을 닫기 전에 즉시 쓴다
         ShutdownSplitView();   // 나란히 보기 포커스 훅 해제 (MainWindow.SplitView.cs)
+        Toast.Stop();
         // 편집 중이던 SFTP 가 있는 탭만 정리 Task 를 모은다 (편집 목록은 닫으면 비워지므로 닫기 전에 센다)
         var flushing = new List<Task>();
         foreach (var t in _tabs.ToList())
@@ -328,9 +329,14 @@ public partial class MainWindow : Window
         try
         {
             IsEnabled = false;   // 기다리는 동안 새 작업을 시작하지 못하게
-            Toast.Show(L.T("SFTP 로 편집한 파일을 서버에 올리는 중입니다…"), ToastKind.Info, (int)AppCloseFlushWait.TotalMilliseconds + 2000);
             var done = false;
-            try { done = await WaitForFlushAsync(flushing, AppCloseFlushWait); }
+            try
+            {
+                var flush = WaitForFlushAsync(flushing, AppCloseFlushWait);
+                // 보통은 곧 끝난다 — 오래 걸릴 때만 알린다
+                if (await Task.WhenAny(flush, Task.Delay(500)) != flush) ShowClosingNotice(L.T("SFTP 로 편집한 파일을 서버에 올리는 중입니다…"));
+                done = await flush;
+            }
             catch { }
             // 업로드 실패는 SFTP 패널이 알림 창으로 알린다 — 그 창을 사용자가 닫기 전에 주 창을 닫으면 알림이 함께 사라진다
             await Task.Delay(150);
@@ -350,6 +356,21 @@ public partial class MainWindow : Window
             _appCloseDone = true;
             Close();
         }
+    }
+
+    /// <summary>닫기를 기다리는 동안의 안내. 토스트(새 창)를 쓰지 않고(<see cref="Toast.Stop"/>) 터미널 · RDP 에 가려지지 않는 제목 표시줄 위에 그린다</summary>
+    private void ShowClosingNotice(string text)
+    {
+        var box = new Border
+        {
+            Background = (Brush)FindResource("OverlayRaisedBg"), BorderBrush = (Brush)FindResource("StrokeStrong"), BorderThickness = new Thickness(1),
+            CornerRadius = (CornerRadius)FindResource("RadiusLg"), Padding = new Thickness(16, 0, 16, 0), Margin = new Thickness(0, 4, 0, 4),
+            HorizontalAlignment = HorizontalAlignment.Center,
+            Child = new TextBlock { Text = text, Foreground = (Brush)FindResource("Text"), VerticalAlignment = VerticalAlignment.Center },
+        };
+        System.Windows.Automation.AutomationProperties.SetLiveSetting(box.Child, System.Windows.Automation.AutomationLiveSetting.Polite);
+        Panel.SetZIndex(box, 1);
+        RootGrid.Children.Add(box);   // 0행 = 제목 표시줄
     }
 
     /// <summary>tasks 가 모두 끝나길 최대 max 기다린다. 다 끝났으면 true (실패한 Task 도 끝난 것으로 본다), 시간이 지났으면 false</summary>
