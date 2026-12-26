@@ -692,7 +692,7 @@ public partial class SftpPanel
     }
 
     /// <summary>받은 파일에 "인터넷에서 받음" 표시(Zone.Identifier, ZoneId=3) — Office 보호된 보기·SmartScreen 이 적용되게. 실패해도 무시</summary>
-    private static void MarkFromInternet(string local)
+    internal static void MarkFromInternet(string local)
     {
         try { File.WriteAllText(local + ":Zone.Identifier", "[ZoneTransfer]\r\nZoneId=3\r\n"); }
         catch { /* FAT 등 대체 스트림이 없는 드라이브 */ }

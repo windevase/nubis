@@ -763,7 +763,11 @@ public static class McpHelpers
     /// UTF-8 바이트 조각을 글자로. 파일 중간에서 잘린 조각이면(cutStart: 앞이 잘림, cutEnd: 뒤가 잘림) 경계에서 반쯤 잘린 글자를 버린다
     /// (끝 읽기가 한글 글자 중간에서 시작해 맨 앞에 깨진 글자 '�' 가 나오던 문제)
     /// </summary>
-    public static string DecodeUtf8Slice(ReadOnlySpan<byte> data, bool cutStart, bool cutEnd)
+    public static string DecodeUtf8Slice(ReadOnlySpan<byte> data, bool cutStart, bool cutEnd) =>
+        System.Text.Encoding.UTF8.GetString(TrimUtf8Slice(data, cutStart, cutEnd));
+
+    /// <summary>DecodeUtf8Slice 가 실제로 글자로 바꾸는 부분 — 잘린 경계의 반쪽 글자를 뺀 바이트</summary>
+    internal static ReadOnlySpan<byte> TrimUtf8Slice(ReadOnlySpan<byte> data, bool cutStart, bool cutEnd)
     {
         if (cutStart)
         {
@@ -781,7 +785,7 @@ public static class McpHelpers
             var need = lead >= 0xF0 ? 4 : lead >= 0xE0 ? 3 : lead >= 0xC0 ? 2 : 1;
             if (need > 1 && data.Length - i < need) data = data[..i];
         }
-        return System.Text.Encoding.UTF8.GetString(data);
+        return data;
     }
 
     /// <summary>

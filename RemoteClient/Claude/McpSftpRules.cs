@@ -136,49 +136,6 @@ public static class McpSftpRules
             ? DateTime.SpecifyKind(t, DateTimeKind.Utc) : null;
     }
 
-    /// <summary>
-    /// sftp_write 승인 창에 보일 바뀜 요약: 크기 변화 · 줄 수 변화 · 처음 바뀐 줄 부근(앞뒤 몇 줄). 이전 내용이 없으면(새 파일) 앞 몇 줄.
-    /// 승인 창에 보이는 글이라 줄 길이를 자르고 보이지 않는 문자는 드러낸다. oldText 가 null 이면 이전 내용을 읽지 않음(너무 큼 · 바이너리)
-    /// </summary>
-    public static string DiffSummary(string? oldText, long oldSize, string newText, long newSize, int maxLines = 8)
-    {
-        var sb = new StringBuilder();
-        var delta = newSize - oldSize;
-        sb.Append(oldSize < 0 ? $"새 파일: {SftpPanel.HumanSize(newSize)}" :
-            $"크기: {SftpPanel.HumanSize(oldSize)} → {SftpPanel.HumanSize(newSize)} ({(delta >= 0 ? "+" : "-")}{Math.Abs(delta)} B)");
-        var newLines = SplitLines(newText);
-        if (oldText == null)
-        {
-            if (oldSize >= 0) sb.Append("\n(이전 내용은 크거나 텍스트가 아니어서 비교하지 않음)");
-            sb.Append($"\n새 내용 {newLines.Length}줄 — 앞 {Math.Min(maxLines, newLines.Length)}줄:");
-            foreach (var l in newLines.Take(maxLines)) sb.Append("\n+ ").Append(Clip(l));
-            return sb.ToString();
-        }
-        var oldLines = SplitLines(oldText);
-        sb.Append($"\n줄 수: {oldLines.Length} → {newLines.Length}");
-        var first = 0;
-        while (first < oldLines.Length && first < newLines.Length && oldLines[first] == newLines[first]) first++;
-        if (first == oldLines.Length && first == newLines.Length) { sb.Append("\n(내용이 같음)"); return sb.ToString(); }
-        // 끝에서부터 같은 줄을 빼 바뀐 구간만
-        var oe = oldLines.Length; var ne = newLines.Length;
-        while (oe > first && ne > first && oldLines[oe - 1] == newLines[ne - 1]) { oe--; ne--; }
-        sb.Append($"\n처음 바뀐 줄: {first + 1} (바뀐 구간 - {oe - first}줄 / + {ne - first}줄)");
-        var half = Math.Max(1, maxLines / 2);
-        foreach (var l in oldLines.Skip(first).Take(Math.Min(half, oe - first))) sb.Append("\n- ").Append(Clip(l));
-        if (oe - first > half) sb.Append($"\n- … ({oe - first - half}줄 더)");
-        foreach (var l in newLines.Skip(first).Take(Math.Min(half, ne - first))) sb.Append("\n+ ").Append(Clip(l));
-        if (ne - first > half) sb.Append($"\n+ … ({ne - first - half}줄 더)");
-        return sb.ToString();
-    }
-
-    private static string[] SplitLines(string s) => s.Length == 0 ? Array.Empty<string>() : s.Replace("\r\n", "\n").TrimEnd('\n').Split('\n');
-
-    private static string Clip(string line)
-    {
-        var l = McpHelpers.VisibleControlChars(line.TrimEnd('\r'));
-        return l.Length > 160 ? l[..160] + "…" : l;
-    }
-
     /// <summary>삭제 승인 창의 항목 수 문구 — 세다가 한도에 걸렸으면 "N개 이상"</summary>
     public static string CountText(int files, int dirs, int links, bool capped) =>
         $"파일 {files}개 · 폴더 {dirs}개 · 링크 {links}개{(capped ? " 이상 (너무 많아 세다 멈춤)" : "")}";
@@ -358,7 +315,7 @@ public static class McpSftpRules
     }
 
     /// <summary>
-    /// sftp_read: 서버가 푼 실제 경로(realpath)가 요청 경로와 다르고 비밀 경로면, 그 실제 경로를 보여 주는 승인을 한 번 더 받아야 하는가.
+    /// 서버가 푼 실제 경로(realpath)가 요청 경로와 다르고 비밀 경로면, 그 실제 경로를 보여 주는 승인을 한 번 더 받아야 하는가 (sftp_list, 이미 승인받은 sftp_read).
     /// 요청 경로를 이미 승인받았어도(요청 경로가 비밀이라 물음) 링크 너머의 실제 경로는 사용자가 못 본 것이다. 끝의 '/' 차이는 무시
     /// </summary>
     public static bool NeedsRealPathApproval(string requested, string? real)
@@ -367,6 +324,56 @@ public static class McpSftpRules
         var a = requested.TrimEnd('/');
         var b = real.TrimEnd('/');
         return a != b && McpHelpers.IsSensitiveRemotePath(real);
+    }
+
+    /// <summary>
+    /// sftp_read 를 승인 없이(읽기 전용 자동 승인) 읽어도 되는 파일인가 — run_command 의 cat 과 같은 허용 위치 규칙
+    /// (ReadOnlyCommands.ReadAllowedLinux: /var/log · 로그 모양 이름 · 지정된 /proc · /sys · /etc 파일)에 더해 비밀 경로 거부 목록도 통과해야 한다.
+    /// 거부 목록만 쓰지 않는다 (/opt/app/config.yml · /etc/mysql/debian.cnf 처럼 비밀번호가 든 앱 설정을 다 적을 수 없음)
+    /// </summary>
+    public static bool ReadAutoApprovable(string path) =>
+        path is not ("-" or "/dev/null") && ReadOnlyCommands.ReadAllowedLinux(path, null) && !McpHelpers.IsSensitiveRemotePath(path);
+
+    /// <summary>허용 위치의 시스템 파일이 배포판에서 흔히 가리키는 실제 파일 (/etc/os-release → /usr/lib/os-release 등) — 실제 경로 판단에만 쓴다</summary>
+    private static readonly System.Text.RegularExpressions.Regex SystemLinkTargetRx = new(
+        @"^(?:/usr/lib/os-release|/run/systemd/resolve/(?:stub-)?resolv\.conf|/run/(?:resolvconf|NetworkManager)/resolv\.conf|/proc/[0-9]+/(?:mounts|net/(?:dev|tcp6?|udp6?|route|arp|sockstat)))\z",
+        System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+    /// <summary>
+    /// sftp_read: 요청 경로를 확인한 뒤 서버가 푼 실제 경로를 보고 승인을 (더) 받아야 하는가.
+    /// 자동 승인으로 온 요청(asked=false)은 실제 경로도 허용 위치여야 한다 (/var/log/x.log → /opt/app/config.yml, 실제 경로를 모르면 물음).
+    /// 이미 사용자가 승인한 요청(asked=true)은 실제 경로가 비밀 경로일 때만 다시 묻는다
+    /// </summary>
+    public static bool ReadNeedsRealPathApproval(string requested, string? real, bool asked)
+    {
+        if (asked) return NeedsRealPathApproval(requested, real);
+        return string.IsNullOrEmpty(real) || !ReadAutoApprovable(real) && !SystemLinkTargetRx.IsMatch(real);
+    }
+
+    /// <summary>한 번에 읽는 원격 목록의 최대 항목 수 (sftp_list · 폴더 받기) — 끝없이 이어지는 목록에서 메모리가 고갈되지 않게</summary>
+    public const int MaxListItems = 20000;
+
+    /// <summary>sftp_list 머리줄의 개수 문구: 앞 500개만 보일 때 · 한도에서 읽기를 멈췄을 때</summary>
+    public static string ListCountText(int count, bool more, int shown = 500) =>
+        more ? $"{count}개 이상 (너무 많아 {count}개까지만 읽고 멈춤, 그중 {shown}개만 표시 — 정렬은 읽은 것만 기준)"
+             : $"{count}개{(count > shown ? $" (앞 {shown}개)" : "")}";
+
+    /// <summary>
+    /// 파일 하나 받기 (sftp_download): 새로 만들어 fill 로 채우고, 끝나면 "인터넷에서 받음" 표시를 남긴다 — SFTP 패널로 받은 파일과 같이
+    /// Office 보호된 보기 · SmartScreen 이 적용되게. 도중에 실패해 일부만 남은 파일에도 표시한다. 받은 바이트 수를 돌려준다
+    /// </summary>
+    internal static long ReceiveFile(string local, Action<Stream> fill)
+    {
+        var fs = File.Create(local);
+        try
+        {
+            using (fs)
+            {
+                fill(fs);
+                return fs.Length;
+            }
+        }
+        finally { SftpPanel.MarkFromInternet(local); }
     }
 
     /// <summary>sftp_upload: 로컬 폴더를 훑으며 건너뛴 항목(정션·심볼릭 링크 폴더·열 수 없는 항목) 안내 — 없으면 빈 문자열</summary>

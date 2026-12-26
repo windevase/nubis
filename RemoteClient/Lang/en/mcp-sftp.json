@@ -1,4 +1,7 @@
 {
+  "\n자동 승인되는 위치(로그·시스템 정보)의 파일이 아니어서 확인합니다. 설정 파일에는 비밀번호가 들어 있을 수 있습니다.": "\nThis file is outside the locations that are read automatically (logs and system information), so you are asked. Configuration files may contain passwords.",
+  "\n⚠ 줄 끝(CRLF/LF)·파일 끝 줄바꿈·BOM 이 바뀝니다 — 아래에 표시했습니다.": "\n⚠ Line endings (CRLF/LF), the final newline or the BOM will change — see below.",
+  "\n바뀌는 줄 {0}개를 아래 칸에 모두 표시했습니다 — 스크롤해 끝까지 확인하세요.": "\nAll {0} changed lines are shown in the box below — scroll to the end to check them.",
   "\n열린 터미널 탭(session {0})의 로그인된 연결을 씁니다 (다시 인증하지 않음, 계정 {1}).": "\nUses the signed-in connection of the open terminal tab (session {0}) — no re-authentication, account {1}.",
   "\n⚠ 이 탭의 SFTP 가 sudo 로 {0} 권한으로 열려 있어, 이 작업도 {0} 권한으로 실행됩니다.": "\n⚠ This tab's SFTP is open as {0} via sudo, so this operation also runs as {0}.",
   "\n⚠ 상위 경로가 심볼릭 링크를 거칩니다 — 실제 위치: {0}": "\n⚠ The parent path goes through a symbolic link — actual location: {0}",

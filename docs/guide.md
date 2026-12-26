@@ -487,14 +487,14 @@ While Claude runs commands on servers, a **Running · Cancel** bar appears at th
 | Running `kubectl` on a cluster (`run_kubectl`) | Approval prompt (with read-only auto-approve on, only read-only commands such as `get`, `describe`, `logs` and `top` skip it; reading Secrets always asks and the prompt warns that the output may contain passwords or tokens) |
 | Closing connected tabs (`close_session`, `close_sessions`) | Approval prompt (disconnected tabs close right away unless files from them are open for SFTP editing; closing several tabs takes one approval) |
 | Connecting more than 8 hosts at once (`connect_hosts`) | Approval prompt |
-| Reading remote files (`sftp_list`, `sftp_read`), moving the SFTP panel to a folder (`sftp_panel_navigate`) | Approval prompt (skipped when read-only auto-approve is on; sensitive files such as private keys, `/etc/shadow` or `.env`, and reading with the tab's sudo rights, always ask) |
+| Reading remote files (`sftp_list`, `sftp_read`), moving the SFTP panel to a folder (`sftp_panel_navigate`) | Approval prompt (skipped when read-only auto-approve is on — but `sftp_read` follows the same rule as `cat` in `run_command`: only logs and listed system information files are read automatically. Other files such as app configuration, sensitive files such as private keys, `/etc/shadow` or `.env`, and reading with the tab's sudo rights always ask) |
 | Running commands on several servers (`run_command`) | Approval prompt (with read-only auto-approve on, only read-only commands skip it; SSH servers that look like Windows or whose OS is unknown always ask) |
 | Typing into a terminal (`send_to_terminal`) | Approval prompt (with read-only auto-approve on, a one-line read-only command skips it while the screen shows a shell prompt — password prompts, vim, local PowerShell tabs and Windows or unknown-OS servers always ask) |
 | RDP screen: clicking, dragging, scrolling and key combinations (`rdp_click`, `rdp_drag`, `rdp_scroll`, `rdp_key`) | Approval prompt the first time on each tab, then allowed on that connection for 10 minutes — reconnecting asks again (written to the audit log) |
 | RDP screen: typing text (`rdp_type`) | **Always an approval prompt** (shows the text to be typed) |
 | Hosts and groups: adding, changing, duplicating or deleting hosts, bulk edits (`bulk_update_hosts`), group defaults (`set_group_defaults`), renaming a group (`rename_group`) | **Always an approval prompt** |
 | Quick connect to an address that is not in the list (`open_session` with `target_address`) | **Always an approval prompt** (the default Vault account may be sent to that address) |
-| Remote files: uploading, downloading, creating folders, renaming, deleting and saving (`sftp_upload`, `sftp_download`, `sftp_mkdir`, `sftp_rename`, `sftp_delete`, `sftp_write`) | **Always an approval prompt** (deletes show the item count; saving shows a summary of the changes) |
+| Remote files: uploading, downloading, creating folders, renaming, deleting and saving (`sftp_upload`, `sftp_download`, `sftp_mkdir`, `sftp_rename`, `sftp_delete`, `sftp_write`) | **Always an approval prompt** (deletes show the item count; saving shows every changed line and is refused when there are too many to show; the audit log keeps only line numbers, sizes and hashes, never the file content) |
 | Cloud: adding, changing or removing profiles, cloud CLI sign-in | **Always an approval prompt** |
 | Vault and known hosts: setting or clearing the default Vault account, changing a Vault account's name, username or note (`vault_update`), deleting a Vault account, deleting a stored host key | **Always an approval prompt** (the prompt lists what is affected) |
 | Reading a file for an import preview (`import_hosts` with `path`) | Approval prompt, because part of the file goes into the conversation (not asked for the default `~/.ssh/config` and mRemoteNG locations; the same file is not asked again for 10 minutes) |
@@ -588,7 +588,7 @@ Claude looks at the screen with `capture_screen` and works it like a person woul
 | `sftp_list` · `sftp_read` | Browse folders and read text files |
 | `sftp_download` · `sftp_upload` | Transfer files and folders (downloads go to `Downloads\Nubis\<host>`). Several items at once with `paths` / `local_paths` (one approval). An uploaded folder merges into a folder of the same name; files of the same name follow `on_conflict`: `overwrite`, `skip` or `fail` (default — nothing is uploaded if any file name already exists) |
 | `sftp_mkdir` · `sftp_rename` · `sftp_delete` | Create a folder; rename or delete a file, folder or symbolic link (only the link itself, never its target). `sftp_delete` takes several items with `paths` (one approval) |
-| `sftp_write` | Save a text file (refused if the file changed on the server after Claude read it) |
+| `sftp_write` | Save a text file (refused if the file changed on the server after Claude read it, or if the existing file is not UTF-8 (e.g. EUC-KR) or is larger than 1 MB) |
 | `sftp_panel_navigate` | Show a folder in an SSH tab's SFTP panel (on your screen only; Claude reads lists with `sftp_list`) |
 
 **Cloud**
