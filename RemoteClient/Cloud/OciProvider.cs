@@ -355,15 +355,19 @@ public sealed partial class OciProvider : ICloudProvider
 
     /// <summary>
     /// 로그인 명령이 덮어쓸 프로필 이름을 정한다. config(들)에 같은 이름의 **API 키 프로필**이 있으면 oci 가 그 키 설정을 지우고
-    /// 세션으로 바꿔 쓰므로: 이름을 지정했으면 거부(InvalidOperationException), 지정하지 않았으면 겹치지 않는 이름(DEFAULT → NUBIS …)을 쓴다.
-    /// 없는 이름이거나 이미 세션 프로필이면 그대로 쓴다 (세션 갱신)
+    /// 세션으로 바꿔 쓰므로: 이름을 지정했으면 거부(InvalidOperationException), 없는 이름이거나 이미 세션 프로필이면 그대로 쓴다 (세션 갱신).
+    /// 명령줄에 쓸 수 없는 이름을 지정했을 때도 거부한다 — 다른 프로필로 로그인하면 원래 프로필은 만료된 채 남는다.
+    /// 지정하지 않았으면 DEFAULT 가 이미 세션 프로필일 때만 DEFAULT, 그 밖에는 NUBIS → NUBIS-2 … 중 API 키 프로필이 아닌 첫 이름.
+    /// DEFAULT 를 새로 만들지 않는다: [DEFAULT] 값은 다른 프로필이 물려받으므로 세션 값이 들어가면 API 키 프로필의 설정을 잃는다
     /// </summary>
     internal static string ResolveLoginProfile(string? requested, IEnumerable<IReadOnlyList<OciProfile>> configs)
     {
         var lists = configs.ToList();
         bool IsApiKey(string n) => IsApiKeyProfile(n, lists);
-        if (!string.IsNullOrEmpty(requested) && ProfileNamePattern.IsMatch(requested))
+        if (!string.IsNullOrEmpty(requested))
         {
+            if (!ProfileNamePattern.IsMatch(requested))
+                throw new InvalidOperationException(L.T("OCI 프로필 이름을 로그인 명령에 쓸 수 없습니다. 터미널에서 직접 로그인하세요."));
             if (IsApiKey(requested))
                 throw new InvalidOperationException(L.F("OCI 프로필 '{0}' 은 API 키 프로필이라 브라우저 로그인이 필요 없습니다. 로그인하면 ~/.oci/config 의 user · fingerprint · key_file 설정이 세션 토큰 설정으로 바뀝니다.", requested));
             return requested;

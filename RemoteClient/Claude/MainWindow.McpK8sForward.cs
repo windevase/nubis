@@ -74,7 +74,7 @@ public partial class MainWindow
                 throw new McpToolException($"session_id={sid0} 은(는) 클러스터 '{c.Name}' 의 클러스터 탭이 아닙니다.");
             var target = K8sPortForward.ParseTarget(Arg(a, "target"))
                          ?? throw new McpToolException("target 은 pod/이름 · svc/이름 · deploy/이름 이어야 합니다 (쿠버네티스 이름: 소문자·숫자·-·.).");
-            var n = Arg(a, "namespace").Trim();
+            var n = McpArgs.Text(a, "namespace").Trim();
             if (n.Length == 0) n = c.NamespaceOrDefault;
             if (!K8sPortForward.IsK8sName(n)) throw new McpToolException("namespace 는 쿠버네티스 이름(소문자·숫자·-·.)이어야 합니다.");
             var r = IntArg(a, "remote_port") is { } rp && K8sPortForward.ValidPort(rp) ? rp : throw new McpToolException("remote_port(1~65535)가 필요합니다.");

@@ -250,13 +250,13 @@ public partial class MainWindow
                 session_id = new { type = "integer" },
                 text = new { type = "string" },
                 press_enter = new { type = "boolean", description = "끝에 Enter (기본 true)" },
-                secret = new { type = "boolean", description = "비밀번호·OTP 칸에 넣는 값이면 true — 감사 로그와 결과에 글자 대신 글자 수와 짧은 해시만 남긴다 (한 줄만, 승인 창에는 그대로 보임). 명령에는 쓰지 말 것" },
+                secret = new { type = "boolean", description = "비밀번호·OTP 칸에 넣는 값이면 true — 감사 로그와 결과에 글자 대신 글자 수만 남긴다 (한 줄만, 승인 창에는 그대로 보임). 명령에는 쓰지 말 것" },
                 capture_after = CaptureArgs, wait_ms = WaitArgs, max_width = WidthArgs, after_user_stop = AfterUserStopArg,
             }, "text"),
             a => OnUiAsync(async () =>
             {
-                var text = Arg(a, "text");
-                var enter = BoolArg(a, "press_enter") != false;
+                var text = McpArgs.Text(a, "text");
+                var enter = McpArgs.Bool(a, "press_enter") != false;
                 if (text.Length == 0 && !enter) throw new McpToolException("입력할 text 가 비어 있습니다.");
                 List<RdpKeyEvent> events;
                 try { events = RdpKeys.TextToEvents(text); }
@@ -264,7 +264,7 @@ public partial class MainWindow
                 if (enter) events.AddRange(RdpKeys.EnterEvents());
                 var shown = text + (enter ? "\n⏎ Enter" : "");
                 var secret = McpArgs.Flag(a, "secret");   // 형식이 다르면("true" 문자열) 오류 — 조용히 무시하면 비밀번호가 로그에 남는다
-                // 비밀번호 칸에 들어갈 만한 한 줄만. 그래도 명령을 넣을 수는 있으므로 승인 창에 가린다고 밝히고 로그에 글자 수·짧은 해시를 남긴다
+                // 비밀번호 칸에 들어갈 만한 한 줄만. 그래도 명령을 넣을 수는 있으므로 승인 창에 가린다고 밝히고 로그에 글자 수를 남긴다
                 if (secret && McpHelpers.SecretInputProblem(text) is { } secretProblem) throw new McpToolException(secretProblem);
                 var logged = "rdp_type " + (secret ? McpHelpers.SecretForAudit(text, "비밀 값으로 표시한 입력") : McpHelpers.VisibleControlChars(text)) + (enter ? " ⏎" : "");
                 return await RdpActAsync(a, "rdp_type", logged, grant: false, (_, ih, ct) => RdpInputSender.KeysAsync(ih, events, ct),

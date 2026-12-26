@@ -256,7 +256,7 @@ public class Audit8KubeFileRef2Tests
     }
 
     [Fact]
-    public void exec_환경_변수는_경로_URL_모양_값만_확인_창에_보인다()
+    public void exec_환경_변수의_비밀로_보이는_값은_확인_창에서_숨긴다()
     {
         var env = string.Join("\n", new[]
         {

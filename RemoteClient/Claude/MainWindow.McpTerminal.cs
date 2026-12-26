@@ -134,7 +134,7 @@ public partial class MainWindow
                 session_id = new { type = "integer", description = "생략 시 현재 탭" },
                 text = new { type = "string" },
                 press_enter = new { type = "boolean", description = "끝에 Enter 입력 (기본 true)" },
-                secret = new { type = "boolean", description = "비밀번호·OTP 질문의 답이면 true — 감사 로그에 글자 대신 글자 수와 짧은 해시만 남긴다 (한 줄만, 항상 승인, 승인 창에는 그대로 보임). 명령에는 쓰지 말 것. 화면이 비밀번호를 묻고 있을 때는 true/false 를 꼭 밝혀야 한다" },
+                secret = new { type = "boolean", description = "비밀번호·OTP 질문의 답이면 true — 감사 로그에 글자 대신 글자 수만 남긴다 (한 줄만, 항상 승인, 승인 창에는 그대로 보임). 명령에는 쓰지 말 것. 화면이 비밀번호를 묻고 있을 때는 true/false 를 꼭 밝혀야 한다" },
                 wait_sec = new { type = "number", description = "프롬프트가 돌아올 때까지 기다릴 최대 초 (기본 10, 0 이면 기다리지 않음, 최대 120)" },
                 lines = new { type = "integer", description = "돌려줄 출력 줄 수 (기본 60)" },
             }, "text"),
@@ -142,8 +142,8 @@ public partial class MainWindow
             {
                 // 인자는 입력 전에 모두 읽는다 — 입력 뒤에 인자 오류로 실패하면 Claude 가 다시 보내 명령이 두 번 실행될 수 있다
                 var ct = McpRequest.Token;
-                var text = Arg(a, "text");
-                var enter = BoolArg(a, "press_enter") != false;
+                var text = McpArgs.Text(a, "text");   // 따옴표 없이 온 숫자(OTP)를 빈 글자로 바꿔 Enter 만 보내지 않게
+                var enter = McpArgs.Bool(a, "press_enter") != false;
                 var secretArg = McpArgs.Bool(a, "secret");   // "true" 같은 문자열을 조용히 무시하면 비밀번호가 로그에 남는다 — 형식이 다르면 오류
                 var secret = secretArg == true;
                 if (McpHelpers.TooLongToApprove(text) is { } tooLong) throw new McpToolException(tooLong);
@@ -172,10 +172,10 @@ public partial class MainWindow
                     var shell = tab.Protocol == Protocol.Local ? CommandShell.PowerShell : CommandShell.Sh;
                     // 감사 로그에는 제어 문자를 \xNN 으로 드러낸 형태로 남긴다 (승인 창 표시와 같은 형태)
                     // 탭도 \t 로 드러낸다 — 대화형 셸에서 탭은 자동 완성이라 보이는 글자와 실제 실행이 달라질 수 있다
-                    // 비밀 값(secret=true)은 원문 대신 글자 수와 짧은 해시만. 화면의 비밀번호 질문은 서버가 꾸밀 수 있어 그것만으로는 가리지 않고, secret 을 밝히라고 돌려보낸다
+                    // 비밀 값(secret=true)은 원문 대신 글자 수만. 화면의 비밀번호 질문은 서버가 꾸밀 수 있어 그것만으로는 가리지 않고, secret 을 밝히라고 돌려보낸다
                     var atSecretPrompt = await tab.Session.IsAtSecretPromptAsync();
                     if (McpHelpers.TerminalSecretProblem(text, secretArg, atSecretPrompt) is { } secretProblem) throw new McpToolException(secretProblem);
-                    var logged = McpHelpers.TerminalInputForAudit(text, secret, atSecretPrompt);
+                    var logged = McpHelpers.TerminalInputForAudit(text, secret, atSecretPrompt) + (enter ? " ⏎" : "");   // Enter 여부 (rdp_type 과 같은 표시)
                     var atPromptBefore = await tab.Session.IsAtPromptAsync();
                     // 읽기 전용 자동 승인: 설정을 켰고 + 원격(SSH) 탭이고 + 셸 프롬프트가 보이고(비밀번호 질문·vim 등에 들어가지 않게) + 한 줄 읽기 전용 명령 + Enter
                     // + 제어 문자 없음(Ctrl-U 등으로 줄을 지우고 바꾸지 못하게).
@@ -198,7 +198,8 @@ public partial class MainWindow
                         windowsHost: McpHelpers.ShellNotKnownSh(McpHelpers.EffectiveOsForShellCheck(isCloud, sessionOs), bannerOs),
                         mustAsk: secret || atSecretPrompt || otherHost != null);
                     // 승인 창은 제어 문자를 \xNN 으로 보여 준다 (ApprovalDialog). 탭은 창에서 공백처럼 보이므로 설명에 따로 알린다
-                    var description = L.T("아래 세션의 터미널에 텍스트를 입력합니다.");
+                    var description = enter ? L.T("아래 세션의 터미널에 텍스트를 입력하고 Enter 를 누릅니다.")
+                                            : L.T("아래 세션의 터미널에 텍스트를 입력합니다 (Enter 는 누르지 않음).");
                     if (text.Contains('\t'))
                         description += "\n" + L.T("⚠ 입력에 탭 문자가 있습니다 — 대화형 셸에서는 자동 완성이 되어 보이는 것과 다른 명령이 실행될 수 있습니다.");
                     description += McpHelpers.TerminalSecretNotice(secret, atSecretPrompt);
@@ -210,26 +211,41 @@ public partial class MainWindow
                         AuditLog.Write("send_to_terminal", new[] { target }, logged, "거부");
                         throw new McpToolException("사용자가 입력을 거부했습니다.");
                     }
-                    if (!_tabs.Contains(tab))
+                    // 탭이 닫혔거나 끊겼으면 보내지 않는다 (화면을 다시 읽기 전과 보내기 바로 앞에서 두 번 본다)
+                    void EnsureStillConnected()
                     {
-                        if (!auto) AuditLog.Write("send_to_terminal", new[] { target }, logged, "승인 후 취소 (대기 중 탭 닫힘)");
-                        throw new McpToolException("승인을 기다리는 동안 탭이 닫혀 입력하지 않았습니다.");
+                        if (!_tabs.Contains(tab))
+                        {
+                            if (!auto) AuditLog.Write("send_to_terminal", new[] { target }, logged, "승인 후 취소 (대기 중 탭 닫힘)");
+                            throw new McpToolException("승인을 기다리는 동안 탭이 닫혀 입력하지 않았습니다.");
+                        }
+                        if (tab.Status != SessionStatus.Connected)
+                        {
+                            if (!auto) AuditLog.Write("send_to_terminal", new[] { target }, logged, "승인 후 취소 (대기 중 연결 끊김)");
+                            throw new McpToolException("승인을 기다리는 동안 연결이 끊겨 입력하지 않았습니다.");
+                        }
                     }
-                    if (tab.Status != SessionStatus.Connected)
-                    {
-                        if (!auto) AuditLog.Write("send_to_terminal", new[] { target }, logged, "승인 후 취소 (대기 중 연결 끊김)");
-                        throw new McpToolException("승인을 기다리는 동안 연결이 끊겨 입력하지 않았습니다.");
-                    }
+                    EnsureStillConnected();
+                    // 화면을 다시 읽는 await 를 먼저 모두 끝내고, 아래 확인부터 SendText 까지는 await 없이 이어 간다 (그사이 상태가 바뀌지 않게)
                     var before = await tab.Session.ReadTerminalAsync(200) ?? "";
-                    // 그사이 끊겼다 다시 연결됐으면 폴더·사용자가 다른 새 셸이다 — 승인한 명령을 거기서 실행하지 않는다 (입력 바로 앞에서 확인)
+                    var otherHostNow = tab.View is SshSessionView svNow ? await svNow.OtherHostNameAsync() : null;
+                    var atSecretPromptNow = await tab.Session.IsAtSecretPromptAsync();
+                    EnsureStillConnected();
+                    // 그사이 끊겼다 다시 연결됐으면 폴더·사용자가 다른 새 셸이다 — 승인한 명령을 거기서 실행하지 않는다
                     if (tab.Session.SessionGeneration != generation)
                     {
                         AuditLog.Write("send_to_terminal", new[] { target }, logged, (auto ? "취소" : "승인 후 취소") + " (대기 중 다시 연결됨)");
                         throw new McpToolException("기다리는 동안 세션이 다시 연결되어 입력하지 않았습니다 (새 셸이라 현재 폴더·사용자가 다를 수 있음). get_terminal_info 로 확인한 뒤 다시 요청하세요.");
                     }
+                    // 승인을 기다리는 사이 앞서 친 ssh 로그인이 끝났거나(또는 빠져나왔거나) 하면 사용자가 승인한 서버가 아닌 곳에서 실행된다
+                    if (McpHelpers.TerminalMovedReason(otherHost, otherHostNow) is { } moved)
+                    {
+                        AuditLog.Write("send_to_terminal", new[] { target }, logged, (auto ? "취소" : "승인 후 취소") + $" ({moved})");
+                        throw new McpToolException($"기다리는 동안 터미널이 있는 곳이 바뀌어 입력하지 않았습니다 ({moved}). get_terminal_info 로 확인한 뒤 다시 요청하세요.");
+                    }
                     // 승인을 기다리는 사이 비밀번호 질문이 나타났으면 보내지 않는다 — 사용자는 그 안내 없이 승인했고, 질문의 답이었다면 원문이 로그에 남는다.
                     // 보내지 않은 입력이라 원문을 가려도 실행된 명령이 숨지 않는다
-                    if (!secret && !atSecretPrompt && await tab.Session.IsAtSecretPromptAsync())
+                    if (!secret && !atSecretPrompt && atSecretPromptNow)
                     {
                         AuditLog.Write("send_to_terminal", new[] { target }, McpHelpers.SecretForAudit(text, "그사이 화면에 비밀번호 질문이 나타나 보내지 않은 입력"), auto ? "취소" : "승인 후 취소");
                         throw new McpToolException(McpHelpers.TerminalSecretProblem(text, null, true)!);

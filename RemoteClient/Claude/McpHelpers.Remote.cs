@@ -82,11 +82,19 @@ public static partial class McpHelpers
         : SecretForAudit(text, atSecretPrompt ? "비밀 값으로 표시한 입력, 화면에 비밀번호 질문 있음" : "비밀 값으로 표시한 입력, 화면에서 비밀번호 질문을 찾지 못함");
 
     /// <summary>
-    /// 가린 입력의 감사 로그 문구: 가렸다는 사실과 이유 · 글자 수 · SHA-256 앞 4자리. 해시는 대화 기록에 남은 명령이 이 입력이었는지 맞춰 보는 데 쓴다 —
-    /// 길게 남기면 로그만으로 흔한 비밀번호를 대입해 찾아낼 수 있어, 값을 하나로 정하지 못할 만큼(16비트)만 남긴다
+    /// 가린 입력의 감사 로그 문구: 가렸다는 사실과 이유 · 글자 수. 해시는 짧아도 남기지 않는다 —
+    /// 로그만으로 PIN 이나 흔한 모양의 비밀번호 후보를 거의 하나로 좁힐 수 있다 (앞 4자리만으로 후보가 약 1/65536)
     /// </summary>
     internal static string SecretForAudit(string text, string why) =>
-        $"({why} — 원문 가림, {text.Length}자, SHA-256 앞 4자리 {Convert.ToHexStringLower(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(text)))[..4]})";
+        $"({why} — 원문 가림, {text.Length}자)";
+
+    /// <summary>
+    /// 승인을 물을 때와 보내기 직전의 "터미널이 들어가 있는 다른 서버·컨테이너" (SshSessionView.OtherHostNameAsync, 없으면 null)가 다르면 그 사유, 같으면 null.
+    /// 감사 로그 · 도구 결과용이라 번역하지 않는다
+    /// </summary>
+    internal static string? TerminalMovedReason(string? approved, string? now) =>
+        string.Equals(approved, now, StringComparison.Ordinal) ? null
+        : $"대기 중 터미널이 {approved ?? "이 탭의 서버"} 에서 {now ?? "이 탭의 서버"} (으)로 옮겨 감";
 
     /// <summary>승인 창 설명에 붙일 안내 (번역됨) — 기록에서 가리거나, 비밀번호 질문에 원문이 남는 입력이면 그 사실을 밝힌다. 보통 입력이면 ""</summary>
     internal static string TerminalSecretNotice(bool secret, bool atSecretPrompt) =>
@@ -98,7 +106,7 @@ public static partial class McpHelpers
 
     /// <summary>비밀 값으로 표시한 입력의 승인 창 안내 (send_to_terminal · rdp_type 공통, 번역됨)</summary>
     internal static string SecretNotice() =>
-        L.T("⚠ Claude 가 비밀 값이라고 표시한 입력이라 감사 로그에 내용을 남기지 않습니다 (글자 수와 짧은 해시만). 비밀번호가 아니라 명령이면 거부하세요.");
+        L.T("⚠ Claude 가 비밀 값이라고 표시한 입력이라 감사 로그에 내용을 남기지 않습니다 (글자 수만). 비밀번호가 아니라 명령이면 거부하세요.");
 
     /// <summary>
     /// 보통 공백과 똑같이 보이는 다른 공백 (유니코드 Zs: U+00A0 · U+1680 · U+2000~200A · U+202F · U+205F · U+3000). 표시할 때만 드러낸다 —

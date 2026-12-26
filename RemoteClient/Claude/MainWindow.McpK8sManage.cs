@@ -116,7 +116,7 @@ public partial class MainWindow
         if (Kubectl.Locate(SettingsStore.Current.KubectlPath) == null)
             throw new McpToolException("이 PC 에서 kubectl 을 찾지 못했습니다. 사용자에게 설치(winget install Kubernetes.kubectl)를 안내하세요.");
         if (string.IsNullOrEmpty(c.Kubeconfig))
-            throw new McpToolException($"클러스터 '{McpHelpers.VisibleControlChars(c.Name)}' 의 인증을 풀 수 없습니다. 사용자에게 다시 가져오라고 안내하세요.");
+            throw new McpToolException($"클러스터 '{McpHelpers.OneLine(c.Name)}' 의 인증을 풀 수 없습니다. 사용자에게 다시 가져오라고 안내하세요.");
         var autoApproved = SettingsStore.Current.AutoApproveReadOnly;
         if (!autoApproved &&
             !await AskApprovalAsync("test_k8s_cluster", L.F("Claude 가 클러스터 '{0}' 연결 테스트를 요청합니다", McpHelpers.OneLine(c.Name)),
@@ -195,7 +195,7 @@ public partial class MainWindow
             if (plan.Fetch.Count > 0) desc.Add(L.F("승인하면 클라우드 프로필 {0}개에서 바로 클러스터를 찾습니다 (조회 API 만).", plan.Fetch.Count));
             var names = enable.Select(p => L.F("동기화 켬: {0}", CloudProfileLabel(p)))
                 .Concat(plan.Disable.Select(p => L.F("동기화 끔: {0}", CloudProfileLabel(p))))
-                .Concat(plan.Remove.Select(c => L.F("지움: {0}", McpHelpers.VisibleControlChars(c.Name)))).ToList();
+                .Concat(plan.Remove.Select(c => L.F("지움: {0}", McpHelpers.OneLine(c.Name)))).ToList();
             var title = plan.Remove.Count > 0 ? L.T("Claude 가 쿠버네티스 클러스터 제거를 요청합니다") : L.T("Claude 가 클러스터 동기화 설정 변경을 요청합니다");
             if (!await AskApprovalAsync("find_k8s_clusters", title, string.Join("\n", desc),
                     names.Take(20).Concat(names.Count > 20 ? new[] { L.F("… 외 {0}개", names.Count - 20) } : Array.Empty<string>()).ToList(),
@@ -246,7 +246,7 @@ public partial class MainWindow
         else sb.AppendLine(r.Total == 0
             ? $"프로필 {r.Profiles}개에서 클러스터를 찾지 못했습니다."
             : $"클러스터 {r.Total}개를 찾았습니다 (새로 {r.Added}개). 고른 프로필은 클러스터 동기화를 켜 앞으로 VM 동기화 때 함께 갱신합니다.");
-        foreach (var line in r.Lines) sb.AppendLine("- " + McpHelpers.VisibleControlChars(line));
+        foreach (var line in r.Lines) sb.AppendLine("- " + McpHelpers.OneLine(line));
         sb.Append("목록은 list_k8s_clusters 로 확인하세요.");
         return sb.ToString();
     }

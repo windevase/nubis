@@ -35,14 +35,14 @@ internal static class McpK8sRules
         {
             var v = name.Trim();
             if (v.Length == 0) return (null, "name 은 비울 수 없습니다.");
-            if (McpHelpers.HasInvisibleChars(v)) return (null, $"name 에 보이지 않는 제어 문자·양방향 문자가 있습니다: {McpHelpers.VisibleControlChars(v)}");
-            if (v != c.Name) { newName = v; changes.Add($"이름: {McpHelpers.VisibleControlChars(c.Name)} → {v}"); }
+            if (McpHelpers.HasInvisibleChars(v)) return (null, $"name 에 보이지 않는 제어 문자·양방향 문자가 있습니다: {McpHelpers.OneLine(v)}");
+            if (v != c.Name) { newName = v; changes.Add($"이름: {McpHelpers.OneLine(c.Name)} → {v}"); }
         }
         if (ns != null)
         {
             var v = ns.Trim();
             if (v.Length > 0 && !K8sCluster.IsValidNamespace(v))
-                return (null, $"default_namespace '{McpHelpers.VisibleControlChars(v)}' 는 쿠버네티스 네임스페이스 이름이 아닙니다 (소문자·숫자·하이픈, 63자 이하). 빈 문자열은 kubeconfig 의 값(없으면 default).");
+                return (null, $"default_namespace '{McpHelpers.OneLine(v)}' 는 쿠버네티스 네임스페이스 이름이 아닙니다 (소문자·숫자·하이픈, 63자 이하). 빈 문자열은 kubeconfig 의 값(없으면 default).");
             if (v != c.DefaultNamespace)
             {
                 newNs = v;
@@ -53,8 +53,8 @@ internal static class McpK8sRules
         {
             var v = group.Trim();
             if (c.IsCloud) return (null, "클라우드에서 가져온 클러스터는 그룹을 바꿀 수 없습니다 (클라우드 프로필 그룹을 따름 — UI 에도 없는 메뉴).");
-            if (McpHelpers.HasInvisibleChars(v)) return (null, $"group 에 보이지 않는 제어 문자·양방향 문자가 있습니다: {McpHelpers.VisibleControlChars(v)}");
-            if (v != c.Group) { newGroup = v; changes.Add($"그룹: {(c.Group.Length > 0 ? McpHelpers.VisibleControlChars(c.Group) : "(없음)")} → {(v.Length > 0 ? v : "(없음)")}"); }
+            if (McpHelpers.HasInvisibleChars(v)) return (null, $"group 에 보이지 않는 제어 문자·양방향 문자가 있습니다: {McpHelpers.OneLine(v)}");
+            if (v != c.Group) { newGroup = v; changes.Add($"그룹: {(c.Group.Length > 0 ? McpHelpers.OneLine(c.Group) : "(없음)")} → {(v.Length > 0 ? v : "(없음)")}"); }
         }
         return (new ClusterEdit(newName, newNs, newGroup, changes), null);
     }
@@ -95,10 +95,10 @@ internal static class McpK8sRules
             var spec = raw.Trim();
             if (spec.Length == 0) continue;
             var hit = CloudProfileEdit.Match(profiles, spec);
-            if (hit.Count == 0) return (null, $"'{McpHelpers.VisibleControlChars(spec)}' 와 일치하는 클라우드 프로필이 없습니다. cloud_list_profiles 로 확인하세요.");
+            if (hit.Count == 0) return (null, $"'{McpHelpers.OneLine(spec)}' 와 일치하는 클라우드 프로필이 없습니다. cloud_list_profiles 로 확인하세요.");
             if (hit.Count > 1)
-                return (null, $"'{McpHelpers.VisibleControlChars(spec)}' 가 프로필 {hit.Count}개와 일치합니다. id 로 지정하세요: " +
-                              string.Join(", ", hit.Select(p => $"{p.Id.ToString()[..8]} [{p.ProviderText}] {McpHelpers.VisibleControlChars(p.GroupName)}")));
+                return (null, $"'{McpHelpers.OneLine(spec)}' 가 프로필 {hit.Count}개와 일치합니다. id 로 지정하세요: " +
+                              string.Join(", ", hit.Select(p => $"{p.Id.ToString()[..8]} [{p.ProviderText}] {McpHelpers.OneLine(p.GroupName)}")));
             ids.Add(hit[0].Id);
         }
         if (ids.Count == 0) return (null, "profiles 에 프로필 이름이 없습니다. 생략하면 UI 와 같은 기본 선택(클러스터 동기화가 켜진 프로필, 없으면 전부)입니다.");
@@ -137,7 +137,7 @@ internal static class McpK8sRules
         var enable = NewlyEnabled(plan);
         if (enable.Count > 0) lines.Add("클러스터 동기화 켬: " + string.Join(", ", enable.Select(label)));
         if (plan.Disable.Count > 0) lines.Add("클러스터 동기화 끔: " + string.Join(", ", plan.Disable.Select(label)));
-        if (plan.Remove.Count > 0) lines.Add("지울 클러스터: " + string.Join(", ", plan.Remove.Select(c => McpHelpers.VisibleControlChars(c.Name))));
+        if (plan.Remove.Count > 0) lines.Add("지울 클러스터: " + string.Join(", ", plan.Remove.Select(c => McpHelpers.OneLine(c.Name))));
         return lines;
     }
 
@@ -221,8 +221,8 @@ internal static class McpK8sRules
 
     /// <summary>인증 방식 표시 (exec 명령은 파일 이름만 — 인자에는 값이 들어 있을 수 있어 넣지 않는다)</summary>
     public static string AuthText(KubeconfigImport.ContextInfo i) =>
-        new K8sCluster { AuthKind = i.Auth }.AuthBadge + (i.ExecCommand is { } cmd ? $" (exec: {McpHelpers.VisibleControlChars(Path.GetFileName(cmd))})" : "") +
-        (i.AuthProvider is { } ap ? $" (auth-provider: {McpHelpers.VisibleControlChars(ap)})" : "");
+        new K8sCluster { AuthKind = i.Auth }.AuthBadge + (i.ExecCommand is { } cmd ? $" (exec: {McpHelpers.OneLine(Path.GetFileName(cmd))})" : "") +
+        (i.AuthProvider is { } ap ? $" (auth-provider: {McpHelpers.OneLine(ap)})" : "");
 
     /// <summary>context 의 exec 설정 (명령 · 인자 · 환경 변수 이름과 값)</summary>
     public sealed record ExecInfo(string? Command, List<string> Args, List<(string Name, string Value)> Env);
@@ -252,23 +252,13 @@ internal static class McpK8sRules
     }
 
     /// <summary>
-    /// context 의 exec 인증 인자와 환경 변수 이름. 환경 변수는 이름만 — 값은 비밀일 수 있다 (경로·URL 모양 값만 ExecApprovalText 가 보인다).
+    /// context 의 exec 인증 인자와 환경 변수 이름. 환경 변수는 이름만 — 값은 비밀일 수 있다 (ExecApprovalText 가 비밀로 보이지 않는 값을 보인다).
     /// 승인 창에만 쓰고 결과·감사 로그에는 넣지 않는다 (인자에도 값이 들어 있을 수 있음)
     /// </summary>
     public static (List<string> Args, List<string> EnvNames) ExecDetail(KubeconfigDoc doc, string context)
     {
         var i = ExecFull(doc, context);
         return (i.Args, i.Env.Select(e => e.Name).ToList());
-    }
-
-    /// <summary>환경 변수 값이 경로·URL 모양인가 (드라이브 문자 X:\ · X:/ · 구분자로 시작 · ~ 로 시작 · "://" 포함) — 이런 값만 승인 창에 값까지 보인다. 비밀일 수 있는 다른 값은 숨긴다</summary>
-    internal static bool LooksLikePathOrUrl(string v)
-    {
-        var t = v.Trim();
-        if (t.Length == 0) return false;
-        if (t.Contains("://", StringComparison.Ordinal)) return true;
-        if (t[0] is '/' or '\\' or '~') return true;
-        return t.Length >= 3 && char.IsAsciiLetter(t[0]) && t[1] == ':' && t[2] is '\\' or '/';
     }
 
     private static readonly char[] ValueSeparators = { ';', '=', ',', ' ', '\t', '\r', '\n', '"', '\'', '|', '&' };
@@ -278,45 +268,6 @@ internal static class McpK8sRules
     /// </summary>
     internal static bool ContainsUncDeviceOrFileUrl(string v) =>
         IsUncDeviceOrFileUrl(v) || v.Split(ValueSeparators, StringSplitOptions.RemoveEmptyEntries).Any(IsUncDeviceOrFileUrl);
-
-    private static readonly HashSet<string> ExecPathEnvNames = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "PATH", "PATHEXT", "COMSPEC", "PSMODULEPATH", "SYSTEMROOT", "WINDIR", "NODE_OPTIONS", "NODE_PATH", "PYTHONPATH", "PYTHONSTARTUP",
-        "PYTHONHOME", "PERL5LIB", "PERL5OPT", "RUBYOPT", "RUBYLIB", "JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS", "DOTNET_STARTUP_HOOKS",
-        "LD_PRELOAD", "LD_LIBRARY_PATH", "DYLD_INSERT_LIBRARIES",
-        // 프로필 폴더·실행 파일·명령을 바꾸는 이름 (값이 경로 모양이 아니면 확인 창에서 값이 숨겨지므로 아예 받지 않는다)
-        "USERPROFILE", "HOME", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA", "PROGRAMDATA", "TEMP", "TMP",
-        "CLOUDSDK_PYTHON", "BROWSER", "GIT_SSH_COMMAND", "GIT_ASKPASS", "GIT_EXEC_PATH", "SSH_ASKPASS", "EDITOR", "VISUAL", "PAGER",
-    };
-
-    private static readonly System.Text.RegularExpressions.Regex ExecEnvNamePattern =
-        new(@"\A[A-Za-z_][A-Za-z0-9_]*\z", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
-
-    /// <summary>
-    /// exec 환경 변수 이름이 <c>[A-Za-z_][A-Za-z0-9_]*</c> 인가. client-go 는 <c>이름=값</c> 을 그대로 환경 블록에 넣으므로
-    /// 이름에 <c>=</c>·공백·제어/보이지 않는 문자가 있으면 이름 차단 목록과 값 검사를 모두 우회할 수 있다 (<c>PATH=C:\x;Z</c>)
-    /// </summary>
-    internal static bool IsValidExecEnvName(string name) => ExecEnvNamePattern.IsMatch(name);
-
-    /// <summary>
-    /// 실행 파일·모듈을 찾는 경로를 바꾸는 환경 변수 이름인가 (PATH · PATHEXT · COMSPEC · PSModulePath · NODE_OPTIONS …) —
-    /// exec 플러그인이 하위 프로그램을 공격자가 고른 폴더에서 찾게 만들 수 있어 exec env 로는 받지 않는다
-    /// </summary>
-    internal static bool IsExecPathEnvName(string name) => ExecPathEnvNames.Contains(name.Trim());
-
-    /// <summary>값이 설정·경로·옵션을 가리키는 이름 (…_FILE · …_CONFIG · …_PATH · …_DIR · …_OPTIONS · PYTHON* · NODE_*) — 값까지 확인 창에 보인다</summary>
-    private static bool IsPathLikeEnvName(string name)
-    {
-        var n = name.Trim().ToUpperInvariant();
-        return n.EndsWith("_FILE", StringComparison.Ordinal) || n.EndsWith("_FILES", StringComparison.Ordinal) || n.Contains("CONFIG", StringComparison.Ordinal) ||
-               n.EndsWith("_PATH", StringComparison.Ordinal) || n.EndsWith("_DIR", StringComparison.Ordinal) || n.EndsWith("_HOME", StringComparison.Ordinal) ||
-               n.EndsWith("_OPTIONS", StringComparison.Ordinal) || n.EndsWith("_OPTS", StringComparison.Ordinal) ||
-               n.StartsWith("PYTHON", StringComparison.Ordinal) || n.StartsWith("NODE_", StringComparison.Ordinal);
-    }
-
-    /// <summary>환경 변수 값을 승인 창에 보일지 — 경로·URL 모양이거나, 경로를 가리키는 이름이거나, 역슬래시·세미콜론이 든 값 (비밀일 수 있는 다른 값은 숨긴다)</summary>
-    private static bool ShowEnvValue(string name, string value) =>
-        LooksLikePathOrUrl(value) || (value.Trim().Length > 0 && (IsPathLikeEnvName(name) || value.IndexOfAny(new[] { '\\', ';' }) >= 0));
 
     /// <summary>UNC(\\ · //) · 장치 경로(\\?\ · \\.\ · \??\ · /??/) · file:// 모양인가 — exec 환경 변수·명령·인자·auth-provider 값으로는 거부한다 (NTLM 자격 증명 유출 · 장치 접근)</summary>
     internal static bool IsUncDeviceOrFileUrl(string v)
@@ -330,9 +281,9 @@ internal static class McpK8sRules
     }
 
     /// <summary>
-    /// 승인 창 설명에 붙일 exec 한 줄: "context: 명령 인자…" + 환경 변수 이름. 보이지 않는 문자는 드러내고, 공백이 든 인자는 따옴표로,
+    /// 승인 창 설명에 붙일 exec 한 줄: "context: 명령 인자…" + 환경 변수. 보이지 않는 문자는 드러내고, 공백이 든 인자는 따옴표로,
     /// 줄마다 max 자에서 자른다 (자르지 않고 보여야 하는 경우는 ExecBlocked 가 미리 거부한다).
-    /// envValues(envNames 와 같은 순서)가 있으면 경로·URL 모양 값만 NAME=값 으로 보인다
+    /// envValues(envNames 와 같은 순서)가 있으면 NAME=값 으로, 비밀로 보이는 값은 "NAME (값 숨김)" 으로 보인다 (KubeExecEnv.HidesValue)
     /// </summary>
     public static string ExecApprovalText(string context, string command, IReadOnlyList<string> args, IReadOnlyList<string> envNames, int max = 300,
         IReadOnlyList<string>? envValues = null)
@@ -340,11 +291,14 @@ internal static class McpK8sRules
         static string Clip(string v, int max) => v.Length > max ? v[..max] + " …" : v;
         var (cmd, env) = ExecLines(command, args, envNames, envValues);
         var line = OneLine(context) + ": " + Clip(cmd, max);
-        if (env != null) line += "\n    env: " + Clip(env, max);
+        if (env != null) line += "\n    env: " + Clip(env, EnvLineMax(max));
         return line;
     }
 
-    // 줄바꿈·탭은 글자로 드러낸다 (값 안 줄바꿈으로 승인 창에 다른 줄처럼 보이게 하지 못하게). 그 밖의 제어·양방향 문자는 VisibleControlChars
+    /// <summary>환경 변수 줄의 표시 한도. 값을 보이므로 명령 줄보다 길게 (NO_PROXY 처럼 긴 목록이 흔하다)</summary>
+    private static int EnvLineMax(int max) => max * 2;
+
+    // 줄바꿈·탭은 글자로 드러낸다 (값 안 줄바꿈으로 승인 창에 다른 줄처럼 보이게 하지 못하게)
     private static string OneLine(string v) => McpHelpers.OneLine(v);
 
     /// <summary>승인 창에 보일 (명령 줄, env 줄) 전체 — 자르기 전. env 줄은 환경 변수가 없으면 null</summary>
@@ -353,18 +307,22 @@ internal static class McpK8sRules
         static string Quote(string v) => v.Length == 0 || v.Any(char.IsWhiteSpace) || v.Contains('"') ? "\"" + v.Replace("\"", "\\\"") + "\"" : v;
         var cmd = OneLine(string.Join(" ", new[] { command }.Concat(args).Select(Quote)));
         if (envNames.Count == 0) return (cmd, null);
-        var items = envNames.Select((n, i) => envValues != null && i < envValues.Count && ShowEnvValue(n, envValues[i]) ? n + "=" + Quote(envValues[i]) : n);
+        var items = envNames.Select((n, i) => envValues == null || i >= envValues.Count ? n
+            : KubeExecEnv.HidesValue(n, envValues[i]) ? $"{n} ({L.T("값 숨김")})" : n + "=" + Quote(envValues[i]));
         return (cmd, OneLine(string.Join(", ", items)));
     }
 
     /// <summary>
     /// exec 확인에서 거부해야 하는 경우의 이유 (없으면 null — 화면 문구):
+    /// 확인 창에 보일 한 줄 값(명령 · auth-provider 이름 · proxy-url · tls-server-name)에 줄바꿈 · 보이지 않는 문자가 있으면,
+    /// 환경 변수가 실행되는 코드를 바꾸는 이름이면(KubeExecEnv),
     /// 환경 변수 값이 UNC · 장치 경로 · file:// 이면(가져오는 순간이 아니라 kubectl 이 실행될 때마다 외부 호스트로 접속·장치 접근),
     /// 명령·인자 줄이나 환경 변수 줄이 승인 창 표시 한도(max 자)를 넘어 잘리면(뒤쪽 인자가 확인되지 않은 채 실행되지 않게)
     /// </summary>
     public static string? ExecBlocked(KubeconfigDoc doc, string context, int max = 300)
     {
         var e = ExecFull(doc, context);
+        if (InvisibleValueReason(e.Command, Kubeconfig.AuthProviderOf(doc, context)?.Name, Kubeconfig.ClusterTransportRisks(doc, context)) is { } invisible) return invisible;
         if (e.Command != null)
         {
             if (ContainsUncDeviceOrFileUrl(e.Command))
@@ -374,16 +332,16 @@ internal static class McpK8sRules
                     return L.F("exec 인자가 네트워크 경로(UNC)·장치 경로·file:// 입니다. 읽지 않습니다.");
             foreach (var (name, value) in e.Env)
             {
-                if (!IsValidExecEnvName(name))
+                if (!KubeExecEnv.IsValidName(name))
                     return L.F("exec 환경 변수 이름 {0} 이(가) 올바르지 않습니다 (영문·숫자·밑줄만 허용). 읽지 않습니다.", OneLine(name));
-                if (IsExecPathEnvName(name))
-                    return L.F("exec 환경 변수 {0} 은(는) 실행 경로를 바꾸는 변수라 받지 않습니다. 읽지 않습니다.", OneLine(name));
+                if (KubeExecEnv.ChangesExecutedCode(name, value))
+                    return L.F("exec 환경 변수 {0} 은(는) 이 PC 에서 실행되는 프로그램이나 코드를 바꿀 수 있어 받지 않습니다. 읽지 않습니다.", OneLine(name));
                 if (ContainsUncDeviceOrFileUrl(value))
                     return L.F("exec 환경 변수 {0} 의 값이 네트워크 경로(UNC)·장치 경로·file:// 입니다. 읽지 않습니다.", OneLine(name));
             }
             var (cmd, env) = ExecLines(e.Command, e.Args, e.Env.Select(x => x.Name).ToList(), e.Env.Select(x => x.Value).ToList());
-            if (cmd.Length > max || (env != null && env.Length > max))
-                return L.F("exec 명령·인자·환경 변수가 너무 길어 확인 창에 다 보일 수 없습니다 ({0}자 초과). 읽지 않습니다.", max);
+            if (cmd.Length > max || (env != null && env.Length > EnvLineMax(max)))
+                return L.F("exec 명령·인자·환경 변수가 너무 길어 확인 창에 다 보일 수 없습니다 ({0}자 초과). 읽지 않습니다.", cmd.Length > max ? max : EnvLineMax(max));
         }
         if (Kubeconfig.AuthProviderOf(doc, context) is { } ap)
         {
@@ -413,6 +371,16 @@ internal static class McpK8sRules
             }
         }
         return null;
+    }
+
+    /// <summary>한 줄이어야 하는 값에 줄바꿈 · 탭 · 보이지 않는 문자가 있으면 그 이유 — 정상 kubeconfig 에는 없고, 확인 창 · 감사 로그에 다른 줄을 꾸미는 데 쓰인다</summary>
+    private static string? InvisibleValueReason(string? command, string? authProvider, List<string> transportRisks)
+    {
+        var bad = command != null && McpHelpers.HasInvisibleChars(command) ? "exec command"
+            : authProvider != null && McpHelpers.HasInvisibleChars(authProvider) ? "auth-provider name"
+            : transportRisks.FirstOrDefault(McpHelpers.HasInvisibleChars) is { } risk ? risk[..risk.IndexOf('=')]
+            : null;
+        return bad == null ? null : L.F("{0} 값에 줄바꿈·보이지 않는 제어 문자가 있어 가져오지 않습니다.", bad);
     }
 
     /// <summary>

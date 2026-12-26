@@ -39,12 +39,9 @@ public class Loop2McpClaudeTests
         Assert.DoesNotContain("curl", audit);
         Assert.Contains("원문 가림", audit);
         Assert.Contains($"{Command.Length}자", audit);
-        Assert.Matches(@"SHA-256 앞 4자리 [0-9a-f]{4}\)$", audit);
+        Assert.DoesNotContain("SHA", audit);   // 짧은 해시도 남기지 않는다 (loop3 c-05)
         Assert.Contains(atPrompt ? "질문 있음" : "찾지 못함", audit);
         Assert.Contains(McpHelpers.SecretNotice(), McpHelpers.TerminalSecretNotice(secret: true, atPrompt));
-        // 같은 입력이면 같은 해시 — 대화 기록의 명령과 맞춰 볼 수 있다
-        Assert.Equal(audit, McpHelpers.TerminalInputForAudit(Command, secret: true, atPrompt));
-        Assert.NotEqual(audit, McpHelpers.TerminalInputForAudit(Command.Replace("x.sh", "y.sh"), secret: true, atPrompt));
     }
 
     [Theory]

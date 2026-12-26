@@ -22,7 +22,7 @@ public partial class MainWindow
         var apply = BoolArg(a, "apply") == true;
         var requested = ListArg(a, "contexts");
         var group = Has(a, "group") ? Arg(a, "group").Trim() : "";
-        if (McpHelpers.HasInvisibleChars(group)) throw new McpToolException($"group 에 보이지 않는 제어 문자·양방향 문자가 있습니다: {McpHelpers.VisibleControlChars(group)}");
+        if (McpHelpers.HasInvisibleChars(group)) throw new McpToolException($"group 에 보이지 않는 제어 문자·양방향 문자가 있습니다: {McpHelpers.OneLine(group)}");
         var sshDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".ssh");
 
         // ----- 원본 읽기 (UI 스레드 밖 — 파일 열기 · 경로 확인) -----
@@ -39,10 +39,10 @@ public partial class MainWindow
             if (Directory.Exists(full)) throw new McpToolException($"폴더가 아니라 kubeconfig 파일 경로를 지정하세요: {full}");
             return (full, KubeconfigImport.ReadPath(full));
         });
-        if (src.Error != null) throw new McpToolException(src.Error);
+        if (src.Error != null) throw new McpToolException(McpHelpers.OneLine(src.Error));
         KubeconfigDoc doc;
         try { doc = Kubeconfig.Load(src.Yaml); }
-        catch (FormatException ex) { throw new McpToolException(ex.Message); }
+        catch (FormatException ex) { throw new McpToolException(McpHelpers.OneLine(ex.Message)); }   // 문구에 kubeconfig 의 값이 들어갈 수 있다
 
         var infos = KubeconfigImport.Describe(doc, src.BaseDir, K8sStore.All());
         if (infos.Count == 0) return $"가져올 context 가 없습니다. 출처: {McpHelpers.OneLine(label)}";
@@ -59,7 +59,7 @@ public partial class MainWindow
 
         if (!apply)
         {
-            AuditLog.Write("import_k8s_clusters", auditTargets.Count > 0 ? auditTargets : new List<string> { "(대상 없음)" }, $"preview source={label}", "미리보기 (읽기만)");
+            AuditLog.Write("import_k8s_clusters", auditTargets.Count > 0 ? auditTargets : new List<string> { "(대상 없음)" }, $"preview source={McpHelpers.OneLine(label)}", "미리보기 (읽기만)");
             return preview + "\n\n등록하려면 같은 인자에 apply=true 를 붙여 다시 호출하세요 (사용자 승인 한 번). " +
                    (requested.Count == 0 ? "contexts 를 생략하면 '가져옴' 표시된 것(current-context, 등록된 클러스터가 없으면 전부)을 가져옵니다." : "");
         }
@@ -69,13 +69,15 @@ public partial class MainWindow
         string? CheckFiles()
         {
             foreach (var i in importable)
+                if (KubeconfigImport.InvisibleNameReason(doc, i.Context.Name) is { } nameWhy) return $"context '{McpHelpers.OneLine(i.Context.Name)}': {nameWhy}";
+            foreach (var i in importable)
                 foreach (var r in fileRefs[i.Context.Name])
                     if (KubeFileGuard.Blocked(r.RawPath, r.Path, AppPaths.DataDir, AppPaths.RootDir, r.Field, src.BaseDir, src.AllowedDirs) is { } why)
-                        return $"context '{McpHelpers.VisibleControlChars(i.Context.Name)}' 의 인증 파일 {McpHelpers.VisibleControlChars(r.Path)}: {why}";
+                        return $"context '{McpHelpers.OneLine(i.Context.Name)}' 의 인증 파일 {McpHelpers.OneLine(r.Path)}: {why}";
             // exec 환경 변수 값의 UNC·장치 경로·file:// · 확인 창에서 잘리는 긴 인자 (UI 가져오기와 같은 검사)
             foreach (var i in importable)
                 if (McpK8sRules.ExecBlocked(doc, i.Context.Name) is { } execWhy)
-                    return $"context '{McpHelpers.VisibleControlChars(i.Context.Name)}' 의 exec 인증: {execWhy}";
+                    return $"context '{McpHelpers.OneLine(i.Context.Name)}' 의 인증·연결 설정: {execWhy}";
             // 확인 창에 다 보일 수 없을 만큼 많으면 일부를 숨기지 않고 거부한다
             if (KubeFileGuard.TooManyReason(importable.SelectMany(i => fileRefs[i.Context.Name])) is { } tooMany) return tooMany;
             if (McpK8sRules.TooManyAuthConfirm(importable.Count(i => i.NeedsAuthConfirm)) is { } tooManyAuth) return tooManyAuth;
@@ -86,34 +88,34 @@ public partial class MainWindow
         var execs = importable.Where(i => i.NeedsAuthConfirm).ToList();
         var riskItems = importable
             .Where(i => transportRisks[i.Context.Name].Count > 0)
-            .Select(i => $"{McpHelpers.VisibleControlChars(i.Context.Name)}: {string.Join(", ", transportRisks[i.Context.Name].Select(McpHelpers.VisibleControlChars))}")
+            .Select(i => $"{McpHelpers.OneLine(i.Context.Name)}: {string.Join(", ", transportRisks[i.Context.Name].Select(McpHelpers.OneLine))}")
             .ToList();
-        var lines = new List<string> { $"import_k8s_clusters source={label}" + (group.Length > 0 ? $" group=\"{group}\"" : "") };
+        var lines = new List<string> { $"import_k8s_clusters source={McpHelpers.OneLine(label)}" + (group.Length > 0 ? $" group=\"{group}\"" : "") };
         foreach (var i in importable)
         {
             var rList = transportRisks[i.Context.Name];
-            lines.Add($"{McpHelpers.VisibleControlChars(i.Context.Name)} → {McpHelpers.VisibleControlChars(i.Context.Server ?? "-")} · {new K8sCluster { AuthKind = i.Auth }.AuthBadge}" +
-                      (i.ExecCommand is { } cmd ? $" · exec 명령: {McpHelpers.VisibleControlChars(cmd)}" : "") +
-                      (i.AuthProvider is { } ap ? $" · auth-provider: {McpHelpers.VisibleControlChars(ap)}" : "") +
-                      (rList.Count > 0 ? $" · 전송 위험: {string.Join(", ", rList.Select(McpHelpers.VisibleControlChars))}" : ""));
+            lines.Add($"{McpHelpers.OneLine(i.Context.Name)} → {McpHelpers.OneLine(i.Context.Server ?? "-")} · {new K8sCluster { AuthKind = i.Auth }.AuthBadge}" +
+                      (i.ExecCommand is { } cmd ? $" · exec 명령: {McpHelpers.OneLine(cmd)}" : "") +
+                      (i.AuthProvider is { } ap ? $" · auth-provider: {McpHelpers.OneLine(ap)}" : "") +
+                      (rList.Count > 0 ? $" · 전송 위험: {string.Join(", ", rList.Select(McpHelpers.OneLine))}" : ""));
             foreach (var (r, _) in KubeFileGuard.Distinct(fileRefs[i.Context.Name]))
-                lines.Add($"    인증 파일: {McpHelpers.VisibleControlChars(r.Field)}: {McpHelpers.VisibleControlChars(r.Path)} → {McpHelpers.VisibleControlChars(r.Server ?? "?")}");
+                lines.Add($"    인증 파일: {McpHelpers.OneLine(r.Field)}: {McpHelpers.OneLine(r.Path)} → {McpHelpers.OneLine(r.Server ?? "?")}");
         }
         var command = string.Join("\n", lines);
         var description = L.T("kubeconfig 의 context 를 Nubis 쿠버네티스 클러스터로 등록합니다. 인증(토큰·인증서·키)은 이 PC 에 암호화해 저장하고 Claude 에게 보내지 않습니다.") +
-                          "\n" + L.F("출처: {0}", McpHelpers.VisibleControlChars(label)) +
+                          "\n" + L.F("출처: {0}", McpHelpers.OneLine(label)) +
                           (riskItems.Count > 0 ? "\n" + L.T("⚠ 전송 보안·라우팅 설정이 있는 클러스터가 포함되어 있습니다 (프록시·TLS 검증 생략·SNI 덮어쓰기):") + "\n" + string.Join("\n", riskItems) : "") +
                           (execs.Count > 0 ? "\n" + McpK8sRules.AuthConfirmHeader(execs.Any(i => i.ExecCommand != null), execs.Any(i => i.AuthProvider != null)) +
                                              "\n" + ExecDetailText(execs) : "") +
                           // 파일 참조: 어느 파일을 어느 서버로 보내는지 (UI 가져오기 확인과 같은 문구)
                           (importable.SelectMany(i => fileRefs[i.Context.Name]).ToList() is { Count: > 0 } allRefs ? "\n\n" + KubeFileGuard.ConfirmText(allRefs) : "");
-        // exec 인자 · 환경 변수 이름은 사용자가 실행될 내용을 판단하도록 승인 창 설명에만 넣는다 — 인자에 값(토큰 등)이 있을 수 있어
+        // exec 인자 · 환경 변수는 사용자가 실행될 내용을 판단하도록 승인 창 설명에만 넣는다 — 인자에 값(토큰 등)이 있을 수 있어
         // 명령 칸(요청 취소 때 감사 로그에 기록됨)·감사 로그·Claude 에게 돌려주는 결과에는 넣지 않는다. 길면 줄·개수를 자른다
         string ExecDetailText(List<KubeconfigImport.ContextInfo> list)
         {
             // 자르지 않는다 — 너무 많으면 승인 전에 CheckFiles 가 거부한다 (숨겨진 context 의 exec 명령이 확인 없이 저장되지 않게)
             var detail = list.Select(i => McpK8sRules.AuthConfirmText(doc, i.Context.Name, i.ExecCommand, i.AuthProvider)).ToList();
-            return L.T("실행될 exec 명령 (환경 변수는 이름만):") + "\n" + string.Join("\n", detail);
+            return L.T("실행될 exec 명령 (비밀로 보이는 환경 변수 값은 숨김):") + "\n" + string.Join("\n", detail);
         }
         var approvalTargets = auditTargets.Take(20).Concat(auditTargets.Count > 20 ? new[] { L.F("… 외 {0}개", auditTargets.Count - 20) } : Array.Empty<string>()).ToList();
         if (!await OnUiAsync(() => AskApprovalAsync("import_k8s_clusters", L.F("Claude 가 kubeconfig 에서 클러스터 {0}개 가져오기를 요청합니다", importable.Count),
@@ -131,13 +133,13 @@ public partial class MainWindow
             foreach (var i in importable)
             {
                 try { list.Add(KubeconfigImport.ToCluster(doc, i.Context, src.BaseDir, group, src.AllowedDirs)); }
-                catch (FormatException ex) { return (null, $"{McpHelpers.VisibleControlChars(i.Context.Name)}: {ex.Message}"); }
+                catch (FormatException ex) { return (null, $"{McpHelpers.OneLine(i.Context.Name)}: {ex.Message}"); }
             }
             return (list, null);
         });
         if (built.List == null)
         {
-            AuditLog.Write("import_k8s_clusters", auditTargets, command, "승인·가져오기 실패: " + built.Error);
+            AuditLog.Write("import_k8s_clusters", auditTargets, command, "승인·가져오기 실패: " + McpHelpers.OneLine(built.Error));
             throw new McpToolException("가져오지 못했습니다: " + McpHelpers.OneLine(built.Error));
         }
 
