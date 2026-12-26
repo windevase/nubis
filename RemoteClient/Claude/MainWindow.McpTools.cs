@@ -133,8 +133,8 @@ public partial class MainWindow
                 if (_tabs.Count == 0) return "열린 세션이 없습니다.";
                 var sb = new StringBuilder("session_id | 제목 | 종류 | 호스트 | 상태 | active\n");
                 foreach (var t in _tabs)
-                    sb.AppendLine($"{t.Id} | {t.Title} | {(t.K8sClusterId != null ? (t.K8sPod ? "k8s-pod" : "k8s-cluster") : t.Protocol.ToString().ToLowerInvariant())} | " +
-                                  $"{(SessionEndpointText(t) is { } ep ? ep : t.K8sClusterId is { } cid ? "k8s:" + (K8sStore.Get(cid)?.Name ?? "?") : "local")} | {t.Status} | {(t.IsSelected ? "active" : "")}");
+                    sb.AppendLine($"{t.Id} | {McpHelpers.OneLine(t.Title)} | {(t.K8sClusterId != null ? (t.K8sPod ? "k8s-pod" : "k8s-cluster") : t.Protocol.ToString().ToLowerInvariant())} | " +
+                                  $"{(SessionEndpointText(t) is { } ep ? ep : t.K8sClusterId is { } cid ? "k8s:" + McpHelpers.OneLine(K8sStore.Get(cid)?.Name ?? "?") : "local")} | {t.Status} | {(t.IsSelected ? "active" : "")}");
                 return sb.ToString();
             }));
 
@@ -217,7 +217,7 @@ public partial class MainWindow
                 {
                     var desc = (live ? L.T("연결을 끊고 탭을 닫습니다. 터미널에서 실행 중인 프로그램은 종료될 수 있습니다.") : L.T("끊긴 탭을 닫습니다.")) +
                                (editing > 0 ? "\n" + L.F("SFTP 로 편집 중인 파일 {0}개는 닫은 뒤 저장해도 서버에 올라가지 않습니다.", editing) : "");
-                    if (!await AskApprovalAsync("close_session", L.T("Claude 가 세션 탭 닫기를 요청합니다"), desc, new[] { target },
+                    if (!await AskApprovalAsync("close_session", L.T("Claude 가 세션 탭 닫기를 요청합니다"), desc, new[] { SessionTargetForUser(tab) },
                             editing > 0 ? L.F("(탭 닫기 · 편집 중 파일 {0}개)", editing) : L.T("(탭 닫기)")))
                     {
                         AuditLog.Write("close_session", new[] { target }, command, "거부");

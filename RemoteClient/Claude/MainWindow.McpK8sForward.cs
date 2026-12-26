@@ -94,7 +94,7 @@ public partial class MainWindow
         var label = K8sLabel(cluster);
         var what = K8sPortForward.Label(local, K8sPortForward.TargetRef(kind, name), remote);
         var approved = await OnUiAsync(() => AskApprovalAsync("k8s_port_forward",
-            L.F("Claude 가 클러스터 '{0}' 의 포트 포워딩을 요청합니다", McpHelpers.VisibleControlChars(cluster.Name)),
+            L.F("Claude 가 클러스터 '{0}' 의 포트 포워딩을 요청합니다", McpHelpers.OneLine(cluster.Name)),
             L.F("승인하면 이 PC 의 127.0.0.1:{0} 이(가) 클러스터 안의 {1} (네임스페이스 {2}) 포트 {3} 으로 연결됩니다. 이 PC 의 프로그램이 그 포트로 클러스터에 접속할 수 있습니다 (다른 PC 는 불가). 클러스터 탭의 목록에서 중지하거나 탭을 닫으면 멈춥니다.",
                 local, K8sPortForward.TargetRef(kind, name), ns, remote),
             new[] { label }, line));

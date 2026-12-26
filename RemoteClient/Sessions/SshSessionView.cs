@@ -306,9 +306,11 @@ public sealed partial class SshSessionView : UserControl, ISessionView
     public bool SendText(string text)
     {
         if (_shell == null || _status != SessionStatus.Connected) return false;
-        SendRaw(text);
+        SendRaw(McpHelpers.ToTerminalNewlines(text));
         return true;
     }
+
+    public int SessionGeneration => _gen;
 
     public void CloseSession() => _ = CloseSessionAsync();
 

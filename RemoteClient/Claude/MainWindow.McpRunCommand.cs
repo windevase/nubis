@@ -176,13 +176,15 @@ public partial class MainWindow
         if (notes.Count > 0) sb.AppendLine("참고: " + string.Join("; ", notes));
         // 대수가 많으면 서버당 출력을 줄여 전체를 약 60,000자 안으로 (Claude 컨텍스트 절약)
         var perHost = Math.Clamp(60_000 / Math.Max(1, results.Count), 1_000, 8_000);
+        // 출력은 표식으로 감싼다 — 서버 하나가 "## 다른서버 — exit 0" 을 찍어 다른 서버의 결과처럼 보이게 하지 못하게
+        var mark = McpHelpers.NewRemoteMark();
         foreach (var r in results.OrderBy(r => r.Ok).ThenBy(r => r.Host.DisplayName))
         {
             sb.AppendLine();
-            sb.AppendLine($"## {r.Host.DisplayName} ({r.Host.PrimaryAddress}{(r.Host.HasPublicIp ? $" / 공인 {r.Host.PublicIp}" : "")}) — {(r.ExitCode is { } c ? $"exit {c}" : "실패")}, {r.ElapsedMs / 1000.0:0.0}s");
+            sb.AppendLine($"## {McpHelpers.OneLine(r.Host.DisplayName)} ({r.Host.PrimaryAddress}{(r.Host.HasPublicIp ? $" / 공인 {r.Host.PublicIp}" : "")}) — {(r.ExitCode is { } c ? $"exit {c}" : "실패")}, {r.ElapsedMs / 1000.0:0.0}s");
             if (r.Note is { Length: > 0 } note) sb.AppendLine($"[{note}]");
-            if (r.Output.Length > 0) sb.AppendLine(SshExec.ClipOutput(r.Output.TrimEnd(), perHost));
-            if (r.Error.Length > 0) sb.AppendLine("[stderr/오류] " + SshExec.ClipOutput(r.Error.TrimEnd(), Math.Min(perHost, 4_000)));
+            if (r.Output.Length > 0) sb.AppendLine(McpHelpers.RemoteBlock(SshExec.ClipOutput(r.Output.TrimEnd(), perHost), mark));
+            if (r.Error.Length > 0) sb.AppendLine("[stderr/오류]\n" + McpHelpers.RemoteBlock(SshExec.ClipOutput(r.Error.TrimEnd(), Math.Min(perHost, 4_000)), mark));
         }
         return sb.ToString();
     }

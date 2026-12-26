@@ -48,8 +48,8 @@ public partial class MainWindow
                 var tab = FindSession(a) ?? throw new McpToolException("세션을 찾을 수 없습니다. list_sessions 로 확인하세요.");
                 var text = await tab.Session.ReadTerminalAsync(IntArg(a, "lines") ?? 80)
                            ?? throw new McpToolException($"'{tab.Title}' 은 RDP 세션이라 글자로 읽을 수 없습니다. capture_screen 으로 화면을 캡처해 보세요.");
-                AuditLog.Write("read_terminal", new[] { $"session {tab.Id}: {tab.Title}" }, $"(화면 {text.Split('\n').Length}줄 읽음)", "조회");
-                return $"[session {tab.Id}: {tab.Title}]\n{text}";
+                AuditLog.Write("read_terminal", new[] { SessionAuditTarget(tab) }, $"(화면 {text.Split('\n').Length}줄 읽음)", "조회");
+                return $"[{SessionAuditTarget(tab)}]\n{McpHelpers.RemoteBlock(text)}";
             }));
 
         yield return new McpTool("get_terminal_info",
@@ -63,8 +63,8 @@ public partial class MainWindow
                 var tab = FindSession(a) ?? throw new McpToolException("세션을 찾을 수 없습니다. list_sessions 로 확인하세요.");
                 var info = await tab.Session.GetTerminalInfoAsync()
                            ?? throw new McpToolException($"'{tab.Title}' 은 RDP 세션이라 터미널 정보가 없습니다. capture_screen 으로 화면을 보세요.");
-                AuditLog.Write("get_terminal_info", new[] { $"session {tab.Id}: {tab.Title}" }, "(터미널 상태 조회)", "조회");
-                return $"[session {tab.Id}: {tab.Title}]\n{info}";
+                AuditLog.Write("get_terminal_info", new[] { SessionAuditTarget(tab) }, "(터미널 상태 조회)", "조회");
+                return $"[{SessionAuditTarget(tab)}]\n{info}";
             }));
 
         yield return new McpTool("get_server_stats",
@@ -78,8 +78,8 @@ public partial class MainWindow
                 if (tab.View is not SshSessionView v)
                     throw new McpToolException($"'{tab.Title}' 은 SSH 세션이 아니라 서버 모니터가 없습니다.");
                 var text = v.GetServerStatsText();
-                AuditLog.Write("get_server_stats", new[] { $"session {tab.Id}: {tab.Title}" }, "(서버 모니터 값 조회 — 명령 실행 없음)", "조회");
-                return $"[session {tab.Id}: {tab.Title}]\n{text}";
+                AuditLog.Write("get_server_stats", new[] { SessionAuditTarget(tab) }, "(서버 모니터 값 조회 — 명령 실행 없음)", "조회");
+                return $"[{SessionAuditTarget(tab)}]\n{text}";
             }));
 
         yield return new McpTool("get_selection",
@@ -89,8 +89,8 @@ public partial class MainWindow
             {
                 var tab = FindSession(a) ?? throw new McpToolException("세션을 찾을 수 없습니다.");
                 var sel = await tab.Session.GetSelectionAsync();
-                AuditLog.Write("get_selection", new[] { $"session {tab.Id}: {tab.Title}" }, $"(선택 {sel?.Length ?? 0}자 읽음)", "조회");
-                return string.IsNullOrEmpty(sel) ? "선택된 텍스트가 없습니다." : sel;
+                AuditLog.Write("get_selection", new[] { SessionAuditTarget(tab) }, $"(선택 {sel?.Length ?? 0}자 읽음)", "조회");
+                return string.IsNullOrEmpty(sel) ? "선택된 텍스트가 없습니다." : McpHelpers.RemoteBlock(sel);
             }));
     }
 
@@ -124,6 +124,7 @@ public partial class MainWindow
             "로컬 PowerShell 탭(이 PC)은 이 PC 의 파일을 읽을 수 있으므로 읽기 전용 명령도 항상 승인을 받는다. " +
             "연결 중(Connecting)이거나 끊긴 탭에는 입력할 수 없다 — open_session 의 wait_connected_sec 로 연결을 기다릴 것. " +
             "현재 폴더·사용자는 이 도구 대신 get_terminal_info 로 확인할 것. " +
+            "text 의 줄바꿈은 Enter 로 입력된다 (여러 줄이면 위에서부터 차례로 실행). " +
             "Enter 로 실행하면 셸 프롬프트가 다시 나올 때까지(최대 wait_sec, 기본 10초) 기다려 출력을 함께 돌려준다 — 따로 wait_for_output 을 부를 필요 없음. " +
             "입력 전 화면이 앱이 알아보는 셸 프롬프트였으면 프롬프트가 돌아와야 끝난 것으로 보고, 아니면 출력이 1.5초 멈출 때 돌려준다. " +
             "그 안에 끝나지 않으면 '아직 실행 중' 과 현재 화면을 돌려주니 그때 wait_for_output 으로 이어서 기다린다 (같은 명령을 다시 보내지 말 것).",
@@ -159,10 +160,14 @@ public partial class MainWindow
                         throw new McpToolException($"session {tab.Id} 은 연결이 끊겨 있어 입력할 수 없습니다.");
                     // 탭 이름의 보이지 않는 제어·양방향 문자는 승인 창에서 드러낸다 (다른 서버처럼 보이게 꾸민 이름)
                     var target = SessionAuditTarget(tab);
+                    // 승인(또는 자동 승인 판정)한 셸과 입력하는 셸이 같은지 비교할 연결 번호
+                    var generation = tab.Session.SessionGeneration;
                     var shell = tab.Protocol == Protocol.Local ? CommandShell.PowerShell : CommandShell.Sh;
                     // 감사 로그에는 제어 문자를 \xNN 으로 드러낸 형태로 남긴다 (승인 창 표시와 같은 형태)
                     // 탭도 \t 로 드러낸다 — 대화형 셸에서 탭은 자동 완성이라 보이는 글자와 실제 실행이 달라질 수 있다
-                    var logged = McpHelpers.VisibleControlChars(text, showTabs: true);
+                    // 화면이 비밀번호를 묻고 있으면 답 대신 글자 수만 (화면에도 에코되지 않는 값이 평문 로그에만 남지 않게).
+                    // 승인을 묻는 지금만 본다 — 명령으로 승인받은 뒤에 서버가 "Password:" 를 찍어 기록을 가리게 하지 못하게
+                    var logged = McpHelpers.TerminalInputForAudit(text, await tab.Session.IsAtSecretPromptAsync());
                     var atPromptBefore = await tab.Session.IsAtPromptAsync();
                     // 읽기 전용 자동 승인: 설정을 켰고 + 원격(SSH) 탭이고 + 셸 프롬프트가 보이고(비밀번호 질문·vim 등에 들어가지 않게) + 한 줄 읽기 전용 명령 + Enter
                     // + 제어 문자 없음(Ctrl-U 등으로 줄을 지우고 바꾸지 못하게).
@@ -187,7 +192,7 @@ public partial class MainWindow
                     if (text.Contains('\t'))
                         description += "\n" + L.T("⚠ 입력에 탭 문자가 있습니다 — 대화형 셸에서는 자동 완성이 되어 보이는 것과 다른 명령이 실행될 수 있습니다.");
                     if (!auto && !await AskApprovalAsync("send_to_terminal", L.T("Claude 가 터미널 입력을 요청합니다"),
-                            description, new[] { target }, text))
+                            description, new[] { SessionTargetForUser(tab) }, text, logged))
                     {
                         AuditLog.Write("send_to_terminal", new[] { target }, logged, "거부");
                         throw new McpToolException("사용자가 입력을 거부했습니다.");
@@ -203,6 +208,12 @@ public partial class MainWindow
                         throw new McpToolException("승인을 기다리는 동안 연결이 끊겨 입력하지 않았습니다.");
                     }
                     var before = await tab.Session.ReadTerminalAsync(200) ?? "";
+                    // 그사이 끊겼다 다시 연결됐으면 폴더·사용자가 다른 새 셸이다 — 승인한 명령을 거기서 실행하지 않는다 (입력 바로 앞에서 확인)
+                    if (tab.Session.SessionGeneration != generation)
+                    {
+                        AuditLog.Write("send_to_terminal", new[] { target }, logged, (auto ? "취소" : "승인 후 취소") + " (대기 중 다시 연결됨)");
+                        throw new McpToolException("기다리는 동안 세션이 다시 연결되어 입력하지 않았습니다 (새 셸이라 현재 폴더·사용자가 다를 수 있음). get_terminal_info 로 확인한 뒤 다시 요청하세요.");
+                    }
                     // 자동 승인은 끝 줄바꿈을 뗀 줄만 판정했다 → 그 줄만 보내고 Enter 는 한 번 (원문 + \r 이면 Enter 두 번)
                     var ok = tab.Session.SendText((auto ? McpHelpers.StripOneTrailingNewline(text) : text) + (enter ? "\r" : ""));
                     AuditLog.Write("send_to_terminal", new[] { target }, logged,
@@ -220,7 +231,7 @@ public partial class MainWindow
                     var sw = System.Diagnostics.Stopwatch.StartNew();
                     string last = before;
                     var lastChange = sw.Elapsed;
-                    string Screen(string s) => $"\n[session {tab.Id}: {tab.Title}]\n" + string.Join("\n", s.Split('\n').TakeLast(lines));
+                    string Screen(string s) => $"\n[{target}]\n" + McpHelpers.RemoteBlock(string.Join("\n", s.Split('\n').TakeLast(lines)));
                     while (sw.Elapsed.TotalSeconds < waitSec)
                     {
                         try { await Task.Delay(150, ct); }
