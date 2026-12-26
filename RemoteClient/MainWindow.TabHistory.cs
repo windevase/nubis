@@ -43,14 +43,21 @@ public partial class MainWindow
     /// 다시 시작은 창 닫기 확인·편집 업로드 대기를 거치지 않고 앱을 끄므로, 닫은 뒤 편집기에서 저장한 내용이 조용히 사라진다.
     /// 호스트 편집 패널에 저장하지 않은 변경이 있으면 버릴지 묻고, 버리지 않기로 하면 true. 버리기로 하면 패널을 닫아 다시 묻지 않는다
     /// </summary>
-    internal bool RestartBlockedByEdits()
+    internal bool RestartBlockedByEdits() => RestartBlocked(_tabs.Sum(SftpEditingCount),
+        editing => Dialog.Show(this, L.F("SFTP 로 편집 중인 파일이 {0}개 있어 다시 시작하지 않았습니다. 편집을 마치고 탭을 닫은 뒤 다시 시작하세요.", editing),
+            "Nubis", MessageBoxButton.OK, MessageBoxImage.Warning),
+        () =>
+        {
+            if (!ConfirmDiscardEditor()) return false;
+            if (_editorOpen) CloseEditor();
+            return true;
+        });
+
+    /// <summary>SFTP 편집을 먼저 본다 — 그 때문에 어차피 다시 시작하지 않을 때 호스트 편집 내용을 묻거나 버리지 않게</summary>
+    internal static bool RestartBlocked(int sftpEditing, Action<int> tellEditing, Func<bool> discardHostEditor)
     {
-        if (!ConfirmDiscardEditor()) return true;
-        if (_editorOpen) CloseEditor();
-        var editing = _tabs.Sum(SftpEditingCount);
-        if (editing == 0) return false;
-        Dialog.Show(this, L.F("SFTP 로 편집 중인 파일이 {0}개 있어 다시 시작하지 않았습니다. 편집을 마치고 탭을 닫은 뒤 다시 시작하세요.", editing),
-            "Nubis", MessageBoxButton.OK, MessageBoxImage.Warning);
+        if (sftpEditing == 0) return !discardHostEditor();
+        tellEditing(sftpEditing);
         return true;
     }
 

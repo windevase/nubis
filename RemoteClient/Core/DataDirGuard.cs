@@ -82,7 +82,13 @@ internal static class DataDirGuard
     /// </summary>
     internal static bool CanOthersWrite(string path) => Grants(path, WriteMask);
 
-    private static bool Grants(string path, int mask)
+    /// <summary>다른 사용자가 이 폴더·파일(폴더면 새로 생길 하위 항목 포함)을 고칠 수 있는지. 권한을 읽지 못하거나 권한이 없는 파일 시스템(FAT)이면 true</summary>
+    /// <param name="broadGroupsOnlyOnNetwork">
+    /// 네트워크 경로에서는 넓은 그룹만 다른 사용자로 본다 — 회사의 폴더 리디렉션은 관리 그룹이 다양해 기본 위치를 쓰는 사용자에게 늘 경고가 뜬다
+    /// </param>
+    internal static bool CanOthersWrite(string path, bool broadGroupsOnlyOnNetwork = false) => Grants(path, WriteMask, broadGroupsOnlyOnNetwork);
+
+    private static bool Grants(string path, int mask, bool broadGroupsOnlyOnNetwork = false)
     {
         try
         {

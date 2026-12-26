@@ -114,7 +114,9 @@ public partial class MainWindow
         var want = open ?? !isOpen;
         if (want == isOpen)
         {
-            if (want) _claudeView?.FocusSession();
+            if (!want) return;
+            if (_claudeView == null) StartClaudeOrClose();   // 열려 있지만 시작하지 못한 패널
+            _claudeView?.FocusSession();
             return;
         }
 
@@ -124,7 +126,7 @@ public partial class MainWindow
             ClaudeColumn.MinWidth = 320;
             ClaudeSplitter.Visibility = Visibility.Visible;
             ClaudePanel.Visibility = Visibility.Visible;
-            EnsureClaude();
+            if (!StartClaudeOrClose()) return;
             Dispatcher.BeginInvoke(() => _claudeView?.FocusSession(), System.Windows.Threading.DispatcherPriority.Input);
         }
         else
@@ -156,7 +158,7 @@ public partial class MainWindow
         }
         // 위 취소와 프로세스 종료 사이에 옛 claude 가 더 보낸 요청도 취소한다
         _mcp?.CancelAll();
-        EnsureClaude();
+        StartClaudeOrClose();
         UpdateClaudeIndicator();
     }
 
@@ -193,6 +195,25 @@ public partial class MainWindow
         if (choice == 1 && !ClaudeWorkFolder.Accept(ClaudeWorkDir))
             Toast.Show(L.T("확인한 것을 저장하지 못해, 이번에는 작업 폴더의 Claude 설정을 읽지 않고 시작합니다."), ToastKind.Warning, 8000);
         return _claudeFolderAccepted = true;
+    }
+
+    // 시작하는 중 (작업 폴더 경고 · 오류 창이 떠 있는 동안 --claude 등으로 다시 불려 창이 겹치지 않게)
+    private bool _claudeStarting;
+
+    /// <summary>
+    /// claude 를 띄운다. 띄우지 못하면(경고에 "아니요" · 설정 파일 오류) 빈 패널이 남지 않게 닫고, 넘기려던 첫 질문도 버린다 —
+    /// 남겨 두면 나중에 패널을 열 때 옛 질문이 불쑥 전송된다. 띄웠거나 이미 떠 있으면 true
+    /// </summary>
+    private bool StartClaudeOrClose()
+    {
+        if (_claudeStarting) return false;
+        _claudeStarting = true;
+        try { EnsureClaude(); }
+        finally { _claudeStarting = false; }
+        if (_claudeView != null) return true;
+        _pendingClaudePrompt = null;
+        ToggleClaude(false);
+        return false;
     }
 
     private void EnsureClaude()

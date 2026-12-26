@@ -221,8 +221,9 @@ internal static class ClaudeWorkFolder
     }
 
     /// <summary>
-    /// 프로젝트 설정이 권한 목록 말고 다른 것(훅 · MCP 서버 · 상태 줄 명령 · 기본 권한 모드 등)을 담고 있는가. 열려 있었다는 기록이 없는 기본 위치 폴더에만 쓰는 느슨한 기준이다.
-    /// claude 가 "다시 묻지 않기" 로 스스로 쓰는 것은 permissions 의 allow · deny · ask 뿐이다. 읽을 수 없거나 JSON 이 아니면 true
+    /// 프로젝트 설정이 권한 목록 말고 다른 것(훅 · MCP 서버 · 상태 줄 명령 · 기본 권한 모드 등)을 담고 있는가.
+    /// claude 가 스스로 쓰는 것은 "다시 묻지 않기" 의 permissions allow · deny · ask, /add-dir 의 additionalDirectories, 출력 스타일 이름(outputStyle)이다.
+    /// 추가 폴더가 네트워크 경로면 여는 것만으로 내 계정 해시가 나갈 수 있어 걸리게 둔다. 읽을 수 없거나 JSON 이 아니면 true
     /// </summary>
     internal static bool RunsCode(string path)
     {
@@ -230,9 +231,14 @@ internal static class ClaudeWorkFolder
         {
             using var doc = ParseJson(path);
             return doc.RootElement.ValueKind != JsonValueKind.Object || doc.RootElement.EnumerateObject().Any(p =>
-                p.Name != "$schema" &&
-                (p.Name != "permissions" || p.Value.ValueKind != JsonValueKind.Object || p.Value.EnumerateObject().Any(x => x.Name is not ("allow" or "deny" or "ask"))));
+                p.Name != "$schema" && !(p.Name == "outputStyle" && p.Value.ValueKind == JsonValueKind.String) &&
+                (p.Name != "permissions" || p.Value.ValueKind != JsonValueKind.Object || p.Value.EnumerateObject().Any(x =>
+                    x.Name is not ("allow" or "deny" or "ask") && !(x.Name == "additionalDirectories" && LocalFolders(x.Value)))));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException) { return true; }
     }
+
+    private static bool LocalFolders(JsonElement list) =>
+        list.ValueKind == JsonValueKind.Array && list.EnumerateArray().All(d =>
+            d.ValueKind == JsonValueKind.String && d.GetString() is { } s && !(s.Length > 1 && s[0] is '\\' or '/' && s[1] is '\\' or '/'));
 }

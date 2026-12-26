@@ -34,6 +34,7 @@ public partial class MainWindow
         var command = Arg(a, "command");
         var timeout = Math.Clamp(IntArg(a, "timeout_sec") ?? 60, 5, 1800);
         if (specs.Count == 0 || command.Trim().Length == 0) throw new McpToolException("targets 와 command 가 필요합니다.");
+        if (McpHelpers.TooLongToApprove(command) is { } tooLong) throw new McpToolException(tooLong);
 
         // 대상 해석 (UI 스레드의 호스트 목록 사용).
         // skipped = 실제로 빠진 대상(미일치·중지), notes = 안내(여러 호스트와 일치해 모두 포함) — 승인 창의 '제외 N건' 에 안내를 세지 않는다

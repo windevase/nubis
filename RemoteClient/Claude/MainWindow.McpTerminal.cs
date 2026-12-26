@@ -146,6 +146,7 @@ public partial class MainWindow
                 var enter = BoolArg(a, "press_enter") != false;
                 var secretArg = McpArgs.Bool(a, "secret");   // "true" 같은 문자열을 조용히 무시하면 비밀번호가 로그에 남는다 — 형식이 다르면 오류
                 var secret = secretArg == true;
+                if (McpHelpers.TooLongToApprove(text) is { } tooLong) throw new McpToolException(tooLong);
                 var waitSec = Math.Clamp(NumArg(a, "wait_sec") ?? 10, 0, 120);
                 var lines = Math.Clamp(IntArg(a, "lines") ?? 60, 1, 2000);
                 var tab = FindSession(a) ?? throw new McpToolException("세션을 찾을 수 없습니다.");

@@ -51,19 +51,20 @@ public partial class AuthPromptDialog : Window
             HintText.Text = text;
             HintText.Visibility = text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         }
+        void GuardHint(string text) => Hint((notice.Length > 0 ? notice + "\n" : "") + text);
         Hint(notice);
         // 창은 SSH 연결 스레드의 요청으로 뜬다 — 다른 창이 앞에 있어도 입력이 이 창으로 가게 활성화하되, 질문을 보내는 순간은 서버가 정하므로
-        // 다른 탭에 치던 글자(sudo 비밀번호 등)가 이 서버로 가지 않게 입력이 잠시 멈춘 뒤에 첫 칸에 포커스를 준다 (TypingGuard)
+        // 그 순간 다른 탭에 글자(sudo 비밀번호 등)를 치고 있었으면 이 서버로 가지 않게 입력이 잠시 멈춘 뒤에 첫 칸에 포커스를 준다 (TypingGuard)
         ContentRendered += (_, _) => Activate();
         _guard = TypingGuard.Attach(this,
             ready: () =>
             {
-                Hint(notice);
+                if (_guard!.Dropped) GuardHint(TypingGuard.DroppedText);
                 // 그사이 마우스로 고른 칸이 있으면 그대로 둔다
                 if (_inputs.Any(c => c.IsKeyboardFocusWithin)) return;
                 if (_inputs.FirstOrDefault() is { } first) { first.Focus(); Keyboard.Focus(first); }
             },
-            dropped: () => Hint((notice.Length > 0 ? notice + "\n" : "") + L.T("다른 곳에 치던 글자가 들어오지 않게 잠시 입력을 받지 않습니다. 잠깐 멈춘 뒤 입력하세요.")));
+            dropped: () => GuardHint(TypingGuard.LockedText));
         Closed += (_, _) =>
         {
             foreach (var c in _inputs)
@@ -101,7 +102,12 @@ public partial class AuthPromptDialog : Window
 
     private void OnOk(object sender, RoutedEventArgs e)
     {
-        if (_guard.Locked) return;   // 창이 방금 떴다 — 다른 곳을 누르던 클릭으로 제출되지 않게
+        // 창이 방금 떴으면(다른 곳을 누르던 클릭) 무시하고, 버린 글자가 있으면 한 번 붙잡아 알린다
+        if (_guard.HoldSubmit(out var warn))
+        {
+            if (warn) { HintText.Text = TypingGuard.HeldText; HintText.Visibility = Visibility.Visible; }
+            return;
+        }
         // 가려진 칸(OTP·비밀번호)이 비어 있으면 한 번은 그 칸으로 보낸다 — 여러 칸에서 첫 칸 Enter 로 바로 보내지거나
         // 빈 OTP 가 나가 서버의 인증 시도 횟수를 쓰지 않게. 한 번 더 확인을 누르면 빈 값 그대로 보낸다 ("Press enter" 질문).
         // 빈 칸이 여러 개여도(비밀번호 변경의 두 칸 등) 확인은 한 번만 — 처음 보는 빈 칸을 모두 확인한 것으로 두고 첫 칸으로 보낸다

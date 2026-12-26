@@ -4,5 +4,7 @@
   "터미널은 {0}, SFTP 패널은 {1} 계정입니다. 패널은 {0} 의 홈 폴더(~)를 따라가지 않습니다.": "The terminal is running as {0} and the SFTP panel as {1}. The panel does not follow {0}'s home folder (~).",
   "여기를 누르면 패널도 {0} 권한(sudo)으로 엽니다.": "Click here to open the panel as {0} too (sudo).",
   "지금 보고 있는 탭이 아니라 다른 탭의 서버가 보낸 질문입니다. 접속 대상을 확인하세요.": "This question comes from the server of another tab, not the one you are looking at. Check the connection target.",
-  "다른 곳에 치던 글자가 들어오지 않게 잠시 입력을 받지 않습니다. 잠깐 멈춘 뒤 입력하세요.": "Input is ignored for a moment so that text you were typing elsewhere does not end up here. Pause briefly, then type."
+  "다른 곳에 치던 글자가 들어오지 않게 잠시 입력을 받지 않습니다. 잠깐 멈춘 뒤 입력하세요.": "Input is ignored for a moment so that text you were typing elsewhere does not end up here. Pause briefly, then type.",
+  "창이 뜰 때 치던 글자는 버렸습니다. 처음부터 입력하세요.": "The text you were typing when this window appeared was discarded. Type from the beginning.",
+  "창이 뜰 때 치던 글자 일부를 버렸습니다. 처음부터 다 입력했는지 확인하고 한 번 더 누르세요.": "Some of the text you were typing when this window appeared was discarded. Make sure you typed everything from the beginning, then press again."
 }

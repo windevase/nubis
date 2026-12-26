@@ -7,7 +7,7 @@ using Xunit;
 
 namespace Nubis.Tests;
 
-/// <summary>루프1 sessions: 터미널 모드 초기화 · 숨은 글자 · 다른 서버 따라가기 방지 · 사용자 전환 판정 · RDP 포커스 · 인증 창 입력 잠금</summary>
+/// <summary>루프1 sessions: 터미널 모드 초기화 · 숨은 글자 · 다른 서버 따라가기 방지 · 사용자 전환 판정 · RDP 포커스 (인증 창은 Loop2DialogsTests)</summary>
 public class Loop1SessionsTests
 {
     private static string Html()
@@ -285,39 +285,4 @@ public class Loop1SessionsTests
     [InlineData(2, false, false, true)]    // 접힌 원격 화면·숨은 탭에 남은 포커스
     public void 연결_완료_때_포커스_주인이_없는지(int focus, bool visible, bool wpfOwner, bool expected) =>
         Assert.Equal(expected, RdpSessionView.NoFocusOwner(new IntPtr(focus), new IntPtr(1), visible, wpfOwner));
-
-    // ---------- 인증 창의 답 (닫힐 때 비운 칸을 읽지 않기) ----------
-
-    [Theory]
-    [InlineData("CredentialDialog.xaml.cs", "_password = PassBox.Password;")]
-    [InlineData("AuthPromptDialog.xaml.cs", "_answers = _inputs.Select(ValueOf).ToArray();")]
-    public void 비밀번호_창은_닫기_전에_값을_꺼낸다(string file, string capture)
-    {
-        // Closed 처리기가 비밀번호 칸을 비우는데 그것은 ShowDialog 가 돌아오기 전이다 — 0.8.4 부터 입력한 비밀번호·OTP 가 늘 빈 값으로 나갔다
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir != null && !File.Exists(Path.Combine(dir.FullName, "RemoteClient", "Dialogs", file))) dir = dir.Parent;
-        var src = File.ReadAllText(Path.Combine(dir!.FullName, "RemoteClient", "Dialogs", file)).Replace("\r\n", "\n");
-        Assert.Contains(capture + "\n        DialogResult = true;", src);
-        var afterShow = src[src.IndexOf("ShowDialog()", StringComparison.Ordinal)..];
-        afterShow = afterShow[..afterShow.IndexOf("\n    }\n", StringComparison.Ordinal)];
-        Assert.DoesNotContain("PassBox.Password", afterShow);
-        Assert.DoesNotContain("ValueOf", afterShow);
-    }
-
-    // ---------- ui-05: 인증 창 입력 잠금 ----------
-
-    [Fact]
-    public void 치던_입력이_멈출_때까지_키를_버린다()
-    {
-        var g = new TypingGuard(1000);
-        Assert.True(g.OnKey(1100));
-        Assert.True(g.OnKey(1700));                         // 앞 키에서 600ms — 아직 치는 중
-        Assert.False(g.TrySettle(2399));
-        Assert.True(g.OnKey(2399));                         // 버린 키도 시간을 다시 잰다
-        Assert.False(g.TrySettle(3098));
-        Assert.True(g.Locked);
-        Assert.True(g.TrySettle(3099));
-        Assert.False(g.Locked);
-        Assert.False(g.OnKey(3100));                        // 풀린 뒤에는 막지 않는다
-    }
 }

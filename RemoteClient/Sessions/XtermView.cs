@@ -512,9 +512,13 @@ public sealed partial class XtermView : UserControl
                 break;
 
             case "in":
+            {
                 EnterLine = m.TryGetProperty("line", out var el) ? el.GetString() : null;
-                Input?.Invoke(m.GetProperty("d").GetString() ?? "");
+                var typed = m.GetProperty("d").GetString() ?? "";
+                TypingActivity.NoteTerminal(typed);   // 이때 다른 서버의 인증 창이 뜨면 치던 글자가 새지 않게
+                Input?.Invoke(typed);
                 break;
+            }
 
             case "copy":
                 try { Clipboard.SetText(m.GetProperty("d").GetString() ?? ""); } catch { }
