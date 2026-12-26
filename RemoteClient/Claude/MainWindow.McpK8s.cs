@@ -148,9 +148,9 @@ public partial class MainWindow
         var sb = new StringBuilder($"{list.Count}개\n");
         foreach (var c in list)
         {
-            var group = c.CloudProfileId is { } pid && profiles.TryGetValue(pid, out var p) ? $"[{p.ProviderText}] {p.GroupName}" : c.Group.Length > 0 ? c.Group : "직접 등록";
-            sb.AppendLine($"{c.Id.ToString()[..8]} | {McpHelpers.OneLine(c.Name)} | {group} | {c.AuthBadge} | {c.Endpoint} | {(c.Version.Length > 0 ? c.Version : "-")} | " +
-                          $"{(string.IsNullOrEmpty(c.Region) ? "-" : c.Region)} | {c.NamespaceOrDefault} | {(c.State ?? "-")}");
+            var group = c.CloudProfileId is { } pid && profiles.TryGetValue(pid, out var p) ? $"[{p.ProviderText}] {McpHelpers.OneLine(p.GroupName)}" : c.Group.Length > 0 ? McpHelpers.OneLine(c.Group) : "직접 등록";
+            sb.AppendLine($"{c.Id.ToString()[..8]} | {McpHelpers.OneLine(c.Name)} | {group} | {McpHelpers.OneLine(c.AuthBadge)} | {McpHelpers.OneLine(c.Endpoint)} | {(c.Version.Length > 0 ? McpHelpers.OneLine(c.Version) : "-")} | " +
+                          $"{(string.IsNullOrEmpty(c.Region) ? "-" : McpHelpers.OneLine(c.Region))} | {McpHelpers.OneLine(c.NamespaceOrDefault)} | {McpHelpers.OneLine(c.State ?? "-")}");
         }
         AppendKubectlLine(sb);
         return sb.ToString();
@@ -273,7 +273,7 @@ public partial class MainWindow
         AuditLog.Write("run_kubectl", new[] { label }, line,
             $"{(autoApproved ? "자동 승인(읽기 전용)" : "승인")}·실행 ({(r.TimedOut ? "시간 초과" : $"exit {r.ExitCode}")})");
 
-        var sb = new StringBuilder($"{line}\n클러스터: {McpHelpers.OneLine(cur!.Name)} ({cur!.Endpoint}) — {(r.TimedOut ? $"시간 초과({timeout}초)로 중단" : $"exit {r.ExitCode}")}\n");
+        var sb = new StringBuilder($"{line}\n클러스터: {McpHelpers.OneLine(cur!.Name)} ({McpHelpers.OneLine(cur!.Endpoint)}) — {(r.TimedOut ? $"시간 초과({timeout}초)로 중단" : $"exit {r.ExitCode}")}\n");
         var mark = McpHelpers.NewRemoteMark();
         if (r.Output.Length > 0) sb.AppendLine().AppendLine(McpHelpers.RemoteBlock(r.Output.TrimEnd(), mark));
         if (r.Error.Length > 0) sb.AppendLine().AppendLine("[stderr]").AppendLine(McpHelpers.RemoteBlock(r.Error.TrimEnd(), mark));

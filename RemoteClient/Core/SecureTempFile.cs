@@ -72,6 +72,8 @@ public sealed class SecureTempFile : IDisposable
             InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
         var info = new DirectoryInfo(dir);
         if (!info.Exists) info.Create(security);
+        else if ((info.Attributes & FileAttributes.ReparsePoint) != 0)
+            throw new IOException("임시 폴더가 링크(정션)라 쓰지 않습니다.");   // 링크를 따라가 다른 폴더의 ACL 을 바꾸거나 거기에 쓰지 않는다
         else
         {
             try { info.SetAccessControl(security); } catch { /* 권한을 바꿀 수 없어도 파일 자체 ACL 은 따로 건다 */ }
@@ -84,8 +86,11 @@ public sealed class SecureTempFile : IDisposable
     public static int CleanupStale(string dir)
     {
         if (!Directory.Exists(dir)) return 0;
+        // 폴더가 정션·심볼릭 링크이거나 소유자가 다른 사용자면 지우지 않는다 — 데이터 폴더를 남이 쓸 수 있을 때
+        // k8s-run 을 피해자의 문서 폴더로 가는 정션으로 바꿔 두면 시작 때마다 그 안의 파일이 지워진다
+        if (!Nubis.SftpPanel.IsSafeTempDir(dir)) return 0;
         var n = 0;
-        foreach (var f in Directory.EnumerateFiles(dir))
+        foreach (var f in Directory.EnumerateFiles(dir, "*.yaml"))   // 앱이 만드는 kubeconfig 임시 파일만
             if (TryDelete(f)) n++;
         return n;
     }

@@ -16,7 +16,7 @@ public partial class MainWindow
     /// 둘 다 kubeconfig·사용자 입력에서 온 값이라 보이지 않는 문자를 드러낸다
     /// </summary>
     internal static string K8sLabel(K8sCluster c) =>
-        $"{McpHelpers.VisibleControlChars(c.Name)}" + (c.Endpoint.Length > 0 ? $"  ({McpHelpers.VisibleControlChars(c.Endpoint)})" : "");
+        $"{McpHelpers.OneLine(c.Name)}" + (c.Endpoint.Length > 0 ? $"  ({McpHelpers.OneLine(c.Endpoint)})" : "");
 
     // =================== update_k8s_cluster ===================
 
@@ -142,11 +142,12 @@ public partial class MainWindow
             throw new McpToolException("Claude 쪽에서 요청이 취소되어 연결 테스트를 멈췄습니다.");
         }
         AuditLog.Write("test_k8s_cluster", new[] { label }, command,
-            how + "·" + (r.Ok ? $"연결됨 {r.Version}" + (r.PodsOk ? "" : r.PodsUnknown ? " (파드 목록 권한 확인 못 함)" : " (파드 목록 권한 없음)") : r.TimedOut ? "시간 초과" : "연결 실패"));
+            how + "·" + (r.Ok ? $"연결됨 {McpHelpers.OneLine(r.Version)}" + (r.PodsOk ? "" : r.PodsUnknown ? " (파드 목록 권한 확인 못 함)" : " (파드 목록 권한 없음)") : r.TimedOut ? "시간 초과" : "연결 실패"));
         if (r.Ok)
-            return $"연결됨: {label} — 쿠버네티스 {r.Version} · 파드 목록 권한 {(r.PodsOk ? "있음" : r.PodsUnknown ? "확인 못 함 (auth can-i 가 시간 초과 또는 오류 — 없다는 뜻이 아님)" : "없음 (auth can-i list pods = no)")}. " +
+            return $"연결됨: {label} — 쿠버네티스 {McpHelpers.OneLine(r.Version)} · 파드 목록 권한 {(r.PodsOk ? "있음" : r.PodsUnknown ? "확인 못 함 (auth can-i 가 시간 초과 또는 오류 — 없다는 뜻이 아님)" : "없음 (auth can-i list pods = no)")}. " +
                    "Kubernetes 페이지의 상태 점과 버전을 갱신했습니다.";
-        return $"연결 실패: {label} — {(r.TimedOut ? "응답이 없습니다 (시간 초과)." : r.Error)}\n상태 점을 실패로 표시했습니다.";
+        // kubectl 오류 출력은 API 서버·kubeconfig 가 정한 글이라 줄바꿈째 지시문이 될 수 있다 — run_kubectl 과 같이 원격 값 표식으로 감싼다
+        return $"연결 실패: {label} — {(r.TimedOut ? "응답이 없습니다 (시간 초과)." : McpHelpers.RemoteBlock(string.IsNullOrWhiteSpace(r.Error) ? "-" : r.Error.Trim()))}\n상태 점을 실패로 표시했습니다.";
     }
 
     // =================== find_k8s_clusters ===================
@@ -238,9 +239,9 @@ public partial class MainWindow
         AuditLog.Write("find_k8s_clusters", auditTargets, command, $"조회 시작 (동기화 끔 {plan.Disable.Count} · 제거 {plan.Remove.Count})");
         FlashHostStatus(L.F("클라우드 프로필 {0}개에서 클러스터를 찾는 중...", plan.Fetch.Count), ToastKind.Info);
         var r = await FindClustersAsync(plan.Fetch, McpRequest.Token);
-        var outcome = r.Error != null ? "오류: " + r.Error : r.SaveError != null ? "목록 저장 실패: " + r.SaveError : $"클러스터 {r.Total}개 (새로 {r.Added}개)";
+        var outcome = r.Error != null ? "오류: " + McpHelpers.OneLine(r.Error) : r.SaveError != null ? "목록 저장 실패: " + McpHelpers.OneLine(r.SaveError) : $"클러스터 {r.Total}개 (새로 {r.Added}개)";
         AuditLog.Write("find_k8s_clusters", auditTargets, command, "조회·반영 " + outcome);
-        if (r.Error != null) throw new McpToolException($"클러스터 찾기 실패: {r.Error}" + (sb.Length > 0 ? "\n" + sb.ToString().TrimEnd() : ""));
+        if (r.Error != null) throw new McpToolException($"클러스터 찾기 실패: {McpHelpers.OneLine(r.Error)}" + (sb.Length > 0 ? "\n" + sb.ToString().TrimEnd() : ""));
         if (r.SaveError != null) sb.AppendLine($"클러스터 목록을 저장하지 못했습니다: {r.SaveError}");
         else sb.AppendLine(r.Total == 0
             ? $"프로필 {r.Profiles}개에서 클러스터를 찾지 못했습니다."

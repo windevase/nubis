@@ -44,9 +44,9 @@ public class Loop1CloudTests
     }
 
     [Fact]
-    public void OCI_로그인_config_가_없거나_세션_DEFAULT_면_DEFAULT()
+    public void OCI_로그인_config_가_없으면_NUBIS_세션_DEFAULT_면_DEFAULT()
     {
-        Assert.Equal("DEFAULT", OciProvider.ResolveLoginProfile(null, new[] { new List<OciProfile>() }));
+        Assert.Equal("NUBIS", OciProvider.ResolveLoginProfile(null, new[] { new List<OciProfile>() }));   // 프로필이 없어도 DEFAULT 를 새로 만들지 않는다 (loop2 e-01)
         Assert.Equal("DEFAULT", OciProvider.ResolveLoginProfile(null, new[] { new List<OciProfile> { Oci("DEFAULT", true) } }));
     }
 

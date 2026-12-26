@@ -7,5 +7,7 @@
   "목록 조회가 60초 안에 끝나지 않았습니다. 로그인은 정상일 수 있으니 잠시 뒤 다시 시도하세요 (테넌트가 많으면 반복할수록 빨라집니다).": "Listing did not finish within 60 seconds. Sign-in may be fine — try again shortly (with many tenants it gets faster each time).",
   "프로필 이름 '{0}' 은 CLI 명령에 쓸 수 없습니다 (영문·숫자로 시작, 영문·숫자·_ . @ - 만 가능). 이름을 바꾸거나 터미널에서 직접 실행하세요.": "Profile name '{0}' cannot be used in a CLI command (must start with a letter or digit; only letters, digits and _ . @ - are allowed). Rename it or run the command from a terminal.",
   "프로필 이름 '{0}' 을 인증 파일 이름으로 쓸 수 없습니다.": "Profile name '{0}' cannot be used as a credential file name.",
-  "권한이 없어 조회하지 못한 컴파트먼트 {0}개 — 그 컴파트먼트의 서버는 그대로 둠: {1}": "{0} compartment(s) could not be read for lack of permission — their servers are left as they are: {1}"
+  "권한이 없어 조회하지 못한 컴파트먼트 {0}개 — 그 컴파트먼트의 서버는 그대로 둠: {1}": "{0} compartment(s) could not be read for lack of permission — their servers are left as they are: {1}",
+  "OCI 프로필 이름을 로그인 명령에 쓸 수 없습니다. 터미널에서 직접 로그인하세요.": "The OCI profile name cannot be used in a sign-in command. Sign in from a terminal instead.",
+  "OCI 로그인이 필요합니다 — {0}": "OCI login required — {0}"
 }
