@@ -11,7 +11,7 @@ namespace Nubis;
 
 /// <summary>
 /// 사용자가 이 앱(WPF 입력 칸 · 터미널 · RDP 화면)에 마지막으로 글자를 친 시각. 시각만 기억하고 무슨 키인지는 남기지 않는다. UI 스레드 전용.
-/// Enter 로 창을 확인하거나 단축키를 누른 것은 "치던 글자" 가 끝난 것으로 본다 — 그 동작으로 뜬 창에는 바로 이어서 칠 수 있어야 한다
+/// Enter 로 창을 확인하거나 단축키를 누른 것은 "치던 글자" 가 끝난 것으로 본다 — 그 동작으로 뜬 창에는 (보이는 대로) 바로 이어서 칠 수 있어야 한다
 /// </summary>
 internal static class TypingActivity
 {
@@ -127,15 +127,15 @@ internal static class TypingActivity
 /// 창이 뜨기 직전까지 글자를 치고 있었을 때만(<see cref="TypingActivity"/>) 그 입력이 <see cref="QuietMs"/> 동안 멈출 때까지 키를 버리고,
 /// 그때 입력 칸에 포커스를 준다 (그 전에는 포커스가 창 자체에 있다 — 아무 데도 없으면 키 이벤트가 오지 않아 계속 치고 있는지 알 수 없다).
 /// 간격은 키를 처리하는 시각이 아니라 친 시각으로 잰다 — 창을 만드는 동안 쌓인 키는 한꺼번에 늦게 처리된다.
-/// 치고 있지 않았어도 창이 그려지기 전에 친 키는 창을 보고 친 것이 아니므로(터미널에 치기 시작한 키가 만드는 중인 창에 쌓인다) 같은 방법으로 이어지는 입력까지 버린다.
-/// 창이 뜬 뒤에 시작한 입력은 아무리 빨라도 버리지 않는다.
+/// 치고 있지 않았어도 창이 그려지기 전이나 그려진 지 <see cref="SubmitGuardMs"/> 안에 친 키는 창을 보고 친 것이 아니므로(터미널에 치기 시작한 키가 새 창으로 온다)
+/// 같은 방법으로 이어지는 입력까지 버린다. 그 뒤에 시작한 입력은 아무리 빨라도 버리지 않는다.
 /// 버린 글자가 있으면 첫 확인을 한 번 붙잡는다 (<see cref="HoldSubmit"/>) — 뒷부분만 든 비밀번호가 제출되지 않게
 /// </summary>
 internal sealed class TypingGuard
 {
     /// <summary>글자 사이가 이보다 벌어지면 치던 입력이 끝난 것으로 본다 (치는 간격보다 길고, 뜬 창을 보고 치기 시작하는 데 걸리는 시간보다 짧게)</summary>
     internal const int QuietMs = 500;
-    /// <summary>창이 뜨자마자 온 클릭 · Enter 는 창을 보고 누른 것이 아니다</summary>
+    /// <summary>창이 그려진 뒤 이 안에 온 키 · 클릭은 창을 보고 누른 것이 아니다 (사람이 보고 반응할 수 없는 시간)</summary>
     internal const int SubmitGuardMs = 200;
 
     private long _last;        // 치던 입력의 마지막 글자 (다른 곳에 친 것 + 이 창에서 버린 것)
@@ -157,14 +157,14 @@ internal sealed class TypingGuard
     public bool Dropped { get; private set; }
 
     /// <summary>
-    /// 키가 눌림 — 치던 입력의 이어짐이거나 창이 그려지기 전에 친 것이면 버린다 (true). 풀려 있었어도 다시 잠근다
+    /// 키가 눌림 — 치던 입력의 이어짐이거나 창을 볼 수 있기 전(<see cref="SubmitGuardMs"/>)에 친 것이면 버린다 (true). 풀려 있었어도 다시 잠근다
     /// </summary>
     /// <param name="typed">친 시각 (<see cref="TypingActivity.TypedAt(KeyEventArgs)"/>)</param>
     /// <param name="elsewhere">이 창 말고 다른 곳에 마지막으로 글자를 친 시각</param>
     internal bool OnKey(long typed, long elsewhere)
     {
         See(elsewhere);
-        if (typed - _last >= QuietMs && typed >= _shownAt) return Locked = false;
+        if (typed - _last >= QuietMs && !JustShown(typed)) return Locked = false;
         _last = Math.Max(_last, typed);
         return Locked = Dropped = true;
     }
@@ -201,6 +201,7 @@ internal sealed class TypingGuard
         _last = Math.Max(_last, elsewhere);
     }
 
+    /// <summary>창이 아직 그려지지 않았거나, 그려졌어도 사람이 보고 누른 것일 수 없는 때</summary>
     private bool JustShown(long now) => _shownAt is not { } t || now - t < SubmitGuardMs;
 
     /// <summary>
