@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
@@ -367,6 +368,11 @@ public static class McpHelpers
         if (p != null && (!string.IsNullOrEmpty(p.DefaultUsername) || !string.IsNullOrEmpty(p.ProtectedDefaultPassword))) return "클라우드 프로필 기본 계정";
         return null;
     }
+
+    /// <summary>등록된 호스트의 주소 전부 (Address · 사설 IP · 공인 IP). 읽기 전용 자동 승인에서 ping · dig 등의 대상으로 받는 이름 (ReadOnlyCommands.NetTargetOk)</summary>
+    public static List<string> HostAddresses(IEnumerable<HostEntry> hosts) =>
+        hosts.SelectMany(h => new[] { h.Address, h.PrivateIp, h.PublicIp }).Where(a => !string.IsNullOrWhiteSpace(a)).Select(a => a!.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
 
     /// <summary>
     /// send_to_terminal 을 승인 없이 입력해도 되는가. 모두 만족할 때만:

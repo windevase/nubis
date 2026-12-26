@@ -9,7 +9,7 @@ namespace Nubis;
 
 public static partial class ReadOnlyCommands
 {
-    // ================================================================ ping · traceroute · host (끝나고 상한이 있는 형태만)
+    // ================================================================ ping · traceroute · host (끝나고 상한이 있는 형태만, 대상은 NetTargetOk — Egress.cs)
 
     private static readonly Regex DecimalRx = new(@"^(?:[0-9]+\.?[0-9]*|\.[0-9]+)\z", RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
@@ -35,7 +35,7 @@ public static partial class ReadOnlyCommands
         for (var i = 0; i < a.Count; i++)
         {
             var x = a[i];
-            if (x.Length < 2 || x[0] != '-') { targets++; continue; }
+            if (x.Length < 2 || x[0] != '-') { if (!NetTargetOk(x)) return false; targets++; continue; }
             if (x[1] == '-') return false;
             for (var k = 1; k < x.Length; k++)
             {
@@ -70,7 +70,7 @@ public static partial class ReadOnlyCommands
         for (var i = 0; i < a.Count; i++)
         {
             var x = a[i];
-            if (x.Length < 2 || x[0] != '-') { targets++; continue; }
+            if (x.Length < 2 || x[0] != '-') { if (!NetTargetOk(x)) return false; targets++; continue; }
             if (x[1] == '-') return false;
             for (var k = 1; k < x.Length; k++)
             {
@@ -95,6 +95,8 @@ public static partial class ReadOnlyCommands
         return targets == 1;
     }
 
+    private static readonly Regex TracepathPortRx = new(@"/[0-9]{1,5}\z", RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
     /// <summary>tracepath: -n -b -4 -6 와 -m (1~30) · -l (≤1500) · -p (포트) 만, 대상 하나</summary>
     private static bool ShTracepathOk(List<string> a)
     {
@@ -102,7 +104,7 @@ public static partial class ReadOnlyCommands
         for (var i = 0; i < a.Count; i++)
         {
             var x = a[i];
-            if (x.Length < 2 || x[0] != '-') { targets++; continue; }
+            if (x.Length < 2 || x[0] != '-') { if (!NetTargetOk(TracepathPortRx.Replace(x, ""))) return false; targets++; continue; }
             if (x[1] == '-') return false;
             for (var k = 1; k < x.Length; k++)
             {
@@ -262,7 +264,7 @@ public static partial class ReadOnlyCommands
         for (var i = 0; i < a.Count; i++)
         {
             var x = a[i];
-            if (x.Length < 2 || x[0] != '-') { targets++; continue; }
+            if (x.Length < 2 || x[0] != '-') { if (!NetTargetOk(x)) return false; targets++; continue; }
             if (x is "-a" or "-v" or "-d" or "-r" or "-4" or "-6") continue;
             if (x == "-t") { if (i + 1 >= a.Count || !Regex.IsMatch(a[++i], @"^[A-Za-z0-9]+\z")) return false; continue; }
             if (x is "-W" or "-R") { if (i + 1 >= a.Count || !IntAtMost(a[++i], 10)) return false; continue; }
@@ -303,4 +305,31 @@ public static partial class ReadOnlyCommands
         if ((inc > 0 && last < first) || (inc < 0 && last > first)) return true;   // 출력 없음
         return Math.Floor((last - first) / inc + 1e-9) + 1 <= 100000;
     }
+
+    // ================================================================ sysctl · lsb_release
+
+    private static readonly Regex SysctlNameRx = new(@"^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+\z", RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
+    /// <summary>
+    /// 커널 매개변수 이름 하나 (점 구분, 두 단계 이상). 비밀 키(net.ipv6.conf.*.stable_secret · net.ipv4.tcp_fastopen_key)와,
+    /// 폴더 이름이라 그 키까지 한꺼번에 출력하는 것(net.ipv4 · net.ipv6.conf.eth0)은 거부
+    /// </summary>
+    private static bool SysctlNameOk(string n)
+    {
+        if (!SysctlNameRx.IsMatch(n) || n.Contains("secret", StringComparison.Ordinal) || n.Contains("_key", StringComparison.Ordinal)) return false;
+        if (n is "net.ipv4" or "net.ipv6" or "net.ipv6.conf") return false;
+        if (!n.StartsWith("net.ipv6.conf.", StringComparison.Ordinal)) return true;
+        var parts = n.Split('.');
+        return parts.Length >= 5 && (parts[^1].Contains('_') || parts[^1].All(char.IsAsciiLetterLower));   // eth0.100(VLAN) 은 폴더
+    }
+
+    /// <summary>sysctl: -n · -e 와 이름만 (-w · -p · --system · 이름=값 은 쓰기, -a 는 root 면 위의 비밀 키까지 출력)</summary>
+    private static bool ShSysctlOk(List<string> a)
+    {
+        var names = a.Where(x => x is not ("-n" or "-e")).ToList();
+        return names.Count > 0 && names.All(SysctlNameOk);
+    }
+
+    private static bool ShLsbReleaseOk(List<string> a) =>
+        a.All(x => Regex.IsMatch(x, @"^(?:-[asdicrvh]+|--(?:all|short|description|id|codename|release|version|help))\z", RegexOptions.CultureInvariant));
 }

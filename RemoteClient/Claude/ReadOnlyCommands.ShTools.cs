@@ -13,6 +13,9 @@ public static partial class ReadOnlyCommands
 
     private static bool UnitNameOk(string x) => UnitNameRx.IsMatch(x) && !x.Contains("..", StringComparison.Ordinal);
 
+    /// <summary>systemctl 조회의 유닛 이름 또는 * 패턴 (list-units 'php*'). 따옴표 없는 * 는 CheckSh 가 먼저 거부한다</summary>
+    private static bool UnitPatternOk(string x) => UnitNameOk(x.Replace('*', 'x'));
+
     private static readonly string[] SystemctlFlags =
     {
         "--no-pager", "--all", "-a", "--full", "-l", "--failed", "--user", "--system", "--no-legend", "--plain", "-q", "--quiet",

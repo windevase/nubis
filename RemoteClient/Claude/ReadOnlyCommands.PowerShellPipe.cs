@@ -94,6 +94,7 @@ public static partial class ReadOnlyCommands
         if (cmdlet is "Get-Command" or "Get-Help" && args.Any(PsPathLikeArg))
         { reason = $"{cmdlet} 에 경로 모양의 인자(\\ / : · .ps1 .psm1 .psd1 .bat .cmd)는 자동 승인하지 않음"; return false; }
         if (cmdlet is "Get-CimInstance" or "Get-WmiObject") return PsWmiOk(cmdlet, args, out reason);
+        if (cmdlet == "Resolve-DnsName") return PsResolveDnsOk(args, out reason);
         if (cmdlet is "Get-WinEvent" or "Get-EventLog") return PsEventLogOk(cmdlet, args, out reason);
         return true;
     }
@@ -386,6 +387,8 @@ public static partial class ReadOnlyCommands
         reason = "";
         foreach (var n in names)
         {
+            // 예약 작업의 Actions(실행 파일 · 인자)는 명령줄에 적은 비밀번호·토큰이 남는 곳이다. 이름이 정확히 이것일 때만 (TransactionsPersec 등은 무관)
+            if (n.Equals("Actions", StringComparison.OrdinalIgnoreCase)) { reason = "예약 작업의 실행 명령줄을 펼치는 속성: Actions"; return false; }
             var low = PsSafePasswordPropRx.Replace(n.ToLowerInvariant(), "");
             var hit = PsSecretPropParts.FirstOrDefault(part => low.Contains(part, StringComparison.Ordinal));
             if (hit != null) { reason = $"비밀을 펼칠 수 있는 속성 이름({hit}): {n}"; return false; }

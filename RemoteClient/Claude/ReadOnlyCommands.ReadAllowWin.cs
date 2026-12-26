@@ -1,4 +1,4 @@
-// 파일 내용을 읽는 명령의 "허용 위치" 판정 — Windows 경로 · type/findstr/find/sort · PowerShell(Get-Content · Get-ChildItem | Select-String)
+// 파일 내용을 읽는 명령의 "허용 위치" 판정 — Windows 경로 · type/findstr/find/sort · PowerShell(Get-Content)
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -69,16 +69,8 @@ public static partial class ReadOnlyCommands
         var paths = new List<string>();
         if (exe == "findstr")
         {
-            // 리다이렉션 낱말은 따로 모으고 나머지를 findstr 스위치 규칙으로 분해한다 (/vf:/ 같은 묶음 포함)
-            var rest = new List<string>();
-            for (var i = 0; i < a.Count; i++)
-            {
-                var x = a[i];
-                if (x == "<") { if (i + 1 < a.Count) paths.Add(a[++i]); continue; }
-                if (x.Length > 1 && x[0] == '<') { paths.Add(x[1..]); continue; }
-                rest.Add(x);
-            }
-            var fp = ParseFindstr(rest, keepPathLikeFirst: true);
+            // findstr 스위치 규칙으로 분해한다 (/vf:/ 같은 묶음 포함). 따옴표 밖의 < 는 진입부가 거부하므로 여기의 < 는 검색 글자다 (findstr "<" 파일)
+            var fp = ParseFindstr(a, keepPathLikeFirst: true);
             if (!fp.Ok || fp.HasDirOption) return null;   // 검색 폴더 지정: 어디를 훑는지 판단하지 않는다
             recursive = fp.Recursive;
             paths.AddRange(fp.Paths);
@@ -89,8 +81,6 @@ public static partial class ReadOnlyCommands
         for (var i = 0; i < a.Count; i++)
         {
             var x = a[i];
-            if (x == "<") { if (i + 1 < a.Count) paths.Add(a[++i]); continue; }
-            if (x.Length > 1 && x[0] == '<') { paths.Add(x[1..]); continue; }
             var isSwitch = exe switch
             {
                 "find" => FindSwitchRx.IsMatch(x),
@@ -138,14 +128,13 @@ public static partial class ReadOnlyCommands
         return true;
     }
 
-    // ---------------------------------------------------------------- PowerShell: Get-Content · Get-ChildItem | Select-String
+    // ---------------------------------------------------------------- PowerShell: Get-Content (파일 객체 → Select-String 은 PowerShellPipe.cs 가 통째로 거부)
 
     private enum PsPk { Path, Value, Switch, Reject }
 
     private sealed class PsParamSpec
     {
         public string[] Path = Array.Empty<string>(), Value = Array.Empty<string>(), Switch = Array.Empty<string>(), Reject = Array.Empty<string>();
-        public string[] RecurseAliases = Array.Empty<string>();
     }
 
     private const string PsCommonValue = "erroraction warningaction informationaction progressaction errorvariable warningvariable informationvariable outvariable outbuffer pipelinevariable";
@@ -157,50 +146,28 @@ public static partial class ReadOnlyCommands
         Switch = S("force raw asbytestream wait usetransaction verbose debug"), Reject = S("stream credential"),
     };
 
-    private static readonly PsParamSpec PsGetChildItemSpec = new()
-    {
-        Path = S("path literalpath pspath lp"), Value = S("filter include exclude depth attributes " + PsCommonValue),
-        Switch = S("recurse force name directory file hidden readonly system followsymlink usetransaction verbose debug ad af ah ar as"), RecurseAliases = S("r s"),
-    };
-
-    private static readonly PsParamSpec PsGetItemSpec = new()
-    {
-        Path = S("path literalpath pspath lp"), Value = S("filter include exclude " + PsCommonValue), Switch = S("force usetransaction verbose debug"),
-    };
-
-    private static readonly PsParamSpec PsGetItemPropertySpec = new()
-    {
-        Path = S("path literalpath pspath lp"), Value = S("name filter include exclude " + PsCommonValue), Switch = S("force usetransaction verbose debug"),
-    };
-
-    private static readonly Regex PsProviderPathRx = new(@"^(?:[A-Za-z]{2,}:|registry::)", ReadOpts | RegexOptions.IgnoreCase);
-
     private static readonly PsParamSpec PsPfxSpec = new()
     {
         Path = S("filepath path literalpath pspath lp"), Value = S("password " + PsCommonValue), Switch = S("verbose debug"), Reject = S("credential"),
     };
 
-    private static PsPk ResolvePsParam(PsParamSpec sp, string p, out string full)
+    private static PsPk ResolvePsParam(PsParamSpec sp, string p)
     {
-        full = p;
         if (p is "ea" or "wa" or "infa") return PsPk.Value;
         if (p is "vb" or "db" or "usetx") return PsPk.Switch;
         if (p == "pspath") return PsPk.Path;
-        if (sp.RecurseAliases.Contains(p)) { full = "recurse"; return PsPk.Switch; }
         var all = sp.Path.Select(n => (n, k: PsPk.Path)).Concat(sp.Value.Select(n => (n, k: PsPk.Value)))
             .Concat(sp.Switch.Select(n => (n, k: PsPk.Switch))).Concat(sp.Reject.Select(n => (n, k: PsPk.Reject))).ToList();
-        foreach (var (n, k) in all) if (n == p) { full = n; return k; }
+        foreach (var (n, k) in all) if (n == p) return k;
         var cands = all.Where(c => c.n.StartsWith(p, StringComparison.Ordinal)).ToList();
         if (cands.Count == 0) return PsPk.Reject;   // 모르는 매개변수: 값·경로 해석이 갈릴 수 있어 거부
         if (cands.Count > 1) return PsPk.Reject;     // 모호한 약어는 PowerShell 도 실행하지 않는다
-        full = cands[0].n;
         return cands[0].k;
     }
 
     /// <summary>cmdlet 인자에서 경로 낱말(-Path · -LiteralPath 값과 위치 인자)을 뽑는다. false 면 허용하지 않는 매개변수(-Stream 등) 또는 모호한 약어</summary>
-    private static bool PsFileOperands(List<PsTok> args, PsParamSpec sp, List<string> paths, out bool recurse, out string reason)
+    private static bool PsFileOperands(List<PsTok> args, PsParamSpec sp, List<string> paths, out string reason)
     {
-        recurse = false;
         reason = "";
         for (var i = 0; i < args.Count; i++)
         {
@@ -208,9 +175,8 @@ public static partial class ReadOnlyCommands
             if (t.Kind is not (PsKind.Word or PsKind.Str)) continue;
             if (t.Kind == PsKind.Word && PsParamName(t.Text, out var p))
             {
-                var kind = ResolvePsParam(sp, p, out var full);
+                var kind = ResolvePsParam(sp, p);
                 if (kind == PsPk.Reject) { reason = $"허용하지 않거나 모호한 매개변수 {t.Text}"; return false; }
-                if (full == "recurse") recurse = true;
                 if (kind == PsPk.Switch)
                 {
                     if (t.Text.IndexOf(':') >= 0) { reason = $"스위치 매개변수에 콜론 값: {t.Text}"; return false; }
@@ -234,50 +200,15 @@ public static partial class ReadOnlyCommands
         return true;
     }
 
-    /// <summary>앞 구간이 Get-ChildItem · Get-Item 이면 그 경로 인자 (뒤의 Select-String 이 파이프로 받은 파일 객체의 내용을 읽는다)</summary>
-    private sealed class PsFileSource
-    {
-        public List<string> Paths = new();
-        public bool Recurse;
-        public bool Unknown;
-    }
-
-    [ThreadStatic] private static PsFileSource? _psSource;
-
     private static bool PsContentReadOk(string cmdlet, List<PsTok> args, out string reason)
     {
         reason = "";
         var spec = cmdlet == "Get-PfxCertificate" ? PsPfxSpec : PsGetContentSpec;
         var paths = new List<string>();
-        if (!PsFileOperands(args, spec, paths, out _, out reason)) return false;
+        if (!PsFileOperands(args, spec, paths, out reason)) return false;
         if (paths.Count == 0) { reason = $"{cmdlet} 에 읽을 파일 경로가 없음"; return false; }
         foreach (var p in paths)
             if (!ReadAllowedWindows(p)) { reason = $"파일 내용을 읽는데 허용 위치(로그 폴더 · 로그 형태 이름)가 아님: {p}"; return false; }
-        return true;
-    }
-
-    private static void PsRecordFileSource(string cmdlet, List<PsTok> args)
-    {
-        var src = new PsFileSource();
-        var spec = cmdlet == "Get-ChildItem" ? PsGetChildItemSpec : cmdlet == "Get-Item" ? PsGetItemSpec : PsGetItemPropertySpec;
-        if (PsFileOperands(args, spec, src.Paths, out var rec, out _)) src.Recurse = rec;
-        else src.Unknown = true;
-        // 레지스트리 · 인증서 저장소 같은 다른 공급자의 항목은 파일 객체가 아니라 Select-String 이 내용을 읽지 않는다 (Get-ItemProperty 만 이 경우가 흔하다)
-        if (cmdlet == "Get-ItemProperty" && !src.Unknown && src.Paths.Count > 0 && src.Paths.All(x => PsProviderPathRx.IsMatch(x))) return;
-        _psSource = src;
-    }
-
-    private static bool PsSourceSelectStringOk(out string reason)
-    {
-        reason = "";
-        var src = _psSource;
-        if (src == null) return true;
-        if (src.Unknown || src.Paths.Count == 0) { reason = "Get-ChildItem | Select-String: 어느 폴더의 파일 내용을 검색하는지 알 수 없음"; return false; }
-        foreach (var p in src.Paths)
-        {
-            if (!ReadAllowedWindows(p)) { reason = $"Get-ChildItem | Select-String 이 파일 내용을 읽는데 허용 위치가 아님: {p}"; return false; }
-            if (src.Recurse && !RecursiveAllowedWindows(p)) { reason = $"재귀 검색은 로그 폴더 하위만: {p}"; return false; }
-        }
         return true;
     }
 }

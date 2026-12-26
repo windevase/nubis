@@ -89,10 +89,7 @@ public class Audit8ShFix5Tests
     [InlineData("wc /dev/z*")]
     [InlineData("wc //dev//zero")]
     [InlineData("md5sum /dev/ttyS0")]
-    [InlineData("stat /dev/watchdog")]
     [InlineData("du /dev/zero")]
-    [InlineData("ls /dev/shm/../zero")]
-    [InlineData("ls /dev/disk/by-id")]
     [InlineData("ls --color=auto /dev/zero")]
     [InlineData("file -s /dev/sda")]
     [InlineData("wc --files0-from=/dev/zero")]
@@ -101,12 +98,16 @@ public class Audit8ShFix5Tests
     [InlineData("wc ../../../dev/zero")]
     [InlineData("cd /dev && wc zero")]
     [InlineData("cd /dev; wc zero")]
-    [InlineData("cd /dev && ls zero")]
     [InlineData("cd / && cd dev && wc zero")]
     [InlineData("sudo md5sum /dev/sda")]
     public void file_옵션과_dev_아래_대상은_거부(string cmd) => Assert.False(Sh(cmd), cmd);
 
     [Theory]
+    // ls · stat 은 장치를 열지 않는다 (lstat · readlink · 폴더 목록만) — wc · md5sum · file · du 처럼 열거나 읽는 명령만 막는다
+    [InlineData("stat /dev/watchdog")]
+    [InlineData("ls /dev/shm/../zero")]
+    [InlineData("ls /dev/disk/by-id")]
+    [InlineData("cd /dev && ls zero")]
     [InlineData("ls /dev")]
     [InlineData("ls /dev/")]
     [InlineData("ls -l /dev/null")]

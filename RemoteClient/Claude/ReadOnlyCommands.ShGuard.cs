@@ -23,7 +23,7 @@ public static partial class ReadOnlyCommands
     // ================================================================ 구간 나누기 (구분자 기록)
 
     /// <summary>
-    /// SplitSegments 와 같은 규칙(따옴표 안 구분자 무시)으로 sh 명령을 구간으로 나누되, 각 구간 앞의 구분자("" 처음 · "&amp;&amp;" · "||" · ";" · "|")를 함께 돌려준다.
+    /// sh 명령을 (따옴표 안 구분자는 무시하고) 구간으로 나누되, 각 구간 앞의 구분자("" 처음 · "&amp;&amp;" · "||" · ";" · "|")를 함께 돌려준다.
     /// 빈 구간이 끼어 구분자가 겹치면(문법 오류) ";" 로 본다 — 신뢰하지 않는 쪽
     /// </summary>
     private static List<(string Text, string Sep)> SplitShSegments(string s)
@@ -96,17 +96,40 @@ public static partial class ReadOnlyCommands
         return res;
     }
 
+    /// <summary>따옴표 밖에 와일드카드(* ? [)가 든 낱말들 (따옴표를 벗긴 글자, TokensWithQuote 와 같은 규칙으로 나눔)</summary>
+    private static HashSet<string> ShBareGlobWords(string seg)
+    {
+        var res = new HashSet<string>(StringComparer.Ordinal);
+        var sb = new StringBuilder();
+        var glob = false;
+        char quote = '\0';
+        foreach (var c in seg + " ")
+        {
+            if (quote != '\0') { if (c == quote) quote = '\0'; else sb.Append(c); continue; }
+            if (BothQuotes.IndexOf(c) >= 0) { quote = c; continue; }
+            if (c is ' ' or '\t' or '\n' or '\r') { if (glob) res.Add(sb.ToString()); sb.Clear(); glob = false; continue; }
+            if (c is '*' or '?' or '[') glob = true;
+            sb.Append(c);
+        }
+        return res;
+    }
+
     // ================================================================ /dev 아래 대상 (메타 명령도 거부)
 
     [ThreadStatic] private static bool _shInDev;
 
+    /// <summary>대상을 열어 읽을 수 있는 메타 명령. ls · ll · stat 은 장치를 열지 않고 이름·메타데이터만 봐서 뺐다 (ls -l /dev/sd* · ls /proc/1234/fd)</summary>
     private static readonly HashSet<string> ShDevMeta = new(StringComparer.Ordinal)
     {
-        "ls", "ll", "stat", "du", "find", "file", "wc", "md5sum", "sha1sum", "sha256sum", "sha512sum", "cksum", "lsof", "df",
+        "du", "find", "file", "wc", "md5sum", "sha1sum", "sha256sum", "sha512sum", "cksum", "lsof", "df",
     };
 
     /// <summary>프로세스의 root · cwd · fd 는 /dev 의 장치로 이어질 수 있다 (/proc/self/root/dev/zero · /proc/self/fd/0)</summary>
     private static readonly Regex ProcLinkRx = new(@"^/proc/[^/]+/(?:root|cwd|exe|fd|task|map_files)(?:/|$)", ReadOpts);
+
+    /// <summary>df 의 대상으로 받는 블록 장치 · /dev/shm (오래된 df 는 대상을 열어 본다 — /dev/watchdog 은 열기만 해도 재부팅된다)</summary>
+    private static readonly Regex DfDeviceRx = new(
+        @"^/dev/(?:(?:s|v|xv|h)d[a-z]{1,3}[0-9]{0,3}|nvme[0-9]+n[0-9]+(?:p[0-9]+)?|mmcblk[0-9]+(?:p[0-9]+)?|md[0-9]+(?:p[0-9]+)?|dm-[0-9]+|root|shm|mapper/[A-Za-z0-9_.+-]+|disk/by-[a-z]+/[A-Za-z0-9_.:+-]+)$", ReadOpts);
 
     private static bool UnderDev(string n) => n.StartsWith("/dev/", StringComparison.Ordinal);
 
@@ -129,7 +152,7 @@ public static partial class ReadOnlyCommands
     }
 
     /// <summary>
-    /// 이름·크기·해시만 보는 메타 명령이라도 대상이 /dev 아래(/dev/null 제외)면 거부한다: wc · md5sum 은 /dev/zero 를 끝없이 읽고 /dev/watchdog · /dev/ttyS0 은 열기만 해도 부작용이 있다.
+    /// 크기·해시·종류를 보는 메타 명령(ls · stat 제외)이라도 대상이 /dev 아래(/dev/null 제외)면 거부한다: wc · md5sum 은 /dev/zero 를 끝없이 읽고 /dev/watchdog · /dev/ttyS0 은 열기만 해도 부작용이 있다.
     /// 정규화한 경로로 보므로 /dev/shm/../zero · /dev/zer[o] · /dev/z* 도 걸린다. 폴더 자체(/dev)는 허용
     /// </summary>
     private static bool ShDevPathsOk(string cmd, List<string> a, out string why)
@@ -142,6 +165,7 @@ public static partial class ReadOnlyCommands
             {
                 if (cand.Length == 0 || cand == "-") continue;
                 var n = LinuxResolve(cand, _shCwd);
+                if (cmd == "df" && DfDeviceRx.IsMatch(n)) continue;
                 bool bad;
                 if (n.Length == 0) bad = cand.Contains('$') && (cand.Contains("..", StringComparison.Ordinal) || cand.Contains("dev", StringComparison.OrdinalIgnoreCase));
                 else if (n.StartsWith('/')) bad = (UnderDev(n) && n != "/dev/null") || ProcLinkRx.IsMatch(n);
@@ -204,7 +228,7 @@ public static partial class ReadOnlyCommands
         };
         List<string> operands;
         if (ShReadSpecs.TryGetValue(cmd, out var sp) || stdinOnlySpecs.TryGetValue(cmd, out sp))
-            _ = ShReadOperands(sp, a, out _, out operands);
+            _ = ShReadOperands(sp, a, out _, out operands, out _);
         else
             operands = a.Where(x => !x.StartsWith('-') || x == "-").ToList();
         if (cmd is "awk" or "gawk" or "mawk" && operands.Count == 0 && AwkBeginOnly(a)) return false;
