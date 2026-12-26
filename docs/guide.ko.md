@@ -486,14 +486,14 @@ Claude 가 서버에 명령을 실행하는 동안 패널 위에 **실행 중 ·
 | 클러스터에 `kubectl` 실행 (`run_kubectl`) | 승인 창 (읽기 전용 자동 승인을 켜면 `get`·`describe`·`logs`·`top` 같은 조회 명령만 생략. Secret 조회는 항상 승인이며, 출력에 비밀번호·토큰이 담길 수 있다고 승인 창에 경고) |
 | 연결 중인 탭 닫기 (`close_session`, `close_sessions`) | 승인 창 (끊긴 탭은 바로 닫음 — 단 SFTP 로 편집 중인 파일이 있으면 승인. 여러 탭은 승인 한 번) |
 | 호스트 8개 넘게 한 번에 접속 (`connect_hosts`) | 승인 창 |
-| 원격 파일 읽기 (`sftp_list`, `sftp_read`), SFTP 패널 폴더 이동 (`sftp_panel_navigate`) | 승인 창 (읽기 전용 자동 승인을 켜면 생략. 개인키·`/etc/shadow`·`.env` 같은 민감한 파일과 탭의 sudo 권한으로 읽을 때는 항상 승인) |
+| 원격 파일 읽기 (`sftp_list`, `sftp_read`), SFTP 패널 폴더 이동 (`sftp_panel_navigate`) | 승인 창 (읽기 전용 자동 승인을 켜면 생략. 단 `sftp_read` 는 `run_command` 의 `cat` 과 같이 로그와 지정된 시스템 정보 파일만 자동으로 읽고, 앱 설정 같은 그 밖의 파일, 개인키·`/etc/shadow`·`.env` 같은 민감한 파일, 탭의 sudo 권한으로 읽을 때는 항상 승인) |
 | 여러 서버 명령 실행 (`run_command`) | 승인 창 (읽기 전용 자동 승인을 켜면 조회 명령만 생략. Windows 로 보이거나 OS 를 모르는 SSH 서버는 항상 승인) |
 | 터미널 입력 (`send_to_terminal`) | 승인 창 (읽기 전용 자동 승인을 켜면, 화면이 셸 프롬프트일 때 한 줄 조회 명령만 생략 — 비밀번호 질문·vim, 로컬 PowerShell 탭, Windows·OS 를 모르는 서버는 항상 승인) |
 | RDP 화면: 클릭·끌기·스크롤·키 조합 (`rdp_click`, `rdp_drag`, `rdp_scroll`, `rdp_key`) | 탭마다 처음 한 번 승인 창, 이후 그 연결에서 10분 동안 생략 — 다시 연결하면 새로 승인 (감사 로그에 기록) |
 | RDP 화면: 글자 입력 (`rdp_type`) | **항상 승인 창** (입력할 글자를 보여 줌) |
 | 호스트·그룹: 호스트 추가·수정·복제·삭제, 일괄 편집 (`bulk_update_hosts`), 그룹 기본값 (`set_group_defaults`), 그룹 이름 바꾸기 (`rename_group`) | **항상 승인 창** |
 | 목록에 없는 주소로 빠른 연결 (`open_session` 의 `target_address`) | **항상 승인 창** (설정의 기본 Vault 계정이 그 주소로 쓰일 수 있음) |
-| 원격 파일: 업로드·다운로드·폴더 만들기·이름 바꾸기·삭제·저장 (`sftp_upload`, `sftp_download`, `sftp_mkdir`, `sftp_rename`, `sftp_delete`, `sftp_write`) | **항상 승인 창** (삭제는 지울 항목 수, 저장은 바뀐 내용 요약을 보여 줌) |
+| 원격 파일: 업로드·다운로드·폴더 만들기·이름 바꾸기·삭제·저장 (`sftp_upload`, `sftp_download`, `sftp_mkdir`, `sftp_rename`, `sftp_delete`, `sftp_write`) | **항상 승인 창** (삭제는 지울 항목 수, 저장은 바뀌는 줄을 모두 보여 주고 다 보일 수 없을 만큼 크면 거부. 감사 로그에는 파일 내용 없이 줄 번호·크기·해시만 남음) |
 | 클라우드: 프로필 추가·변경·제거, 클라우드 CLI 로그인 | **항상 승인 창** |
 | Vault·호스트키: 기본 Vault 계정 지정·해제, Vault 계정 이름·사용자명·메모 변경 (`vault_update`), Vault 계정 삭제, 저장된 호스트키 삭제 | **항상 승인 창** (영향받는 항목을 함께 보여 줌) |
 | 가져온 호스트 등록 | **항상 승인 창** (먼저 미리 보고, 승인 한 번으로 등록) |
@@ -586,7 +586,7 @@ Claude 는 `capture_screen` 으로 화면을 보고 사람처럼 조작합니다
 | `sftp_list` · `sftp_read` | 폴더 목록 · 텍스트 파일 읽기 |
 | `sftp_download` · `sftp_upload` | 파일 · 폴더 주고받기 (다운로드는 `다운로드\Nubis\<호스트>` 폴더로). 여러 개는 `paths` / `local_paths` 로 한 번에 (승인 한 번). 올리는 폴더는 같은 이름 폴더에 병합되고, 같은 이름 파일은 `on_conflict` 를 따름: `overwrite` · `skip` · `fail` (기본 — 같은 이름 파일이 하나라도 있으면 아무것도 올리지 않음) |
 | `sftp_mkdir` · `sftp_rename` · `sftp_delete` | 폴더 만들기, 파일 · 폴더 · 심볼릭 링크 이름 바꾸기 · 삭제 (링크는 링크 자체만, 가리키는 대상은 건드리지 않음). `sftp_delete` 는 `paths` 로 여러 개 (승인 한 번) |
-| `sftp_write` | 텍스트 파일 저장 (Claude 가 읽은 뒤 서버에서 파일이 바뀌었으면 저장하지 않음) |
+| `sftp_write` | 텍스트 파일 저장 (Claude 가 읽은 뒤 서버에서 파일이 바뀌었거나, 원래 파일이 UTF-8 이 아니거나(EUC-KR 등) 1MB 를 넘으면 저장하지 않음) |
 | `sftp_panel_navigate` | SSH 탭 SFTP 패널에 보이는 폴더 바꾸기 (사용자 화면만 바뀜. 목록은 Claude 가 `sftp_list` 로 읽음) |
 
 **클라우드**

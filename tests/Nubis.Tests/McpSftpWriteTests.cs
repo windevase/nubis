@@ -139,31 +139,6 @@ public class McpSftpWriteTests
         Assert.Null(McpSftpRules.ParseMtime(""));
     }
 
-    // ---------- 승인 창 바뀜 요약 ----------
-
-    [Fact]
-    public void 바뀜_요약은_크기와_처음_바뀐_줄을_보인다()
-    {
-        var s = McpSftpRules.DiffSummary("a\nb\nc\n", 6, "a\nB\nc\n", 6);
-        Assert.Contains("처음 바뀐 줄: 2", s);
-        Assert.Contains("- b", s);
-        Assert.Contains("+ B", s);
-    }
-
-    [Fact]
-    public void 새_파일은_앞_줄을_보이고_보이지_않는_문자는_드러낸다()
-    {
-        var s = McpSftpRules.DiffSummary(null, -1, "line1\nx\u202Ey\n", 11);
-        Assert.Contains("새 파일", s);
-        Assert.Contains("+ line1", s);
-        Assert.False(s.Contains('\u202E'));   // 문화권 비교는 이 문자를 무시해 DoesNotContain 이 늘 찾았다고 한다 (서수 비교로 확인)
-        Assert.Contains("\\u{202E}", s);
-    }
-
-    [Fact]
-    public void 같은_내용이면_알린다() =>
-        Assert.Contains("내용이 같음", McpSftpRules.DiffSummary("x\n", 2, "x\n", 2));
-
     // ---------- SftpRaw.LStat (링크 자체의 속성) ----------
 
     [Fact]

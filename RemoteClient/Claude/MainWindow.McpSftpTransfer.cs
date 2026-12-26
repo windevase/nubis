@@ -76,13 +76,17 @@ public partial class MainWindow
             var full = Path.GetFullPath(root).TrimEnd('\\') + "\\";
             var skipped = new List<string>();
             var renamed = new List<string>();
+            var listed = 0;   // 훑은 원격 항목 수 (폴더 포함) — 끝없이 이어지는 목록 · 끝없이 깊은 폴더에서 멈추게
             void Get(string remote, bool isDir, string local, long size)
             {
                 if (!Path.GetFullPath(local).StartsWith(full, StringComparison.OrdinalIgnoreCase)) throw new McpToolException("허용되지 않는 파일 이름이 있어 중단했습니다.");
                 if (isDir)
                 {
                     Directory.CreateDirectory(local);
-                    foreach (var f in c.ListDirectory(remote).Where(f => f.Name is not "." and not ".."))
+                    var entries = SftpListing.Read(c, remote, McpSftpRules.MaxListItems - listed, ct, out var more);
+                    if (more) throw new McpToolException($"폴더의 항목이 {McpSftpRules.MaxListItems}개를 넘어 중단했습니다. 필요한 파일만 골라 받으세요.");
+                    listed += entries.Count;
+                    foreach (var f in entries)
                     {
                         // Windows 는 대소문자를 구분하지 않고 SafeLocalName 이 다른 이름을 같게 만들 수 있다 (A 와 a, a:b 와 a_b) —
                         // 먼저 받은 파일을 덮어쓰지 않게 이미 있으면 번호를 붙인다 (받는 최상위 폴더는 새로 만든 빈 폴더라 있는 것은 이번에 받은 것)
@@ -116,12 +120,9 @@ public partial class MainWindow
                 // 목록의 크기는 받는 동안 늘 수 있다 (자라는 로그) — 쓰는 동안에도 남은 한도·여유 공간을 넘으면 멈춘다
                 var allowed = MaxDownloadBytes - bytes;
                 if (FreeSpace(root) is { } freeNow) allowed = Math.Min(allowed, freeNow - DownloadDiskReserve);
-                using (var fs = File.Create(local))
-                {
+                bytes += McpSftpRules.ReceiveFile(local, fs =>
                     c.DownloadFile(remote, new LimitedWriteStream(new CancellableStream(fs, ct), allowed, () =>
-                        $"받는 중 크기 한도(전체 {SftpPanel.HumanSize(MaxDownloadBytes)}) 또는 디스크 여유 공간(1GB 남김)을 넘어 중단했습니다: {remote}"));
-                    bytes += fs.Length;
-                }
+                        $"받는 중 크기 한도(전체 {SftpPanel.HumanSize(MaxDownloadBytes)}) 또는 디스크 여유 공간(1GB 남김)을 넘어 중단했습니다: {remote}")));
                 count++;   // 다 받은 파일만 센다 (실패 메시지의 진행 상황)
             }
 
