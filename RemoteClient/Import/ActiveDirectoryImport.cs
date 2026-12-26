@@ -202,6 +202,12 @@ public static partial class ActiveDirectoryImport
     internal static string PlainPortWarning(int port) =>
         L.F("LDAP {0} 포트(서명 · 암호화)로 연결했습니다. 이 방식은 서버를 인증서로 확인하지 않으므로 믿을 수 있는 사내망에서만 쓰세요.", port);
 
+    /// <summary>조회 전 승인 창에 넣을 경고: server(없으면 domain)에 LDAPS 가 아닌 포트를 적었을 때만, 아니면 null</summary>
+    internal static string? PlainPortNotice(string? server, string domain) =>
+        SplitServer(string.IsNullOrWhiteSpace(server) ? domain : server).Port is { } port && !IsSslPort(port)
+            ? L.F("⚠ LDAP {0} 포트로 연결합니다. 이 방식은 서버가 진짜 도메인 컨트롤러인지 인증서로 확인하지 않으므로, 믿을 수 있는 사내망에서 직접 지정한 서버일 때만 승인하세요.", port)
+            : null;
+
     /// <summary>연결 실패 안내 — 무엇을 확인해야 하는지, LDAPS 를 쓰지 않는 도메인이면 어떻게 하는지</summary>
     internal static string ConnectFailureMessage(string host, int port, bool tlsFailed)
     {

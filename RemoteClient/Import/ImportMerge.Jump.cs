@@ -75,12 +75,12 @@ public static partial class ImportMerge
         return index.Find(Protocol.Ssh, address, port)?.Id.ToString("N") ?? "new:" + Key(Protocol.Ssh, address, port);
     }
 
-    /// <summary>미리보기 메모에 보일 점프 서버 "이름 (주소:포트)" — 이름만으로는 어떤 서버를 거치는지 알 수 없다</summary>
-    private static string JumpText(object target, ImportDefaults d)
+    /// <summary>미리보기 · 승인 창에 보일 점프 서버 "이름 (주소:포트)" — 이름만으로는 어떤 서버를 거치는지 알 수 없다</summary>
+    private static string JumpLabel(object target, ImportDefaults d)
     {
         string name, address;
         int port;
-        if (target is HostEntry e) (name, address, port) = (e.DisplayName, e.Address, e.Port);
+        if (target is HostEntry e) (name, address, port) = (e.DisplayName, e.EffectiveAddress, e.Port);
         else
         {
             var h = (ImportedHost)target;
@@ -89,7 +89,7 @@ public static partial class ImportMerge
             name = CleanText(h.Name).Trim();
         }
         var at = port == 22 ? address : address.Contains(':') ? $"[{address}]:{port}" : $"{address}:{port}";
-        return L.F("점프 서버 {0}", name.Length == 0 || name.Equals(address, StringComparison.OrdinalIgnoreCase) ? at : $"{name} ({at})");
+        return name.Length == 0 || name.Equals(address, StringComparison.OrdinalIgnoreCase) ? at : $"{name} ({at})";
     }
 
     /// <summary>
@@ -133,7 +133,7 @@ public static partial class ImportMerge
         }
         if (t != null) return t;
         existingSsh ??= new SshLookup(existing);
-        return ResolveJump(spec, new Dictionary<string, HostEntry>(), existingSsh);
+        return ResolveJump(spec, existingSsh);
     }
 
     private static bool CanResolveJump(string spec, HashSet<string> names, JumpAddressSet addrs)

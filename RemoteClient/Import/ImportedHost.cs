@@ -76,6 +76,10 @@ public sealed record ImportedHost
     public string Name { get; init; } = "";
     /// <summary>IP 또는 호스트명 (DNS 이름 포함)</summary>
     public string Address { get; init; } = "";
+    /// <summary>Address 가 공인 IP 이고 사설 IP 도 적혀 있을 때 그 사설 IP (표). PublicIp 와 둘 중 하나만</summary>
+    public string? PrivateIp { get; init; }
+    /// <summary>Address 가 사설 IP 이고 공인 IP 도 적혀 있을 때 그 공인 IP (표)</summary>
+    public string? PublicIp { get; init; }
     /// <summary>포트 (없으면 프로토콜 기본 포트)</summary>
     public int? Port { get; init; }
     /// <summary>SSH / RDP. null = 출처에 정보가 없음 (미리보기에서 포트·OS 로 추정, 기본 SSH)</summary>

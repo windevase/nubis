@@ -25,7 +25,7 @@ internal static partial class McpImport
         return $"+ {TextSanitizer.OneLine(r.NameText)}  {endpoint}" +
                (r.GroupText.Length > 0 ? $"  [{TextSanitizer.OneLine(r.GroupText)}]" : "") +
                (user.Length > 0 ? "  · " + (translate ? L.F("사용자 {0}", user) : $"사용자 {user}") : "") +
-               RdpExtras(r, translate) + JumpExtras(r, translate);
+               OtherAddress(r, translate) + RdpExtras(r, translate) + JumpExtras(r, translate);
     }
 
     /// <summary>갱신으로 실제로 바뀌는 값: "이름: old → new · 사용자명: root → admin"</summary>
@@ -53,14 +53,19 @@ internal static partial class McpImport
         return parts.Count > 0 ? "  · " + string.Join(" · ", parts) : "";
     }
 
+    /// <summary>접속 주소 말고 함께 등록하는 사설 · 공인 IP — 접속에 실패하면 이 주소로도 시도하므로 승인 창 · 감사 로그에 보인다</summary>
+    private static string OtherAddress(ImportRow r, bool translate) =>
+        r.Status != ImportStatus.New || r.Host is not { HasPublicIp: true } h ? ""
+        : "  · " + (translate ? r.OtherAddressText : h.UsePublicIp ? $"사설 {h.Address}" : $"공인 {h.PublicIp}");
+
     /// <summary>
-    /// 새로 등록할 SSH 호스트의 점프 서버 ("  · 점프 서버 bastion", 없으면 ""). 로그인이 점프 서버를 지나가므로
+    /// 새로 등록할 SSH 호스트의 점프 서버 ("  · 점프 서버 bastion (2.2.2.2)", 없으면 ""). 미리보기에서 실제로 연결될 서버의 이름과 주소다. 로그인이 점프 서버를 지나가므로
     /// 승인 창 · 감사 로그에 보인다. 기존 호스트 갱신(~)은 이름·그룹·사용자명만 바꾸므로 붙이지 않는다
     /// </summary>
     public static string JumpExtras(ImportRow r, bool translate)
     {
         if (r.Status != ImportStatus.New || r.Host is not { Protocol: Protocol.Ssh }) return "";
-        if (r.Source.JumpHost is not { Length: > 0 } jump) return "";
+        if ((r.JumpLabel ?? r.Source.JumpHost) is not { Length: > 0 } jump) return "";
         var clean = TextSanitizer.OneLine(jump);
         return "  · " + (translate ? L.F("점프 서버 {0}", clean) : $"점프 서버 {clean}");
     }
@@ -71,7 +76,7 @@ internal static partial class McpImport
 
     /// <summary>등록할 줄 중 SSH 점프 서버를 거치는 새 호스트가 있는지 (승인 창 경고용)</summary>
     public static bool AnyJumpHost(IEnumerable<ImportRow> selected) =>
-        selected.Any(r => r.Status == ImportStatus.New && r.Host is { Protocol: Protocol.Ssh } && r.Source.JumpHost is { Length: > 0 });
+        selected.Any(r => r.Status == ImportStatus.New && r.Host is { Protocol: Protocol.Ssh } && (r.JumpLabel ?? r.Source.JumpHost) is { Length: > 0 });
 
     /// <summary>등록할 줄 중 RD 게이트웨이 또는 SSH 점프 서버를 거치는 새 호스트가 있는지 (승인 창 경고용)</summary>
     public static bool AnyRoutingHost(IEnumerable<ImportRow> selected) =>

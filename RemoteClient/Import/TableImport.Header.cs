@@ -1,4 +1,5 @@
 using System;
+using System.Buffers;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
@@ -23,7 +24,20 @@ public static partial class TableImport
         return sb.ToString();
     }
 
+    /// <summary>열 이름 → 열 종류. 괄호가 있으면 괄호 앞과 안을 따로 본다 ("서버명(Server Name)" · "계정(ID)" · "계정(PW)")</summary>
     private static Field? MapHeader(string header)
+    {
+        if (MapName(header) is { } f) return f;
+        int open = header.IndexOfAny(new[] { '(', '[' });
+        if (open <= 0 || header.Length > 64) return null;
+        var before = MapName(header[..open]);
+        var inside = MapName(header[(open + 1)..].TrimEnd(')', ']', ' '));
+        if (before == Field.Password || inside == Field.Password) return Field.Password;
+        // "서버(IP)" 는 이름이 아니라 주소 열이다
+        return inside == Field.Address && before is (Field.Name or Field.Host) ? inside : before ?? inside;
+    }
+
+    private static Field? MapName(string header)
     {
         var n = NormHeader(header);
         if (n.Length == 0) return null;
@@ -33,13 +47,14 @@ public static partial class TableImport
         // "ID/PW" · "접속 PW" 처럼 줄여 쓴 비밀번호 열
         if (n.Contains("비번") || n.Contains("passphrase") || n is "idpw" or "idpwd" or "idpass" or "rootpw" or "userpw" or "adminpw" || SuffixLoose(header, "pw", "pwd"))
             return Field.Password;
-        if (HeaderNames.TryGetValue(n, out var f)) return f;
+        if (IsNetworkHeader(n)) return null;
+        if (HeaderNames.TryGetValue(n, out var f)) return f == Field.Address && IsWeakAddressHeader(n) ? Field.WeakAddress : f;
         // 흔한 변형: "서버 IP", "관리 IP", "SSH 포트", "접속 계정"
         // 접미사("ip" · "port" · "계정" 등)만 보면 Relationship · Support · Transport · Membership 같은 낱말이 걸린다 —
         // 접미사 앞이 비었거나 허용한 수식어("서버" · "관리" · "ssh" 등)의 연속일 때만 인정한다 (단어 경계)
-        if (SuffixWithQualifiers(n, "ip", "ip주소", "아이피", "ipaddress", "ipaddr", "ipv4address", "ipv6address", "ipv4", "ipv6", "ipv4주소")
+        if (SuffixWithQualifiers(n, "ip", "ip주소", "아이피", "ipaddress", "ipaddr", "ipv4address", "ipv6address", "ipv4", "ipv6", "ipv4주소", "ipv6주소")
             || SuffixLoose(header, "ip", "ip주소", "ip 주소", "아이피", "ip address", "ipv4 address", "ipv6 address", "ipv4"))
-            return Field.Address;
+            return IsWeakAddressHeader(n) ? Field.WeakAddress : Field.Address;
         // "IP(사설)" · "IP 공인" 처럼 IP 가 앞에 오는 형태
         if (n.StartsWith("ip", StringComparison.Ordinal) && (n.Contains("사설") || n.Contains("공인") || n.Contains("내부") || n.Contains("외부")
             || n.EndsWith("private", StringComparison.Ordinal) || n.EndsWith("public", StringComparison.Ordinal)))
@@ -129,7 +144,8 @@ public static partial class TableImport
             if (IsBlank(rows[i])) continue;
             seen++;
             var map = TryHeader(rows[i], out var hasIp);
-            if (hasIp && best >= 0) break;   // 머리글 다음의 데이터가 시작됐다
+            // 머리글 다음의 데이터가 시작됐으면 멈춘다 — 아래에 이어 붙인 다른 표의 머리글을 이 표의 것으로 고르지 않게
+            if (best >= 0 && (hasIp || (map == null && IsDataRow(rows[i], bestMap!)))) break;
             if (map == null)
             {
                 if (hasIp) weakMap = null;
@@ -147,6 +163,10 @@ public static partial class TableImport
         if (best >= 0) return (best, bestMap, bestScore);
         return weakMap != null ? (weak, weakMap, 1) : (-1, null, 0);
     }
+
+    /// <summary>머리글이 아닌 줄의 주소 칸에 주소로 쓸 값(호스트명 · 짧은 이름 포함)이 있는가</summary>
+    private static bool IsDataRow(List<string> row, Dictionary<Field, List<int>> map) =>
+        map.TryGetValue(Field.Address, out var idx) && idx.Any(i => NarrowValue(row, i) is { } v && ImportMerge.IsValidAddress(ImportMerge.SplitHostPort(v).Host));
 
     /// <summary>한 행을 머리글로 읽어 본다. IP · 포트 같은 값이 있거나 아는 열 이름이 없으면 null</summary>
     private static Dictionary<Field, List<int>>? TryHeader(List<string> row, out bool hasIp)
@@ -171,35 +191,106 @@ public static partial class TableImport
         if (map.Remove(Field.Id, out var id) && map.ContainsKey(Field.Password) && !map.ContainsKey(Field.User)) map[Field.User] = id;
         // Host 열은 따로 IP 열이 없으면 주소 열이다
         if (!map.ContainsKey(Field.Address) && map.Remove(Field.Host, out var host)) map[Field.Address] = host;
+        // DNS · iLO · 점프 서버 IP 열은 다른 주소 열이 없을 때만 주소 열이다
+        if (map.Remove(Field.WeakAddress, out var weak) && !map.ContainsKey(Field.Address)) map[Field.Address] = weak;
         return map.Count > 0 ? map : null;
     }
 
-    /// <summary>IP 열이 전부 비어 있고 Host 열에만 값이 있으면 Host 를 주소 열로 쓴다</summary>
-    private static void UseHostWhenNoIp(List<List<string>> rows, int headerRow, Dictionary<Field, List<int>> map)
+    /// <summary>
+    /// 표를 머리글 단위로 나눈다. 한 번에 붙인 표가 여러 개면(머리글이 다시 나오면) 표마다 자기 머리글로 읽는다
+    /// </summary>
+    private static List<Section> SplitSections(List<List<string>> rows, int headerRow, Dictionary<Field, List<int>> map)
     {
-        if (!map.ContainsKey(Field.Host)) return;
-        var idx = map[Field.Address];
+        var starts = new List<(int Row, List<string> Header, Dictionary<Field, List<int>> Map)>();
+        var header = rows[headerRow];
+        if (MergeUpperHeader(rows, headerRow, map) is { } merged) (header, map) = merged;
+        starts.Add((headerRow, header, map));
         for (int r = headerRow + 1; r < rows.Count; r++)
-            foreach (var i in idx)
-                if (i < rows[r].Count && Narrow(rows[r][i]).Trim() is { Length: > 0 } v && !IsPlaceholder(v)) return;
-        map.Remove(Field.Host, out var host);
-        map[Field.Address] = host!;
+            if (IsNextHeader(rows[r], out var next)) starts.Add((r, rows[r], next!));
+
+        var sections = new List<Section>(starts.Count);
+        for (int i = 0; i < starts.Count; i++)
+        {
+            var s = new Section { HeaderRow = starts[i].Row, End = i + 1 < starts.Count ? starts[i + 1].Row : rows.Count, Header = starts[i].Header, Map = starts[i].Map };
+            s.NoAddressColumn = !s.Map.ContainsKey(Field.Address);
+            ResolveHostUse(rows, s);
+            sections.Add(s);
+        }
+        return sections;
+    }
+
+    /// <summary>주소 열 이름에 반드시 들어 있는 낱말 — 데이터 줄을 칸마다 해석하지 않고 거른다</summary>
+    private static readonly SearchValues<string> AddressHeaderWords =
+        SearchValues.Create(["ip", "addr", "host", "fqdn", "dns", "주소", "아이피", "호스트"], StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>데이터 사이에 다시 나온 머리글인가: 주소 열 이름을 포함해 아는 열이 둘 이상이고 주소 · 숫자 값이 없는 줄</summary>
+    private static bool IsNextHeader(List<string> row, out Dictionary<Field, List<int>>? map)
+    {
+        map = null;
+        bool addressWord = false;
+        foreach (var c in row)
+        {
+            if (c.Length < 2) continue;
+            if (c.Length > 64 || char.IsAsciiDigit(c[0])) return false;   // 데이터 줄은 대개 여기서 끝난다
+            addressWord = addressWord || c.AsSpan().ContainsAny(AddressHeaderWords);
+        }
+        if (!addressWord) return false;
+        map = TryHeader(row, out _);
+        return map is { Count: > 1 } && map.ContainsKey(Field.Address) && !row.Any(c => LooksLikeAddress(c));
+    }
+
+    /// <summary>
+    /// 두 단 머리글(윗줄 "서버명 · 네트워크 · 계정", 아랫줄 "(빈 칸) · IP · Port · ID · PW"): 아랫줄의 빈 칸을 윗줄 이름으로 채워 다시 읽는다.
+    /// 이미 찾은 종류의 열은 채우지 않는다. 채울 것이 없으면 null
+    /// </summary>
+    private static (List<string> Header, Dictionary<Field, List<int>> Map)? MergeUpperHeader(List<List<string>> rows, int headerRow, Dictionary<Field, List<int>> map)
+    {
+        if (headerRow == 0) return null;
+        var (upper, lower) = (rows[headerRow - 1], rows[headerRow]);
+        if (upper.Count(c => c.Trim().Length > 0) < 2 || AddressIndex(upper.Select(c => Narrow(c).Trim()).ToList()) >= 0) return null;
+        var merged = new List<string>(lower);
+        while (merged.Count < upper.Count) merged.Add("");
+        bool filled = false;
+        for (int i = 0; i < upper.Count; i++)
+        {
+            if (merged[i].Trim().Length > 0 || upper[i].Trim().Length == 0) continue;
+            if (MapHeader(Narrow(upper[i]).Trim()) is { } f && map.ContainsKey(f)) continue;
+            merged[i] = upper[i];
+            filled = true;
+        }
+        return filled && TryHeader(merged, out _) is { } both && both.Count >= map.Count && both.ContainsKey(Field.Address) == map.ContainsKey(Field.Address) ? (merged, both) : null;
     }
 
     private static readonly HashSet<string> SerialHeaders = new(StringComparer.Ordinal) { "", "no", "번호", "순번", "연번", "id", "seq", "index" };
 
     /// <summary>가져오지 않는 열 이름 (경고용, 순번 열은 뺌). Host 는 이름 · IP 열이 따로 있을 때 쓰지 않는다</summary>
-    private static List<string> UnusedHeaders(List<string> header, Dictionary<Field, List<int>> map)
+    private static IEnumerable<string> UnusedHeaders(List<List<string>> rows, Section s)
     {
-        var used = new HashSet<int>(map.Where(kv => kv.Key != Field.Host || !map.ContainsKey(Field.Name)).SelectMany(kv => kv.Value));
-        var list = new List<string>();
-        for (int i = 0; i < header.Count; i++)
+        var used = new HashSet<int>(s.Map.Where(kv => kv.Key != Field.Host || s.HostUse != HostUse.None || !s.Map.ContainsKey(Field.Name)).SelectMany(kv => kv.Value));
+        for (int i = 0; i < s.Header.Count; i++)
         {
-            var h = OneLine(Narrow(header[i]));
-            if (h == null || used.Contains(i) || SerialHeaders.Contains(NormHeader(h))) continue;
-            list.Add(h.Length > 40 ? h[..40] + "…" : h);
+            if (used.Contains(i) || ShownHeader(s, i) is not { } h) continue;
+            var n = NormHeader(h);
+            // "ID" 열은 관리 번호면 알리지 않지만, 값이 root · ubuntu 같은 글자면 쓰지 않았다고 알린다
+            if (SerialHeaders.Contains(n) && !(n == "id" && HasTextValue(rows, s, i))) continue;
+            yield return h;
         }
-        return list;
+    }
+
+    private static bool HasTextValue(List<List<string>> rows, Section s, int column)
+    {
+        for (int r = s.HeaderRow + 1; r < s.End; r++)
+            if (NarrowValue(rows[r], column) is { } v && !v.Any(char.IsAsciiDigit)) return true;
+        return false;
+    }
+
+    private static string? ShownHeader(Section s, int column) =>
+        column < s.Header.Count && OneLine(Narrow(s.Header[column])) is { } h ? h.Length > 40 ? h[..40] + "…" : h : null;
+
+    private static string JoinHeaders(IReadOnlyCollection<string> names)
+    {
+        const int maxShown = 15;
+        return string.Join(", ", names.Take(maxShown)) + (names.Count > maxShown ? ", …" : "");
     }
 
     /// <summary>머리글 없는 표에서 줄마다 1씩 늘어나는 숫자 열(순번). 1024 이상으로 시작하면 NAT 포트(2201 · 2202…)일 수 있어 뺀다</summary>

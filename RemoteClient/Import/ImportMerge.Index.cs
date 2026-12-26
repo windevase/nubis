@@ -49,38 +49,59 @@ public static partial class ImportMerge
         public HostEntry? Find(Protocol protocol, string address, int port) =>
             _map.TryGetValue(IndexKey(protocol, address.Trim(), port), out var list) ? list[0] : null;
 
-        /// <summary>
-        /// 점프 서버까지 따져 찾기: 같은 점프 서버를 거치는 호스트가 우선, 다음은 점프 서버가 없거나 이름이 같은 호스트.
-        /// 양쪽 다 점프 서버가 있고 서로 다르면 다른 서버다 (사이트마다 겹치는 사설 IP). jumpId 가 null 이면 구별하지 않는다
-        /// </summary>
-        public HostEntry? Find(Protocol protocol, string address, int port, string? jumpId, string name, Func<HostEntry, string?> jumpOf)
-        {
-            if (jumpId == null) return Find(protocol, address, port);
-            if (!_map.TryGetValue(IndexKey(protocol, address.Trim(), port), out var list)) return null;
-            HostEntry? loose = null;
-            foreach (var h in list)
-            {
-                var j = jumpOf(h);
-                if (j == jumpId) return h;
-                if (loose == null && (j == null || (name.Length > 0 && h.Label.Trim().Equals(name, StringComparison.OrdinalIgnoreCase)))) loose = h;
-            }
-            return loose;
-        }
+        /// <summary>종류 · 포트 · 주소가 같은 호스트 모두 (목록 순서)</summary>
+        public IReadOnlyList<HostEntry> Candidates(HostEntry h) =>
+            _map.TryGetValue(IndexKey(h.Protocol, h.EffectiveAddress.Trim(), h.Port), out var list) ? list : Array.Empty<HostEntry>();
 
         private static string IndexKey(Protocol p, string address, int port) =>
             ((int)p).ToString(System.Globalization.CultureInfo.InvariantCulture) + "|" + port.ToString(System.Globalization.CultureInfo.InvariantCulture) + "|" + address;
     }
 
-    /// <summary>점프 서버 찾기: 가져온 이름 → 목록의 이름 → 주소(·포트). SSH 호스트만</summary>
-    private static HostEntry? ResolveJump(string spec, Dictionary<string, HostEntry> byName, SshLookup ssh)
+    /// <summary>목록의 호스트와 짝지은 결과. TakenBy = 맞는 호스트가 있지만 (다른 주소로 적힌) 앞 줄이 이미 차지함</summary>
+    private readonly record struct ExistingMatch(HostEntry? Match, HostEntry? TakenBy);
+
+    /// <summary>
+    /// 가져온 줄들을 목록의 같은 호스트와 짝짓는다 (미리보기와 Apply 가 같이 쓴다). 사이트마다 사설 IP 가 겹칠 수 있으므로
+    /// 점프 서버와 이름이 모두 같은 것 → 점프 서버가 같은 것 → 이름이 같은 것 → 둘 중 한쪽에 점프 서버가 없는 것 순으로 고르고,
+    /// 한 호스트는 한 줄에만 맞춘다 — 두 줄이 같은 호스트를 갱신해 다른 서버의 이름으로 바꾸지 않게.
+    /// 점프 서버가 서로 다른 같은 주소의 앞 줄이 차지했으면 남은 줄은 새 서버다
+    /// </summary>
+    private static ExistingMatch[] MatchExisting(IReadOnlyList<(HostEntry Host, string? JumpId)> rows, ExistingIndex index)
     {
-        if (byName.TryGetValue(spec, out var named) && named.Protocol == Protocol.Ssh) return named;
+        var result = new ExistingMatch[rows.Count];
+        var claimed = new Dictionary<HostEntry, string>(ReferenceEqualityComparer.Instance);   // 호스트 → 차지한 줄의 키
+        for (var tier = 0; tier < 4; tier++)
+            for (var i = 0; i < rows.Count; i++)
+            {
+                if (result[i].Match != null) continue;
+                var (host, jumpId) = rows[i];
+                foreach (var c in index.Candidates(host))
+                {
+                    var jump = c.JumpHostId?.ToString("N");
+                    var sameJump = jumpId != null && jump == jumpId;
+                    var sameName = host.Label.Length > 0 && c.Label.Trim().Equals(host.Label, StringComparison.OrdinalIgnoreCase);
+                    if (!(tier switch { 0 => sameJump && sameName, 1 => sameJump, 2 => sameName, _ => jumpId == null || jump == null })) continue;
+                    // 클라우드 호스트는 바꾸지 않으므로 여러 줄(사설 · 공인 주소)에 맞아도 된다
+                    if (claimed.TryGetValue(c, out var by) && !c.IsCloud)
+                    {
+                        if (by != Key(host)) result[i] = new ExistingMatch(null, result[i].TakenBy ?? c);
+                        continue;
+                    }
+                    claimed[c] = Key(host);
+                    result[i] = new ExistingMatch(c, null);
+                    break;
+                }
+            }
+        return result;
+    }
+
+    /// <summary>점프 서버 찾기: 목록의 이름 → 주소(·포트). SSH 호스트만</summary>
+    private static HostEntry? ResolveJump(string spec, SshLookup ssh)
+    {
         if (ssh.ByLabel(spec) is { } byLabel) return byLabel;
         var (host, port) = ParseJumpSpec(spec);
         if (host.Length == 0) return null;
-        if (byName.TryGetValue(host, out var named2) && named2.Protocol == Protocol.Ssh) return named2;
-        if (ssh.ByLabel(host) is { } byLabel2) return byLabel2;
-        return ssh.ByAddress(host, port);
+        return ssh.ByLabel(host) ?? ssh.ByAddress(host, port);
     }
 
     /// <summary>
