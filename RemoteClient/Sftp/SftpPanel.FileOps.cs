@@ -32,7 +32,7 @@ public partial class SftpPanel
     {
         if (FileList.SelectedItem is not SftpItem item) return;
         var cwd = _cwd;
-        var name = PromptDialog.Ask(Window.GetWindow(this), L.T("이름 변경"), item.FullName, item.Name);
+        var name = PromptDialog.Ask(Window.GetWindow(this), L.T("이름 변경"), item.FullName, item.Name, fileName: !item.IsDir);
         if (string.IsNullOrEmpty(name) || name == item.Name) return;
         // "/" 가 들어가면 다른 폴더로 옮겨지고, ".." 등은 엉뚱한 경로가 된다
         if (ValidateRemoteName(name) is { } invalid) { Dialog.Show(Window.GetWindow(this)!, invalid, L.T("이름 변경")); return; }

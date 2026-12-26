@@ -2,6 +2,7 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:l="clr-namespace:Nubis"
+        l:DialogFit.Enabled="True" MaxHeight="920" PreviewKeyDown="OnPreviewKeys"
         Title="{l:Tr 'Claude 실행 승인'}" Width="660" SizeToContent="Height" WindowStyle="None" ResizeMode="NoResize"
         AllowsTransparency="True" Background="Transparent" ShowInTaskbar="True" Topmost="True"
         WindowStartupLocation="CenterOwner" FontFamily="{StaticResource UiFont}" Foreground="{StaticResource TextPrimary}" FontSize="13">
@@ -11,83 +12,94 @@
             CornerRadius="{StaticResource RadiusXl}" Margin="20,14,20,26" Effect="{StaticResource Shadow16}"
             MouseLeftButtonDown="OnDrag">
         <Grid>
+            <!-- 제목 · 경고 · 버튼은 고정, 설명 · 대상 · 명령만 함께 스크롤한다. 창이 화면보다 커지지 않고(DialogFit) 버튼이 늘 보이며,
+                 내용이 넘치면 "아래에 더 있음" 을 띄우고 끝까지 내려 보기 전에는 실행 버튼이 켜지지 않는다 (ScrollEndWatcher) -->
             <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="*"/>
+                <RowDefinition Height="Auto"/>
                 <RowDefinition Height="Auto"/>
                 <RowDefinition Height="Auto"/>
             </Grid.RowDefinitions>
 
-            <StackPanel Margin="{StaticResource PadDialog}">
-                <!-- 제목 줄: 경고 타일 + 제목, 그 아래 도구 이름 배지 · 대기 건수 알약 -->
+            <!-- 제목 줄: 경고 타일 + 제목, 그 아래 도구 이름 배지 · 대기 건수 알약 -->
+            <Grid Margin="24,22,24,14">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <Border x:Name="IconTile" Width="36" Height="36" CornerRadius="18" Background="{StaticResource WarningSubtle}"
+                        VerticalAlignment="Top" Margin="0,0,14,0">
+                    <TextBlock x:Name="IconGlyph" Text="&#xE7BA;" FontFamily="{StaticResource IconFont}" FontSize="16"
+                               Foreground="{StaticResource Warning}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                </Border>
+                <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                    <TextBlock x:Name="TitleText" Style="{StaticResource TextSubtitle}" TextWrapping="Wrap"
+                               MaxHeight="76" TextTrimming="CharacterEllipsis"/>
+                    <WrapPanel Margin="0,6,0,0">
+                        <!-- 요청한 MCP 도구 이름 -->
+                        <Border x:Name="ToolBadge" Background="{StaticResource Layer3Bg}" BorderBrush="{StaticResource Stroke}" BorderThickness="1"
+                                CornerRadius="{StaticResource RadiusSm}" Padding="7,2" Margin="0,0,8,0" Visibility="Collapsed">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="&#xE943;" FontFamily="{StaticResource IconFont}" FontSize="11" Foreground="{StaticResource TextTertiary}"
+                                           VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                <TextBlock x:Name="ToolText" FontFamily="{StaticResource MonoFont}" FontSize="11.5" Foreground="{StaticResource TextSecondary}"
+                                           VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </Border>
+                        <!-- 뒤에 기다리는 승인 요청 수 (0 이면 숨김 — SetWaiting) -->
+                        <Border x:Name="QueuePill" Background="{StaticResource WarningSubtle}" CornerRadius="9" Padding="9,2" Visibility="Collapsed">
+                            <TextBlock x:Name="QueueText" Foreground="{StaticResource Warning}" FontSize="11.5" FontWeight="SemiBold"
+                                       VerticalAlignment="Center" Visibility="Collapsed"/>
+                        </Border>
+                    </WrapPanel>
+                </StackPanel>
+            </Grid>
+
+            <ScrollViewer x:Name="Body" Grid.Row="1" VerticalScrollBarVisibility="Auto" Focusable="False">
+            <StackPanel x:Name="BodyPanel" Margin="24,2,24,16">
+                <TextBlock x:Name="DescText" Style="{StaticResource TextBody}" Foreground="{StaticResource DialogText}"
+                           TextWrapping="Wrap" LineHeight="20"/>
+
+                <!-- 대상: 고정폭 · 줄마다 한 대상. 대상이 많으면 명령을 먼저 보인다 (Ask 가 순서를 바꾼다) -->
+                <StackPanel x:Name="TargetsSection" Margin="0,18,0,0">
+                <TextBlock x:Name="TargetsLabel" Style="{StaticResource TextOverline}" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,6"/>
+                <Border Background="{StaticResource Layer3Bg}" CornerRadius="{StaticResource RadiusLg}" BorderBrush="{StaticResource Stroke}" BorderThickness="1">
+                    <TextBlock x:Name="TargetsText" Margin="12,9" FontFamily="{StaticResource MonoFont}" FontSize="12"
+                               Foreground="{StaticResource DialogText}" TextWrapping="Wrap" LineHeight="19"/>
+                </Border>
+                </StackPanel>
+
+                <!-- 명령: 안쪽으로 파인 코드 상자 (고정폭 · 줄바꿈, 읽기 전용이지만 선택·복사 가능). 자체 스크롤 없이 전체를 펼친다 -->
+                <TextBlock x:Name="CommandLabel" Text="{l:Tr '명령'}" Style="{StaticResource TextOverline}" Foreground="{StaticResource TextSecondary}" Margin="0,16,0,6"/>
+                <TextBox x:Name="CommandBox" IsReadOnly="True" Height="Auto" MinHeight="44" Padding="12,10"
+                         AutomationProperties.LabeledBy="{Binding ElementName=CommandLabel}"
+                         Background="{StaticResource Layer3Bg}" BorderBrush="{StaticResource Stroke}" Foreground="{StaticResource TextPrimary}"
+                         l:Ui.CornerRadius="{StaticResource RadiusLg}"
+                         FontFamily="{StaticResource MonoFont}" FontSize="12.5" TextWrapping="Wrap"
+                         VerticalContentAlignment="Top" AcceptsReturn="True"/>
+            </StackPanel>
+            </ScrollViewer>
+
+            <!-- 아래에 가려진 내용이 있으면: 남은 줄 수 + 끝까지 봐야 실행할 수 있다는 안내 (누르면 한 화면 아래로) -->
+            <Button x:Name="MoreBar" Grid.Row="2" Style="{StaticResource MoreBelowButton}" Click="OnMoreBelow" Visibility="Collapsed"/>
+
+            <!-- 경고 띠 (위험 명령 · 보이지 않는 제어 문자) -->
+            <Border x:Name="WarnBox" Grid.Row="3" Background="{StaticResource DangerSubtle}" CornerRadius="{StaticResource RadiusLg}" Padding="12,10"
+                    Margin="24,0,24,14" Visibility="Collapsed">
                 <Grid>
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto"/>
                         <ColumnDefinition Width="*"/>
                     </Grid.ColumnDefinitions>
-                    <Border x:Name="IconTile" Width="36" Height="36" CornerRadius="18" Background="{StaticResource WarningSubtle}"
-                            VerticalAlignment="Top" Margin="0,0,14,0">
-                        <TextBlock x:Name="IconGlyph" Text="&#xE7BA;" FontFamily="{StaticResource IconFont}" FontSize="16"
-                                   Foreground="{StaticResource Warning}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                    </Border>
-                    <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                        <TextBlock x:Name="TitleText" Style="{StaticResource TextSubtitle}" TextWrapping="Wrap"/>
-                        <WrapPanel Margin="0,6,0,0">
-                            <!-- 요청한 MCP 도구 이름 -->
-                            <Border x:Name="ToolBadge" Background="{StaticResource Layer3Bg}" BorderBrush="{StaticResource Stroke}" BorderThickness="1"
-                                    CornerRadius="{StaticResource RadiusSm}" Padding="7,2" Margin="0,0,8,0" Visibility="Collapsed">
-                                <StackPanel Orientation="Horizontal">
-                                    <TextBlock Text="&#xE943;" FontFamily="{StaticResource IconFont}" FontSize="11" Foreground="{StaticResource TextTertiary}"
-                                               VerticalAlignment="Center" Margin="0,0,6,0"/>
-                                    <TextBlock x:Name="ToolText" FontFamily="{StaticResource MonoFont}" FontSize="11.5" Foreground="{StaticResource TextSecondary}"
-                                               VerticalAlignment="Center"/>
-                                </StackPanel>
-                            </Border>
-                            <!-- 뒤에 기다리는 승인 요청 수 (0 이면 숨김 — SetWaiting) -->
-                            <Border x:Name="QueuePill" Background="{StaticResource WarningSubtle}" CornerRadius="9" Padding="9,2" Visibility="Collapsed">
-                                <TextBlock x:Name="QueueText" Foreground="{StaticResource Warning}" FontSize="11.5" FontWeight="SemiBold"
-                                           VerticalAlignment="Center" Visibility="Collapsed"/>
-                            </Border>
-                        </WrapPanel>
-                    </StackPanel>
+                    <TextBlock Text="&#xEA39;" FontFamily="{StaticResource IconFont}" FontSize="14" Foreground="{StaticResource Danger}"
+                               VerticalAlignment="Top" Margin="0,2,10,0"/>
+                    <TextBlock x:Name="WarnText" Grid.Column="1" Foreground="{StaticResource DangerHover}" TextWrapping="Wrap" LineHeight="19"/>
                 </Grid>
-
-                <TextBlock x:Name="DescText" Style="{StaticResource TextBody}" Foreground="{StaticResource DialogText}" Margin="0,16,0,0"
-                           TextWrapping="Wrap" LineHeight="20"/>
-
-                <!-- 대상: 고정폭 · 줄마다 한 대상 · 길면 스크롤 -->
-                <TextBlock x:Name="TargetsLabel" Style="{StaticResource TextOverline}" Foreground="{StaticResource TextSecondary}" Margin="0,18,0,6"/>
-                <Border Background="{StaticResource Layer3Bg}" CornerRadius="{StaticResource RadiusLg}" BorderBrush="{StaticResource Stroke}" BorderThickness="1"
-                        MaxHeight="180">
-                    <ScrollViewer VerticalScrollBarVisibility="Auto" Focusable="False">
-                        <TextBlock x:Name="TargetsText" Margin="12,9" FontFamily="{StaticResource MonoFont}" FontSize="12"
-                                   Foreground="{StaticResource DialogText}" TextWrapping="Wrap" LineHeight="19"/>
-                    </ScrollViewer>
-                </Border>
-
-                <!-- 명령: 안쪽으로 파인 코드 상자 (고정폭 · 줄바꿈 · 스크롤, 읽기 전용이지만 선택·복사 가능) -->
-                <TextBlock Text="{l:Tr '명령'}" Style="{StaticResource TextOverline}" Foreground="{StaticResource TextSecondary}" Margin="0,16,0,6"/>
-                <TextBox x:Name="CommandBox" IsReadOnly="True" Height="Auto" MinHeight="44" MaxHeight="240" Padding="12,10"
-                         Background="{StaticResource Layer3Bg}" BorderBrush="{StaticResource Stroke}" Foreground="{StaticResource TextPrimary}"
-                         l:Ui.CornerRadius="{StaticResource RadiusLg}"
-                         FontFamily="{StaticResource MonoFont}" FontSize="12.5" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto"
-                         VerticalContentAlignment="Top" AcceptsReturn="True"/>
-
-                <!-- 경고 띠 (위험 명령 · 보이지 않는 제어 문자) -->
-                <Border x:Name="WarnBox" Background="{StaticResource DangerSubtle}" CornerRadius="{StaticResource RadiusLg}" Padding="12,10"
-                        Margin="0,12,0,0" Visibility="Collapsed">
-                    <Grid>
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="Auto"/>
-                            <ColumnDefinition Width="*"/>
-                        </Grid.ColumnDefinitions>
-                        <TextBlock Text="&#xEA39;" FontFamily="{StaticResource IconFont}" FontSize="14" Foreground="{StaticResource Danger}"
-                                   VerticalAlignment="Top" Margin="0,2,10,0"/>
-                        <TextBlock x:Name="WarnText" Grid.Column="1" Foreground="{StaticResource DangerHover}" TextWrapping="Wrap" LineHeight="19"/>
-                    </Grid>
-                </Border>
-            </StackPanel>
+            </Border>
 
             <!-- 버튼 띠: 거부(Esc) = 보조, 실행 = 주 동작 (창이 뜨거나 활성화될 때마다 1.5초 잠김) -->
-            <Border Grid.Row="1" Background="{StaticResource Layer2Bg}" BorderBrush="{StaticResource StrokeSubtle}" BorderThickness="0,1,0,0"
+            <Border Grid.Row="4" Background="{StaticResource Layer2Bg}" BorderBrush="{StaticResource StrokeSubtle}" BorderThickness="0,1,0,0"
                     CornerRadius="0,0,11,11" Padding="24,14,24,14">
                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
                     <Button Content="{l:Tr '거부'}" Style="{StaticResource GhostButton}" Margin="0,0,8,0" IsCancel="True" MinWidth="100"/>

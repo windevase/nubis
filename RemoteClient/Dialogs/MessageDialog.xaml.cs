@@ -12,7 +12,30 @@ public partial class MessageDialog : Window
 
     public MessageBoxResult Result { get; private set; } = MessageBoxResult.None;
 
-    private MessageDialog() => InitializeComponent();
+    private readonly ScrollEndWatcher _scroll;
+    // 경고 확인(예/아니요)은 내용을 끝까지 내려 봐야 "예" 가 켜진다 — 긴 목록 뒤쪽(예: 가져올 kubeconfig 의 exec 명령)을 못 본 채 승인하지 않게
+    private bool _mustReadAll;
+
+    private MessageDialog()
+    {
+        InitializeComponent();
+        _scroll = new ScrollEndWatcher(Body);
+        _scroll.Changed += UpdateMoreBar;
+        PreviewKeyDown += (_, e) => { if (_scroll.HandleKey(e.Key, DetailBox.IsKeyboardFocusWithin)) e.Handled = true; };
+    }
+
+    private void UpdateMoreBar()
+    {
+        var show = !_scroll.EndReached && _scroll.LinesBelow > 0;
+        if (show)
+            MoreBar.Content = _mustReadAll
+                ? L.F("▼ 아래에 더 있습니다 (약 {0}줄) — 끝까지 내려 확인해야 계속할 수 있습니다", _scroll.LinesBelow)
+                : L.F("▼ 아래에 더 있습니다 (약 {0}줄)", _scroll.LinesBelow);
+        MoreBar.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        if (_mustReadAll) PrimaryButton.IsEnabled = !show;
+    }
+
+    private void OnMoreBelow(object sender, RoutedEventArgs e) => _scroll.PageDown();
 
     /// <summary>
     /// 버튼 문구를 직접 정하는 선택 창. 0 = primary, 1 = secondary, 2 = extra, -1 = 닫기(Esc).
@@ -145,7 +168,8 @@ public partial class MessageDialog : Window
         }
 
         // 경고성 질문은 Enter 로 바로 승인되지 않게 (버튼을 직접 눌러야 함), 그 외에는 Enter = 기본 버튼
-        dlg.PrimaryButton.IsDefault = !(icon == MessageBoxImage.Warning && buttons != MessageBoxButton.OK);
+        dlg._mustReadAll = icon == MessageBoxImage.Warning && buttons != MessageBoxButton.OK;
+        dlg.PrimaryButton.IsDefault = !dlg._mustReadAll;
         dlg.Loaded += (_, _) => (dlg.PrimaryButton.IsDefault ? dlg.PrimaryButton : (UIElement)dlg.SecondaryButton).Focus();
     }
 
