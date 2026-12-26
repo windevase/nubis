@@ -103,7 +103,7 @@ public sealed class Loop1CoreTests : IDisposable
         Assert.True(bad.AutoApproveReadOnly);
         Assert.Equal(@"C:\me\config", bad.CloudPaths["Aws"]);
         Assert.Equal(20, bad.FontSize);   // 나머지 설정은 그대로
-        Assert.Contains(reset, r => r.Contains("evil.exe"));
+        Assert.Contains(reset, r => r.Value.Contains("evil.exe"));
 
         var noSeal = Read();
         noSeal.TrustSeal = null;

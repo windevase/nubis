@@ -78,17 +78,12 @@ internal static class DataDirGuard
 
     /// <summary>
     /// 다른 사용자가 이 폴더·파일(폴더면 새로 생길 하위 항목 포함)을 고칠 수 있는지: 소유자가 남이거나 쓰기 권한이 있음, 권한이 없는 파일 시스템(FAT · exFAT).
-    /// 권한을 읽지 못하면 true. 신뢰 판단은 모두 이 함수를 쓴다 (설정 · Claude 작업 폴더)
+    /// 권한을 읽지 못하면 true. 신뢰 판단은 모두 이 함수를 쓴다 (설정 · Claude 작업 폴더).
+    /// 네트워크 경로에서는 넓은 그룹만 다른 사용자로 본다 — 회사의 폴더 리디렉션은 관리 그룹이 다양해 기본 위치를 쓰는 사용자에게 늘 경고가 뜬다
     /// </summary>
     internal static bool CanOthersWrite(string path) => Grants(path, WriteMask);
 
-    /// <summary>다른 사용자가 이 폴더·파일(폴더면 새로 생길 하위 항목 포함)을 고칠 수 있는지. 권한을 읽지 못하거나 권한이 없는 파일 시스템(FAT)이면 true</summary>
-    /// <param name="broadGroupsOnlyOnNetwork">
-    /// 네트워크 경로에서는 넓은 그룹만 다른 사용자로 본다 — 회사의 폴더 리디렉션은 관리 그룹이 다양해 기본 위치를 쓰는 사용자에게 늘 경고가 뜬다
-    /// </param>
-    internal static bool CanOthersWrite(string path, bool broadGroupsOnlyOnNetwork = false) => Grants(path, WriteMask, broadGroupsOnlyOnNetwork);
-
-    private static bool Grants(string path, int mask, bool broadGroupsOnlyOnNetwork = false)
+    private static bool Grants(string path, int mask)
     {
         try
         {
@@ -139,6 +134,7 @@ internal static class DataDirGuard
             if (recorded && Grants(dir, WriteMask | ReadMask) && CanNarrow(dir) && OnlyNubisFiles(dir)) Narrow(dir);
         }
         if (CanOthersWrite(dir)) DataDirTrust.MarkExposed(dir);
+        DataDirTrust.NoteArrival(dir, overridden: true);
     }
 
     private static bool CanNarrow(string dir)
@@ -180,19 +176,21 @@ internal static class DataDirGuard
     internal static bool IsOpenToOthers(string dir) => DataDirTrust.WasExposed(dir) && CanOthersWrite(dir);
 
     /// <summary>지금 다른 사용자가 이 파일·폴더를 고칠 수 있는지: 자신(있으면)과 데이터 폴더까지의 상위 폴더 권한</summary>
-    internal static bool IsOpenNow(string path)
+    internal static bool IsOpenNow(string path) => OpenPaths(path).Any();
+
+    /// <summary><see cref="IsOpenNow"/> 가 보는 것 중 지금 다른 사용자가 고칠 수 있는 경로</summary>
+    internal static IEnumerable<string> OpenPaths(string path)
     {
         var key = DataDirTrust.KeyOf(path);
-        if ((File.Exists(key) || Directory.Exists(key)) && CanOthersWrite(key)) return true;
+        if ((File.Exists(key) || Directory.Exists(key)) && CanOthersWrite(key)) yield return key;
         string[] roots;
         lock (Prepared) roots = Prepared.Where(r => key.StartsWith(r + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)).ToArray();
         var top = roots.Length == 0 ? 0 : roots.Min(r => r.Length);
         for (var d = Path.GetDirectoryName(key); !string.IsNullOrEmpty(d) && d.Length >= top; d = Path.GetDirectoryName(d))
         {
-            if (Directory.Exists(d) && CanOthersWrite(d)) return true;
+            if (Directory.Exists(d) && CanOthersWrite(d)) yield return d;
             if (top == 0) break;   // 준비한 데이터 폴더 밖 — 바로 위 폴더만
         }
-        return false;
     }
 
     /// <summary>이 settings.json 을 다른 사용자가 고쳤을 수 있는지: 지금 열려 있거나, 열려 있던 폴더(상위 포함)에 있고 아직 확인하지 않음</summary>

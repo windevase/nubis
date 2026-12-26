@@ -41,15 +41,23 @@ internal static class SingleInstance
 
     /// <summary>
     /// 이름은 폴더 경로에서 계산할 수 있어, 같은 PC 의 다른 사용자가 그 이름의 뮤텍스를 먼저 만들어 쥐고 앱이 시작되지 못하게 할 수 있다.
-    /// 그래서 소유자가 우리(현재 사용자 · 관리자)가 아닌 뮤텍스는 무시하고 데이터 폴더 안의 잠금 파일로 한 인스턴스를 지킨다.
+    /// 그래서 소유자가 우리(현재 사용자 · 관리자)가 아닌 뮤텍스와 그 이름의 다른 개체(이벤트 등)는 무시하고 데이터 폴더 안의 잠금 파일로 한 인스턴스를 지킨다.
     /// </summary>
     internal static bool TryAcquire(string rootDir, int waitMs, Func<Mutex, bool> isOurs, out IDisposable? held)
     {
         held = null;
         var deadline = Environment.TickCount64 + waitMs;
         Mutex m;
-        try { m = new Mutex(false, @"Global\" + Id(rootDir)); }
-        catch (UnauthorizedAccessException) { m = new Mutex(false, @"Local\" + Id(rootDir)); }
+        try
+        {
+            try { m = new Mutex(false, @"Global\" + Id(rootDir)); }
+            catch (UnauthorizedAccessException) { m = new Mutex(false, @"Local\" + Id(rootDir)); }
+        }
+        // 같은 이름의 이벤트·세마포어 등 다른 종류의 개체가 있다 — 우리는 뮤텍스만 만들므로 남이 차지한 것이다
+        catch (Exception ex) when (ex is WaitHandleCannotBeOpenedException or UnauthorizedAccessException)
+        {
+            return TryLockFile(rootDir, deadline, keep: true, out held);
+        }
         if (!isOurs(m))
         {
             m.Dispose();
