@@ -284,7 +284,19 @@ internal static class McpK8sRules
         "PATH", "PATHEXT", "COMSPEC", "PSMODULEPATH", "SYSTEMROOT", "WINDIR", "NODE_OPTIONS", "NODE_PATH", "PYTHONPATH", "PYTHONSTARTUP",
         "PYTHONHOME", "PERL5LIB", "PERL5OPT", "RUBYOPT", "RUBYLIB", "JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS", "DOTNET_STARTUP_HOOKS",
         "LD_PRELOAD", "LD_LIBRARY_PATH", "DYLD_INSERT_LIBRARIES",
+        // 프로필 폴더·실행 파일·명령을 바꾸는 이름 (값이 경로 모양이 아니면 확인 창에서 값이 숨겨지므로 아예 받지 않는다)
+        "USERPROFILE", "HOME", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA", "PROGRAMDATA", "TEMP", "TMP",
+        "CLOUDSDK_PYTHON", "BROWSER", "GIT_SSH_COMMAND", "GIT_ASKPASS", "GIT_EXEC_PATH", "SSH_ASKPASS", "EDITOR", "VISUAL", "PAGER",
     };
+
+    private static readonly System.Text.RegularExpressions.Regex ExecEnvNamePattern =
+        new(@"\A[A-Za-z_][A-Za-z0-9_]*\z", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+    /// <summary>
+    /// exec 환경 변수 이름이 <c>[A-Za-z_][A-Za-z0-9_]*</c> 인가. client-go 는 <c>이름=값</c> 을 그대로 환경 블록에 넣으므로
+    /// 이름에 <c>=</c>·공백·제어/보이지 않는 문자가 있으면 이름 차단 목록과 값 검사를 모두 우회할 수 있다 (<c>PATH=C:\x;Z</c>)
+    /// </summary>
+    internal static bool IsValidExecEnvName(string name) => ExecEnvNamePattern.IsMatch(name);
 
     /// <summary>
     /// 실행 파일·모듈을 찾는 경로를 바꾸는 환경 변수 이름인가 (PATH · PATHEXT · COMSPEC · PSModulePath · NODE_OPTIONS …) —
@@ -362,6 +374,8 @@ internal static class McpK8sRules
                     return L.F("exec 인자가 네트워크 경로(UNC)·장치 경로·file:// 입니다. 읽지 않습니다.");
             foreach (var (name, value) in e.Env)
             {
+                if (!IsValidExecEnvName(name))
+                    return L.F("exec 환경 변수 이름 {0} 이(가) 올바르지 않습니다 (영문·숫자·밑줄만 허용). 읽지 않습니다.", OneLine(name));
                 if (IsExecPathEnvName(name))
                     return L.F("exec 환경 변수 {0} 은(는) 실행 경로를 바꾸는 변수라 받지 않습니다. 읽지 않습니다.", OneLine(name));
                 if (ContainsUncDeviceOrFileUrl(value))
@@ -458,7 +472,7 @@ internal static class McpK8sRules
         IReadOnlyDictionary<string, List<string>>? transportRisks = null)
     {
         var sb = new StringBuilder();
-        sb.AppendLine($"출처: {McpHelpers.VisibleControlChars(sourceLabel)}");
+        sb.AppendLine($"출처: {McpHelpers.OneLine(sourceLabel)}");
         sb.AppendLine($"context {infos.Count}개 (이미 있음 {infos.Count(i => i.AlreadyImported)}개) — 가져올 대상 {selected.Count(i => !i.AlreadyImported)}개");
         sb.AppendLine("상태 | context | API 서버 | 인증 | 네임스페이스 | 인증 파일");
         foreach (var i in infos.Take(maxRows))
@@ -466,9 +480,9 @@ internal static class McpK8sRules
             var state = i.AlreadyImported ? "이미 있음" : selected.Contains(i) ? "가져옴" : "선택 안 함";
             var c = i.Context;
             var riskText = transportRisks != null && transportRisks.TryGetValue(c.Name, out var risks) && risks.Count > 0
-                ? " | ⚠ " + string.Join(", ", risks.Select(McpHelpers.VisibleControlChars))
+                ? " | ⚠ " + string.Join(", ", risks.Select(McpHelpers.OneLine))
                 : "";
-            sb.AppendLine($"{state} | {McpHelpers.VisibleControlChars(c.Name)} | {McpHelpers.VisibleControlChars(c.Server ?? "-")} | {AuthText(i)} | " +
+            sb.AppendLine($"{state} | {McpHelpers.OneLine(c.Name)} | {McpHelpers.OneLine(c.Server ?? "-")} | {AuthText(i)} | " +
                           $"{(K8sCluster.ImportedNamespace(c.Namespace) is { Length: > 0 } ns ? ns : "default")} | {fileCounts.GetValueOrDefault(c.Name)}개{riskText}");
         }
         if (infos.Count > maxRows) sb.AppendLine($"… 외 {infos.Count - maxRows}개");

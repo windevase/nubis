@@ -45,17 +45,17 @@ public partial class MainWindow
         catch (FormatException ex) { throw new McpToolException(ex.Message); }
 
         var infos = KubeconfigImport.Describe(doc, src.BaseDir, K8sStore.All());
-        if (infos.Count == 0) return $"가져올 context 가 없습니다. 출처: {McpHelpers.VisibleControlChars(label)}";
+        if (infos.Count == 0) return $"가져올 context 가 없습니다. 출처: {McpHelpers.OneLine(label)}";
         var (selected, unknown) = McpK8sRules.SelectContexts(infos, requested);
         if (unknown.Count > 0)
-            throw new McpToolException($"이 kubeconfig 에 없는 context: {string.Join(", ", unknown.Select(McpHelpers.VisibleControlChars))}\n" +
-                                       $"있는 context: {string.Join(", ", infos.Select(i => McpHelpers.VisibleControlChars(i.Context.Name)))}");
+            throw new McpToolException($"이 kubeconfig 에 없는 context: {string.Join(", ", unknown.Select(McpHelpers.OneLine))}\n" +
+                                       $"있는 context: {string.Join(", ", infos.Select(i => McpHelpers.OneLine(i.Context.Name)))}");
         var fileRefs = infos.ToDictionary(i => i.Context.Name, i => Kubeconfig.FileReferences(doc, i.Context.Name, src.BaseDir), StringComparer.Ordinal);
         var transportRisks = infos.ToDictionary(i => i.Context.Name, i => Kubeconfig.ClusterTransportRisks(doc, i.Context.Name), StringComparer.Ordinal);
         var counts = fileRefs.ToDictionary(kv => kv.Key, kv => kv.Value.Count, StringComparer.Ordinal);
         var preview = McpK8sRules.FormatPreview(label, infos, selected, counts, transportRisks: transportRisks);
         var importable = selected.Where(i => !i.AlreadyImported).ToList();
-        var auditTargets = importable.Select(i => $"{McpHelpers.VisibleControlChars(i.Context.Name)} ({McpHelpers.VisibleControlChars(i.Context.Server ?? "-")})").ToList();
+        var auditTargets = importable.Select(i => $"{McpHelpers.OneLine(i.Context.Name)} ({McpHelpers.OneLine(i.Context.Server ?? "-")})").ToList();
 
         if (!apply)
         {
@@ -138,7 +138,7 @@ public partial class MainWindow
         if (built.List == null)
         {
             AuditLog.Write("import_k8s_clusters", auditTargets, command, "승인·가져오기 실패: " + built.Error);
-            throw new McpToolException("가져오지 못했습니다: " + built.Error);
+            throw new McpToolException("가져오지 못했습니다: " + McpHelpers.OneLine(built.Error));
         }
 
         // 저장 (UI 스레드 — 화면 갱신). 승인을 기다리는 동안 같은 클러스터가 생겼으면 건너뛴다 (UI 가져오기 창과 같은 중복 규칙)
