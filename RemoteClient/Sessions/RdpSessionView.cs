@@ -71,7 +71,7 @@ public sealed partial class RdpSessionView : UserControl, ISessionView
     /// <summary>RDP 컨트롤 이벤트 연결 (생성 때, 그리고 치명적 오류 뒤 컨트롤을 바꿀 때)</summary>
     private void WireEvents()
     {
-        _rdp.Connected += () => { if (_closed) return; HideOverlay(); SetStatus(SessionStatus.Connected); if (ShouldFocusOnConnected(IsVisible, HasOwnFocus(), System.Windows.Input.Keyboard.FocusedElement == null)) _rdp.Focus(); };
+        _rdp.Connected += () => { if (_closed) return; HideOverlay(); SetStatus(SessionStatus.Connected); Dispatcher.BeginInvoke(FocusOnConnected, DispatcherPriority.Input); };
         _rdp.LoginComplete += () =>
         {
             if (_closed) return;
@@ -441,14 +441,6 @@ public sealed partial class RdpSessionView : UserControl, ISessionView
 
     /// <summary>게이트웨이를 쓰기로 한 연결(호스트 게이트웨이, 또는 Default.rdp 게이트웨이 + 사용 방식 0 아님)에서 적용 실패는 연결 중단 사유</summary>
     internal static bool GatewayFailureIsFatal(RdpDefaults d, string? hostGateway) => d.GatewayFor(hostGateway) != null;
-
-    /// <summary>연결 완료 때 RDP 컨트롤로 포커스를 옮길지: 보이는 탭이고, 이미 이 탭에 포커스가 있었거나 키보드 포커스 소유자가 없을 때만 (다른 곳에서 입력 중이면 빼앗지 않는다)</summary>
-    internal static bool ShouldFocusOnConnected(bool visible, bool hadOwnFocus, bool noFocusOwner) => visible && (hadOwnFocus || noFocusOwner);
-
-    private bool HasOwnFocus()
-    {
-        try { return IsKeyboardFocusWithin || _rdp.ContainsFocus || _wfh.IsKeyboardFocusWithin; } catch { return false; }
-    }
 
     /// <summary>로그인 성공 때 입력한 계정을 저장해도 되는가: NLA 를 끈 연결은 계정이 검증되지 않았으므로 저장하지 않는다</summary>
     internal static bool ShouldSaveOnLogin(bool credSspOff) => !credSspOff;

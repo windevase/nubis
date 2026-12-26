@@ -231,7 +231,8 @@ When an SSH sign-in succeeds, the SFTP panel attaches on the left automatically.
   PROMPT_COMMAND='printf "\e]7;file://%s%s\a" "$HOSTNAME" "$PWD"'
   ```
   The **terminal icon** button in the panel moves to the terminal folder on demand.
-- **Follow user switches** — when you become another user (usually root) in the terminal with `sudo su -`, `sudo -i` and so on, Nubis sees the user in the prompt and reopens the panel with that user's permissions. A red user badge appears next to the panel title, and `exit` switches back to your own account.
+- **Follow user switches** — when you become another user (usually root) in the terminal with `sudo su -`, `sudo -i` and so on, Nubis sees the user in the prompt and reopens the panel with that user's permissions. A red user badge appears next to the panel title, and `exit` switches back to your own account. The panel switches only after you typed such a command yourself (a shell alias that hides `sudo` is not recognised), so a fake prompt in server output alone does not change its permissions.
+- **Other servers are not followed** — if you `ssh` to another server (or `docker exec` into a container) inside the terminal, the panel stays on this tab's server and shows a notice, so you don't edit the same path on the wrong machine.
   - Nubis runs the server's `sftp-server` through `sudo` on the same SSH connection. With passwordless sudo (NOPASSWD) it opens right away; otherwise it checks once with your sign-in password and asks for the sudo password if that fails or you signed in without a password. A user that failed is not retried during that connection.
   - Switching with `su -` (root password) without sudo rights, and servers whose sudo configuration uses `requiretty` or doesn't allow running `sftp-server`, are not followed — Nubis tells you why.
   - Files uploaded while the panel runs as root are owned by root.

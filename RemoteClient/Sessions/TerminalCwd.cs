@@ -56,8 +56,12 @@ public static class TerminalCwd
         return null;
     }
 
-    private static readonly Regex ColonPromptUser =
-        new(@"^(?:\([^)]*\)\s*)?(?<u>[^@\s\[]+)@(?<h>[^:\s]+):(?:~[^\s]*|/[^\s]*)\s*[$#]$", RegexOptions.Compiled);
+    /// <summary>
+    /// "user@host:경로$" 프롬프트. 경로에는 공백이 있어도 되지만("/data/My Files") 공백 두 개나 "$ "·"# " 가 끼면 경로가 아니라
+    /// 프롬프트 뒤에 명령을 입력 중인 줄("u@h:~$ echo $")이나 표 같은 출력으로 본다
+    /// </summary>
+    internal static readonly Regex ColonPrompt =
+        new(@"^(?:\([^)]*\)\s*)?(?<u>[^@\s\[]+)@(?<h>[^:\s]+):(?<p>[~/](?:(?![$#]\s|\s\s).)*?)\s*[$#]$", RegexOptions.Compiled);
     private static readonly Regex BracketPromptUser =
         new(@"^(?:\([^)]*\)\s*)?\[(?<u>[^@\s\]]+)@(?<h>[^\s\]]+) [^\]]+\][$#]$", RegexOptions.Compiled);
 
@@ -66,7 +70,7 @@ public static class TerminalCwd
     {
         var last = screen.Replace("\r", "").Split('\n').Select(l => l.TrimEnd()).LastOrDefault(l => l.Length > 0);
         if (last == null) return null;
-        var m = ColonPromptUser.Match(last);
+        var m = ColonPrompt.Match(last);
         if (!m.Success) m = BracketPromptUser.Match(last);
         return m.Success ? m : null;
     }
@@ -83,6 +87,28 @@ public static class TerminalCwd
     /// 명령을 입력 중이거나 프롬프트가 아니면 null.
     /// </summary>
     public static string? PromptHost(string screen) => PromptMatch(screen)?.Groups["h"].Value;
+
+    private static readonly Regex Leading =
+        new(@"^(?:\([^)]*\)\s*)?(?:(?<u>[^@\s\[]+)@(?<h>[^:\s]+):[~/].*?[$#](?:\s|$)|\[(?<u>[^@\s\]]+)@(?<h>[^\s\]]+) [^\]]+\][$#])", RegexOptions.Compiled);
+
+    /// <summary>줄 맨 앞의 프롬프트 ("ubuntu@web:~$ ssh db" 처럼 뒤에 명령이 있어도 된다)의 사용자·호스트. 프롬프트가 없으면 null</summary>
+    internal static (string User, string Host)? LeadingPrompt(string line) =>
+        Leading.Match(line) is { Success: true } m ? (m.Groups["u"].Value, m.Groups["h"].Value) : null;
+
+    /// <summary>같은 서버의 이름인가 — 한쪽만 도메인이 붙은 경우(web01 · web01.corp.local)는 첫 마디로 비교한다</summary>
+    internal static bool SameHost(string a, string b)
+    {
+        if (string.Equals(a, b, StringComparison.OrdinalIgnoreCase)) return true;
+        if (a.Contains('.') == b.Contains('.')) return false;
+        return string.Equals(a.Split('.')[0], b.Split('.')[0], StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// 커서 줄의 프롬프트가 로그인한 서버가 아닌 다른 곳(터미널에서 ssh 로 들어간 서버 · docker exec 컨테이너)의 것이면 그 호스트 이름.
+    /// 로그인한 서버의 이름을 모르거나(null) 프롬프트가 보이지 않으면 null (판단하지 않음)
+    /// </summary>
+    internal static string? OtherHost(string screen, string? loginHost) =>
+        loginHost is { Length: > 0 } && CursorLineHasText(screen) && PromptHost(screen) is { } h && !SameHost(h, loginHost) ? h : null;
 
     /// <summary>
     /// 화면(프롬프트 감시가 보낸 Enter 줄 ~ 커서 줄)의 마지막 줄, 곧 커서 줄에 글자가 있는가.

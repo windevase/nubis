@@ -134,7 +134,14 @@
   let cellBuf = null;
   const scratchCell = () => cellBuf || (cellBuf = term.buffer.active.getNullCell());
 
-  term.onData(d => post({ t: 'in', d }));
+  // Enter 를 칠 때는 커서 줄의 글자도 함께 — 방향키로 불러온(history) 명령·자동 완성한 명령은 친 글자만으로 알 수 없다 (SFTP 의 sudo 사용자 따라가기)
+  term.onData(d => {
+    if (!d.includes('\r')) { post({ t: 'in', d }); return; }
+    const b = term.buffer.active;
+    let y = b.baseY + b.cursorY, s = y;
+    while (s > 0 && y - s < 40) { const l = b.getLine(s); if (!l || !l.isWrapped) break; s--; }
+    post({ t: 'in', d, line: b.type === 'normal' ? readLines(b, s, y).join('') : '' });
+  });
   // 셸이 알려주는 현재 폴더 (OSC 7: ESC ] 7 ; file://host/path BEL) → SFTP 패널이 따라감
   // 서버가 마음대로 보내는 값이라 4096자 넘는 값은 버리고, 초당 최대 4회로 제한한다 (마지막 값은 지연 전송)
   let osc7Last = 0, osc7Timer = 0, osc7Pending = null;
@@ -186,11 +193,15 @@
     // 앱이 기억해 두었다가 화면을 다시 불러올 때(렌더러 복구) 되돌린다
     post({ t: 'zoom', z: zoom });
   }
+  // capture 단계에서 받는다 — 대체 화면·마우스 모드(vim·less·htop·tmux)에서는 xterm 이 안쪽 요소에서 휠을 화살표·마우스 입력으로
+  // 바꿔 보내고 전파를 막아, 버블 단계로는 확대되지 않고 프로그램의 커서만 움직였다
   el.addEventListener('wheel', e => {
     if (!e.ctrlKey) return;
     e.preventDefault();
-    setZoom(zoom + (e.deltaY < 0 ? 1 : -1));
-  }, { passive: false });
+    e.stopPropagation();
+    linkTipHide();
+    if (e.deltaY) setZoom(zoom + (e.deltaY < 0 ? 1 : -1));
+  }, { passive: false, capture: true });
 
   // 복사/붙여넣기: Ctrl+Shift+C / Ctrl+Shift+V, 우클릭(선택 있으면 복사, 없으면 붙여넣기)
   // (설정) Ctrl+C 는 선택이 있을 때만 복사, Ctrl+V 는 붙여넣기 — 단 vim·htop 같은 전체 화면 프로그램(대체 화면 버퍼)
@@ -198,14 +209,14 @@
   term.attachCustomKeyEventHandler(ev => {
     if (ev.type !== 'keydown') return true;
     if (ev.ctrlKey && ev.shiftKey && ev.code === 'KeyC') {
-      const s = term.getSelection(); if (s) post({ t: 'copy', d: s });
+      const s = selectionText(); if (s) post({ t: 'copy', d: s });
       return false;
     }
     if (ev.ctrlKey && ev.shiftKey && ev.code === 'KeyV') return pasteKey(ev);
     if (ev.shiftKey && ev.code === 'Insert') return pasteKey(ev);
     if (smartCopy && ev.ctrlKey && !ev.shiftKey && !ev.altKey) {
       // 선택 즉시 복사(copyOnSelect)가 켜져 있으면 Ctrl+C 는 복사가 아니라 인터럽트(^C)로 보낸다
-      if (ev.code === 'KeyC' && !copyOnSelect && term.hasSelection()) { post({ t: 'copy', d: term.getSelection() }); term.clearSelection(); return false; }
+      if (ev.code === 'KeyC' && !copyOnSelect && term.hasSelection()) { const s = selectionText(); if (s) post({ t: 'copy', d: s }); term.clearSelection(); return false; }
       if (ev.code === 'KeyV' && term.buffer.active.type !== 'alternate') return pasteKey(ev);
     }
     // 글자 크기: Ctrl+= / Ctrl+- / Ctrl+0 (이 탭만)
@@ -226,26 +237,127 @@
 
   // MCP 용: 현재 화면 버퍼(일반/전체화면)의 마지막 n 줄.
   // 화면 폭을 넘어 자동으로 접힌 줄(isWrapped)은 원래 한 줄로 이어 붙인다 — 긴 명령·경로·프롬프트가 잘려 읽히지 않게
+  // 전체 화면 프로그램(대체 화면: vim·top·less)은 커서가 화면 위쪽에 있어도 그 아래까지 화면 전체를 읽는다.
   function readBuffer(n) {
     const b = term.buffer.active;
-    const end = b.baseY + b.cursorY;
-    const out = readLines(b, Math.max(0, end - n + 1), end);
+    let end = b.baseY + b.cursorY;
+    if (b.type === 'alternate') {
+      const cur = end;
+      end = b.baseY + term.rows - 1;
+      const blank = y => { const l = b.getLine(y); return !l || l.translateToString(true) === ''; };
+      while (end > cur && blank(end)) end--;   // 아래쪽 빈 줄이 n 줄을 차지하지 않게
+    }
+    const out = readLines(b, Math.max(0, end - n + 1), end, true);
     while (out.length && out[out.length - 1] === '') out.pop();
     return out.join('\n');
   }
-  // start ~ end 줄을 읽되 화면 폭을 넘어 접힌 줄(isWrapped)은 앞줄에 이어 붙인다 (readBuffer · 프롬프트 감시 공용)
-  function readLines(b, start, end) {
+  // start ~ end 줄을 읽되 화면 폭을 넘어 접힌 줄(isWrapped)은 앞줄에 이어 붙인다 (readBuffer · 프롬프트 감시 공용).
+  // 화면에 보이지 않는 글자는 그대로 읽어 주지 않는다: mark = true 면 "[숨은 글자 N자]", 아니면 보이는 대로 공백
+  function readLines(b, start, end, mark) {
     const out = [];
     for (let y = start; y <= end; y++) {
       const line = b.getLine(y);
       if (!line) continue;
       const next = y < end ? b.getLine(y + 1) : null;
       // 다음 줄로 이어지는 줄은 끝 공백도 내용이라 자르지 않는다
-      const s = line.translateToString(!(next && next.isWrapped));
+      const s = visibleText(line, !(next && next.isWrapped), 0, line.length, mark);
       if (line.isWrapped && y > start && out.length) out[out.length - 1] += s;
       else out.push(s);
     }
     return out;
+  }
+
+  // ===================== 숨은 글자 (SGR 8 · 배경과 같은 글자색) =====================
+  // 서버 출력이 사용자 눈에 보이지 않는 글자를 섞으면 Claude(read_terminal·get_selection)와 클립보드에는 그대로 들어간다 —
+  // 보이지 않는 지시문(프롬프트 인젝션)이나 숨은 명령이 되지 않게 읽기·복사·링크에서 모두 같은 기준으로 걸러 낸다.
+  const HIDDEN_CONTRAST = 1.15;   // 이보다 대비가 낮으면 보이지 않는 글자로 본다 (1 = 같은 색)
+  let themeRgb = null;            // 테마 색을 숫자로 푼 것 (테마가 바뀌면 비운다)
+  const hexRgb = (h, d) => { const m = /^#([0-9a-f]{6})/i.exec(h || ''); return m ? parseInt(m[1], 16) : d; };
+  function themeColors() {
+    if (themeRgb) return themeRgb;
+    const t = term.options.theme || {};
+    const names = ['black', 'red', 'green', 'yellow', 'blue', 'magenta', 'cyan', 'white'];
+    const pal = names.concat(names.map(n => 'bright' + n[0].toUpperCase() + n.slice(1))).map(n => hexRgb(t[n], 0x808080));
+    const lv = [0, 95, 135, 175, 215, 255];
+    for (let i = 0; i < 216; i++) pal.push(lv[Math.floor(i / 36)] << 16 | lv[Math.floor(i / 6) % 6] << 8 | lv[i % 6]);
+    for (let i = 0; i < 24; i++) pal.push((8 + i * 10) * 0x010101);
+    return themeRgb = { fg: hexRgb(t.foreground, 0xffffff), bg: hexRgb(t.background, 0), pal, seen: new Map() };
+  }
+  function luminance(c) {
+    const f = v => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); };
+    return 0.2126 * f(c >> 16 & 255) + 0.7152 * f(c >> 8 & 255) + 0.0722 * f(c & 255);
+  }
+  // 이 칸의 글자가 화면에 보이지 않는가. 자동 대비 보정(minimumContrastRatio)이 켜져 있으면 색은 xterm 이 보이게 고친다
+  function hiddenCell(cell) {
+    if (cell.isInvisible()) return true;
+    if (term.options.minimumContrastRatio !== 1 || (cell.isFgDefault() && cell.isBgDefault())) return false;
+    const t = themeColors();
+    const inv = !!cell.isInverse(), dim = !!cell.isDim();
+    let fgPal = cell.isFgPalette(), bgPal = cell.isBgPalette();
+    let fg = cell.isFgDefault() ? t.fg : fgPal ? t.pal[cell.getFgColor()] : cell.getFgColor();
+    let bg = cell.isBgDefault() ? t.bg : bgPal ? t.pal[cell.getBgColor()] : cell.getBgColor();
+    // 굵은 글씨는 xterm 이 밝은 색으로 그린다 (drawBoldTextInBrightColors)
+    const textIdx = inv ? (bgPal ? cell.getBgColor() : -1) : (fgPal ? cell.getFgColor() : -1);
+    if (inv) [fg, bg] = [bg, fg];
+    if (cell.isBold() && textIdx >= 0 && textIdx < 8) fg = t.pal[textIdx + 8];
+    const key = fg * 0x2000000 + bg * 2 + (dim ? 1 : 0);
+    let hit = t.seen.get(key);
+    if (hit === undefined) {
+      const half = sh => ((fg >> sh & 255) + (bg >> sh & 255)) >> 1;
+      const c = dim ? half(16) << 16 | half(8) << 8 | half(0) : fg;   // 흐린 글씨(SGR 2)는 배경과 반씩 섞인다
+      const l1 = luminance(c), l2 = luminance(bg);
+      hit = (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05) < HIDDEN_CONTRAST;
+      if (t.seen.size > 4096) t.seen.clear();
+      t.seen.set(key, hit);
+    }
+    return hit;
+  }
+  // 한 줄의 x0 ~ x1 칸 글자. 숨은 글자가 없으면 translateToString 과 같다
+  function visibleText(line, trim, x0, x1, mark) {
+    const end = Math.min(x1, line.length);
+    const cell = scratchCell();
+    let hidden = false;
+    for (let x = x0; x < end && !hidden; x++) {
+      if (!line.getCell(x, cell)) break;
+      const ch = cell.getChars();
+      hidden = ch !== '' && ch !== ' ' && hiddenCell(cell);
+    }
+    if (!hidden) return line.translateToString(trim, x0, end);
+    let s = '', run = 0, pad = '';   // run: 이어진 숨은 글자 수, pad: 그 자리의 빈칸
+    const flush = () => { if (pad) s += mark && run ? '[숨은 글자 ' + run + '자]' : pad; run = 0; pad = ''; };
+    for (let x = x0; x < end; x++) {
+      if (!line.getCell(x, cell)) break;
+      const w = cell.getWidth();
+      if (w === 0) continue;
+      const ch = cell.getChars() || ' ';
+      if (hiddenCell(cell)) { pad += ' '.repeat(w); if (ch !== ' ') run++; }
+      else { flush(); s += ch; }
+    }
+    flush();
+    return trim ? s.replace(/ +$/, '') : s;
+  }
+  // 선택한 글자 (복사 · get_selection). 숨은 글자가 섞였으면 화면에 보이는 대로 그 자리를 빈칸으로 바꿔 돌려준다
+  function selectionText() {
+    const text = term.getSelection();
+    const p = text && term.getSelectionPosition();
+    if (!p) return text;
+    const b = term.buffer.active;
+    // Alt+끌기(열 선택)는 줄마다 같은 칸 범위 — 공개 API 에 선택 방식이 없어 내부 값을 읽고, 없으면 보통 선택으로 본다
+    const column = term._core && term._core._selectionService && term._core._selectionService._activeSelectionMode === 3;
+    const left = Math.min(p.start.x, p.end.x), right = Math.max(p.start.x, p.end.x);
+    const out = [];
+    let changed = false;
+    for (let y = p.start.y; y <= p.end.y; y++) {
+      const line = b.getLine(y);
+      if (!line) continue;
+      const x0 = column ? left : y === p.start.y ? p.start.x : 0;
+      const x1 = column ? right : y === p.end.y ? p.end.x : line.length;
+      const s = visibleText(line, true, x0, x1, false);
+      if (!changed && s !== line.translateToString(true, x0, x1)) changed = true;
+      if (!column && line.isWrapped && y > p.start.y && out.length) out[out.length - 1] += s;
+      else out.push(s);
+    }
+    return changed ? out.join('\r\n').replace(/\u00a0/g, ' ') : text;
   }
   // (설정) 선택하면 바로 복사 · 우클릭은 항상 붙여넣기 — PuTTY · mRemoteNG 방식.
   // 드래그·더블클릭(단어)·트리플클릭(줄) 선택이 끝나 마우스 왼쪽 버튼을 뗄 때 복사하고, 선택 표시는 남겨 둔다.
@@ -253,14 +365,13 @@
   document.addEventListener('mouseup', e => {
     if (!copyOnSelect || e.button !== 0) return;
     if (e.target && e.target.closest && e.target.closest('#find, #reconnect')) return;
-    setTimeout(() => { const s = term.getSelection(); if (s) post({ t: 'copy', d: s }); }, 0);
+    setTimeout(() => { const s = selectionText(); if (s) post({ t: 'copy', d: s }); }, 0);
   });
   document.addEventListener('contextmenu', e => {
     e.preventDefault();
     if (e.target.closest && e.target.closest('#find, #reconnect')) return;
     if (copyOnSelect) { term.clearSelection(); requestPaste(); return; }
-    const s = term.getSelection();
-    if (s) { post({ t: 'copy', d: s }); term.clearSelection(); }
+    if (term.hasSelection()) { const s = selectionText(); if (s) post({ t: 'copy', d: s }); term.clearSelection(); }
     else requestPaste();
   });
 
@@ -290,7 +401,7 @@
   }
 
   // 버퍼 y 줄이 속한 논리 줄(접힌 줄을 이은 것): 글자와 글자별 칸 위치 [x, y, 폭]
-  // 숨김 속성(SGR 8) 칸은 공백으로 본다 — 보이지 않는 글자로 주소 뒤를 바꿔치지 못하게
+  // 숨은 글자(hiddenCell) 칸은 공백으로 본다 — 보이지 않는 글자로 주소 뒤를 바꿔치지 못하게
   function logicalLine(y0) {
     const b = term.buffer.active;
     let s = y0;
@@ -307,11 +418,7 @@
         line.getCell(x, cell);
         const w = cell.getWidth();
         if (w === 0) continue;   // 넓은 글자의 뒤 칸
-        const camouflaged = (term.options.minimumContrastRatio === 1) &&
-          !cell.isFgDefault() && !cell.isBgDefault() &&
-          cell.getFgColorMode() === cell.getBgColorMode() &&
-          cell.getFgColor() === cell.getBgColor();
-        const ch = (cell.isInvisible() || camouflaged) ? ' ' : (cell.getChars() || ' ');
+        const ch = hiddenCell(cell) ? ' ' : (cell.getChars() || ' ');
         for (let k = 0; k < ch.length; k++) pos.push(x, y, w);
         text += ch;
       }
@@ -428,71 +535,97 @@
   const findBox = document.getElementById('find');
   const findText = document.getElementById('findText');
   const findCount = document.getElementById('findCount');
-  let findPos = null;   // 마지막으로 찾은 위치 { y, x }
+  let findPos = null;   // 마지막으로 찾은 위치 { y, x, marker } — 출력이 계속 오면 줄 번호가 밀리므로 마커로 따라간다
+  function setFindPos(h) {
+    if (findPos && findPos.marker) findPos.marker.dispose();
+    findPos = null;
+    if (!h) return;
+    const b = term.buffer.active;
+    const marker = b.type === 'normal' ? term.registerMarker(h.y - (b.baseY + b.cursorY)) : null;
+    findPos = { y: h.y, x: h.x, marker };
+  }
+  // 지금 그 위치의 줄 번호. 스크롤백 밖으로 밀려나 지워졌으면 맨 위보다 앞(-1)
+  const findPosY = () => !findPos.marker ? findPos.y : findPos.marker.isDisposed ? -1 : findPos.marker.line;
   let findDirty = true;
   let lastQuery = '';
   let cachedHits = [];
 
   function openFind() {
     findBox.style.display = 'flex';
-    const sel = term.getSelection();
+    const sel = selectionText();
     if (sel && !sel.includes('\n')) { findText.value = sel; findDirty = true; }
     findText.focus(); findText.select();
   }
-  function closeFind() { findBox.style.display = 'none'; findPos = null; findDirty = true; lastQuery = ''; cachedHits = []; findCount.textContent = ''; findText.style.borderColor = ''; term.clearSelection(); term.focus(); }
+  function closeFind() { findBox.style.display = 'none'; setFindPos(null); findDirty = true; lastQuery = ''; cachedHits = []; findCount.textContent = ''; findText.style.borderColor = ''; term.clearSelection(); term.focus(); }
 
-  /**
-   * 한 줄의 글자와 각 글자의 화면 칸 위치·폭. 한글·한자 같은 넓은 글자는 2칸이라
-   * 문자열 위치(translateToString)를 그대로 칸 위치로 쓰면 강조가 어긋난다
-   */
-  function lineCells(line) {
-    let s = ''; const col = [], wid = [];
-    for (let x = 0; x < line.length; x++) {
-      const cell = line.getCell(x, scratchCell()); if (!cell) break;
-      const w = cell.getWidth(); if (w === 0) continue;   // 넓은 글자의 뒤쪽 칸
-      const ch = cell.getChars() || ' ';
-      for (let k = 0; k < ch.length; k++) { s += ch[k]; col.push(x); wid.push(w); }
-    }
-    return { s: s.replace(/\s+$/, ''), col, wid };
+  // 소문자로 바꿔도 길이가 그대로인 글자만 바꾼다 — 길이가 변하면(İ 등) 뒤 글자의 칸 위치가 밀린다
+  function lowerSame(s) {
+    const l = s.toLowerCase();
+    return l.length === s.length ? l : Array.from(s, c => { const k = c.toLowerCase(); return k.length === c.length ? k : c; }).join('');
   }
 
-  /** 대소문자 무시, 줄 단위로 찾기. dir: 1 = 아래(다음), -1 = 위(이전) */
+  /**
+   * 버퍼 전체에서 찾기. 화면 폭에서 접힌 줄(isWrapped)은 한 줄로 이어 찾는다 — 접힌 자리에 걸친 단어도 찾게.
+   * 결과 { y, x, len }: 시작 칸과 칸 수 (한글·한자는 2칸, 다음 줄로 넘어가면 줄 폭만큼 더한다 — term.select 와 같은 셈)
+   */
+  function findHits(q) {
+    const b = term.buffer.active, cols = term.cols, hits = [];
+    // 줄 끝에 넓은 글자가 들어갈 자리가 없어 비워 두고 접힌 칸은 내용이 아니다
+    const wrapGap = (line, next) => {
+      const c = line.getCell(cols - 1, scratchCell());
+      if (!c || c.getChars() !== '' || c.getWidth() !== 1) return false;
+      const n = next.getCell(0, scratchCell());
+      return !!n && n.getWidth() === 2;
+    };
+    for (let y = 0; y < b.length;) {
+      const y0 = y;
+      let raw = '';
+      for (let more = true; more; ) {
+        const line = b.getLine(y++);
+        const next = y < b.length ? b.getLine(y) : null;
+        more = !!(next && next.isWrapped);
+        if (line) raw += line.translateToString(!more, 0, more && wrapGap(line, next) ? cols - 1 : cols);
+      }
+      const low = lowerSame(raw);
+      let i = low.indexOf(q);
+      if (i < 0) continue;
+      // 순수 ASCII 줄은 1글자 = 1칸. 그 밖에는 찾는 말이 들어 있는 줄에서만 셀을 읽어 글자 → 칸 위치를 만든다
+      // (입력할 때마다 스크롤백 1만 줄 전체의 셀을 훑지 않게 — CPU)
+      let map = null;
+      if (/[^\x00-\x7f]/.test(raw)) {
+        map = [];
+        for (let r = y0; r < y; r++) {
+          const line = b.getLine(r);
+          const width = line && r + 1 < y && wrapGap(line, b.getLine(r + 1)) ? cols - 1 : cols;
+          for (let x = 0; line && x < width; x++) {
+            const cell = line.getCell(x, scratchCell());
+            if (!cell) break;
+            const w = cell.getWidth();
+            if (w === 0) continue;   // 넓은 글자의 뒤쪽 칸
+            for (let k = (cell.getChars() || ' ').length; k > 0; k--) map.push((r - y0) * cols + x, w);
+          }
+        }
+      }
+      for (; i >= 0; i = low.indexOf(q, i + 1)) {
+        const last = i + q.length - 1;
+        const at = map ? map[i * 2] : i;
+        const end = map ? map[last * 2] + map[last * 2 + 1] : last + 1;
+        if (!(end > at)) continue;
+        hits.push({ y: y0 + Math.floor(at / cols), x: at % cols, len: end - at });
+      }
+    }
+    return hits;
+  }
+
+  /** 대소문자 무시하고 찾기. dir: 1 = 아래(다음), -1 = 위(이전) */
   function find(dir) {
-    const q = findText.value.toLowerCase();
+    const q = lowerSame(findText.value);
     if (!q) { lastQuery = ''; cachedHits = []; findDirty = true; findCount.textContent = ''; findText.style.borderColor = ''; return; }
     let hits;
     if (!findDirty && q === lastQuery) {
       hits = cachedHits;
     } else {
-      const b = term.buffer.active;
-      const total = b.length;
-      hits = [];
-      for (let y = 0; y < total; y++) {
-        const line = b.getLine(y); if (!line) continue;
-        // 글자마다 셀을 읽는 칸 매핑은 찾는 말이 들어 있는 줄에서만 — 입력할 때마다 스크롤백(1만 줄) 전체의 셀을 훑지 않게 (CPU)
-        const raw = line.translateToString(true);
-        const low = raw.toLowerCase();
-        if (low.indexOf(q) < 0) continue;
-        // 순수 ASCII 줄은 1글자 = 1셀이므로 비싼 getCell 반복(lineCells)을 건너뛴다
-        let isAscii = true;
-        for (let k = 0; k < raw.length; k++) { if (raw.charCodeAt(k) > 0x7F) { isAscii = false; break; } }
-        if (isAscii) {
-          let i = low.indexOf(q);
-          while (i >= 0) {
-            hits.push({ y, x: i, len: q.length });
-            i = low.indexOf(q, i + 1);
-          }
-        } else {
-          const c = lineCells(line);
-          const s = c.s.toLowerCase();
-          let i = s.indexOf(q);
-          while (i >= 0) {
-            const last = i + q.length - 1;
-            hits.push({ y, x: c.col[i], len: c.col[last] + c.wid[last] - c.col[i] });
-            i = s.indexOf(q, i + 1);
-          }
-        }
-      }
+      hits = findHits(q);
       lastQuery = q;
       cachedHits = hits;
       findDirty = false;
@@ -504,13 +637,15 @@
     let idx;
     if (!findPos) {
       // 처음에는 화면 아래(최근 출력)부터 위로
-      idx = dir > 0 ? hits.length - 1 : hits.length - 1;
+      idx = hits.length - 1;
     } else {
-      const cur = hits.findIndex(h => h.y === findPos.y && h.x === findPos.x);
-      idx = cur < 0 ? hits.length - 1 : (cur + (dir > 0 ? 1 : -1) + hits.length) % hits.length;
+      // 지금 위치에서 그 방향으로 가장 가까운 결과 (없으면 반대쪽 끝으로 돈다)
+      const y = findPosY(), x = findPos.x;
+      if (dir > 0) idx = Math.max(0, hits.findIndex(h => h.y > y || (h.y === y && h.x > x)));
+      else { idx = hits.length - 1; while (idx >= 0 && !(hits[idx].y < y || (hits[idx].y === y && hits[idx].x < x))) idx--; if (idx < 0) idx = hits.length - 1; }
     }
     const h = hits[idx];
-    findPos = h;
+    setFindPos(h);
     term.select(h.x, h.y, h.len);
     term.scrollToLine(Math.max(0, h.y - Math.floor(term.rows / 2)));
     findCount.textContent = (idx + 1) + '/' + hits.length;
@@ -523,7 +658,7 @@
   });
   findText.addEventListener('input', () => {
     clearTimeout(findTimer);
-    findPos = null;
+    setFindPos(null);
     findTimer = setTimeout(() => find(-1), 130);
   });
   document.getElementById('findNext').onclick = () => find(1);
@@ -703,6 +838,7 @@
   // 테마/글꼴 적용. minimumContrastRatio 로 배경과 대비가 낮은 글자색(밝은 테마의 흰 글자 등)을 자동 보정
   function applySettings(s) {
     term.options.theme = s.theme;
+    themeRgb = null;
     baseFontSize = s.fontSize;
     if (typeof s.zoom === 'number') zoom = Math.max(-6, Math.min(24, s.zoom));
     term.options.fontSize = Math.max(6, s.fontSize + zoom);
@@ -765,7 +901,7 @@
     const m = e.data;
     switch (m.t) {
       // 다 그린 뒤 글자 수를 앱에 돌려준다 — 앱은 안 그려진 분량이 많으면 보내기를 멈춘다 (흐름 제어)
-      case 'out': { findDirty = true; const n = m.d.length; term.write(m.d, () => { post({ t: 'ack', n }); afterWrite(); }); break; }
+      case 'out': { findDirty = true; const n = m.d.length; term.write(m.d, () => { findDirty = true; post({ t: 'ack', n }); afterWrite(); }); break; }
       case 'offline': showReconnect(String(m.label || '')); break;
       case 'online': hideReconnect(); break;
       case 'watch':

@@ -23,6 +23,17 @@ public sealed partial class SshSessionView
         var onCursor = TerminalCwd.CursorLineHasText(screen);
         var promptUser = onCursor ? TerminalCwd.PromptUser(screen) : null;
         lines.Add($"로그인 계정: {_authUser ?? _host.Username}");
+        // 터미널에서 ssh 로 다른 서버에(docker exec 로 컨테이너에) 들어간 상태 — 보이는 폴더·사용자는 이 탭의 서버 것이 아니다
+        if (CheckOtherHost(screen))
+        {
+            var where = McpHelpers.VisibleControlChars(_otherHost ?? "");
+            lines.Add($"주의: 터미널이 이 탭의 서버가 아닌 다른 서버·컨테이너({where}) 안에 있음 — send_to_terminal 은 그쪽에서 실행되고, SFTP 패널·run_command·sftp_* 는 이 탭의 서버를 씀");
+            var there = onCursor ? TerminalCwd.Resolve(screen, "~", null) : null;
+            lines.Add(there != null ? $"현재 폴더: {there} ({where} 의 폴더, 프롬프트에서 읽은 값)" : "현재 폴더: 알 수 없음 (다른 서버·컨테이너)");
+            if (promptUser != null) lines.Add($"현재 셸 사용자: {promptUser}");
+            lines.Add(promptUser != null ? "상태: 셸 프롬프트 (명령 입력 대기)" : "상태: 프롬프트가 보이지 않음 — 명령 실행 중이거나 프로그램·질문 화면일 수 있음");
+            return string.Join("\n", lines);
+        }
         if (promptUser != null && promptUser != _authUser) lines.Add($"현재 셸 사용자: {promptUser} (sudo su - 등으로 전환됨)");
 
         // 현재 폴더: 셸이 알려준 값(OSC 7) → 프롬프트에서 읽은 값. 홈 폴더를 모르면 ~ 그대로
@@ -32,7 +43,7 @@ public sealed partial class SshSessionView
         if (_lastCwd != null) { cwd = _lastCwd; how = "셸이 알려준 값 (OSC 7)"; }
         else
         {
-            cwd = (onCursor ? TerminalCwd.Resolve(screen, home ?? "~", _promptCwd ?? home) : null) ?? _promptCwd;
+            cwd = onCursor ? CwdFromPrompt(screen, home ?? "~", _promptCwd ?? home, _promptCwd) : _promptCwd;
             how = cwd == null ? "" : "프롬프트에서 읽은 값";
         }
         lines.Add(cwd != null ? $"현재 폴더: {cwd} ({how})" : "현재 폴더: 알 수 없음 (프롬프트에 경로가 없고 셸이 알려주지 않음 — read_terminal 로 화면을 보거나 사용자 승인 후 pwd)");

@@ -1,0 +1,155 @@
+using System;
+using System.Linq;
+using System.Text;
+using System.Text.RegularExpressions;
+
+namespace Nubis;
+
+/// <summary>
+/// 사용자가 터미널에서 사용자 전환 명령(sudo su -, su, exit …)을 실제로 쳤는지 본다. SFTP 패널은 화면의 프롬프트("root@web:~#")를 보고
+/// 그 사용자 권한(sudo)으로 바뀌는데, 화면 글자는 서버가 마음대로 그릴 수 있다 — tail -f 로 보는 로그에 섞인 가짜 프롬프트만으로
+/// 패널이 root 권한이 되지 않게, 직전에 전환 명령을 친 경우에만 따라간다. UI 스레드에서만 쓴다
+/// </summary>
+internal sealed class UserSwitchWatch
+{
+    /// <summary>전환 명령 뒤로 이만큼의 Enter 까지 전환을 기다린다 (sudo 비밀번호를 세 번까지 묻는다)</summary>
+    private const int GraceLines = 3;
+    private const int MaxTyped = 4096;
+
+    private readonly StringBuilder _typed = new();
+    /// <summary>방향키·자동 완성·붙여넣기 등으로 친 글자와 실제 명령 줄이 다를 수 있음 — 화면의 커서 줄을 본다</summary>
+    private bool _edited;
+    private int _left;
+
+    /// <summary>전환 명령을 방금 쳤다 (아직 바뀐 프롬프트를 기다리는 중)</summary>
+    public bool Armed => _left > 0;
+    /// <summary>이 로그인에서 전환 명령을 친 적이 있다 (SFTP 패널을 나중에 연 경우)</summary>
+    public bool Ever { get; private set; }
+
+    /// <summary>전환을 따라갔다 — 다음 전환은 다시 명령을 쳐야 한다</summary>
+    public void Done() => _left = 0;
+
+    public void Reset()
+    {
+        _typed.Clear();
+        _edited = false;
+        _left = 0;
+        Ever = false;
+    }
+
+    /// <param name="input">터미널에 들어간 글자</param>
+    /// <param name="enterLine">Enter 를 친 순간 커서 줄의 글자 (모르면 null) — 친 글자만으로 명령을 알 수 없을 때만 쓴다</param>
+    public void Input(string input, string? enterLine = null)
+    {
+        if (input is "\x1b[I" or "\x1b[O") return;   // 포커스 알림 (키 입력이 아님)
+        foreach (var c in input)
+        {
+            switch (c)
+            {
+                case '\r' or '\n':
+                    var line = _edited ? AfterPrompt(enterLine ?? "") : _typed.ToString();
+                    ClearLine();
+                    if (IsSwitchCommand(line)) Arm();
+                    else if (_left > 0) _left--;
+                    break;
+                case '\x04' when _typed.Length == 0 && !_edited:   // 빈 줄의 Ctrl+D = 셸 끝내기
+                    Arm();
+                    break;
+                case '\x03' or '\x15':   // Ctrl+C · Ctrl+U: 줄을 비움
+                    ClearLine();
+                    break;
+                case '\x7f' or '\b':
+                    if (_typed.Length > 0) _typed.Length--;
+                    break;
+                default:
+                    if (c < ' ' || _typed.Length >= MaxTyped) _edited = true;
+                    else _typed.Append(c);
+                    break;
+            }
+        }
+    }
+
+    private void Arm()
+    {
+        // 전환 명령을 친 Enter 자신은 세지 않는다
+        _left = GraceLines;
+        Ever = true;
+    }
+
+    private void ClearLine()
+    {
+        _typed.Clear();
+        _edited = false;
+    }
+
+    private static readonly Regex PromptEnd = new(@"^[^$#%>❯]*[$#%>❯]\s+", RegexOptions.Compiled);
+
+    private static string AfterPrompt(string line) => PromptEnd.Replace(line, "", 1);
+
+    private static readonly string[] Shells = ["sh", "bash", "zsh", "fish", "dash", "ksh", "ash", "csh", "tcsh"];
+
+    /// <summary>실행하면 셸의 사용자가 바뀔 수 있는 명령 줄인가 (sudo -i · sudo su - · sudo bash · su · doas -s · exit · logout …)</summary>
+    internal static bool IsSwitchCommand(string line) =>
+        line.Split([';', '|', '&'], StringSplitOptions.RemoveEmptyEntries)
+            .Any(s => IsSwitch(s.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)));
+
+    private static bool IsSwitch(ReadOnlySpan<string> w)
+    {
+        while (w.Length > 0 && (w[0] is "exec" or "command" or "builtin" || Regex.IsMatch(w[0], @"^[A-Za-z_]\w*="))) w = w[1..];
+        if (w.Length == 0) return false;
+        var args = w[1..];
+        switch (Name(w[0]))
+        {
+            case "exit" or "logout":
+                return true;
+            case "su" or "runuser":
+                foreach (var a in args)
+                    if (a.StartsWith("--command", StringComparison.Ordinal) || Regex.IsMatch(a, "^-[A-Za-z]*c")) return false;   // 명령 하나만 실행하고 끝난다
+                return true;
+            case "sudo" or "doas" or "pkexec":
+                return IsSudoShell(args, bare: Name(w[0]) == "pkexec");
+            default:
+                return false;
+        }
+    }
+
+    /// <summary>sudo 옵션을 건너뛰고 남은 명령이 셸·su 인가, 또는 명령 없이 -i · -s 인가</summary>
+    private static bool IsSudoShell(ReadOnlySpan<string> a, bool bare)
+    {
+        var shell = bare;
+        var i = 0;
+        for (; i < a.Length; i++)
+        {
+            var t = a[i];
+            if (t == "--") { i++; break; }
+            if (t.StartsWith("--", StringComparison.Ordinal))
+            {
+                if (t is "--login" or "--shell") shell = true;
+                else if (t is "--user" or "--group" or "--host" or "--prompt" or "--chdir" or "--role" or "--type" or "--close-from" or "--command-timeout" or "--other-user") i++;
+                continue;
+            }
+            if (t.Length < 2 || t[0] != '-')
+            {
+                if (Regex.IsMatch(t, @"^[A-Za-z_]\w*=")) continue;   // sudo VAR=값 명령
+                break;
+            }
+            for (var k = 1; k < t.Length; k++)
+            {
+                if (t[k] is 'i' or 's') shell = true;
+                else if ("ughpCDRrtTU".Contains(t[k]))   // 값이 따라오는 옵션
+                {
+                    if (k == t.Length - 1) i++;
+                    break;
+                }
+            }
+        }
+        if (i >= a.Length) return shell;
+        var rest = a[i..];
+        if (!Shells.Contains(Name(rest[0]))) return IsSwitch(rest);
+        foreach (var x in rest[1..])
+            if (x[0] != '-' || Regex.IsMatch(x, "^-[A-Za-z]*c")) return false;   // sudo bash 스크립트 · bash -c '…'
+        return true;
+    }
+
+    private static string Name(string path) => path[(path.LastIndexOf('/') + 1)..];
+}
