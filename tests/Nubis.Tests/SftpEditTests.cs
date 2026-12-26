@@ -23,7 +23,7 @@ public class TerminalCwdTests
     [InlineData("ubuntu@web-01:~$ ls -al", null)]       // 명령을 입력 중
     [InlineData("", null)]
     public void 프롬프트에서_현재_폴더를_읽는다(string screen, string? expected) =>
-        Assert.Equal(expected, XtermView.PromptPath(screen, "/home/ubuntu"));
+        Assert.Equal(expected, TerminalCwd.Resolve(screen, "/home/ubuntu", null));
 
     // OSC 7 이 없는 셸: 명령 실행 뒤 화면으로 현재 폴더 추정 (현재 폴더 /home/ec2-user/app 기준)
     [Theory]

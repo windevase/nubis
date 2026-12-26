@@ -28,20 +28,36 @@ public sealed partial class SshSessionView
         if (CheckOtherHost(screen))
         {
             var where = McpHelpers.VisibleControlChars(_otherHost ?? "");
-            lines.Add($"주의: 터미널이 이 탭의 서버가 아닌 다른 서버·컨테이너({where}) 안에 있음 — send_to_terminal 은 그쪽에서 실행되고, SFTP 패널·run_command·sftp_* 는 이 탭의 서버를 씀");
+            var seen = _loginHost == null
+                ? $"터미널이 이 탭의 서버에 있는지 알 수 없음 (프롬프트의 호스트: {where}, 다른 서버·컨테이너일 수 있음)"
+                : $"터미널이 이 탭의 서버가 아닌 다른 서버·컨테이너에 있는 것으로 보임 (프롬프트의 호스트: {where}, 로그인 때는 {McpHelpers.VisibleControlChars(_loginHost)})";
+            lines.Add($"주의: {seen} — send_to_terminal 은 터미널이 지금 있는 곳에서 실행되고, SFTP 패널·run_command·sftp_* 는 이 탭의 서버를 씀");
             var there = onCursor ? TerminalCwd.Resolve(screen, "~", null) : null;
             lines.Add(there != null ? $"현재 폴더: {there} ({where} 의 폴더, 프롬프트에서 읽은 값)" : "현재 폴더: 알 수 없음 (다른 서버·컨테이너)");
             if (promptUser != null) lines.Add($"현재 셸 사용자: {promptUser}");
             lines.Add(promptUser != null ? "상태: 셸 프롬프트 (명령 입력 대기)" : "상태: 프롬프트가 보이지 않음 — 명령 실행 중이거나 프로그램·질문 화면일 수 있음");
             return string.Join("\n", lines);
         }
-        if (promptUser != null && promptUser != _authUser) lines.Add($"현재 셸 사용자: {promptUser} (sudo su - 등으로 전환됨)");
+        var otherUser = OtherShellUser(screen);   // 셸의 사용자가 SFTP 패널의 사용자와 다름 (SshSessionView.User.cs)
+        if (promptUser != null && !TerminalCwd.SamePanelUser(promptUser, null, _authUser ?? "", _loginUser)) lines.Add($"현재 셸 사용자: {promptUser} (sudo su - 등으로 전환됨)");
 
         // 현재 폴더: 셸이 알려준 값(OSC 7) → 프롬프트에서 읽은 값. 홈 폴더를 모르면 ~ 그대로
-        var home = _sftp is { IsOpen: true } ? _sftp.Home : null;
+        var openPanel = _sftp is { IsOpen: true } ? _sftp : null;
+        var home = openPanel?.Home;
         string? cwd;
         string how;
-        if (_lastCwd != null) { cwd = _lastCwd; how = "셸이 알려준 값 (OSC 7)"; }
+        if (_lastCwd != null && (otherUser == null || _cwdSinceEnter)) { cwd = _lastCwd; how = "셸이 알려준 값 (OSC 7)"; }
+        else if (otherUser != null)
+        {
+            // 패널의 홈·전에 알던 폴더는 이 사용자의 것이 아니다 — ~ 는 풀지 않고 그대로
+            cwd = TerminalCwd.Resolve(screen, "~", null);
+            how = cwd?.StartsWith('~') == true ? $"프롬프트에서 읽은 값, ~ 는 {otherUser} 의 홈" : "프롬프트에서 읽은 값";
+        }
+        else if (onCursor && openPanel != null && await CheckedFolderAsync(screen, openPanel) is { } checkedFolder)
+        {
+            cwd = checkedFolder.Folder;
+            how = "프롬프트에서 읽고 서버에서 확인한 값";
+        }
         else
         {
             cwd = onCursor ? CwdFromPrompt(screen, home ?? "~", _promptCwd ?? home, _promptCwd) : _promptCwd;

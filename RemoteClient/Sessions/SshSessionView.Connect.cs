@@ -249,8 +249,7 @@ public sealed partial class SshSessionView
             _promptCwd = null;   // 새 셸은 홈 폴더에서 시작
             _lastCwd = null;     // 앞 셸이 OSC 7 로 알려준 폴더는 새 셸과 맞지 않는다 (get_terminal_info 가 옛 값을 보고하지 않게)
             _lastPromptScreen = null;
-            _loginPromptHost = null;   // 새 로그인 — 첫 프롬프트의 호스트를 다시 읽는다
-            _ = CaptureLoginPromptHostAsync(gen);
+            _ = CaptureLoginHostAsync(gen);   // 첫 프롬프트의 호스트를 기억한다 (앞 로그인의 값은 ResetFollowState 가 지웠다)
             // 패널이 sudo 사용자(RunAs)였으면 그 폴더(/root 등)는 로그인 계정으로 못 열 수 있다 — 다시 연결 뒤 홈으로
             var sftpWasRunAs = _sftp?.RunAs != null;
             _sftp?.ResetRunAs();   // 새 셸은 로그인 계정으로 시작

@@ -104,27 +104,6 @@ public sealed partial class XtermView : UserControl
         return cut;
     }
 
-    /// <summary>
-    /// 프롬프트에서 현재 폴더 읽기 (OSC 7 이 없을 때): "user@host:~/app$ " / "root@web:/etc# " 형식.
-    /// ~ 는 home 으로 바꾼다. 경로를 알 수 없는 프롬프트(예: "[user@host app]$")면 null.
-    /// </summary>
-    public static string? PromptPath(string screen, string home)
-    {
-        var lines = screen.Replace("\r", "").Split('\n');
-        for (var i = lines.Length - 1; i >= 0 && i >= lines.Length - 5; i--)
-        {
-            var line = lines[i].TrimEnd();
-            if (line.Length == 0) continue;
-            var m = TerminalCwd.ColonPrompt.Match(line);
-            if (!m.Success) return null;
-            var p = m.Groups["p"].Value;
-            if (p == "~") return home;
-            if (p.StartsWith("~/")) return home.TrimEnd('/') + p[1..];
-            return p;
-        }
-        return null;
-    }
-
     /// <summary>터미널에 포커스가 있어도 앱이 처리해야 하는 단축키 (nexttab, prevtab, claude, localterm)</summary>
     public static event Action<string>? Hotkey;
 

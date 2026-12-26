@@ -130,6 +130,7 @@ public sealed partial class SshSessionView : UserControl, ISessionView
             {
                 LearnLoginHost(_term.EnterLine);
                 _commandEntered = true;
+                _cwdSinceEnter = false;
                 OnCommandEntered();
             }
         }
@@ -305,7 +306,11 @@ public sealed partial class SshSessionView : UserControl, ISessionView
         if (_shell == null || _status != SessionStatus.Connected) return false;
         var data = McpHelpers.ToTerminalNewlines(text);
         _userSwitch.Input(data);
-        if (data.AsSpan().IndexOfAny('\r', '\n') >= 0) _commandEntered = true;
+        if (data.AsSpan().IndexOfAny('\r', '\n') >= 0)
+        {
+            _commandEntered = true;
+            _cwdSinceEnter = false;
+        }
         SendRaw(data);
         return true;
     }
