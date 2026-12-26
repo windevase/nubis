@@ -60,6 +60,7 @@ public partial class SftpPanel
     /// <summary>
     /// 바로 덮어쓰기의 순서만 (UI·연결 독립): 원래 내용 받기 → 쓰기 → 원본을 건드린 뒤 실패하면 되돌리기.
     /// 원본을 건드리기 전의 실패·취소, 그리고 되돌리기에 성공한 경우는 원래 예외를 그대로 던진다 (원래 파일은 그대로).
+    /// 원래 내용을 받아 두지 못했으면 닫기 · 요청 취소로는 멈추지 않는다 (<see cref="OverwriteTrace.EnterNoReturn"/> — 사용자가 누른 취소는 멈춘다).
     /// 쓰기부터 되돌리기까지는 앱이 끝나지 않게 <see cref="ServerWriteGuard"/> 에 알린다 — 앱이 이미 끝나는 중이면 쓰기를 시작하지 않는다
     /// </summary>
     internal static async Task OverwriteWithRestoreAsync(Func<Task<byte[]?>> readOriginal, Func<Action, Task> write, Func<byte[], Task> restore,
@@ -69,6 +70,7 @@ public partial class SftpPanel
         if (trace != null) trace.Original = original;
         ct.ThrowIfCancellationRequested();
         using var writing = (guard ?? ServerWriteGuard.App).Begin(connection, remote);
+        if (original == null) trace?.EnterNoReturn();
         var truncated = false;
         try
         {
@@ -118,7 +120,17 @@ public partial class SftpPanel
         }
         ct.ThrowIfCancellationRequested();
         onTruncated?.Invoke();   // UploadFileAsync 는 언제 잘랐는지 알려 주지 않는다 — 건드린 것으로 본다
-        await c.UploadFileAsync(fs, path, true, progress, ct);
+        await c.UploadFileAsync(fs, path, true, new MovedProgress(c, progress), ct);
+    }
+
+    /// <summary>쓰기가 나아갈 때마다 <see cref="ServerWriteGuard.Moved"/> 도 부른다 (SftpRaw 는 스스로 부른다)</summary>
+    private sealed class MovedProgress(SftpClient c, IProgress<Renci.SshNet.UploadFileProgressReport> inner) : IProgress<Renci.SshNet.UploadFileProgressReport>
+    {
+        public void Report(Renci.SshNet.UploadFileProgressReport value)
+        {
+            ServerWriteGuard.App.Moved(c);
+            inner.Report(value);
+        }
     }
 
     /// <summary>

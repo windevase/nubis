@@ -411,10 +411,14 @@ public partial class MainWindow
                 FileStream? first;
                 try { first = McpHelpers.OpenUploadFile(localFile, AppPaths.DataDir, AppPaths.RootDir); }
                 catch (InvalidOperationException ex) { throw new McpToolException($"{ex.Message} — {localFile}"); }
+                // 요청 취소 · 앱 닫기로 이 파일을 멈추는 토큰 — 원본에 바로 쓰는데 되돌릴 내용이 없으면(32MB 넘음) 멈추지 않고 이 파일까지는 끝까지 쓴다
+                using var file = new CancellationTokenSource();
+                var trace = new OverwriteTrace();
+                using var stop = trace.StopOn(ct, file);
                 Stream OpenLocal()
                 {
-                    if (first != null) { var s0 = first; first = null; return new CancellableStream(s0, ct); }
-                    return new CancellableStream(McpHelpers.OpenUploadFile(localFile, AppPaths.DataDir, AppPaths.RootDir), ct);
+                    if (first != null) { var s0 = first; first = null; return new CancellableStream(s0, file.Token); }
+                    return new CancellableStream(McpHelpers.OpenUploadFile(localFile, AppPaths.DataDir, AppPaths.RootDir), file.Token);
                 }
                 try
                 {
@@ -422,14 +426,14 @@ public partial class MainWindow
                         // 있는 파일은 임시 이름에 올린 뒤 바꿔치기 (끊겨도 원래 파일은 그대로, 권한 유지) — 패널 업로드 · sftp_write 와 같은 경로.
                         // c.UploadFile(.., canOverride: true) 는 원본을 바로 잘라 쓰고 끊기면 반쪽 파일이 남는다.
                         // rawReplace: 마지막 교체는 REALPATH 없이 — 위 링크 확인 뒤 그 이름이 링크로 바뀌어도 링크가 가리키는 파일이 아니라 링크 자체만 바뀐다
-                        SftpPanel.UploadOneAsync(c, OpenLocal, remote, NoProgress<Renci.SshNet.UploadFileProgressReport>.Instance, ct, rawReplace: true,
+                        SftpPanel.UploadOneAsync(c, OpenLocal, remote, NoProgress<Renci.SshNet.UploadFileProgressReport>.Instance, file.Token, rawReplace: true, trace: trace,
                             onSpecialBitsLost: bits => lostSpecial.Add($"{remote} ({SftpPanel.SpecialBitsText(bits)})")).GetAwaiter().GetResult();
                     else
                     {
                         // 새로 만드는 대상은 "없을 때만" 만든다 (CREAT|EXCL) — 확인 뒤 그 이름에 링크가 생겨도 따라가지 않음.
                         // UploadFile 은 REALPATH 를 거쳐 링크를 따라가므로 쓰지 않는다
                         using var src = OpenLocal();
-                        CreateNewRemoteFile(c, remote, src, ct);
+                        CreateNewRemoteFile(c, remote, src, file.Token);
                     }
                 }
                 catch (InvalidOperationException ex) { throw new McpToolException($"{ex.Message} — {localFile}"); }   // 교체 업로드가 다시 열 때의 로컬 검사 거부

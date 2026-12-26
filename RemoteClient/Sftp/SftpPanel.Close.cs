@@ -36,6 +36,7 @@ public partial class SftpPanel
         (HostEntry Host, string User, string Password)? auth = null;
         var loginPw = "";
         string? sudoPw = null;
+        var finishing = false;   // 멈추면 서버 파일이 잘린 채 남는 업로드 — 그 파일까지는 끝까지 쓴다
         try
         {
             shell = _getShell?.Invoke();
@@ -53,7 +54,7 @@ public partial class SftpPanel
             _edits.Clear();
             _retiredEdits.Clear();
             _navCts?.Cancel();
-            try { _cts?.Cancel(); } catch (ObjectDisposedException) { }
+            finishing = !StopTransferForClose();
             c = _client;
             _client = null;
             // 편집용 임시 폴더는 지우지 않는다 — 메모장·VS Code 는 파일을 잠그지 않아, 편집기에 열린 채 저장하지 않은 내용이
@@ -94,7 +95,8 @@ public partial class SftpPanel
             using var budget = new CancellationTokenSource(CloseBudget);
             try
             {
-                if (!activeTransfer.IsCompleted)
+                // 끝까지 쓰는 업로드(오래 걸릴 수 있다)는 아래 편집 업로드의 시간을 쓰지 않게 맨 끝에서 기다린다 — 같은 연결에서 함께 올려도 된다
+                if (!activeTransfer.IsCompleted && !finishing)
                 {
                     try { await activeTransfer.WaitAsync(budget.Token); }
                     catch (OperationCanceledException) { }
@@ -102,14 +104,14 @@ public partial class SftpPanel
                 }
                 // 받아 둔 사본(sudo 로 읽은 파일 포함)은 편집 업로드·연결 닫기(최대 2분)를 기다리지 않고 먼저 지운다
                 try { DeletePanelTemps(); } catch { }
-                if (activeTransfer.IsCompleted) cleaned.TrySetResult();
+                if (activeTransfer.IsCompleted || finishing) cleaned.TrySetResult();
                 if (uploading || sessions.Count > 0)
                 {
                     try { locked = await _clientLock.WaitAsync(Timeout.InfiniteTimeSpan, budget.Token); }
                     catch (OperationCanceledException)
                     {
-                        // 원본에 바로 쓰는 중인 업로드가 잠금을 쥐고 있음 — 연결을 닫으면 서버 파일이 잘리므로 그것만은 끝까지 기다린다 (자기 시간 제한이 있다)
-                        if (c != null) await ServerWriteGuard.App.WhenIdleAsync(c);
+                        // 원본에 바로 쓰는 중인 업로드가 잠금을 쥐고 있음 — 연결을 닫으면 서버 파일이 잘리므로 그것만은 끝까지 기다린다 (나아가지 않으면 끊는다)
+                        if (c != null && !await ServerWriteGuard.App.WhenIdleOrStalledAsync(c)) SshSocket.Abort(c);
                         locked = await _clientLock.WaitAsync(TimeSpan.FromSeconds(5));
                     }
                 }
@@ -156,8 +158,14 @@ public partial class SftpPanel
             catch (Exception ex) { Debug.WriteLine($"SFTP 패널 닫기 중 편집 업로드 실패: {ex.Message}"); }
             finally
             {
-                if (c != null) await ServerWriteGuard.App.WhenIdleAsync(c);   // 취소한 전송이 원래 내용을 되돌리는 중이면 끝난 뒤에 닫는다
-                SshAuth.DisposeClient(c);
+                if (c != null)
+                {
+                    // 끝까지 쓰는 업로드나, 취소한 전송이 원래 내용을 되돌리는 것이 끝난 뒤에 닫는다. 서버가 멈춰 나아가지 않으면 기다려도 소용없고
+                    // 막힌 송신 때문에 닫기도 멈추므로 소켓을 끊는다
+                    if (!await ServerWriteGuard.App.FinishAsync(c)) SshSocket.Abort(c);
+                    if (finishing) try { await activeTransfer.WaitAsync(TimeSpan.FromSeconds(10)); } catch { }   // 서버의 임시 파일 지우기까지
+                    SshSocket.CloseBounded(c, () => SshAuth.DisposeClient(c));
+                }
                 if (locked) try { _clientLock.Release(); } catch { }
             }
             // 서버의 새 내용으로 다시 연 뒤의 옛 사본 중 한 번도 저장하지 않은 것 — 자라는 로그를 여러 번 열면 전체 사본이 7일씩 쌓였다
@@ -228,7 +236,7 @@ public partial class SftpPanel
 
     /// <summary>
     /// 탭을 닫을 때 연결 잠금 대기 + 마지막 편집 업로드에 쓰는 전체 시간 (SshSessionView 는 이 안에 SSH 연결을 닫는다).
-    /// 서버의 원본에 바로 쓰는 중이었으면 그 쓰기나 되돌리기가 끝날 때까지 더 걸릴 수 있다 (<see cref="ServerWriteGuard"/>)
+    /// 서버의 원본에 바로 쓰는 중이었으면 그 쓰기나 되돌리기가 끝날 때까지 더 걸릴 수 있다 — 나아가지 않으면 그만둔다 (<see cref="ServerWriteGuard.FinishAsync"/>)
     /// </summary>
     public static readonly TimeSpan CloseBudget = TimeSpan.FromMinutes(2);
 

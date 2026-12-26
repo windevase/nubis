@@ -20,6 +20,40 @@ internal sealed class OverwriteTrace
     public bool Truncated { get; set; }
     /// <summary>실패한 뒤 <see cref="Original"/> 로 되돌리는 데 성공함</summary>
     public bool Restored { get; set; }
+
+    private readonly object _gate = new();
+    private bool _stopped, _noReturn;
+
+    /// <summary>
+    /// 되돌릴 원래 내용 없이(32MB 넘음 · 읽을 수 없음) 원본을 자르기 직전에 부른다. 이 뒤로 <see cref="Stop"/> 은 멈추지 않는다.
+    /// 이미 멈추라고 했으면 예외 — 원본은 그대로다
+    /// </summary>
+    internal void EnterNoReturn()
+    {
+        lock (_gate)
+        {
+            if (_stopped) throw new OperationCanceledException();
+            _noReturn = true;
+        }
+    }
+
+    /// <summary>
+    /// 탭 · 앱을 닫거나 요청이 취소돼 이 파일을 멈춘다. 되돌릴 수 없는 덮어쓰기에 들어갔으면 멈추지 않고 false —
+    /// 멈추면 서버의 파일이 잘린 채 남으므로 이 파일까지는 끝까지 쓴다
+    /// </summary>
+    internal bool Stop(System.Threading.CancellationTokenSource file)
+    {
+        lock (_gate)
+        {
+            if (_noReturn) return false;
+            _stopped = true;
+        }
+        try { file.Cancel(); } catch (ObjectDisposedException) { }
+        return true;
+    }
+
+    /// <summary>ct 가 취소되면 이 파일을 <see cref="Stop"/> 한다</summary>
+    internal System.Threading.CancellationTokenRegistration StopOn(System.Threading.CancellationToken ct, System.Threading.CancellationTokenSource file) => ct.Register(() => Stop(file));
 }
 
 /// <summary>

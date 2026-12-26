@@ -1,0 +1,4 @@
+{
+  "탭의 연결을 닫는 중이라 서버의 파일에 쓰기를 시작하지 않았습니다. 서버의 파일은 그대로입니다.": "The tab's connection is closing, so Nubis did not start writing to the file on the server. The file on the server is unchanged.",
+  "탭을 닫을 때 올리던 파일이 중간에 멈췄습니다.": "A file that was still uploading when you closed the tab stopped partway."
+}
