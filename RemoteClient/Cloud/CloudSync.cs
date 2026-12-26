@@ -51,8 +51,13 @@ public static class CloudStore
             p.MissCounts ??= new();
         }
         LoadFailed = failed;
+        Saved.Remember(FilePath, Secrets(profiles));
         return profiles;
     }
+
+    // 지운 기본 비밀번호를 .bak 에서도 지우기 위한 기록
+    private static readonly SavedSecrets Saved = new();
+    private static IEnumerable<(Guid, string?)> Secrets(IEnumerable<CloudProfile> profiles) => profiles.Select(p => (p.Id, p.ProtectedDefaultPassword));
 
     public static void Save(IEnumerable<CloudProfile> profiles)
     {
@@ -60,6 +65,7 @@ public static class CloudStore
         if (!SafeFile.EnsureOriginalPreserved(FilePath))
             throw new IOException(SafeFile.BlockedSaveMessage(FilePath, L.T("cloud_profiles.json 을 읽지 못했고 원본 사본도 만들지 못해, 덮어쓰지 않도록 저장하지 않았습니다. 파일을 복구하거나 다른 곳으로 옮긴 뒤 Nubis 를 다시 시작하세요.")));
         SafeFile.WriteProtected(FilePath, JsonSerializer.Serialize(profiles, Options));
+        Saved.AfterSave(FilePath, Secrets(profiles));
         LoadFailed = false;   // 저장했으면 지금 목록이 원본이다 (읽지 못한 원본은 .corrupt 사본에 있다)
     }
 }

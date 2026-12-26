@@ -169,9 +169,9 @@ public static class VaultStore
     public static bool LoadRecovered { get; internal set; }
 
     /// <summary>
-    /// 목록이 온전하지 않을 수 있는 상태 (읽지 못함 · .bak 으로 복구). 읽지 못한 경우(LoadFailed)는 저장에 성공하면 풀리지만,
-    /// .bak 복구(LoadRecovered)는 이번 실행 동안 유지한다 — 다른 계정 수정·접속 비밀번호 저장 같은 저장 한 번으로, 복구된 오래된 목록에서
-    /// 빠진 계정이 "정말 지워진 것" 으로 바뀌지 않는다 (다시 시작하면 정상 원본을 읽는다)
+    /// 목록이 온전하지 않을 수 있는 상태 (읽지 못함 · .bak 으로 복구). 둘 다 저장에 성공해도 풀지 않고 이번 실행 동안 유지한다 —
+    /// 다른 계정 수정·접속 비밀번호 저장 같은 저장 한 번으로, 목록에서 빠진 계정이 "정말 지워진 것" 으로 바뀌지 않는다
+    /// (다시 시작하면 저장된 파일을 읽는다)
     /// </summary>
     public static bool MayBeIncomplete => LoadFailed || LoadRecovered;
 
@@ -241,7 +241,10 @@ public static class VaultStore
             entry.Updated = DateTime.Now;
             if (index >= 0) list[index] = entry;
             else list.Add(entry);
-            try { Save(); }
+            // 저장된 비밀번호·키·키 암호를 지웠으면 직전 저장본에도 남기지 않는다
+            var cleared = old != null && (Cleared(old.ProtectedPassword, entry.ProtectedPassword) ||
+                                          Cleared(old.ProtectedKey, entry.ProtectedKey) || Cleared(old.ProtectedPassphrase, entry.ProtectedPassphrase));
+            try { Save(replaceBackup: cleared); }
             catch
             {
                 if (index >= 0) list[index] = old!;
@@ -261,7 +264,7 @@ public static class VaultStore
             var removed = list.Select((e, i) => (e, i)).Where(x => x.e.Id == id).ToList();
             if (removed.Count == 0) return;
             list.RemoveAll(e => e.Id == id);
-            try { Save(); }
+            try { Save(replaceBackup: true); }
             catch
             {
                 foreach (var (e, i) in removed) list.Insert(Math.Min(i, list.Count), e);
@@ -277,13 +280,18 @@ public static class VaultStore
             return Entries.Any(e => e.Id != exceptId && string.Equals(e.Name.Trim(), name.Trim(), StringComparison.CurrentCultureIgnoreCase));
     }
 
-    private static void Save()
+    private static bool Cleared(string? before, string? after) => !string.IsNullOrEmpty(before) && string.IsNullOrEmpty(after);
+
+    /// <param name="replaceBackup">true = 비밀값을 지우는 저장: .bak 도 새 내용으로 바꿔, 지운 계정·비밀번호가 거기 남거나 복구로 되살아나지 않게</param>
+    private static void Save(bool replaceBackup = false)
     {
         // 읽지 못한 vault.json 의 원본 사본도 만들지 못했으면 덮어쓰지 않는다 (새 계정 하나짜리 목록으로 계정들이 사라지지 않게)
         // (사본을 다시 만들어 보고, 파일이 없어졌으면 저장한다 — 잠깐의 잠금으로 이번 실행 내내 저장이 막히지 않게)
         if (!SafeFile.EnsureOriginalPreserved(FilePath))
             throw new IOException(SafeFile.BlockedSaveMessage(FilePath, L.T("vault.json 을 읽지 못했고 원본 사본도 만들지 못해, 덮어쓰지 않도록 저장하지 않았습니다. 파일을 복구하거나 다른 곳으로 옮긴 뒤 Nubis 를 다시 시작하세요.")));
-        SafeFile.WriteProtected(FilePath, JsonSerializer.Serialize(Entries, Options));
+        var json = JsonSerializer.Serialize(Entries, Options);
+        SafeFile.WriteProtected(FilePath, json);
+        if (replaceBackup) SafeFile.ReplaceBackup(FilePath, json);
         // LoadFailed · LoadRecovered 는 이번 실행 동안 풀지 않는다:
         // 새 계정을 하나 저장했더라도 읽지 못한 원본(.corrupt)이나 오래된 .bak 에 있던 계정을 호스트가 계속 가리킬 수 있으므로
         // 누락된 VaultId 는 계속 VaultUnavailableException 을 유지한다 (다른 계정으로 조용히 폴백 방지)

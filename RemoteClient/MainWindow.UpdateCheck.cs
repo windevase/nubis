@@ -20,13 +20,22 @@ public partial class MainWindow
 
     private ReleaseInfo? _availableUpdate;
     private bool _updateChecking;
+    private bool _updateStarted;
+    private string? _toastedUpdate;   // 이번 실행에서 토스트로 알린 태그 — 매일 다시 확인해도 같은 버전은 사이드바에만
 
     /// <summary>Loaded 에서 한 번. 시작을 늦추지 않게 네트워크 확인은 백그라운드로</summary>
     private void StartUpdateCheck()
     {
         ShowCachedUpdate();
+        _updateStarted = true;
+        RecheckUpdateIfDue();
+    }
+
+    /// <summary>창을 다시 쓰기 시작할 때(Activated)마다: 마지막 확인 뒤 하루가 지났으면 다시 확인한다 (타이머 없이)</summary>
+    private void RecheckUpdateIfDue()
+    {
         var g = SettingsStore.Global;
-        if (!g.CheckForUpdates || !UpdateCheck.IsDue(g.UpdateLastCheckUtc, DateTime.UtcNow)) return;
+        if (!_updateStarted || !g.CheckForUpdates || !UpdateCheck.IsDue(g.UpdateLastCheckUtc, DateTime.UtcNow)) return;
         _ = CheckForUpdateAsync();
     }
 
@@ -53,6 +62,8 @@ public partial class MainWindow
         if (latest == null || !IsLoaded || !SettingsStore.Global.CheckForUpdates) return;
         if (!UpdateCheck.ShouldNotify(CurrentVersion, latest, SettingsStore.Global.UpdateSkipVersion)) { SetAvailableUpdate(null); return; }
         SetAvailableUpdate(latest);
+        if (!UpdateCheck.ShouldToast(latest, _toastedUpdate)) return;
+        _toastedUpdate = latest.Tag;
         Toast.Show(L.F("Nubis {0} 가 나왔습니다. 눌러서 릴리스 노트 열기", latest.Version), ToastKind.Info, 12000,
             () => OpenReleaseNotes(latest));
     }

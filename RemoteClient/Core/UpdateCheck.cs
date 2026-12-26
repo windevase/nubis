@@ -83,6 +83,10 @@ public static class UpdateCheck
         latest != null && IsNewer(current, latest.Tag) &&
         !string.Equals(Clean(skippedVersion), latest.Version, StringComparison.OrdinalIgnoreCase);
 
+    /// <summary>토스트로 알릴지: 이번 실행에서 이미 알린 버전이면 false (사이드바 표시만)</summary>
+    public static bool ShouldToast(ReleaseInfo latest, string? toastedTag) =>
+        !string.Equals(Clean(toastedTag), latest.Version, StringComparison.OrdinalIgnoreCase);
+
     /// <summary>
     /// releases/latest 응답 해석. 프리릴리스 · 초안 · 태그 없음 · http/https 가 아닌 주소면 null (알리지 않는다)
     /// </summary>

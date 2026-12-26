@@ -116,6 +116,7 @@ public static class ClaudeGuard
         foreach (var b in bases)
         {
             rules.Add($"Edit({b}/claude_audit.log*)");
+            rules.Add($"Edit({b}/error.log*)");   // 감사 로그를 쓸 수 없을 때 대신 남기는 곳
             rules.Add($"Read({b}/claude/mcp-config.json)");
             rules.Add($"Edit({b}/claude/mcp-config.json)");
             rules.Add($"Edit({b}/claude/{FileName})");
