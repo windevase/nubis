@@ -60,10 +60,10 @@ public class Loop1CloudTests
     }
 
     [Fact]
-    public void OCI_로그인_잘못된_이름은_DEFAULT_로_떨어지지_않고_빈_이름을_찾는다()
+    public void OCI_로그인_잘못된_이름은_다른_프로필로_떨어지지_않고_거부한다()
     {
         var cfg = new List<OciProfile> { Oci("DEFAULT", false) };
-        Assert.Equal("NUBIS", OciProvider.ResolveLoginProfile("bad name & calc", new[] { cfg }));
+        Assert.Throws<InvalidOperationException>(() => OciProvider.ResolveLoginProfile("bad name & calc", new[] { cfg }));   // loop3 h-03
     }
 
     // ---------- cloud-02: 중지 상태로 처음 동기화된 서버도 프로필 기본 접속 주소를 따른다 ----------

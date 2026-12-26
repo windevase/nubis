@@ -127,7 +127,7 @@ public partial class MainWindow
             1 => hit[0],
             0 => throw new McpToolException($"'{spec}' 와 일치하는 클러스터가 없습니다. list_k8s_clusters 로 확인하세요."),
             _ => throw new McpToolException($"'{spec}' 가 클러스터 {hit.Count}개와 일치합니다. id 로 지정하세요: " +
-                                            string.Join(", ", hit.Select(c => $"{c.Id.ToString()[..8]} {McpHelpers.VisibleControlChars(c.Name)}"))),
+                                            string.Join(", ", hit.Select(c => $"{c.Id.ToString()[..8]} {McpHelpers.OneLine(c.Name)}"))),
         };
     }
 
@@ -141,7 +141,7 @@ public partial class MainWindow
         {
             var none = new StringBuilder(query.Length == 0
                 ? "등록된 클러스터가 없습니다. import_k8s_clusters(kubeconfig 가져오기) 또는 find_k8s_clusters(클라우드에서 찾기)로 등록할 수 있습니다.\n"
-                : $"'{McpHelpers.VisibleControlChars(query)}' 와 일치하는 클러스터가 없습니다.\n");
+                : $"'{McpHelpers.OneLine(query)}' 와 일치하는 클러스터가 없습니다.\n");
             AppendKubectlLine(none);
             return none.ToString();
         }
@@ -212,7 +212,7 @@ public partial class MainWindow
                 catch (FormatException ex) { throw new McpToolException(ex.Message); }
             }
             if (list.Count == 0) throw new McpToolException("args 또는 command 가 필요합니다.");
-            var ns = Arg(a, "namespace").Trim();
+            var ns = McpArgs.Text(a, "namespace").Trim();   // 2024 처럼 따옴표 없이 온 값을 버리고 기본 네임스페이스에 실행하지 않게
             var end = KubectlArgs.TerminatorIndex(list);
             var before = list.Take(end).ToList();
             if (ns.Length > 0 && !before.Any(x => KubectlArgs.ShortHas(x, "nA") || x.StartsWith("--namespace", StringComparison.Ordinal) || x.StartsWith("--all-namespaces", StringComparison.Ordinal)))
@@ -221,7 +221,7 @@ public partial class MainWindow
         });
         if (KubectlArgs.Validate(args) is { } bad) throw new McpToolException(bad);
         if (KubectlInteractiveReason(args) is { } why) throw new McpToolException(why);
-        if (string.IsNullOrEmpty(cluster.Kubeconfig)) throw new McpToolException($"클러스터 '{cluster.Name}' 의 인증을 풀 수 없습니다. 사용자에게 다시 가져오라고 안내하세요.");
+        if (string.IsNullOrEmpty(cluster.Kubeconfig)) throw new McpToolException($"클러스터 '{McpHelpers.OneLine(cluster.Name)}' 의 인증을 풀 수 없습니다. 사용자에게 다시 가져오라고 안내하세요.");
         if (Kubectl.Locate(SettingsStore.Current.KubectlPath) == null) throw new McpToolException("이 PC 에서 kubectl 을 찾지 못했습니다. 사용자에게 설치(winget install Kubernetes.kubectl)를 안내하세요.");
 
         var timeout = Math.Clamp(IntArg(a, "timeout_sec") ?? 60, 5, 600);
@@ -303,21 +303,21 @@ public partial class MainWindow
                      : L.F("Claude 가 클러스터 '{0}' 의 파드 셸 탭 열기를 요청합니다", McpHelpers.OneLine(c.Name)),
                 logs ? L.F("승인하면 파드 {0} 의 로그를 이 PC 의 kubectl 로 따라 읽는 탭을 엽니다 (Claude 는 read_terminal 로 볼 수 있음).", target)
                      : L.F("승인하면 파드 {0} 안에서 셸(bash 또는 sh)이 열린 탭을 엽니다. 그 탭에 입력하는 명령은 파드 안에서 실행됩니다.", target),
-                new[] { label }, line, auditTargets: new[] { McpHelpers.VisibleControlChars(c.Name) }));
+                new[] { label }, line, auditTargets: new[] { McpHelpers.OneLine(c.Name) }));
             if (!approved)
             {
-                AuditLog.Write("open_k8s_session", new[] { McpHelpers.VisibleControlChars(c.Name) }, line, "거부");
+                AuditLog.Write("open_k8s_session", new[] { McpHelpers.OneLine(c.Name) }, line, "거부");
                 throw new McpToolException("사용자가 탭 열기를 거부했습니다.");
             }
         }
         // 승인을 기다리는 동안 지워졌거나 인증이 바뀌었을 수 있다 — 최신 저장본으로
         var cur = await OnUi(() => K8sStore.Get(c.Id));
-        if (McpK8sRules.ClusterStaleReason(c, cur, checkDefaultNamespace: Arg(a, "namespace").Trim().Length == 0) is { } staleWhy)
+        if (McpK8sRules.ClusterStaleReason(c, cur, checkDefaultNamespace: McpArgs.Text(a, "namespace").Trim().Length == 0) is { } staleWhy)
         {
-            AuditLog.Write("open_k8s_session", new[] { McpHelpers.VisibleControlChars(c.Name) }, line, $"승인 후 취소 ({staleWhy})");
+            AuditLog.Write("open_k8s_session", new[] { McpHelpers.OneLine(c.Name) }, line, $"승인 후 취소 ({staleWhy})");
             throw new McpToolException($"승인을 기다리는 동안 클러스터 상태가 바뀌어 열지 않았습니다 ({staleWhy}).");
         }
-        AuditLog.Write("open_k8s_session", new[] { McpHelpers.VisibleControlChars(c.Name) }, $"({(logs ? "로그" : "셸")} 탭: {target})",
+        AuditLog.Write("open_k8s_session", new[] { McpHelpers.OneLine(c.Name) }, $"({(logs ? "로그" : "셸")} 탭: {target})",
             autoApproved ? "자동 승인(읽기 전용)·열기" : "승인·열기");
         var opened = await OnUiAsync<SessionTab?>(() => UnderRdpInputSectionAsync<SessionTab?>(() => OpenK8sPodTab(cur!, pod, container, logs, previous)))
                      ?? throw new McpToolException("탭을 열지 못했습니다 (kubectl 이 없거나 인증을 풀 수 없음 — 앱에 안내 창이 떴습니다).");
@@ -332,11 +332,11 @@ public partial class MainWindow
         if (kind is "" or "cluster") return (c, "cluster", null, null, false);
         if (kind is not ("shell" or "logs")) throw new McpToolException("kind 는 cluster · shell · logs 중 하나입니다.");
         var podName = Arg(a, "pod").Trim();
-        var ns = Arg(a, "namespace").Trim();
+        var ns = McpArgs.Text(a, "namespace").Trim();
         if (podName.Length == 0) throw new McpToolException("pod 가 필요합니다.");
         if (ns.Length == 0) ns = c.NamespaceOrDefault;
         // 파드·네임스페이스·컨테이너 이름은 쿠버네티스 이름 규칙 — kubectl 인자로 그대로 넘기므로 다른 문자는 받지 않는다
-        var container = Arg(a, "container").Trim();
+        var container = McpArgs.Text(a, "container").Trim();
         if (!K8sPortForward.IsK8sName(podName) || !K8sPortForward.IsK8sName(ns) || (container.Length > 0 && !K8sPortForward.IsK8sName(container)))
             throw new McpToolException("pod · namespace · container 는 쿠버네티스 이름(소문자·숫자·-·.)이어야 합니다.");
         var pod = new K8sItem(K8sKind.Pods, podName, ns, "", "", "", "", "", Array.Empty<string>(), true);
@@ -346,7 +346,7 @@ public partial class MainWindow
     private object OpenK8sClusterTabFromClaude(K8sCluster c)
     {
         var tab = OpenK8sTab(c) ?? throw new McpToolException("클러스터 탭을 열지 못했습니다 (kubectl 이 없거나 인증을 풀 수 없음 — 앱에 안내 창이 떴습니다).");
-        AuditLog.Write("open_k8s_session", new[] { McpHelpers.VisibleControlChars(c.Name) }, "(클러스터 탭)", "열기");
+        AuditLog.Write("open_k8s_session", new[] { McpHelpers.OneLine(c.Name) }, "(클러스터 탭)", "열기");
         return $"클러스터 탭을 열었습니다: session_id={tab.Id}, {McpHelpers.OneLine(c.Name)}. 오른쪽 터미널은 PowerShell(KUBECONFIG = 이 클러스터)입니다.";
     }
 }

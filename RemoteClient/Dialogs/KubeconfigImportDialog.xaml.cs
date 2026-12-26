@@ -193,7 +193,7 @@ public partial class KubeconfigImportDialog : Window
                 {
                     Context = c,
                     Badge = AuthBadge(i),
-                    Detail = string.Join("  ·  ", parts),
+                    Detail = string.Join("  ·  ", parts.Select(McpHelpers.OneLine)),   // 서버·사용자 이름은 kubeconfig 의 값
                     Note = i.Refreshable != null ? L.T("이미 있음 · 인증 갱신 가능") : i.AlreadyImported ? L.T("이미 있음") : blocked != null ? L.T("가져올 수 없음") : "",
                     Reason = blocked ?? "",
                     ExecCommand = i.ExecCommand,
@@ -213,7 +213,7 @@ public partial class KubeconfigImportDialog : Window
     private static string AuthBadge(KubeconfigImport.ContextInfo i)
     {
         var badge = new K8sCluster { AuthKind = i.Auth }.AuthBadge;
-        if (i.ExecCommand is { } cmd && !Kubectl.CommandExists(cmd)) badge += " · " + L.F("{0} 없음", Path.GetFileName(cmd));
+        if (i.ExecCommand is { } cmd && !Kubectl.CommandExists(cmd)) badge += " · " + L.F("{0} 없음", McpHelpers.OneLine(Path.GetFileName(cmd)));
         return badge;
     }
 
@@ -288,10 +288,10 @@ public partial class KubeconfigImportDialog : Window
         if (_loaded.Doc is not { } doc) return;
         // 읽기 직전에 인증 파일 참조를 다시 검사한다 (목록을 만든 뒤 달라졌거나 목록 검사를 건너뛴 경로가 없게)
         foreach (var r in picked)
-            if (KubeconfigImport.BlockedFile(doc, r.Context.Name, _loaded.BaseDir, _loaded.Pasted, _loaded.AllowedDirs) is { } why) { ShowError($"{r.Context.Name}: {why}"); return; }
+            if (KubeconfigImport.BlockedFile(doc, r.Context.Name, _loaded.BaseDir, _loaded.Pasted, _loaded.AllowedDirs) is { } why) { ShowError($"{McpHelpers.OneLine(r.Context.Name)}: {why}"); return; }
         // 전송 보안/라우팅 위험 옵션 확인 (proxy-url · insecure-skip-tls-verify · tls-server-name)
         if (picked.Where(r => r.TransportRisks.Count > 0).ToList() is { Count: > 0 } risky && !ConfirmTransportRisks(risky)) return;
-        // exec 인증 명령 · auth-provider: 이 클러스터에 kubectl 을 실행할 때 이 PC 에서 그 명령이 실행된다 — 명령·인자·환경 변수 이름(설정 키)을 보이고 확인받는다
+        // exec 인증 명령 · auth-provider: 이 클러스터에 kubectl 을 실행할 때 이 PC 에서 그 명령이 실행된다 — 명령·인자·환경 변수(설정 키)를 보이고 확인받는다
         if (picked.Where(r => r.NeedsAuthConfirm).ToList() is { Count: > 0 } execs)
         {
             // 확인 창에 다 보일 수 없을 만큼 많으면 일부를 숨기지 않고 거부한다
@@ -313,7 +313,7 @@ public partial class KubeconfigImportDialog : Window
                 list.Add(r.Refresh != null ? KubeconfigImport.RefreshedCluster(r.Refresh, made) : made);
             }
             // FormatException 만이 아니라 경로 해석(ArgumentException·NotSupportedException·PathTooLongException) 등도 — 처리 안 된 예외로 앱이 죽지 않게
-            catch (Exception ex) { ShowError($"{r.Context.Name}: {ex.Message}"); return; }
+            catch (Exception ex) { ShowError($"{McpHelpers.OneLine(r.Context.Name)}: {ex.Message}"); return; }
         }
         _result = list;
         DialogResult = true;
@@ -322,7 +322,7 @@ public partial class KubeconfigImportDialog : Window
     /// <summary>전송 보안·라우팅 위험 옵션 확인 (proxy-url · insecure-skip-tls-verify · tls-server-name). 계속하면 true</summary>
     private bool ConfirmTransportRisks(List<Row> risky)
     {
-        var lines = risky.Select(r => $"{McpHelpers.VisibleControlChars(r.Context.Name)}: {string.Join(", ", r.TransportRisks.Select(McpHelpers.VisibleControlChars))}");
+        var lines = risky.Select(r => $"{McpHelpers.OneLine(r.Context.Name)}: {string.Join(", ", r.TransportRisks.Select(McpHelpers.OneLine))}");
         return Dialog.Show(this,
             L.T("⚠ 전송 보안·라우팅 설정이 있는 클러스터가 포함되어 있습니다 (프록시·TLS 검증 생략·SNI 덮어쓰기):") +
             "\n\n" + string.Join("\n", lines) + "\n\n" + L.T("이대로 가져올까요?"),
@@ -335,7 +335,7 @@ public partial class KubeconfigImportDialog : Window
         var detail = execs.Select(r => McpK8sRules.AuthConfirmText(doc, r.Context.Name, r.ExecCommand, r.AuthProvider)).ToList();
         return Dialog.Show(this,
             McpK8sRules.AuthConfirmHeader(execs.Any(r => r.ExecCommand != null), execs.Any(r => r.AuthProvider != null)) +
-            "\n\n" + L.T("실행될 exec 명령 (환경 변수는 이름만):") + "\n" + string.Join("\n", detail) + "\n\n" + L.T("이대로 가져올까요?"),
+            "\n\n" + L.T("실행될 exec 명령 (비밀로 보이는 환경 변수 값은 숨김):") + "\n" + string.Join("\n", detail) + "\n\n" + L.T("이대로 가져올까요?"),
             "Kubernetes", MessageBoxButton.YesNo, MessageBoxImage.Warning) == MessageBoxResult.Yes;
     }
 

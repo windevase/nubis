@@ -1,5 +1,5 @@
 {
-  "⚠ Claude 가 비밀 값이라고 표시한 입력이라 감사 로그에 내용을 남기지 않습니다 (글자 수와 짧은 해시만). 비밀번호가 아니라 명령이면 거부하세요.": "⚠ Claude marked this input as a secret, so its text is not written to the audit log (only its length and a short hash). Reject it if this is a command rather than a password.",
+  "⚠ Claude 가 비밀 값이라고 표시한 입력이라 감사 로그에 내용을 남기지 않습니다 (글자 수만). 비밀번호가 아니라 명령이면 거부하세요.": "⚠ Claude marked this input as a secret, so its text is not written to the audit log (only its length). Reject it if this is a command rather than a password.",
   "화면에 비밀번호 질문이 보입니다. 이 질문도 서버가 꾸며서 보일 수 있습니다.": "The screen shows a password prompt. The server can also fake this prompt.",
   "화면에서는 비밀번호 질문을 찾지 못했습니다.": "No password prompt was found on the screen.",
   "⚠ 화면에 비밀번호 질문이 보이지만 Claude 가 비밀 값이 아니라고 표시했습니다. 입력한 글자가 감사 로그에 그대로 남으니 비밀번호면 거부하세요.": "⚠ The screen shows a password prompt, but Claude marked this input as not secret. The text will be written to the audit log as is, so reject it if it is a password.",

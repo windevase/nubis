@@ -1,0 +1,95 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text.RegularExpressions;
+
+namespace Nubis;
+
+/// <summary>
+/// kubeconfig 의 exec 인증에 붙는 환경 변수 규칙 (UI 와 무관, Loop3McpTests): 어떤 이름을 거부하고, 어떤 값을 확인 창에서 숨기는가.
+/// 거부는 이름을 하나씩 적는 대신 종류(접두사 · 마지막 낱말 · 포함하는 낱말)로 판단한다 — CLOUDSDK_PYTHON 만 막고 CLOUDSDK_PYTHON_ARGS 를 놓친 적이 있다.
+/// 그래도 빠지는 이름이 있을 수 있으므로 값은 기본으로 보이고, 비밀로 보이는 것만 숨겼다고 밝힌다
+/// </summary>
+internal static class KubeExecEnv
+{
+    private static readonly Regex NamePattern = new(@"\A[A-Za-z_][A-Za-z0-9_]*\z", RegexOptions.CultureInvariant);
+
+    /// <summary>
+    /// 이름이 <c>[A-Za-z_][A-Za-z0-9_]*</c> 인가. client-go 는 <c>이름=값</c> 을 그대로 환경 블록에 넣으므로
+    /// 이름에 <c>=</c>·공백·제어/보이지 않는 문자가 있으면 이름 규칙과 값 검사를 모두 우회할 수 있다 (<c>PATH=C:\x;Z</c>)
+    /// </summary>
+    public static bool IsValidName(string name) => NamePattern.IsMatch(name);
+
+    // 종류로 묶이지 않는 이름: 실행 파일을 찾는 곳 · 프로필 폴더 · 셸 시작 파일 · 외부 명령
+    private static readonly HashSet<string> CodeNames = new(StringComparer.Ordinal)
+    {
+        "PATH", "PATHEXT", "COMSPEC", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "NODEFAULTCURRENTDIRECTORYINEXEPATH",
+        "USERPROFILE", "ALLUSERSPROFILE", "PUBLIC", "HOME", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA", "PROGRAMDATA", "TEMP", "TMP", "TMPDIR",
+        "ENV", "SHELLOPTS", "PROMPT_COMMAND", "PS4", "IFS", "ZDOTDIR", "VISUAL", "LESSOPEN", "LESSCLOSE",
+        "CLASSPATH", "VIRTUAL_ENV", "SSLKEYLOGFILE", "KUBECTL_EXTERNAL_DIFF", "CLOUDSDK_ROOT_DIR",
+    };
+
+    // 인터프리터 · 런타임 · 로더가 읽는 변수 묶음 (모듈 경로 · 시작 옵션 · 프로파일러 DLL · 엔진 DLL · 인증서 검증 끄기)
+    private static readonly string[] CodePrefixes =
+    {
+        "NODE_", "NPM_", "PERL", "RUBY", "GEM_", "BUNDLE_", "JAVA_", "_JAVA_", "JDK_", "DOTNET_", "COMPLUS_", "CORECLR_", "COR_",
+        "LD_", "DYLD_", "OPENSSL_", "GIT_", "SSH_", "BASH", "CONDA_", "PIP_", "PSMODULE", "POWERSHELL_",
+        "PROGRAMFILES", "PROGRAMW6432", "COMMONPROGRAM", "AZURE_EXTENSION_", "__",
+    };
+
+    // 이름 어디에 있어도 실행 파일 · 코드를 고르는 낱말
+    private static readonly string[] CodeParts = { "PYTHON", "EXECUTABLE", "ASKPASS", "PRELOAD", "PROFILER", "STARTUP_HOOK" };
+
+    // 마지막 낱말이 이것이면 다른 명령이나 명령줄 옵션을 받는 변수 (AWS_PAGER · KUBE_EDITOR · …_ARGS · …_OPTIONS)
+    private static readonly HashSet<string> CodeLastWords = new(StringComparer.Ordinal)
+    {
+        "ARGS", "OPTS", "OPTIONS", "FLAGS", "COMMAND", "CMD", "EXE", "EXEC", "BIN", "BINARY", "SHELL", "EDITOR", "PAGER", "BROWSER",
+        "INTERPRETER", "LAUNCHER", "WRAPPER", "HOOK", "HOOKS",
+    };
+
+    // PYTHON 이 들어가지만 실행되는 코드를 바꾸지 않는 이름 (한글 Windows 에서 출력이 깨지지 않게 흔히 켠다)
+    private static readonly HashSet<string> HarmlessPython = new(StringComparer.Ordinal)
+        { "PYTHONUTF8", "PYTHONIOENCODING", "PYTHONUNBUFFERED", "PYTHONDONTWRITEBYTECODE" };
+
+    /// <summary>
+    /// 이 PC 에서 실행되는 프로그램 · 코드 · 옵션을 바꾸는 환경 변수인가 — 아는 명령(aws · gcloud …)을 승인했는데 다른 코드가 돌게 할 수 있어 받지 않는다.
+    /// 값이 빈 …PAGER 는 페이저를 끄는 흔한 설정이라 받는다
+    /// </summary>
+    public static bool ChangesExecutedCode(string name, string value)
+    {
+        var n = name.Trim().ToUpperInvariant();
+        if (HarmlessPython.Contains(n)) return false;
+        var last = n[(n.LastIndexOf('_') + 1)..];
+        if (last == "PAGER" && value.Trim().Length == 0) return false;
+        return CodeNames.Contains(n) || CodeLastWords.Contains(last) ||
+               CodePrefixes.Any(p => n.StartsWith(p, StringComparison.Ordinal)) || CodeParts.Any(p => n.Contains(p, StringComparison.Ordinal));
+    }
+
+    private static readonly string[] SecretParts = { "TOKEN", "SECRET", "PASSWORD", "PASSWD", "PASSPHRASE", "CREDENTIAL", "KEY", "COOKIE" };
+    private static readonly HashSet<string> SecretWords = new(StringComparer.Ordinal) { "PASS", "PWD", "PAT", "JWT", "OTP", "PIN", "PSK", "SAS", "BEARER", "CRED", "CREDS" };
+
+    /// <summary>
+    /// 확인 창에서 값을 숨길 것인가: 비밀로 보이는 이름(TOKEN · SECRET · KEY …)이나 비밀로 보이는 값(JWT · base64 · 긴 무작위 글자).
+    /// 단 경로 · URL 모양이거나 <c>\</c> · <c>;</c> 이 든 값, 설정 파일 · 폴더를 가리키는 이름의 값은 언제나 보인다
+    /// </summary>
+    public static bool HidesValue(string name, string value)
+    {
+        var v = value.Trim();
+        if (v.Length == 0 || LooksLikePathOrUrl(v) || v.IndexOfAny(['\\', ';']) >= 0) return false;
+        var n = name.Trim().ToUpperInvariant();
+        if (n.EndsWith("_FILE", StringComparison.Ordinal) || n.EndsWith("_FILES", StringComparison.Ordinal) || n.EndsWith("_PATH", StringComparison.Ordinal) ||
+            n.EndsWith("_DIR", StringComparison.Ordinal) || n.EndsWith("_HOME", StringComparison.Ordinal) || n.Contains("CONFIG", StringComparison.Ordinal)) return false;
+        return SecretParts.Any(p => n.Contains(p, StringComparison.Ordinal)) || n.Split('_').Any(SecretWords.Contains) || LooksLikeSecretValue(v);
+    }
+
+    private static readonly Regex Base64Value = new(@"\A[A-Za-z0-9+/_-]{12,}={1,2}\z", RegexOptions.CultureInvariant);
+
+    private static bool LooksLikeSecretValue(string v) =>
+        v.StartsWith("eyJ", StringComparison.Ordinal) || Base64Value.IsMatch(v) ||
+        (v.Length >= 20 && v.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '+') && v.Any(char.IsAsciiDigit) && v.Any(char.IsAsciiLetterUpper) && v.Any(char.IsAsciiLetterLower));
+
+    /// <summary>값이 경로·URL 모양인가 (드라이브 문자 X:\ · X:/ · 구분자로 시작 · ~ 로 시작 · "://" 포함)</summary>
+    private static bool LooksLikePathOrUrl(string v) =>
+        v.Contains("://", StringComparison.Ordinal) || v[0] is '/' or '\\' or '~' ||
+        (v.Length >= 3 && char.IsAsciiLetter(v[0]) && v[1] == ':' && v[2] is '\\' or '/');
+}

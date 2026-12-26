@@ -789,7 +789,8 @@ public static class KubeconfigImport
         return c;
     }
 
-    private static string? InvisibleNameReason(KubeconfigDoc doc, string context)
+    /// <summary>context 이름 · 서버 주소에 줄바꿈 · 보이지 않는 문자가 있으면 그 이유 (UI · MCP 공용)</summary>
+    internal static string? InvisibleNameReason(KubeconfigDoc doc, string context)
     {
         var server = Kubeconfig.ReadContexts(doc).FirstOrDefault(x => x.Name == context)?.Server;
         return McpHelpers.HasInvisibleChars(context) || (server != null && McpHelpers.HasInvisibleChars(server))

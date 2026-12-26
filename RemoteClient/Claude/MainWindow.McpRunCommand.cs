@@ -90,7 +90,7 @@ public partial class MainWindow
             var tabUser = McpHelpers.VisibleControlChars(s.User);
             var hostUser = h.Username.Length > 0 ? McpHelpers.VisibleControlChars(h.Username) : "-";
             var same = string.Equals(s.User, h.Username, StringComparison.Ordinal);
-            return label + "\n      " + (ui
+            return label + "  " + (ui   // 줄을 바꾸지 않는다 — 승인 창은 대상 안의 줄바꿈을 글자로 드러낸다 (TargetsDisplay)
                 ? same ? L.F("→ 열린 터미널 탭의 연결로 실행 (계정 {0})", tabUser)
                        : L.F("→ 열린 터미널 탭의 연결로 실행 — ⚠ 탭 로그인 계정 {0} (호스트 설정 계정 {1} 과 다름)", tabUser, hostUser)
                 : same ? $"→ 열린 터미널 탭의 연결로 실행 (계정 {tabUser})"
