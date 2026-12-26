@@ -64,16 +64,31 @@ public static partial class TableImport
     private static readonly char[] UserCut = { ':', '/', ',', ';', '|', '=', 'ㅣ', '\r', '\n' };
     /// <summary>칸 앞의 라벨: "ID : root" · "계정: root" · "ID/PW 별도" (both = 비밀번호까지 함께 적는 칸)</summary>
     private static readonly Regex UserLabelRx = new(
-        @"^(?:id|계정명?|아이디|사용자명?|user ?name|user|login|account|cn|uid)\s*(?:(?<both>/\s*" + PwWord + @"(?![a-z0-9]))\s*[:=]?|[:=])\s*", Rx);
+        @"^(?<word>id|계정명?|아이디|사용자명?|user ?name|user|login|account|cn|uid)\s*(?:(?<both>/\s*" + PwWord + @"(?![a-z0-9]))\s*[:=]?|[:=])\s*", Rx);
     /// <summary>사용자명 뒤에 이어 적은 "PW: …"</summary>
     private static readonly Regex UserPwRx = new(@"(?:^|[\s/,;|(])" + PwWord + @"\s*[:=]", Rx);
+
+    private static readonly Regex AccountShapeRx = new(@"^(?:[\w.-]+\\[\w.-]+\$?|[\w.+-]+@[\w-]+(?:\.[\w-]+)+)$", RegexOptions.CultureInvariant);
+
+    /// <summary>
+    /// 라벨("id:" · "user:")을 뗀 값이 사용자명이 아니라 비밀번호로 보이는가 — 계정 이름이 라벨과 같은 "user:qwer1234" 에서 비밀번호가 사용자명이 되지 않게.
+    /// user 는 흔한 계정 이름이라 띄어 쓰지 않은 "user:영문+숫자" 도 비밀번호로 본다. DOMAIN\user · UPN · 한글 이름은 사용자명
+    /// </summary>
+    private static bool IsLabeledSecret(string value, bool accountWord, bool spaced)
+    {
+        if (HasNonAsciiLetter(value) || AccountShapeRx.IsMatch(value)) return false;
+        if (KeyboardRx.IsMatch(value) || value.TrimEnd('$').IndexOfAny("!@#$%^&*+?<>{}~`'\"".ToCharArray()) >= 0) return true;
+        return accountWord && !spaced && ((value.Length >= 6 && HasLetterAndDigit(value)) || (value.Length >= 4 && value.All(char.IsAsciiDigit)));
+    }
 
     /// <summary>사용자 칸에 비밀번호를 함께 적은 표("root/P@ss" · "root:pw" · "root P@ss" · "ID: root PW: …"): 사용자명만 남긴다. DOMAIN\user · UPN 은 그대로</summary>
     private static string? CleanUser(string? raw, RowNotes notes)
     {
         if (raw == null) return null;
         var user = raw.Trim();
-        if (UserLabelRx.Match(user) is { Success: true } label)
+        var label = UserLabelRx.Match(user);
+        bool pwLabel = false;
+        if (label.Success)
         {
             user = user[label.Length..];
             // "ID/PW 별도" 는 사용자명이 아니라 안내 문구다
@@ -81,7 +96,7 @@ public static partial class TableImport
         }
         if (UserPwRx.Match(user) is { Success: true } pw)
         {
-            notes.UserSecret = true;
+            notes.UserSecret = pwLabel = true;
             user = user[..pw.Index].Trim();
         }
         int cut = user.IndexOfAny(UserCut);
@@ -112,6 +127,16 @@ public static partial class TableImport
         {
             notes.UserSecret = true;
             user = parts[0];
+        }
+        if (label.Success && !pwLabel && user.Length > 0)
+        {
+            var word = label.Groups["word"].Value;
+            bool account = AccountRx.IsMatch(word);
+            if (IsLabeledSecret(user, account, char.IsWhiteSpace(label.Value[^1])))
+            {
+                notes.UserSecret = true;
+                return account ? word : null;   // "id" · "계정" 은 계정 이름이 아니다 — 틀린 계정으로 등록하지 않고 비운다
+            }
         }
         return user.Length == 0 ? null : user;
     }
