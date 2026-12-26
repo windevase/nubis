@@ -392,12 +392,15 @@ public static partial class ReadOnlyCommands
 
     [ThreadStatic] private static string? _shCwd;
 
-    /// <summary>cd 뒤의 현재 폴더: 절대 경로를 알면 그것(상대면 앞의 폴더와 합침), 홈 · cd - · 와일드카드 · 모르면 null</summary>
+    /// <summary>
+    /// cd 뒤의 현재 폴더: 절대 경로를 알면 그것(상대면 앞의 폴더와 합침), 홈 · cd - · 와일드카드 · 모르면 null.
+    /// 옵션이 있어도 null — cd -P 는 링크를 푼 실제 폴더로 가서 글자로 계산한 폴더와 다르다 (cd -P /var/run/.. 는 /var 가 아니라 /)
+    /// </summary>
     private static string? NextShCwd(List<string> a)
     {
-        var args = a.Where(x => !x.StartsWith('-') || x == "-").ToList();
+        var args = a;
         // $변수 · ~ 가 든 인자는 실제 폴더를 알 수 없다 (홈이 어디인지·변수 값이 무엇인지 모른다) → 모름
-        if (args.Count != 1 || args[0] == "-" || args[0].IndexOfAny(GlobChars) >= 0 || args[0].Contains('$') || args[0].StartsWith('~')) return null;
+        if (args.Count != 1 || args[0].StartsWith('-') || args[0].IndexOfAny(GlobChars) >= 0 || args[0].Contains('$') || args[0].StartsWith('~')) return null;
         var n = NormalizeSecretPath(args[0], false);
         if (n.StartsWith('/')) return n;
         return _shCwd != null ? NormalizeSecretPath(_shCwd + "/" + args[0], false) : null;

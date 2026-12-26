@@ -327,13 +327,15 @@ public static class McpSftpRules
     }
 
     /// <summary>
-    /// 네트워크 공유(//서버/공유 · \\서버\공유)나 장치 경로(\??\…)로 풀릴 수 있는 원격 경로인가. 대상이 Windows OpenSSH 서버면 경로를 묻기만 해도
+    /// 네트워크 공유(//서버/공유 · \\서버\공유)나 장치 경로(\??\… · /??/UNC/…)로 풀릴 수 있는 원격 경로인가. 대상이 Windows OpenSSH 서버면 경로를 묻기만 해도
     /// 그 서버가 로그인 계정으로 공유에 접속할 수 있다(NTLM). 리눅스에서는 '/' 하나로 쓰면 되고, 역슬래시로 시작하는 이름은 사실상 없다
     /// </summary>
     public static bool LooksLikeNetworkPath(string path)
     {
         var p = path.TrimStart();
-        return p.StartsWith('\\') || p.Length >= 2 && p[0] == '/' && p[1] is '/' or '\\';
+        if (p.StartsWith('\\') || p.Length >= 2 && p[0] == '/' && p[1] is '/' or '\\') return true;
+        // Windows 는 / 를 \ 로 바꿔 여니 /??/UNC/서버/공유 도 \??\UNC\… 다. . · .. 를 정리한 뒤에 맨 앞에 올 수 있어 어느 조각이든 본다 (이름이 ?? 인 폴더는 없다시피 하다)
+        return p.Split('/', '\\') is var parts && Array.IndexOf(parts, "??") is >= 0 and var at && at < parts.Length - 1;
     }
 
     /// <summary>
