@@ -44,9 +44,9 @@ internal sealed record McpImportArgs
 
 /// <summary>
 /// import_hosts MCP 도구의 UI 와 무관한 부분: 인자 검사 · 줄 고르기 · 결과 표 · 경로 차단 (McpImportToolTests).
-/// 메시지는 Claude 만 읽으므로 번역하지 않는다 (승인 창에 보이는 대상 줄의 "외 N개" 만 번역).
+/// 메시지는 Claude 만 읽으므로 번역하지 않는다. 승인 창에 보이는 대상 목록은 McpImportApproval.cs.
 /// </summary>
-internal static class McpImport
+internal static partial class McpImport
 {
     /// <summary>붙여 넣은 내용 최대 길이 (문자)</summary>
     public const int MaxTextLength = 5_000_000;
@@ -56,8 +56,6 @@ internal static class McpImport
     public const int MaxSelect = 5000;
     /// <summary>미리보기 표에 보여 줄 최대 줄 수</summary>
     public const int MaxPreviewRows = 200;
-    /// <summary>승인 창 대상 목록에 보여 줄 최대 줄 수</summary>
-    public const int MaxApprovalTargets = 30;
 
     private static readonly string[] AdKeys =
         { "domain", "server", "search_base", "servers_only", "skip_disabled", "active_within_days", "resolve_ip", "use_current_user", "ad_vault" };
@@ -230,11 +228,12 @@ internal static class McpImport
     /// select 로 줄 고르기. select 가 비어 있으면 후보 전체.
     /// 각 항목은 이름(표시 이름 · 원본 이름) · 주소 · "주소:포트" 와 대소문자 무시로 정확히 비교한다.
     /// 후보 중 어느 줄과도 맞지 않는 항목은 unmatched 로 돌려준다 (호출한 쪽이 오류로 알림).
+    /// 이미 같은 값이라 갱신해도 바뀌지 않는 줄은 고른 줄에서 뺀다 (갱신 수에 세지 않고 승인 창에도 넣지 않음 — unmatched 도 아님).
     /// </summary>
     public static (List<ImportRow> Selected, List<string> Unmatched) SelectRows(IReadOnlyList<ImportRow> rows, IReadOnlyList<string> select, bool updateExisting)
     {
         var candidates = rows.Where(r => IsCandidate(r, updateExisting)).ToList();
-        if (select.Count == 0) return (candidates, new List<string>());
+        if (select.Count == 0) return (candidates.Where(ChangesAnything).ToList(), new List<string>());
 
         // 줄 키(이름·주소·주소:포트, 대소문자 무시) → 줄 색인. 항목마다 후보 전체를 훑지 않는다 (5000줄 × 5000 항목 ≈ 3초였음)
         var index = new Dictionary<string, List<ImportRow>>(StringComparer.OrdinalIgnoreCase);
@@ -253,8 +252,10 @@ internal static class McpImport
             foreach (var h in hits) picked.Add(h);
         }
         // 원래 순서 유지
-        return (candidates.Where(picked.Contains).ToList(), unmatched);
+        return (candidates.Where(r => picked.Contains(r) && ChangesAnything(r)).ToList(), unmatched);
     }
+
+    private static bool ChangesAnything(ImportRow r) => r.Status != ImportStatus.Existing || r.Update is not { HasChange: false };
 
     private static IEnumerable<string> RowKeys(ImportRow r)
     {
@@ -295,6 +296,8 @@ internal static class McpImport
     /// <summary>
     /// 미리보기 결과 (dry run). sourceLabel 은 출처 설명, selected 는 apply=true 로 부르면 등록될 줄.
     /// 줄은 maxRows 까지만 보여 주고 나머지는 개수만.
+    /// 등록할 수 없는 줄(Invalid)은 <b>원문을 넣지 않고</b> 몇 번째 항목인지와 사유만 — 서버 목록이 아닌 파일(.env 등)을 읽히면
+    /// 줄마다 "DB_PASSWORD=…" 가 이름 칸으로 그대로 나갔다. 화면의 가져오기 창은 원문을 보여 준다 (사용자가 자기 파일을 보는 것)
     /// </summary>
     public static string FormatPreview(string sourceLabel, IReadOnlyList<ImportRow> rows, IReadOnlyCollection<ImportRow> selected,
         IReadOnlyList<string> warnings, bool updateExisting, int maxRows = MaxPreviewRows)
@@ -312,9 +315,18 @@ internal static class McpImport
         {
             sb.AppendLine("* = 등록 대상");
             sb.AppendLine("sel | 이름 | 주소:포트 | 종류 | 그룹 | 사용자 | 상태 | 메모");
+            var no = 0;
             foreach (var r in rows.Take(maxRows))
+            {
+                no++;
+                if (r.Status == ImportStatus.Invalid)
+                {
+                    sb.AppendLine($"  | (항목 {no} — 내용은 표시하지 않음) | - | - | - | - | {r.Status} | {Cell(r.Message, 160)}");
+                    continue;
+                }
                 sb.AppendLine($"{(picked.Contains(r) ? "*" : " ")} | {Cell(r.NameText)} | {Cell(r.AddressText)}:{r.PortText} | {r.ProtocolText} | " +
-                              $"{Cell(r.GroupText)} | {Cell(r.UserText)} | {r.Status} | {Cell(r.DetailText, 160)}");
+                              $"{Cell(r.GroupText)} | {Cell(r.UserText)} | {r.Status} | {Cell(UpdateNote(r, updateExisting) + r.DetailText, 240)}");
+            }
             if (rows.Count > maxRows) sb.AppendLine($"… 외 {rows.Count - maxRows}줄 (select 로 이름·주소를 지정하면 그 줄만 등록)");
         }
         sb.Append(add + upd > 0
@@ -322,6 +334,10 @@ internal static class McpImport
             : "등록할 줄이 없습니다.");
         return sb.ToString();
     }
+
+    /// <summary>update_existing 일 때 이미 있는 호스트의 메모 앞에 붙일 실제 변경 내용</summary>
+    private static string UpdateNote(ImportRow r, bool updateExisting) =>
+        !updateExisting || r.Update is not { } u ? "" : u.HasChange ? "갱신: " + UpdateText(u, translate: false) + " · " : "바뀌는 값 없음 · ";
 
     private static void AppendWarnings(StringBuilder sb, IReadOnlyList<string> warnings)
     {
@@ -336,60 +352,10 @@ internal static class McpImport
     {
         var sb = new StringBuilder($"가져오기 완료: 추가 {r.Added}개 · 갱신 {r.Updated}개 · 건너뜀 {r.Skipped}개 (건너뜀 = 고르지 않음·중복·오류·바뀐 값 없음 포함)\n");
         if (changedWhileWaiting > 0)
-            sb.AppendLine($"승인을 기다리는 동안 목록이 바뀌어 {changedWhileWaiting}개는 등록·갱신하지 않았습니다 (이미 같은 호스트가 생겼거나 갱신 대상이 지워짐).");
+            sb.AppendLine($"승인을 기다리는 동안 목록이 바뀌어 {changedWhileWaiting}개는 등록·갱신하지 않았습니다 (이미 같은 호스트가 생겼거나 갱신 대상이 지워짐·바뀜).");
         AppendWarnings(sb, r.Warnings.Concat(parserWarnings).ToList());
         return sb.ToString().TrimEnd();
     }
-
-    /// <summary>승인 창 대상 목록: "+ 이름  (SSH 주소:포트)" / "~ 이름 ..." 을 max 개까지, 나머지는 "… 외 N개"</summary>
-    public static List<string> ApprovalTargets(IReadOnlyList<ImportRow> selected, int max = MaxApprovalTargets)
-    {
-        // 이름·그룹은 파일 내용 그대로일 수 있어 제어·양방향 문자를 눈에 보이게 바꾼다 (줄을 위조하거나 글자 순서를 뒤집지 못하게)
-        var lines = selected.Take(max).Select(r =>
-            $"{(r.Status == ImportStatus.Existing ? "~" : "+")} {McpHelpers.VisibleControlChars(r.NameText)}  ({r.ProtocolText} {McpHelpers.VisibleControlChars(r.AddressText)}:{r.PortText})" +
-            (r.GroupText.Length > 0 ? $"  [{McpHelpers.VisibleControlChars(r.GroupText)}]" : "") +
-            RdpExtras(r, translate: true) + JumpExtras(r, translate: true)).ToList();
-        if (selected.Count > max) lines.Add(L.F("… 외 {0}개", selected.Count - max));
-        return lines;
-    }
-
-    /// <summary>
-    /// 새로 등록할 RDP 호스트의 RD 게이트웨이 · NLA 끄기 ("  · RD 게이트웨이 gw · NLA 끔", 없으면 ""). 로그인이 게이트웨이를 지나가므로
-    /// 승인 창 · 감사 로그에 보인다 (add_host 의 rdp_gateway 와 같은 취급). translate=false 면 감사 로그용 한국어 원문.
-    /// 기존 호스트 갱신(~)은 이름·그룹·사용자명만 바꾸므로 붙이지 않는다
-    /// </summary>
-    public static string RdpExtras(ImportRow r, bool translate)
-    {
-        if (r.Status != ImportStatus.New || r.Host is not { Protocol: Protocol.Rdp } h) return "";
-        var parts = new List<string>();
-        if (h.RdpGateway is { Length: > 0 } gw) parts.Add(translate ? L.F("RD 게이트웨이 {0}", gw) : $"RD 게이트웨이 {gw}");
-        if (h.RdpDisableNla) parts.Add(translate ? L.T("NLA 끔") : "NLA 끔");
-        return parts.Count > 0 ? "  · " + string.Join(" · ", parts) : "";
-    }
-
-    /// <summary>
-    /// 새로 등록할 SSH 호스트의 점프 서버 ("  · 점프 서버 bastion", 없으면 ""). 로그인이 점프 서버를 지나가므로
-    /// 승인 창 · 감사 로그에 보인다. 기존 호스트 갱신(~)은 이름·그룹·사용자명만 바꾸므로 붙이지 않는다
-    /// </summary>
-    public static string JumpExtras(ImportRow r, bool translate)
-    {
-        if (r.Status != ImportStatus.New || r.Host is not { Protocol: Protocol.Ssh }) return "";
-        if (r.Source.JumpHost is not { Length: > 0 } jump) return "";
-        var clean = McpHelpers.VisibleControlChars(jump);
-        return "  · " + (translate ? L.F("점프 서버 {0}", clean) : $"점프 서버 {clean}");
-    }
-
-    /// <summary>등록할 줄 중 RD 게이트웨이를 거치는 새 호스트가 있는지 (승인 창 경고용)</summary>
-    public static bool AnyGateway(IEnumerable<ImportRow> selected) =>
-        selected.Any(r => r.Status == ImportStatus.New && r.Host is { Protocol: Protocol.Rdp, RdpGateway.Length: > 0 });
-
-    /// <summary>등록할 줄 중 SSH 점프 서버를 거치는 새 호스트가 있는지 (승인 창 경고용)</summary>
-    public static bool AnyJumpHost(IEnumerable<ImportRow> selected) =>
-        selected.Any(r => r.Status == ImportStatus.New && r.Host is { Protocol: Protocol.Ssh } && r.Source.JumpHost is { Length: > 0 });
-
-    /// <summary>등록할 줄 중 RD 게이트웨이 또는 SSH 점프 서버를 거치는 새 호스트가 있는지 (승인 창 경고용)</summary>
-    public static bool AnyRoutingHost(IEnumerable<ImportRow> selected) =>
-        AnyGateway(selected) || AnyJumpHost(selected);
 
     // ───────────── 경로 검사 ─────────────
 
@@ -436,7 +402,27 @@ internal static class McpImport
             return "Nubis 데이터 폴더(계정·Vault·설정)의 파일은 읽을 수 없습니다.";
         if (UnderAny(full, final, ClaudeGuard.TempDataDir))
             return "Nubis 임시 폴더(편집·전송 중인 파일)의 파일은 읽을 수 없습니다.";
+        if (IsEnvFile(full) || IsEnvFile(final)) return "환경 변수 파일(.env)은 비밀번호·키가 들어 있어 읽을 수 없습니다.";
         return McpHelpers.BlockedLocalCredentialReason(full, final, sshDir, allowSshDir, allowKubeDir, verb: "읽을");
+    }
+
+    /// <summary>.env · .env.local · prod.env · .envrc — 서버 목록일 수 없고 비밀이 들어 있는 파일 (승인받는 업로드는 배포 용도가 있어 여기서만 막는다)</summary>
+    private static bool IsEnvFile(string path)
+    {
+        var name = System.IO.Path.GetFileName(path).TrimEnd('.', ' ').ToLowerInvariant();
+        return name is ".env" or ".envrc" || name.StartsWith(".env.", StringComparison.Ordinal) || name.EndsWith(".env", StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// 미리보기 전에 파일 읽기 승인이 필요한지: Claude 가 고른 path 면 true. 생략했거나 그 출처의 기본 위치(~/.ssh/config · mRemoteNG)면 false.
+    /// 내용 일부가 대화에 들어가고(비밀번호 목록 같은 파일도 줄마다 "이름" 으로 읽힌다), MCP 도구는 Claude Code 의 작업 폴더 밖 읽기 확인을 거치지 않는다
+    /// </summary>
+    public static bool NeedsReadApproval(McpImportArgs args, string? defaultPath)
+    {
+        if (args.Path == null) return false;
+        if (defaultPath == null) return true;
+        try { return !System.IO.Path.GetFullPath(args.Path).Equals(System.IO.Path.GetFullPath(defaultPath), StringComparison.OrdinalIgnoreCase); }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { return true; }
     }
 
     /// <summary>

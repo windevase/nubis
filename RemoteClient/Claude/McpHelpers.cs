@@ -524,6 +524,9 @@ public static class McpHelpers
             var name = Path.GetFileName(p).TrimEnd('.', ' ').ToLowerInvariant();
             if ((name.StartsWith("id_", StringComparison.Ordinal) && !name.EndsWith(".pub", StringComparison.Ordinal)) ||
                 name is ".git-credentials" or ".netrc" or "_netrc" or ".vault-token" or ".npmrc" or ".pypirc" or ".pgpass" or ".my.cnf" or "credentials.tfrc.json" ||
+                // Claude Code 로그인 · 셸/PowerShell/DB 클라이언트 기록 (명령줄에 친 비밀번호가 남는다 — IsSensitiveRemotePath 와 같은 이름)
+                name is ".credentials.json" or ".claude.json" or ".bash_history" or ".zsh_history" or ".sh_history" or ".ash_history" or
+                    ".mysql_history" or ".psql_history" or ".rediscli_history" or ".python_history" or ".node_repl_history" or "consolehost_history.txt" ||
                 name.EndsWith(".ppk", StringComparison.Ordinal) || name.EndsWith(".pem", StringComparison.Ordinal) ||
                 name.EndsWith(".key", StringComparison.Ordinal) || name.EndsWith(".pfx", StringComparison.Ordinal) ||
                 name.EndsWith(".p12", StringComparison.Ordinal) || name.EndsWith(".kdbx", StringComparison.Ordinal) ||
@@ -624,11 +627,13 @@ public static class McpHelpers
     /// <summary>
     /// 있는 파일·폴더의 최종 경로 (GetFinalPathNameByHandle: 8.3 짧은 이름·심볼릭 링크·정션을 푼 실제 경로).
     /// \\?\C:\... 는 C:\..., \\?\UNC\srv\share 는 \\srv\share 로 돌려준다. 열 수 없으면(없는 경로 등) 받은 경로 그대로.
+    /// 로컬 링크가 네트워크로 이어지면 열지 않고 그 네트워크 경로를 돌려준다 — 여는 순간 그 서버로 NTLM 인증이 가므로 (NetworkLinkGuard)
     /// </summary>
     internal static string FinalPath(string fullPath)
     {
         try
         {
+            if (NetworkLinkGuard.NetworkTarget(fullPath) is { } network) return network;
             using var h = CreateFileW(fullPath, 0, 7 /* 읽기·쓰기·삭제 공유 */, IntPtr.Zero, 3 /* OPEN_EXISTING */,
                 0x02000000 /* FILE_FLAG_BACKUP_SEMANTICS (폴더도 열기) */, IntPtr.Zero);
             if (h.IsInvalid) return fullPath;

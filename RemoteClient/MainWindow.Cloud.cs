@@ -13,12 +13,14 @@ public partial class MainWindow
 {
     // =================== 클라우드 ===================
 
-    private void SaveProfiles()
+    /// <summary>클라우드 프로필 저장. 실패하면 화면에 알리고 false (SaveHosts 와 같음)</summary>
+    private bool SaveProfiles()
     {
-        try { CloudStore.Save(_profiles); _profileSavePending = false; }
+        try { CloudStore.Save(_profiles); _profileSavePending = false; return true; }
         catch (Exception ex)
         {
             if (SafeFile.ShouldNotifySaveFailure(CloudStore.FilePath)) Dialog.Show(this, L.F("클라우드 프로필 저장 실패: {0}", ex.Message), "Nubis");
+            return false;
         }
     }
 
@@ -123,8 +125,10 @@ public partial class MainWindow
         menu.IsOpen = true;
     }
 
-    /// <summary>후보를 프로필로 추가하고 바로 동기화한다 (UI 의 프로필 추가 메뉴 · MCP cloud_add_profile 공용). 추가한 프로필을 돌려준다</summary>
-    private async Task<List<CloudProfile>> AddProfilesAsync(CloudSection section, List<CloudCandidate> candidates)
+    /// <summary>후보를 프로필로 추가하고 바로 동기화한다 (UI 의 프로필 추가 메뉴 · MCP cloud_add_profile 공용). 추가한 프로필과 저장 성공 여부를 돌려준다.
+    /// cancel(MCP 요청 취소)이 오면 추가한 프로필은 남기고 이 호출이 시작한 동기화만 취소한 뒤 바로 돌아온다 (예외 없음)</summary>
+    private async Task<(List<CloudProfile> Added, bool Saved)> AddProfilesAsync(CloudSection section, List<CloudCandidate> candidates,
+        System.Threading.CancellationToken cancel = default)
     {
         var added = new List<CloudProfile>();
         // 메뉴를 띄워 둔 사이 같은 프로필이 다른 경로(MCP cloud_add_profile · 다시 연 메뉴)로 이미 추가됐을 수 있다 —
@@ -138,18 +142,22 @@ public partial class MainWindow
             section.Profiles.Add(p);
             added.Add(p);
         }
-        if (added.Count == 0) return added;
-        SaveProfiles();
+        if (added.Count == 0) return (added, true);
+        var saved = SaveProfiles();
         RefreshHosts();
 
         // 추가한 프로필은 바로 동기화
         using var gate = new System.Threading.SemaphoreSlim(4);
         await Task.WhenAll(added.Select(async p =>
         {
-            await gate.WaitAsync();
-            try { await SyncProfileAsync(p); } finally { gate.Release(); }
+            try { await gate.WaitAsync(cancel); }
+            catch (OperationCanceledException) { return; }
+            // 다른 쪽이 먼저 시작한 동기화는 취소하지 않고 기다리기만 그만둔다 (WaitAsync — cloud_sync 와 같음)
+            try { await SyncProfileAsync(p, cancel).WaitAsync(cancel); }
+            catch (OperationCanceledException) when (cancel.IsCancellationRequested) { }
+            finally { gate.Release(); }
         }));
-        return added;
+        return (added, saved);
     }
 
     private void OnProfileSettings(object sender, RoutedEventArgs e)
@@ -188,17 +196,17 @@ public partial class MainWindow
     /// <summary>
     /// 프로필 설정 변경 마무리 (UI 프로필 설정 · MCP cloud_update_profile 공용): 저장 · 화면 갱신.
     /// "중지된 서버 포함" 을 켜면 지금까지 빠져 있던 중지 서버는 다음 동기화 때에야 생기므로 바로 동기화한다
-    /// (끄는 쪽은 기존 호스트를 지우지 않으므로 동기화할 필요 없음). 동기화를 시작했으면 true
+    /// (끄는 쪽은 기존 호스트를 지우지 않으므로 동기화할 필요 없음). 동기화를 시작했는지와 저장 성공 여부를 돌려준다
     /// </summary>
-    private bool FinishProfileEdit(CloudProfile p, CloudProfileEdit.Before before)
+    private (bool Syncing, bool Saved) FinishProfileEdit(CloudProfile p, CloudProfileEdit.Before before)
     {
-        SaveProfiles();
-        SaveHosts();
+        var saved = SaveProfiles();
+        saved &= SaveHosts();
         RefreshHosts();
         CloudSections.Items.Refresh();
-        if (!CloudProfileEdit.NeedsSyncAfter(before, p) || HostStore.LoadFailed) return false;
+        if (!CloudProfileEdit.NeedsSyncAfter(before, p) || HostStore.LoadFailed) return (false, saved);
         _ = SyncProfileAsync(p);
-        return true;
+        return (true, saved);
     }
 
     private void OnProfileRemove(object sender, RoutedEventArgs e)
@@ -219,20 +227,20 @@ public partial class MainWindow
     }
 
     /// <summary>
-    /// 프로필과 동기화된 호스트·쿠버네티스 클러스터를 제거 (UI 프로필 제거 · MCP cloud_remove_profile 공용). 지운 호스트 수를 돌려준다.
+    /// 프로필과 동기화된 호스트·쿠버네티스 클러스터를 제거 (UI 프로필 제거 · MCP cloud_remove_profile 공용). 지운 호스트 수와 저장 성공 여부를 돌려준다.
     /// 클러스터를 남기면 프로필 없는 고아 카드가 되고, 같은 프로필을 다시 추가하면 같은 클러스터 카드가 둘 생긴다
     /// </summary>
-    private int RemoveProfile(CloudProfile p)
+    private (int Removed, bool Saved) RemoveProfile(CloudProfile p)
     {
         if (_syncCancels.TryGetValue(p, out var cts)) cts.Cancel();   // 진행 중인 동기화는 결과를 버린다
         var removed = _hosts.RemoveAll(h => h.CloudProfileId == p.Id);
         _profiles.Remove(p);
         SectionOf(p).Profiles.Remove(p);
-        SaveHosts();
-        SaveProfiles();
+        var saved = SaveHosts();
+        saved &= SaveProfiles();
         RefreshHosts();
         RemoveProfileClusters(p.Id);
-        return removed;
+        return (removed, saved);
     }
 
     /// <summary>프로필의 클러스터를 저장소에서 지운다. 저장에 실패하면 알린다 (클러스터는 남으므로 Kubernetes 페이지에서 직접 지울 수 있다)</summary>

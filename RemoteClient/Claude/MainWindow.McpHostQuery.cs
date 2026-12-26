@@ -27,7 +27,7 @@ public partial class MainWindow
                 var canon = CanonicalGroupNames(_hosts);
                 var sb = new StringBuilder("그룹 | 서버 수 | 실행 중 | SSH | RDP | 접힘\n");
                 foreach (var g in _hosts.GroupBy(GroupLabel).OrderBy(g => g.Key))
-                    sb.AppendLine($"{g.Key} | {g.Count()} | {g.Count(h => !h.IsStopped)} | {g.Count(h => h.Protocol == Protocol.Ssh)} | {g.Count(h => h.Protocol == Protocol.Rdp)} | " +
+                    sb.AppendLine($"{TextSanitizer.OneLine(g.Key)} | {g.Count()} | {g.Count(h => !h.IsStopped)} | {g.Count(h => h.Protocol == Protocol.Ssh)} | {g.Count(h => h.Protocol == Protocol.Rdp)} | " +
                                   (GroupCollapsedState(g.First(), canon) ? "예" : "아니오"));
                 sb.AppendLine($"(즐겨찾기 그룹 접힘: {(_collapsedLocal.Contains(FavoritesKey) ? "예" : "아니오")} · 최근 접속 그룹 접힘: {(_collapsedLocal.Contains(RecentKey) ? "예" : "아니오")})");
                 if (SearchBox.Text.Trim().Length > 0) sb.AppendLine("지금 검색 중이라 화면에서는 검색을 지울 때까지 모든 그룹이 펼쳐져 보입니다.");
@@ -52,19 +52,20 @@ public partial class MainWindow
             }),
             a => OnUi(() =>
             {
-                var q = Arg(a, "query");
-                var group = Arg(a, "group");
-                var proto = Arg(a, "protocol");
+                // 조건을 문자열이 아닌 값으로 주면 조용히 무시해 전체 목록을 돌려주지 않고 오류로 알린다
+                var q = McpArgs.Text(a, "query");
+                var group = McpArgs.Text(a, "group");
+                var proto = McpArgs.Text(a, "protocol");
                 IEnumerable<HostEntry> list = _hosts;
                 var header = "";
-                var selectedOnly = BoolArg(a, "selected_only") == true;
+                var selectedOnly = McpArgs.Flag(a, "selected_only");
                 if (selectedOnly)
                 {
                     var (picked, kind) = UserPickedHosts();
                     header = McpHostParity.PickedHeader(picked.Count, kind) + "\n";
                     list = picked;
                 }
-                if (Arg(a, "vault").Trim() is { Length: > 0 } vaultSpec)
+                if (McpArgs.Text(a, "vault").Trim() is { Length: > 0 } vaultSpec)
                 {
                     var users = VaultUsers(ResolveVault(vaultSpec)!.Id).ToHashSet();
                     list = list.Where(users.Contains);
@@ -76,8 +77,8 @@ public partial class MainWindow
                     list = list.Where(h => GroupLabel(h).Contains(group, StringComparison.OrdinalIgnoreCase));
                 if (proto.Length > 0)
                     list = list.Where(h => h.ProtocolText.Equals(proto, StringComparison.OrdinalIgnoreCase));
-                if (BoolArg(a, "running_only") == true) list = list.Where(h => !h.IsStopped);
-                if (BoolArg(a, "favorites_only") == true) list = list.Where(h => h.Favorite);
+                if (McpArgs.Flag(a, "running_only")) list = list.Where(h => !h.IsStopped);
+                if (McpArgs.Flag(a, "favorites_only")) list = list.Where(h => h.Favorite);
                 // 고른 카드는 화면 순서 그대로 (사용자가 보는 순서)
                 var all = selectedOnly ? list.ToList() : list.OrderBy(GroupLabel).ThenBy(h => h.DisplayName).ToList();
                 var limit = IntArg(a, "limit") ?? 300;
@@ -93,7 +94,7 @@ public partial class MainWindow
             Schema(new { host = new { type = "string", description = "호스트 이름·IP·id (정확히 1개)" } }, "host"),
             a => OnUi(() =>
             {
-                var h = ResolveOneHost(Arg(a, "host"));
+                var h = ResolveOneHost(McpArgs.Text(a, "host"));
                 var p = _profiles.FirstOrDefault(x => x.Id == h.CloudProfileId);
                 var sessions = _tabs.Where(t => ReferenceEquals(t.Host, h)).Select(t => t.Id).ToList();
                 return McpHostParity.Detail(h, p, GroupLabel(h), h.JumpHostId != null ? JumpName(h.JumpHostId) : null,
@@ -135,7 +136,7 @@ public partial class MainWindow
         var desc = L.T("등록하지 않은 주소에 세션 탭을 엽니다 (화면의 빠른 접속과 같음). 주소가 맞는지 확인하세요.") + "\n" +
                    (credUi != null ? L.F("접속에 쓰일 계정: {0}", credUi) : L.T("저장된 계정이 없어 접속할 때 사용자명·비밀번호를 묻습니다.")) +
                    (registered.Count > 0
-                       ? "\n" + L.F("같은 주소로 등록된 호스트가 있습니다: {0}", string.Join(", ", registered.Take(5).Select(h => McpHelpers.VisibleControlChars(h.DisplayName))))
+                       ? "\n" + L.F("같은 주소로 등록된 호스트가 있습니다: {0}", string.Join(", ", registered.Take(5).Select(h => TextSanitizer.OneLine(h.DisplayName))))
                        : "");
         if (!await AskApprovalAsync("open_session", L.T("Claude 가 등록하지 않은 주소에 접속을 요청합니다"), desc, new[] { target }, L.T("(빠른 연결 탭 열기)")))
         {

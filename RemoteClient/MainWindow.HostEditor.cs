@@ -340,7 +340,20 @@ public partial class MainWindow
             EdAddress.Focus();
             return null;
         }
+        // "10.0.0.5:2222" — 그대로 저장하면 그런 이름의 서버에 '포트' 칸의 포트로 접속을 시도한다 (IPv6 는 콜론이 둘 이상)
+        if (McpHostRules.HasPortSuffix(address))
+        {
+            EditorError.Text = L.T("주소에 포트를 붙이지 마세요. 포트는 '포트' 칸에 넣습니다.");
+            EdAddress.Focus();
+            return null;
+        }
         var publicIp = EdPublicIp.Text.Trim();
+        if (McpHostRules.HasPortSuffix(publicIp))
+        {
+            EditorError.Text = L.T("공인 IP 에 포트를 붙이지 마세요. 포트는 '포트' 칸에 넣습니다.");
+            EdPublicIp.Focus();
+            return null;
+        }
         if (publicIp.Any(c => char.IsWhiteSpace(c) || char.IsControl(c)) || publicIp.Contains('@'))
         {
             // 주소 칸과 같은 검사 — 걸러 내지 않으면 "공인 IP로 접속" 이 "user@1.2.3.4" 같은 주소로 연결을 시도했다
