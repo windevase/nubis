@@ -125,7 +125,7 @@ public partial class MainWindow
             "로컬 PowerShell 탭(이 PC)은 이 PC 의 파일을 읽을 수 있으므로 읽기 전용 명령도 항상 승인을 받는다. " +
             "연결 중(Connecting)이거나 끊긴 탭에는 입력할 수 없다 — open_session 의 wait_connected_sec 로 연결을 기다릴 것. " +
             "현재 폴더·사용자는 이 도구 대신 get_terminal_info 로 확인할 것. " +
-            "text 의 줄바꿈은 Enter 로 입력된다 (여러 줄이면 위에서부터 차례로 실행). " +
+            "text 의 줄바꿈은 Enter 로 입력된다 (여러 줄이면 위에서부터 차례로 실행, press_enter=false 여도 줄바꿈 앞까지 실행됨 — 입력만 해 두려면 줄바꿈 없이). " +
             "Enter 로 실행하면 셸 프롬프트가 다시 나올 때까지(최대 wait_sec, 기본 10초) 기다려 출력을 함께 돌려준다 — 따로 wait_for_output 을 부를 필요 없음. " +
             "입력 전 화면이 앱이 알아보는 셸 프롬프트였으면 프롬프트가 돌아와야 끝난 것으로 보고, 아니면 출력이 1.5초 멈출 때 돌려준다. " +
             "그 안에 끝나지 않으면 '아직 실행 중' 과 현재 화면을 돌려주니 그때 wait_for_output 으로 이어서 기다린다 (같은 명령을 다시 보내지 말 것).",
@@ -133,7 +133,7 @@ public partial class MainWindow
             {
                 session_id = new { type = "integer", description = "생략 시 현재 탭" },
                 text = new { type = "string" },
-                press_enter = new { type = "boolean", description = "끝에 Enter 입력 (기본 true)" },
+                press_enter = new { type = "boolean", description = "끝에 Enter 입력 (기본 true). false 여도 text 안의 줄바꿈은 Enter 로 눌린다" },
                 secret = new { type = "boolean", description = "비밀번호·OTP 질문의 답이면 true — 감사 로그에 글자 대신 글자 수만 남긴다 (한 줄만, 항상 승인, 승인 창에는 그대로 보임). 명령에는 쓰지 말 것. 화면이 비밀번호를 묻고 있을 때는 true/false 를 꼭 밝혀야 한다" },
                 wait_sec = new { type = "number", description = "프롬프트가 돌아올 때까지 기다릴 최대 초 (기본 10, 0 이면 기다리지 않음, 최대 120)" },
                 lines = new { type = "integer", description = "돌려줄 출력 줄 수 (기본 60)" },
@@ -176,7 +176,7 @@ public partial class MainWindow
                     // 비밀 값(secret=true)은 원문 대신 글자 수만. 화면의 비밀번호 질문은 서버가 꾸밀 수 있어 그것만으로는 가리지 않고, secret 을 밝히라고 돌려보낸다
                     var atSecretPrompt = await tab.Session.IsAtSecretPromptAsync();
                     if (McpHelpers.TerminalSecretProblem(text, secretArg, atSecretPrompt) is { } secretProblem) throw new McpToolException(secretProblem);
-                    var logged = McpHelpers.TerminalInputForAudit(text, secret, atSecretPrompt) + (enter ? " ⏎" : "");   // Enter 여부 (rdp_type 과 같은 표시)
+                    var logged = McpHelpers.TerminalInputForAudit(text, secret, atSecretPrompt) + McpHelpers.TerminalEnterMark(text, enter);
                     var atPromptBefore = await tab.Session.IsAtPromptAsync();
                     // 읽기 전용 자동 승인: 설정을 켰고 + 원격(SSH) 탭이고 + 셸 프롬프트가 보이고(비밀번호 질문·vim 등에 들어가지 않게) + 한 줄 읽기 전용 명령 + Enter
                     // + 제어 문자 없음(Ctrl-U 등으로 줄을 지우고 바꾸지 못하게).
@@ -199,8 +199,7 @@ public partial class MainWindow
                         windowsHost: McpHelpers.ShellNotKnownSh(McpHelpers.EffectiveOsForShellCheck(isCloud, sessionOs), bannerOs),
                         mustAsk: secret || atSecretPrompt || otherHost != null || placeUnsure);
                     // 승인 창은 제어 문자를 \xNN 으로 보여 준다 (ApprovalDialog). 탭은 창에서 공백처럼 보이므로 설명에 따로 알린다
-                    var description = enter ? L.T("아래 세션의 터미널에 텍스트를 입력하고 Enter 를 누릅니다.")
-                                            : L.T("아래 세션의 터미널에 텍스트를 입력합니다 (Enter 는 누르지 않음).");
+                    var description = McpHelpers.TerminalInputNotice(text, enter);
                     if (text.Contains('\t'))
                         description += "\n" + L.T("⚠ 입력에 탭 문자가 있습니다 — 대화형 셸에서는 자동 완성이 되어 보이는 것과 다른 명령이 실행될 수 있습니다.");
                     description += McpHelpers.TerminalSecretNotice(secret, atSecretPrompt);
@@ -254,6 +253,12 @@ public partial class MainWindow
                         AuditLog.Write("send_to_terminal", new[] { target }, McpHelpers.SecretForAudit(text, "그사이 화면에 비밀번호 질문이 나타나 보내지 않은 입력"), auto ? "취소" : "승인 후 취소");
                         throw new McpToolException(McpHelpers.TerminalSecretProblem(text, null, true)!);
                     }
+                    // 반대로 답하려던 비밀번호 질문이 사라졌으면(시간 초과 등) 비밀번호가 셸 프롬프트에 명령으로 들어간다 — 보내지 않는다
+                    if (McpHelpers.SecretPromptGoneReason(secret, atSecretPrompt, atSecretPromptNow) is { } gone)
+                    {
+                        AuditLog.Write("send_to_terminal", new[] { target }, logged, $"승인 후 취소 ({gone})");
+                        throw new McpToolException("승인을 기다리는 동안 화면의 비밀번호 질문이 사라져 입력하지 않았습니다 (시간 초과 등 — 그대로 보내면 비밀번호가 명령으로 실행됨). read_terminal 로 화면을 확인하고, 질문이 다시 나온 뒤 요청하세요.");
+                    }
                     // 자동 승인은 끝 줄바꿈을 뗀 줄만 판정했다 → 그 줄만 보내고 Enter 는 한 번 (원문 + \r 이면 Enter 두 번)
                     var ok = tab.Session.SendText((auto ? McpHelpers.StripOneTrailingNewline(text) : text) + (enter ? "\r" : ""));
                     AuditLog.Write("send_to_terminal", new[] { target }, logged,
@@ -267,7 +272,9 @@ public partial class MainWindow
                     // 결과까지 기다려 함께 돌려준다 (Claude 가 wait_for_output 을 따로 부르는 왕복을 줄임):
                     // 화면이 바뀌고, 0.3초 동안 그대로이고, 셸 프롬프트로 돌아오면 끝.
                     // 여기부터 예외·취소가 나도 입력은 이미 됐다 — 메시지에 그 사실을 밝혀 다시 보내지 않게 한다
-                    if (!enter || waitSec <= 0) return head + " 결과는 wait_for_output 으로 확인하세요.";
+                    if (!enter || waitSec <= 0)
+                        return head + (!enter && McpHelpers.TextPressesEnter(text) ? " press_enter=false 지만 text 의 줄바꿈이 Enter 로 눌려 그 앞까지 실행됐습니다 (다시 보내지 말 것)." : "") +
+                               " 결과는 wait_for_output 으로 확인하세요.";
                     var sw = System.Diagnostics.Stopwatch.StartNew();
                     string last = before;
                     var lastChange = sw.Elapsed;

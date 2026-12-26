@@ -292,6 +292,8 @@ internal static class McpK8sRules
         var (cmd, env) = ExecLines(command, args, envNames, envValues);
         var line = OneLine(context) + ": " + Clip(cmd, max);
         if (env != null) line += "\n    env: " + Clip(env, EnvLineMax(max));
+        var configs = envValues == null ? new List<string>() : envNames.Where((n, i) => i < envValues.Count && KubeExecEnv.PointsToToolConfig(n, envValues[i])).Select(OneLine).ToList();
+        if (configs.Count > 0) line += "\n    " + L.F("⚠ {0}: 이 파일·폴더의 설정에 따라 다른 명령이 이 PC 에서 실행될 수 있습니다. 아는 경로인지 확인하세요.", string.Join(", ", configs));
         return line;
     }
 
@@ -315,14 +317,14 @@ internal static class McpK8sRules
     /// <summary>
     /// exec 확인에서 거부해야 하는 경우의 이유 (없으면 null — 화면 문구):
     /// 확인 창에 보일 한 줄 값(명령 · auth-provider 이름 · proxy-url · tls-server-name)에 줄바꿈 · 보이지 않는 문자가 있으면,
-    /// 환경 변수가 실행되는 코드를 바꾸는 이름이면(KubeExecEnv),
+    /// 환경 변수가 실행되는 코드를 바꾸는 이름이거나 값이 배치 파일에서 명령으로 풀릴 수 있으면(KubeExecEnv),
     /// 환경 변수 값이 UNC · 장치 경로 · file:// 이면(가져오는 순간이 아니라 kubectl 이 실행될 때마다 외부 호스트로 접속·장치 접근),
     /// 명령·인자 줄이나 환경 변수 줄이 승인 창 표시 한도(max 자)를 넘어 잘리면(뒤쪽 인자가 확인되지 않은 채 실행되지 않게)
     /// </summary>
     public static string? ExecBlocked(KubeconfigDoc doc, string context, int max = 300)
     {
         var e = ExecFull(doc, context);
-        if (InvisibleValueReason(e.Command, Kubeconfig.AuthProviderOf(doc, context)?.Name, Kubeconfig.ClusterTransportRisks(doc, context)) is { } invisible) return invisible;
+        if (InvisibleValueReason(e.Command, Kubeconfig.AuthProviderOf(doc, context)?.Name, Kubeconfig.ClusterTransportRisks(doc, context, raw: true)) is { } invisible) return invisible;
         if (e.Command != null)
         {
             if (ContainsUncDeviceOrFileUrl(e.Command))
@@ -336,6 +338,8 @@ internal static class McpK8sRules
                     return L.F("exec 환경 변수 이름 {0} 이(가) 올바르지 않습니다 (영문·숫자·밑줄만 허용). 읽지 않습니다.", OneLine(name));
                 if (KubeExecEnv.ChangesExecutedCode(name, value))
                     return L.F("exec 환경 변수 {0} 은(는) 이 PC 에서 실행되는 프로그램이나 코드를 바꿀 수 있어 받지 않습니다. 읽지 않습니다.", OneLine(name));
+                if (KubeExecEnv.ValueRunsInBatch(name, value))
+                    return L.F("exec 환경 변수 {0} 의 값에 명령으로 해석될 수 있는 문자(따옴표 · & | < > ^ % !)가 있어 받지 않습니다. 읽지 않습니다.", OneLine(name));
                 if (ContainsUncDeviceOrFileUrl(value))
                     return L.F("exec 환경 변수 {0} 의 값이 네트워크 경로(UNC)·장치 경로·file:// 입니다. 읽지 않습니다.", OneLine(name));
             }

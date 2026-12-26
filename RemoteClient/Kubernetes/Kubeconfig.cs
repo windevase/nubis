@@ -138,7 +138,7 @@ public static partial class Kubeconfig
     private static YamlMappingNode? Named(YamlMappingNode root, string key, string name) =>
         Items(root, key).FirstOrDefault(i => Str(i, "name") == name);
 
-    /// <summary>context 목록 (이름 순서는 파일 순서)</summary>
+    /// <summary>context 목록 (이름 순서는 파일 순서). Server 는 보이는 값이라 주소에 든 계정 · 비밀번호를 가린다 (원문은 RawServer)</summary>
     public static List<KubeContext> ReadContexts(string yaml) => ReadContexts(Load(yaml));
 
     public static List<KubeContext> ReadContexts(KubeconfigDoc doc)
@@ -154,9 +154,19 @@ public static partial class Kubeconfig
             if (ctx == null) continue;
             var cluster = Str(ctx, "cluster") ?? "";
             var server = Named(root, "clusters", cluster) is { } c && Map(c, "cluster") is { } cm ? Str(cm, "server") : null;
-            list.Add(new KubeContext(name, cluster, Str(ctx, "user") ?? "", Str(ctx, "namespace"), server));
+            list.Add(new KubeContext(name, cluster, Str(ctx, "user") ?? "", Str(ctx, "namespace"), server == null ? null : KubeUrl.MaskUserInfo(server)));
         }
         return list;
+    }
+
+    /// <summary>context 의 API 서버 주소 원문 — 비교 · 검사용. 비밀번호가 들어 있을 수 있어 화면 · 로그 · 결과에는 쓰지 않는다 (KubeContext.Server 를 쓸 것)</summary>
+    internal static string? RawServer(KubeconfigDoc doc, string context) =>
+        ClusterMapOf(doc.Root, context) is { } cm ? Str(cm, "server") : null;
+
+    private static YamlMappingNode? ClusterMapOf(YamlMappingNode root, string context)
+    {
+        var clusterName = Named(root, "contexts", context) is { } ci && Map(ci, "context") is { } ctx ? Str(ctx, "cluster") ?? "" : "";
+        return Named(root, "clusters", clusterName) is { } cl ? Map(cl, "cluster") : null;
     }
 
     /// <summary>current-context (없으면 null)</summary>
@@ -216,8 +226,8 @@ public static partial class Kubeconfig
         var copy = Load(extracted);
         var before = ContextAuth(original, context, baseDir);
         var after = ContextAuth(copy, context, null);
-        var serverBefore = ReadContexts(original).FirstOrDefault(c => c.Name == context)?.Server;
-        var serverAfter = ReadContexts(copy).FirstOrDefault(c => c.Name == context)?.Server;
+        var serverBefore = RawServer(original, context);
+        var serverAfter = RawServer(copy, context);
         if (before != after || serverBefore != serverAfter)
             throw new FormatException(L.F("context '{0}' 을(를) 가져오는 중 내용이 달라져 중단했습니다 (같은 앵커 이름 등 YAML 구조 문제).", context));
     }
@@ -259,15 +269,14 @@ public static partial class Kubeconfig
 
     /// <summary>
     /// context 의 클러스터 항목에 전송 보안/라우팅 위험 옵션(proxy-url · insecure-skip-tls-verify: true · tls-server-name)이 있는지 돌려준다.
+    /// 화면 · 승인 창 · 감사 로그 · MCP 결과에 그대로 쓰이므로 proxy-url 의 계정 · 비밀번호는 가린다. raw 는 값을 내보내지 않는 검사용
     /// </summary>
-    public static List<string> ClusterTransportRisks(KubeconfigDoc doc, string context)
+    public static List<string> ClusterTransportRisks(KubeconfigDoc doc, string context, bool raw = false)
     {
         var risks = new List<string>();
-        var root = doc.Root;
-        var clusterName = Named(root, "contexts", context) is { } ci && Map(ci, "context") is { } ctx ? Str(ctx, "cluster") ?? "" : "";
-        if (Named(root, "clusters", clusterName) is not { } cl || Map(cl, "cluster") is not { } cm) return risks;
+        if (ClusterMapOf(doc.Root, context) is not { } cm) return risks;
         if (Str(cm, "proxy-url") is { Length: > 0 } proxy)
-            risks.Add($"proxy-url={proxy}");
+            risks.Add($"proxy-url={(raw ? proxy : KubeUrl.MaskUserInfo(proxy))}");
         if (Str(cm, "insecure-skip-tls-verify") is { } insec && IsYamlTruthy(insec))
             risks.Add("insecure-skip-tls-verify=true");
         if (Str(cm, "tls-server-name") is { Length: > 0 } sni)
@@ -792,7 +801,7 @@ public static class KubeconfigImport
     /// <summary>context 이름 · 서버 주소에 줄바꿈 · 보이지 않는 문자가 있으면 그 이유 (UI · MCP 공용)</summary>
     internal static string? InvisibleNameReason(KubeconfigDoc doc, string context)
     {
-        var server = Kubeconfig.ReadContexts(doc).FirstOrDefault(x => x.Name == context)?.Server;
+        var server = Kubeconfig.RawServer(doc, context);
         return McpHelpers.HasInvisibleChars(context) || (server != null && McpHelpers.HasInvisibleChars(server))
             ? L.T("context 이름이나 서버 주소에 줄바꿈·보이지 않는 제어 문자가 있어 가져오지 않습니다.")
             : null;
