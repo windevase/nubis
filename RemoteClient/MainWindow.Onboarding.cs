@@ -70,13 +70,15 @@ public partial class MainWindow
         _ => L.T("Nubis 의 Claude 패널로 무엇을 할 수 있는지 get_setup_status 로 내 상태를 보고 예시와 함께 짧게 소개해줘. 위험한 작업은 어떻게 승인되는지도 알려줘."),
     };
 
-    /// <summary>Claude 패널을 열고 질문을 넘긴다 (처음 띄우면 첫 질문으로, 이미 떠 있으면 입력창에 입력만)</summary>
+    /// <summary>Claude 패널을 열고 질문을 넘긴다 (처음 띄우거나 끝난 claude 를 다시 띄우면 첫 질문으로, 이미 떠 있으면 입력창에 입력만)</summary>
     private void AskClaude(string prompt)
     {
-        if (_claudeView == null)
+        if (_claudeView is not { Status: SessionStatus.Connected })
         {
+            // 아직 시작 전(Connecting)이면 시작할 때 이 질문을 쓰고, 끝난 상태면 이 질문으로 다시 시작한다
             _pendingClaudePrompt = prompt;
             ToggleClaude(true);
+            _claudeView?.Reconnect();   // 끝난 상태일 때만 동작한다
             return;
         }
         ToggleClaude(true);

@@ -969,6 +969,8 @@ public static class KbdAuth
         @"\b[tmh]?otp\b|one[- ]?time|token|\bcode\b|passcode|\bpin\b|2fa|mfa|authenticator|verif|" +
         @"password|passwd|passwort|kennwort|일회용|인증\s*(번호|코드)|토큰|보안\s*코드|비밀\s*번호|암호|パスワード|密码|密碼",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    /// <summary>답이 비밀인 질문인가 (send_to_terminal 의 감사 로그에서 입력을 가리는 데 쓴다)</summary>
+    internal static bool AsksSecret(string prompt) => SecretPrompt.IsMatch(prompt);
     private static readonly Regex LongDigits = new(@"\d{6,}", RegexOptions.CultureInvariant);
     private static readonly Regex ShortOption = new(@"^\d{1,2}$", RegexOptions.CultureInvariant);
     // 선택지 단어 ("push"·"sms"·"phone" — Duo 의 "Passcode or option" 에 숫자 대신 넣는 말). 글자만, 8자 이하

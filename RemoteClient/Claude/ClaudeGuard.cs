@@ -29,12 +29,18 @@ public static class ClaudeGuard
     private static readonly string[] SecretFiles = { "hosts.json", "cloud_profiles.json", "known_hosts.json", VaultStore.FileName, LoginState.FileName, K8sStore.FileName };
 
     /// <summary>
-    /// Windows 경로를 Claude Code 권한 규칙의 절대 경로 형식으로 바꾼다. C:\Users\a → //c/Users/a
-    /// 드라이브 경로가 아니면(UNC 등) null.
+    /// Windows 경로를 Claude Code 권한 규칙의 절대 경로 형식으로 바꾼다. C:\Users\a → //c/Users/a,
+    /// \\서버\공유\a → //서버/공유/a (폴더 리디렉션으로 %APPDATA% 가 파일 서버에 있는 PC — claude CLI 2.1.331 로 확인한 표기).
+    /// 규칙으로 쓸 수 없는 경로(\\.\ 장치 경로 등)면 null.
     /// </summary>
     public static string? ToRulePath(string windowsPath)
     {
         var full = Path.GetFullPath(windowsPath).TrimEnd('\\');
+        // \\?\C:\a · \\?\UNC\서버\공유 는 접두어를 뗀 보통 표기로
+        if (full.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase)) full = @"\\" + full[8..];
+        else if (full.StartsWith(@"\\?\", StringComparison.Ordinal)) full = full[4..];
+        if (full.StartsWith(@"\\", StringComparison.Ordinal))
+            return full.Length > 2 && full[2] is not ('.' or '?' or '\\') && full.IndexOf('\\', 2) > 0 ? full.Replace('\\', '/') : null;
         if (full.Length < 2 || full[1] != ':' || !char.IsLetter(full[0])) return null;
         return "//" + char.ToLowerInvariant(full[0]) + full[2..].Replace('\\', '/');
     }
@@ -118,6 +124,7 @@ public static class ClaudeGuard
             rules.Add($"Edit({b}/claude_audit.log*)");
             rules.Add($"Read({b}/claude/mcp-config.json)");
             rules.Add($"Edit({b}/claude/mcp-config.json)");
+            rules.Add($"Read({b}/claude/mcp-config.json.*)");   // 바꿔 끼우기 전 임시 파일 (McpServer.WriteClientConfig)
             rules.Add($"Edit({b}/claude/{FileName})");
             rules.Add($"Edit({b}/claude/{ActiveContextFile})");
             // claude 는 작업 폴더(<data>\claude\)의 프로젝트 설정(.claude\settings*.json · .mcp.json)도 읽는다.
@@ -125,6 +132,8 @@ public static class ClaudeGuard
             rules.Add($"Edit({b}/claude/.claude/**)");
             rules.Add($"Edit({b}/claude/.mcp.json)");
             rules.Add($"Edit({b}/claude/CLAUDE.local.md)");
+            // 실행할 때마다 지침으로 읽히는 파일 — 서버 출력에 속은 Claude 가 여기 써 두면 다음 대화에도 남는다. 사용자가 손으로 고치는 것은 영향 없음
+            rules.Add($"Edit({b}/claude/CLAUDE.md)");
             // 앱 설정은 update_settings(검증·승인)로만 — 파일을 직접 고쳐 자동 승인을 켜는 우회를 막는다
             rules.Add($"Read({b}/settings.json*)");
             rules.Add($"Edit({b}/settings.json*)");
@@ -160,7 +169,7 @@ public static class ClaudeGuard
         foreach (var f in GlobalClaudeSettings) rules.Add($"Edit({f})");
         // CLAUDE_CONFIG_DIR 을 쓰면 전역 설정이 ~/.claude 가 아니라 그 폴더에 있다 (claude 는 이 앱의 환경 변수를 물려받는다)
         if (ClaudeConfigDirRule() is { } cfgDir)
-            foreach (var f in new[] { "settings.json", "settings.local.json", ".claude.json" })
+            foreach (var f in new[] { "settings.json", "settings.local.json", ".claude.json", "CLAUDE.md" })
                 rules.Add($"Edit({cfgDir}/{f})");
         // 셸로 앱 settings.json 을 고치는 것도 막는다 — Nubis 경로가 들어간 명령 · 작업 폴더(<data>\claude)에서 본 상위 폴더만 (2차 안전장치)
         foreach (var pat in new[] { "*Nubis*settings.json*", "*../settings.json*", @"*..\settings.json*" })
@@ -177,8 +186,8 @@ public static class ClaudeGuard
         return rules;
     }
 
-    /// <summary>사용자 전역 Claude Code 설정 파일 (권한 규칙의 ~/ 표기 — 홈 폴더 기준)</summary>
-    internal static readonly string[] GlobalClaudeSettings = { "~/.claude/settings.json", "~/.claude/settings.local.json", "~/.claude.json" };
+    /// <summary>사용자 전역 Claude Code 설정·지침 파일 (권한 규칙의 ~/ 표기 — 홈 폴더 기준)</summary>
+    internal static readonly string[] GlobalClaudeSettings = { "~/.claude/settings.json", "~/.claude/settings.local.json", "~/.claude.json", "~/.claude/CLAUDE.md" };
 
     /// <summary>CLAUDE_CONFIG_DIR 환경 변수가 가리키는 폴더의 규칙 경로 (없거나 잘못된 경로면 null)</summary>
     private static string? ClaudeConfigDirRule()
@@ -211,8 +220,11 @@ public static class ClaudeGuard
         return $"powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command \"{script}\"";
     }
 
+    /// <exception cref="IOException">데이터 폴더를 규칙 경로로 바꿀 수 없음 — 계정 파일 보호 없이 claude 를 띄우지 않게 부르는 쪽이 멈춘다</exception>
     public static string BuildSettingsJson(string dataDir, string? contextFile = null, string? rootDir = null, string? legacyDir = null)
     {
+        foreach (var dir in new[] { dataDir, rootDir })
+            if (dir != null && ToRulePath(dir) == null) throw new IOException(L.F("이 데이터 폴더에는 접근 차단 규칙을 만들 수 없습니다: {0}", dir));
         var deny = DenyRules(dataDir, rootDir, legacyDir);
         object settings = contextFile == null
             ? new { permissions = new { deny } }

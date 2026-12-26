@@ -55,17 +55,18 @@ public partial class MainWindow
         return string.IsNullOrWhiteSpace(h.Group) ? "Hosts" : h.Group;
     }
 
+    // 이름·그룹·용도·태그는 클라우드 태그나 가져온 파일에서 온 값일 수 있다 — 줄바꿈·보이지 않는 문자로 다른 줄이나 지시문을 꾸미지 못하게 한 줄로
     private string HostLine(HostEntry h) =>
-        $"{h.Id.ToString()[..8]} | {h.DisplayName} | {GroupLabel(h)} | {h.ProtocolText.ToLowerInvariant()} {h.PrimaryAddress}:{h.Port}" +
+        $"{h.Id.ToString()[..8]} | {McpHelpers.OneLine(h.DisplayName)} | {McpHelpers.OneLine(GroupLabel(h))} | {h.ProtocolText.ToLowerInvariant()} {h.PrimaryAddress}:{h.Port}" +
         (h.HasPublicIp ? $" (공인 {h.PublicIp}{(h.UsePublicIp ? ", 기본 접속" : "")})" : "") +
-        $" | {(h.IsCloud ? h.CloudState ?? "" : "-")} | {h.Purpose ?? ""} | {h.Os ?? ""}" +
+        $" | {(h.IsCloud ? McpHelpers.OneLine(h.CloudState) : "-")} | {McpHelpers.OneLine(h.Purpose)} | {McpHelpers.OneLine(h.Os)}" +
         // 접속해 알아낸 배포판 (있을 때만, OS 칸 뒤 [ ] — os-release ID·ID_LIKE 소문자 낱말)
         (string.IsNullOrWhiteSpace(h.OsDistro) ? "" : $" [{h.OsDistro}]") +
         // 있을 때만 붙인다 (대부분의 호스트는 줄 길이 그대로)
         (h.Favorite ? " | ★즐겨찾기" : "") +
         (h.JumpHostId != null ? $" | 점프 {JumpName(h.JumpHostId)}" : "") +
         (h.RdpGateway != null ? $" | 게이트웨이 {h.RdpGateway}" : "") +
-        (h.TagsText.Length > 0 ? $" | 태그 {h.TagsText}" : "") +
+        (h.TagsText.Length > 0 ? $" | 태그 {McpHelpers.OneLine(h.TagsText)}" : "") +
         // 실제로 쓰이는 Vault 계정과 출처 (직접/프로필 기본/설정 기본, HostEntry.ResolveVault)
         McpHostParity.AccountSuffix(h, h.CloudProfileId is { } pid ? _profiles.FirstOrDefault(p => p.Id == pid) : null);
 
@@ -119,8 +120,8 @@ public partial class MainWindow
                 if (_tabs.Count == 0) return "열린 세션이 없습니다.";
                 var sb = new StringBuilder("session_id | 제목 | 종류 | 호스트 | 상태 | active\n");
                 foreach (var t in _tabs)
-                    sb.AppendLine($"{t.Id} | {t.Title} | {(t.K8sClusterId != null ? (t.K8sPod ? "k8s-pod" : "k8s-cluster") : t.Protocol.ToString().ToLowerInvariant())} | " +
-                                  $"{(SessionEndpointText(t) is { } ep ? ep : t.K8sClusterId is { } cid ? "k8s:" + (K8sStore.Get(cid)?.Name ?? "?") : "local")} | {t.Status} | {(t.IsSelected ? "active" : "")}");
+                    sb.AppendLine($"{t.Id} | {McpHelpers.OneLine(t.Title)} | {(t.K8sClusterId != null ? (t.K8sPod ? "k8s-pod" : "k8s-cluster") : t.Protocol.ToString().ToLowerInvariant())} | " +
+                                  $"{(SessionEndpointText(t) is { } ep ? ep : t.K8sClusterId is { } cid ? "k8s:" + McpHelpers.OneLine(K8sStore.Get(cid)?.Name ?? "?") : "local")} | {t.Status} | {(t.IsSelected ? "active" : "")}");
                 return sb.ToString();
             }));
 
@@ -203,7 +204,7 @@ public partial class MainWindow
                 {
                     var desc = (live ? L.T("연결을 끊고 탭을 닫습니다. 터미널에서 실행 중인 프로그램은 종료될 수 있습니다.") : L.T("끊긴 탭을 닫습니다.")) +
                                (editing > 0 ? "\n" + L.F("SFTP 로 편집 중인 파일 {0}개는 닫은 뒤 저장해도 서버에 올라가지 않습니다.", editing) : "");
-                    if (!await AskApprovalAsync("close_session", L.T("Claude 가 세션 탭 닫기를 요청합니다"), desc, new[] { target },
+                    if (!await AskApprovalAsync("close_session", L.T("Claude 가 세션 탭 닫기를 요청합니다"), desc, new[] { SessionTargetForUser(tab) },
                             editing > 0 ? L.F("(탭 닫기 · 편집 중 파일 {0}개)", editing) : L.T("(탭 닫기)")))
                     {
                         AuditLog.Write("close_session", new[] { target }, command, "거부");

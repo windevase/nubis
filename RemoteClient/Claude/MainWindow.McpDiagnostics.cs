@@ -131,12 +131,12 @@ public partial class MainWindow
 
         var tab = await OnUi(() => FindSession(a)) ?? throw new McpToolException("세션을 찾을 수 없습니다. list_sessions 로 확인하세요.");
         if (tab.Protocol == Protocol.Rdp) throw new McpToolException("RDP 세션은 글자로 읽을 수 없습니다. capture_screen 을 쓰세요.");
-        var label = $"session {tab.Id}: {tab.Title}";
+        var label = await OnUi(() => SessionAuditTarget(tab));
         string Tail(string s) => string.Join("\n", s.Split('\n').TakeLast(lines));
         string Done(string outcome, string screen, TimeSpan elapsed)
         {
             AuditLog.Write("wait_for_output", new[] { label }, pattern.Length > 0 ? pattern : "(idle)", "조회");
-            return $"[{label}] {outcome} ({elapsed.TotalSeconds:0.0}초)\n{Tail(screen)}";
+            return $"[{label}] {outcome} ({elapsed.TotalSeconds:0.0}초)\n{McpHelpers.RemoteBlock(Tail(screen))}";
         }
 
         // 터미널(WebView2) 읽기가 멈춰도 이 도구가 매달리지 않게: 요청 취소 + 짧은 제한 (제한 안에 못 읽으면 도구 오류)
@@ -149,9 +149,8 @@ public partial class MainWindow
         Task<bool> AtPrompt() => Bounded(OnUiAsync(async () => await tab.Session.IsAtPromptAsync()), ct);
 
         var start = await Read(scan);
-        var baseline = McpHelpers.CountMatches(start, pattern, regex);
+        var watch = new OutputWatch(start, pattern, regex, scan);
         var last = start;
-        var prev = start;
         var lastChange = DateTime.UtcNow;
         var sw = Stopwatch.StartNew();
         if (await OnUi(() => tab.Status) == SessionStatus.Disconnected) return Done("연결이 끊겨 있습니다", start, sw.Elapsed);
@@ -160,7 +159,7 @@ public partial class MainWindow
         // 패턴이 이미 나와 있는 경우: send_to_terminal 이 '아직 실행 중' 으로 돌아온 뒤 명령이 끝나며 패턴이 나왔으면 baseline 에 포함돼
         // 제한 시간까지 기다리게 된다 — 셸 프롬프트로 돌아와 있고(명령이 끝남) 마지막 명령 이후 출력(+지금 프롬프트 줄)에 패턴이 있으면 바로 끝낸다.
         // 아직 실행 중이면(tail -f 의 첫 줄에 남은 옛 ERROR, 알아보지 못한 프롬프트 안이라 화면 전체가 '실행 중 출력' 인 경우 등)
-        // 이미 있는 것은 세지 않고 새로 나타날 때만 끝낸다 (아래 반복의 baseline 비교)
+        // 이미 있는 것은 세지 않고 새로 나타날 때만 끝낸다 (아래 반복의 OutputWatch)
         if (pattern.Length > 0 && McpHelpers.AlreadyPresentAtPrompt(start, pattern, regex, atPromptStart))
             return Done($"'{pattern}' 이(가) 이미 나와 있고 셸 프롬프트로 돌아와 있습니다", start, sw.Elapsed);
 
@@ -191,12 +190,7 @@ public partial class MainWindow
             if (now != last) { last = now; lastChange = DateTime.UtcNow; }
             if (pattern.Length > 0)
             {
-                // 전체 개수가 늘었으면 확실히 새로 나온 것. 1000줄 창이 꽉 차 오래된 줄이 밀려나면 전체 개수로는 놓치므로
-                // 지난번 화면 뒤에 새로 붙은 부분만 따로 센다
-                if (McpHelpers.CountMatches(now, pattern, regex) > baseline ||
-                    now.Split('\n').Length >= scan && McpHelpers.CountNewMatches(prev, now, pattern, regex) > 0)
-                { outcome = $"'{pattern}' 이(가) 나타났습니다"; break; }
-                prev = now;
+                if (watch.Seen(now)) { outcome = $"'{pattern}' 이(가) 나타났습니다"; break; }
             }
             else if (!promptKnown && now != start && DateTime.UtcNow - lastChange >= idle) { outcome = $"출력이 {idle.TotalSeconds:0.#}초 동안 멈췄습니다"; break; }
             // 출력이 멈추고 프롬프트로 돌아왔으면 idle 시간을 다 채우지 않아도 끝

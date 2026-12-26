@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading.Tasks;
 using System.Windows.Controls;
 
@@ -41,7 +42,7 @@ public sealed partial class SshSessionView
         lines.Add(atPrompt ? "상태: 셸 프롬프트 (명령 입력 대기)" : "상태: 프롬프트가 보이지 않음 — 명령 실행 중이거나 프로그램(vim·mysql 등)·질문(비밀번호 등) 화면일 수 있음");
         if (_sftp is { IsOpen: true } panel)
             lines.Add($"SFTP 패널: {(panel.RunAs != null ? $"{panel.RunAs} 권한 (sudo)" : "로그인 계정")} · 홈 {panel.Home}");
-        return string.Join("\n", lines);
+        return string.Join("\n", lines.Select(McpHelpers.OneLine));   // 폴더·사용자 이름은 서버가 보낸 값 — 다른 줄을 꾸미지 못하게
     }
 
     /// <summary>화면에 셸 프롬프트가 보이는가 (send_to_terminal 의 읽기 전용 자동 승인 조건)</summary>
@@ -51,4 +52,7 @@ public sealed partial class SshSessionView
         var screen = await _term.ReadPromptScreenAsync(4);
         return TerminalCwd.IsRemoteShellPrompt(screen);
     }
+
+    public async Task<bool> IsAtSecretPromptAsync() =>
+        _status == SessionStatus.Connected && McpHelpers.IsSecretPromptLine(await _term.ReadPromptScreenAsync(4));
 }

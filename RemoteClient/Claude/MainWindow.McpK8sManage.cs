@@ -34,7 +34,7 @@ public partial class MainWindow
 
         var label = K8sLabel(c);
         var text = string.Join("\n", edit.Changes);
-        var description = L.F("클러스터 '{0}' 의 설정을 바꿉니다.", McpHelpers.VisibleControlChars(c.Name)) +
+        var description = L.F("클러스터 '{0}' 의 설정을 바꿉니다.", McpHelpers.OneLine(c.Name)) +
                           (edit.Namespace != null ? "\n" + L.T("기본 네임스페이스를 바꾸면 이후 이 클러스터에 실행하는 kubectl(클러스터 탭 터미널 · Claude)의 대상 네임스페이스가 바뀝니다.") : "");
         if (!await AskApprovalAsync("update_k8s_cluster", L.T("Claude 가 쿠버네티스 클러스터 설정 변경을 요청합니다"), description, new[] { label }, text))
         {
@@ -78,7 +78,7 @@ public partial class MainWindow
         var c = ResolveK8sCluster(Arg(a, "cluster"));
         var label = K8sLabel(c);
         // 승인 창 문구는 UI 삭제 확인 창과 같다 (K8sDeleteMessage 공용)
-        var description = K8sDeleteMessage(McpHelpers.VisibleControlChars(c.Name), c.IsCloud);
+        var description = K8sDeleteMessage(McpHelpers.OneLine(c.Name), c.IsCloud);
         var command = $"클러스터 삭제: {label} — Nubis 목록과 저장한 인증만 지움 (클러스터 자체는 그대로)" +
                       (c.IsCloud ? "\n클라우드에서 가져온 클러스터라 그 프로필의 클러스터 동기화가 켜져 있으면 다음 동기화 때 다시 나타날 수 있음" : "");
         if (!await AskApprovalAsync("delete_k8s_cluster", L.T("Claude 가 쿠버네티스 클러스터 삭제를 요청합니다"), description, new[] { label }, command))
@@ -119,7 +119,7 @@ public partial class MainWindow
             throw new McpToolException($"클러스터 '{McpHelpers.VisibleControlChars(c.Name)}' 의 인증을 풀 수 없습니다. 사용자에게 다시 가져오라고 안내하세요.");
         var autoApproved = SettingsStore.Current.AutoApproveReadOnly;
         if (!autoApproved &&
-            !await AskApprovalAsync("test_k8s_cluster", L.F("Claude 가 클러스터 '{0}' 연결 테스트를 요청합니다", McpHelpers.VisibleControlChars(c.Name)),
+            !await AskApprovalAsync("test_k8s_cluster", L.F("Claude 가 클러스터 '{0}' 연결 테스트를 요청합니다", McpHelpers.OneLine(c.Name)),
                 L.T("승인하면 이 PC 의 kubectl 로 서버 버전과 파드 목록 권한을 확인합니다. 클러스터는 바꾸지 않습니다."), new[] { label }, command))
         {
             AuditLog.Write("test_k8s_cluster", new[] { label }, command, "거부");

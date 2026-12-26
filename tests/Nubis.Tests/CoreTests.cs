@@ -608,7 +608,7 @@ public class ClaudeGuardTests
     {
         Assert.Equal("//c/Users/a/AppData/Roaming/Nubis", ClaudeGuard.ToRulePath(@"C:\Users\a\AppData\Roaming\Nubis\"));
         Assert.Equal("//e/data", ClaudeGuard.ToRulePath(@"E:\data"));
-        Assert.Null(ClaudeGuard.ToRulePath(@"\\server\share\nubis"));
+        Assert.Equal("//server/share/nubis", ClaudeGuard.ToRulePath(@"\\server\share\nubis"));
     }
 
     [Fact]

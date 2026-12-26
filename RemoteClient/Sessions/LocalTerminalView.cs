@@ -54,6 +54,7 @@ public sealed class LocalTerminalView : UserControl, ISessionView
     private void Start()
     {
         if (_closed) return;
+        SessionGeneration++;
         _pty?.Dispose();
         // 화면이 못 따라갈 만큼 출력이 쏟아지면 읽기를 잠시 멈춘다 (XtermView 흐름 제어)
         var pty = new PseudoConsoleProcess { KillTreeOnClose = _killTreeOnClose, OutputGate = _term.WaitForRoom, ExtraEnvironment = _extraEnv };
@@ -112,9 +113,14 @@ public sealed class LocalTerminalView : UserControl, ISessionView
     public bool SendText(string text)
     {
         if (_pty == null || _status != SessionStatus.Connected) return false;
-        _pty.Write(text);
+        _pty.Write(McpHelpers.ToTerminalNewlines(text));
         return true;
     }
+
+    public int SessionGeneration { get; private set; }
+
+    public async Task<bool> IsAtSecretPromptAsync() =>
+        _status == SessionStatus.Connected && McpHelpers.IsSecretPromptLine(await _term.ReadPromptScreenAsync(4));
 
     public void CloseSession()
     {

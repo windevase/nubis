@@ -8,7 +8,7 @@ using System.Text.RegularExpressions;
 namespace Nubis;
 
 /// <summary>MCP 도구의 화면과 무관한 판단 로직 (테스트 대상)</summary>
-public static class McpHelpers
+public static partial class McpHelpers
 {
     /// <summary>텍스트에서 패턴이 나오는 횟수 (regex 가 아니면 대소문자 무시 문자열 검색). 잘못된 정규식은 ArgumentException</summary>
     public static int CountMatches(string text, string pattern, bool regex)
@@ -300,7 +300,11 @@ public static class McpHelpers
             else if (ch == '\r') sb.Append("\\r");
             else if (ch < 0x20 || ch is >= '\x7f' and <= '\x9f') sb.Append("\\x").Append(((int)ch).ToString("x2", CultureInfo.InvariantCulture));
             else if (IsInvisibleFormatChar(text, i))
-                sb.Append("\\u{").Append(((int)ch).ToString("X4", CultureInfo.InvariantCulture)).Append('}');
+            {
+                // 서로게이트 쌍(유니코드 태그 문자 등)은 코드 포인트 하나로
+                var cp = char.IsHighSurrogate(ch) ? char.ConvertToUtf32(ch, text[++i]) : ch;
+                sb.Append("\\u{").Append(cp.ToString("X4", CultureInfo.InvariantCulture)).Append('}');
+            }
             else sb.Append(ch);
         }
         return sb.ToString();
@@ -311,11 +315,14 @@ public static class McpHelpers
     /// 소프트 하이픈(U+00AD), 아랍 문자 표시(U+061C), 몽골 모음 구분자(U+180E), U+200B~U+200F(폭 없는 공백·ZWNJ·ZWJ·LRM·RLM),
     /// 줄·문단 구분자(U+2028·U+2029), U+202A~U+202E(양방향 내장·재정의), U+2060~U+2064(단어 결합자 등), U+2066~U+2069(양방향 격리), U+FEFF.
     /// 단 이모지 시퀀스(가족·무지개 깃발 등) 안의 ZWJ(U+200D) 는 정상 글자로 본다 — 앞이 이모지(서로게이트 쌍의 뒷부분·U+FE0F·기호 블록)이고
-    /// 뒤가 이모지(서로게이트 쌍의 앞부분·기호 블록)일 때만. 글자 사이(pro{ZWJ}d)의 ZWJ 는 그대로 걸린다
+    /// 뒤가 이모지(서로게이트 쌍의 앞부분·기호 블록)일 때만. 글자 사이(pro{ZWJ}d)의 ZWJ 는 그대로 걸린다.
+    /// 빈칸처럼 보이는 글자·유니코드 태그 문자는 IsBlankLookingChar (McpHelpers.Remote.cs)
     /// </summary>
     public static bool IsInvisibleFormatChar(string text, int i)
     {
         var ch = text[i];
+        // 대부분의 글자(ASCII · 한글 음절 · 한자)는 여기서 끝난다 — 긴 메타데이터를 글자마다 검사하는 가져오기에서 느려지지 않게
+        if (ch < '\u00AD' || ch is > '\u3164' and < '\uD800') return false;
         if (ch == '\u200D')
         {
             static bool EmojiLike(char c) => c is >= '\u2600' and <= '\u27BF' or >= '\u2B00' and <= '\u2BFF';
@@ -324,7 +331,8 @@ public static class McpHelpers
             return !(prevOk && nextOk);
         }
         return ch is '\u00AD' or '\u061C' or '\u180E' or '\uFEFF' or '\u2028' or '\u2029'
-            or >= '\u200B' and <= '\u200F' or >= '\u202A' and <= '\u202E' or >= '\u2060' and <= '\u2064' or >= '\u2066' and <= '\u2069';
+            or >= '\u200B' and <= '\u200F' or >= '\u202A' and <= '\u202E' or >= '\u2060' and <= '\u2064' or >= '\u2066' and <= '\u2069'
+            || IsBlankLookingChar(text, i);
     }
 
     /// <summary>보이지 않거나 표시 순서를 바꾸는 문자: 제어 문자(C0·DEL·C1, 탭·줄바꿈 포함)와 IsInvisibleFormatChar (이모지 시퀀스 안의 ZWJ 는 제외)</summary>
