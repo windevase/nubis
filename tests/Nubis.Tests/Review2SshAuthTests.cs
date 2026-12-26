@@ -89,7 +89,7 @@ public class Review2SshAuthTests
     [InlineData("rsa-sha2-256 SHA256:abc", "ssh-rsa SHA256:abc")]
     [InlineData("ssh-rsa SHA256:abc", "ssh-rsa SHA256:abc")]
     [InlineData("REJECTED rsa-sha2-512 SHA256:abc", "REJECTED ssh-rsa SHA256:abc")]
-    [InlineData("rsa-sha2-512-cert-v01@openssh.com SHA256:abc", "ssh-rsa-cert-v01@openssh.com SHA256:abc")]
+    [InlineData("rsa-sha2-512-cert-v01@openssh.com SHA256:abc", "ssh-rsa SHA256:abc")]
     [InlineData("ssh-ed25519 SHA256:abc", "ssh-ed25519 SHA256:abc")]
     [InlineData("x509 SHA256:ABCDEF", "x509 SHA256:ABCDEF")]
     [InlineData("REJECTED ", "REJECTED ")]

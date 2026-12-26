@@ -175,10 +175,10 @@ public sealed partial class SshSessionView
                 try
                 {
                     // 키 읽기 실패(키 암호 틀림 등)로 Build 가 실패해도 점프 터널을 닫는다 (자동 재연결마다 터널이 새지 않게)
-                    client = new SshClient(SshAuth.Build(_host, user, password, prompter: prompter, tunnel: tunnel, info: buildInfo)) { KeepAliveInterval = TimeSpan.FromSeconds(30) };
+                    client = new SshClient(SshAuth.Build(_host, user, password, prompter: prompter, tunnel: tunnel, info: buildInfo, originalAddresses: HostAddresses())) { KeepAliveInterval = TimeSpan.FromSeconds(30) };
                     client.HostKeyReceived += OnHostKey;
                     prompter.Attach(client);
-                    try { client.Connect(); }
+                    try { SshConnect.Connect(client); }
                     finally { prompter.Detach(client); }
 
                     shell = client.CreateShellStream("xterm-256color", cols, rows, 0, 0, 65536);
@@ -328,7 +328,7 @@ public sealed partial class SshSessionView
             _term.Info(L.F("인증 실패: {0}", ex.Message), "31");
             if (prompter.LastAnsweredWithSavedPassword)
                 _term.Info(L.F("{0} 의 비밀번호를 서버가 거부했습니다. 비밀번호가 맞는지 확인하세요. 계속 실패하면 계정이 잠길 수 있습니다.", credSource ?? L.T("저장된 계정")), "33");
-            else if (KbdAuth.FailureHint(ex.Message, _host.HasKey, !string.IsNullOrEmpty(password), answeredPrompt: prompter.AnsweredByUser) is { } hint) _term.Info(hint, "33");
+            else if (KbdAuth.FailureHint(ex.Message, _host.HasKey, !string.IsNullOrEmpty(password), answeredPrompt: prompter.AnsweredByUser, serverAllowed: buildInfo.ServerAllowedMethods) is { } hint) _term.Info(hint, "33");
             // 키 암호와 서버 비밀번호가 같은 값이면 서버(비밀번호만 받는 경우)에는 비밀번호가 나가지 않았다 — "비밀번호가 틀렸다" 안내만으로는 원인을 알 수 없다
             if (buildInfo.PasswordUsedAsKeyPassphrase) _term.Info(SshAuth.PasswordUsedAsKeyPassphraseNotice(), "33");
             _term.Info(L.T("Enter 키를 누르면 계정을 다시 입력합니다."));

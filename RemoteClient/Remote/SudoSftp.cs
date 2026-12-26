@@ -199,7 +199,7 @@ public static class SudoSftp
     private const long MaxCommandOutputBytes = 64 * 1024;
     private const int RetainOutputBytes = (int)MaxCommandOutputBytes;
 
-    private static (int Exit, string Output, string Error) ExecCapped(SshCommand cmd, IAsyncResult ar)
+    private static (int Exit, string Output, string Error) ExecCapped(SshCommand cmd, Task exec)
     {
         var cap = new CappedProbeOutput(MaxCommandOutputBytes);
         void OnExceeded() { try { cmd.CancelAsync(); } catch { } }
@@ -207,7 +207,8 @@ public static class SudoSftp
         var errTask = Task.Run(() => cap.Drain(cmd.ExtendedOutputStream, RetainOutputBytes, OnExceeded));
         try
         {
-            cmd.EndExecute(ar);
+            // EndExecute 는 쓰지 않는다 — Result 를 만들며 OutputStream 을 같이 읽어 위의 Drain 과 출력을 나눠 가진다 (가끔 출력이 비던 문제)
+            exec.GetAwaiter().GetResult();
         }
         catch when (cap.Exceeded)
         {
@@ -228,8 +229,8 @@ public static class SudoSftp
     {
         using var cmd = shell.CreateCommand(command);
         cmd.CommandTimeout = TimeSpan.FromSeconds(15);
-        var ar = cmd.BeginExecute();
-        return ExecCapped(cmd, ar);
+        var exec = cmd.ExecuteAsync();
+        return ExecCapped(cmd, exec);
     }
 
     /// <summary>비밀번호 한 줄을 넣고 입력을 닫는다 — 틀리면 sudo 가 다음 줄 대신 EOF 를 읽고 바로 끝난다(실패 1회)</summary>
@@ -238,7 +239,7 @@ public static class SudoSftp
         if (HasNewline(password)) throw new SudoException(L.T("sudo 비밀번호에 줄바꿈 문자를 사용할 수 없습니다."));
         using var cmd = shell.CreateCommand(WithNeutralLocale(CheckPasswordCommand(user, server)));
         cmd.CommandTimeout = TimeSpan.FromSeconds(30);
-        var ar = cmd.BeginExecute();
+        var exec = cmd.ExecuteAsync();
         var bytes = Encoding.UTF8.GetBytes(password + "\n");
         try
         {
@@ -247,12 +248,12 @@ public static class SudoSftp
         }
         catch
         {
-            // 서버가 채널을 먼저 닫아도 EndExecute 로 cmd.Error 를 읽어 원인을 돌려준다
+            // 서버가 채널을 먼저 닫아도 아래에서 오류 출력을 읽어 원인을 돌려준다
         }
         finally
         {
             CryptographicOperations.ZeroMemory(bytes);
         }
-        return ExecCapped(cmd, ar);
+        return ExecCapped(cmd, exec);
     }
 }

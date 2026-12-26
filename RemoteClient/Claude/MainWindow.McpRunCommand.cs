@@ -70,6 +70,8 @@ public partial class MainWindow
         var useCmd = Arg(a, "windows_shell").Equals("cmd", StringComparison.OrdinalIgnoreCase);
         var linux = targets.Where(h => h.Protocol == Protocol.Ssh).ToList();
         var windows = targets.Where(h => h.Protocol == Protocol.Rdp).ToList();
+        // 승인 창에는 여러 줄이 보이는데 첫 줄만 실행되는 일이 없게, 승인을 묻기 전에 거른다
+        if (useCmd && windows.Count > 0 && WinRm.IsMultiLineCmd(command)) throw new McpToolException(WinRm.MultiLineCmdError);
         var winLabel = useCmd ? "WinRM cmd" : "WinRM PowerShell";
         // 이 호스트의 SSH 탭이 열려 있으면 그 로그인된 연결로 실행한다 (OTP 서버도 다시 인증하지 않음).
         // 승인 창에 보여 준 것과 같은 연결을 쓰도록 승인 전에 정한다 — 승인을 기다리는 동안 새로 연 탭은 쓰지 않고, 그사이 끊긴 탭은 새 접속(아래 계정)으로
