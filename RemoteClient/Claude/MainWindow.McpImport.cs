@@ -17,7 +17,8 @@ namespace Nubis;
 /// - apply=true 는 다시 읽고(앞선 미리보기를 믿지 않음) 사용자 승인 한 번을 받은 뒤 등록, 승인·거부를 감사 로그에 남긴다
 /// - 비밀번호는 어떤 출처에서도 가져오지 않고, MCP 인자로도 받지 않는다. AD 를 다른 계정으로 조회할 때는 Vault 계정(ad_vault)을
 ///   앱 안에서만 풀어 쓰고(조회 전 승인 — Claude 가 정한 서버로 계정이 가므로), 결과·로그에는 넣지 않는다
-/// - 결과에 파일 내용 일부가 나오므로 Nubis 데이터 폴더 · 개인키는 읽지 않는다 (McpImport.BlockedPathReason)
+/// - 결과에 파일 내용 일부가 나오므로 Nubis 데이터 폴더 · 개인키 · .env 는 읽지 않고(McpImport.BlockedPathReason),
+///   Claude 가 고른 path 는 미리보기 전에 읽기 승인을 받는다 (기본 위치는 제외, 같은 파일은 10분 동안 다시 묻지 않음)
 /// </summary>
 public partial class MainWindow
 {
@@ -41,7 +42,7 @@ public partial class MainWindow
             {
                 source = new { type = "string", @enum = new[] { "table", "ssh_config", "mremoteng", "ansible", "ad", "rdp" } },
                 text = new { type = "string", description = "붙여 넣은 내용 (table: 표 · ansible: 인벤토리 · ssh_config / mremoteng 도 가능). path 와 함께 쓰지 않음" },
-                path = new { type = "string", description = "이 PC 의 파일 경로 (ssh_config / mremoteng 는 생략 시 기본 위치). Nubis 데이터 폴더·개인키·네트워크 경로(UNC)는 읽지 않음" },
+                path = new { type = "string", description = "이 PC 의 파일 경로 (ssh_config / mremoteng 는 생략 시 기본 위치). 기본 위치가 아니면 읽기 전에 앱이 사용자 승인을 받음. Nubis 데이터 폴더·개인키·.env·네트워크 경로(UNC)는 읽지 않음" },
                 domain = new { type = "string", description = "ad: 도메인 DNS 이름 (예: corp.example.com). 생략 시 이 PC 의 도메인" },
                 server = new { type = "string", description = "ad: 도메인 컨트롤러 주소 (생략 시 도메인 이름으로 DNS 조회, 'host:port' 가능)" },
                 search_base = new { type = "string", description = "ad: 검색 기준 DN (생략 시 도메인 루트)" },
@@ -66,6 +67,7 @@ public partial class MainWindow
     {
         var ct = McpRequest.Token;
         var args = McpImport.ParseArgs(a);
+        await ApproveImportReadAsync(args);
         var (result, label, detail) = await LoadImportSourceAsync(args, ct);
         if (ct.IsCancellationRequested) throw new McpToolException("Claude 쪽에서 요청이 취소되어 실행하지 않았습니다.");
         return args.Apply
@@ -91,6 +93,47 @@ public partial class MainWindow
     }
 
     // =================== 출처 읽기 ===================
+
+    /// <summary>읽기를 승인받은 가져오기 파일 (출처|전체 경로 → 승인 시각). UI 스레드에서만 쓴다</summary>
+    private readonly Dictionary<string, DateTime> _importReadApprovals = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly TimeSpan ImportReadReuseWindow = TimeSpan.FromMinutes(10);
+
+    /// <summary>
+    /// Claude 가 고른 파일을 읽기 전 승인 (McpImport.NeedsReadApproval). 미리보기 → select 를 바꾼 미리보기 → apply 로 이어지는 흐름에서
+    /// 같은 파일을 거듭 묻지 않게 10분 동안 기억한다. 거부·막힌 경로는 McpToolException
+    /// </summary>
+    private async Task ApproveImportReadAsync(McpImportArgs args)
+    {
+        var defaultPath = args.Source switch
+        {
+            McpImportSource.SshConfig => SshConfigImport.DefaultPath,
+            McpImportSource.MRemoteNg => MRemoteNgImport.DefaultPath,
+            _ => null,
+        };
+        if (!McpImport.NeedsReadApproval(args, defaultPath)) return;
+        // 읽을 수 없는 경로는 묻지 않고 바로 거부한다 (사용자에게 승인할 것처럼 보이지 않게)
+        var sshDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".ssh");
+        if (McpImport.BlockedPathReason(args.Path!, AppPaths.DataDir, AppPaths.RootDir, sshDir, args.Source == McpImportSource.SshConfig) is { } why)
+            throw new McpToolException(why);
+        var full = Path.GetFullPath(args.Path!.Trim());
+        var name = McpImport.SourceName(args.Source);
+        var key = $"{name}|{full}";
+        await OnUiAsync(async () =>
+        {
+            if (_importReadApprovals.TryGetValue(key, out var at) && DateTime.UtcNow - at <= ImportReadReuseWindow) return true;
+            var command = $"import_hosts source={name} read";
+            if (!await AskApprovalAsync("import_hosts", L.T("Claude 가 이 PC 의 파일 읽기를 요청합니다"),
+                    L.T("호스트 가져오기 미리보기를 위해 아래 파일을 읽습니다. 서버 목록 파일이 맞는지 확인하세요 — 파일 내용 일부가 Claude 대화에 들어갑니다. 호스트 등록은 따로 승인을 받습니다."),
+                    new[] { full }, command))
+            {
+                AuditLog.Write("import_hosts", new[] { full }, command, "파일 읽기 거부");
+                throw new McpToolException("사용자가 파일 읽기를 거부했습니다. 서버 목록을 text 로 넘기거나 다른 파일을 사용자에게 확인하세요.");
+            }
+            AuditLog.Write("import_hosts", new[] { full }, command, "파일 읽기 승인");
+            _importReadApprovals[key] = DateTime.UtcNow;
+            return true;
+        });
+    }
 
     /// <summary>출처를 읽는다 (백그라운드 스레드). label = 승인 창에 보일 출처 이름(번역), detail = 결과·감사 로그용 설명(경로 포함)</summary>
     private async Task<(ImportResult Result, string Label, string Detail)> LoadImportSourceAsync(McpImportArgs args, CancellationToken ct)
@@ -141,7 +184,7 @@ public partial class MainWindow
                 if (args.Source == McpImportSource.MRemoteNg)
                 {
                     var (mFull, mBytes) = ReadImportBytes(path, McpImportSource.MRemoteNg, McpImport.MaxFileBytes);
-                    var sampleText = DecodeImportText(mBytes);
+                    var sampleText = ImportText.Decode(mBytes);
                     if (McpImport.LooksLikePrivateKey(sampleText)) throw new McpToolException("개인키가 들어 있는 파일은 읽을 수 없습니다.");
                     using var ms = new MemoryStream(mBytes, writable: false);
                     return (MRemoteNgImport.ParseStream(ms), $"{label} ({mFull})", $"{name} ({mFull})");
@@ -205,20 +248,11 @@ public partial class MainWindow
         }
     }
 
-    private static string DecodeImportText(byte[] bytes)
-    {
-        if (bytes.Length >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE) return Encoding.Unicode.GetString(bytes, 2, bytes.Length - 2);
-        if (bytes.Length >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF) return Encoding.BigEndianUnicode.GetString(bytes, 2, bytes.Length - 2);
-        if (bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF) return Encoding.UTF8.GetString(bytes, 3, bytes.Length - 3);
-        try { return new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true).GetString(bytes); }
-        catch (DecoderFallbackException) { return Encoding.Default.GetString(bytes); }
-    }
-
     /// <summary>경로 검사 후 파일을 텍스트로 읽는다 (데이터 폴더·개인키·하드링크·너무 큰 파일 거부)</summary>
     private static (string Full, string Text) ReadImportFile(string path, McpImportSource source, long maxBytes)
     {
         var (full, bytes) = ReadImportBytes(path, source, maxBytes);
-        var text = DecodeImportText(bytes);
+        var text = ImportText.Decode(bytes);
         if (McpImport.LooksLikePrivateKey(text)) throw new McpToolException("개인키가 들어 있는 파일은 읽을 수 없습니다.");
         return (full, text);
     }
@@ -240,7 +274,7 @@ public partial class MainWindow
             if (ms.Length + n > maxBytes) throw new McpToolException($"파일이 너무 큽니다 (최대 {maxBytes:N0} 바이트).");
             ms.Write(buf, 0, n);
         }
-        var text = DecodeImportText(ms.ToArray());
+        var text = ImportText.Decode(ms.ToArray());
         if (McpImport.LooksLikePrivateKey(text)) throw new McpToolException("개인키가 들어 있는 파일은 읽을 수 없습니다.");
         return text;
     }
@@ -376,7 +410,7 @@ public partial class MainWindow
         if (unmatched.Count > 0)
             throw new McpToolException(McpImport.UnmatchedMessage(plan.Rows, unmatched, args.UpdateExisting) + "\napply=false 로 미리보기를 다시 확인하세요.");
         if (selected.Count == 0)
-            return "등록할 호스트가 없습니다 (새 호스트가 없거나 모두 이미 있음). " +
+            return "등록할 호스트가 없습니다 (새 호스트가 없거나, 모두 이미 있고 바뀌는 값이 없음). " +
                    McpImport.FormatPreview(detail, plan.Rows, selected, source.Warnings, args.UpdateExisting, maxRows: 50);
 
         var adds = selected.Count(r => r.Status == ImportStatus.New);
@@ -384,8 +418,8 @@ public partial class MainWindow
         var command = $"import_hosts source={McpImport.SourceName(args.Source)} · {detail}\n" +
                       $"add={adds} update={updates}" +
                       (args.Group != null ? $" group=\"{McpHelpers.VisibleControlChars(args.Group)}\"" : args.GroupPrefix != null ? $" group_prefix=\"{McpHelpers.VisibleControlChars(args.GroupPrefix)}\"" : "") +
-                      $" ssh_vault={sshVault?.Name ?? "-"} rdp_vault={rdpVault?.Name ?? "-"}";
-        var auditTargets = selected.Select(r => $"{McpHelpers.VisibleControlChars(r.NameText)} ({r.ProtocolText} {McpHelpers.VisibleControlChars(r.AddressText)}:{r.PortText})" + McpImport.RdpExtras(r, translate: false) + McpImport.JumpExtras(r, translate: false)).ToList();
+                      $" ssh_vault={TextSanitizer.OneLine(sshVault?.Name ?? "-")} rdp_vault={TextSanitizer.OneLine(rdpVault?.Name ?? "-")}";
+        var auditTargets = McpImport.AuditTargets(selected);
 
         var description = L.T("가져온 서버를 Nubis 호스트 목록에 등록합니다. 비밀번호는 가져오지 않으며, 계정은 지정한 Vault 계정으로만 연결됩니다. 주소와 Vault 계정이 맞는지 확인하세요.") +
                           "\n" + L.F("출처: {0}", label) +
@@ -406,18 +440,19 @@ public partial class MainWindow
             throw new McpToolException("승인을 기다리는 동안 지정한 Vault 계정이 지워져 등록하지 않았습니다. list_vault 로 확인한 뒤 다시 요청하세요.");
         }
 
-        // 승인을 기다리는 동안 갱신 대상이 목록에서 지워졌으면 그 줄은 빼낸다 (갱신으로 승인받은 줄을 새로 추가하지 않게).
-        // 새 호스트로 승인받은 줄이 대기 중 목록에 생긴 경우는 ImportMerge.Apply 가 등록 직전에 다시 대조해 건너뛴다
-        var final = selected.Where(r => r.Status != ImportStatus.Existing || (r.Existing != null && _hosts.Contains(r.Existing))).ToList();
+        // 승인 창에 보인 이전 값(이름·그룹·사용자명)이 그사이 달라진 갱신 대상은 빼낸다.
+        // 갱신 대상이 지워졌거나 주소가 바뀐 줄, 새 호스트로 승인받았는데 같은 호스트가 생긴 줄은 ImportMerge.Apply 가 등록 직전에 다시 대조해 건너뛴다
+        var final = selected.Where(r => r.Update is not { } u || r.Existing is { } old && u.StillMatches(old)).ToList();
         var applied = new ImportPlanResult(plan, final, args.UpdateExisting).ApplyTo(_hosts);
+        var saved = true;
         if (applied.Added + applied.Updated > 0)
         {
-            SaveHosts();
+            saved = SaveHosts();
             RefreshHosts();
         }
-        var changedWhileWaiting = (selected.Count - final.Count) + Math.Max(0, adds - applied.Added);
+        var changedWhileWaiting = Math.Max(0, selected.Count - applied.Added - applied.Updated);
         AuditLog.Write("import_hosts", auditTargets, command,
-            $"승인·등록 {applied.Added}개 · 갱신 {applied.Updated}개" + (changedWhileWaiting > 0 ? $" (대기 중 목록이 바뀌어 {changedWhileWaiting}개 제외)" : ""));
-        return McpImport.FormatApplied(applied, source.Warnings, changedWhileWaiting);
+            $"승인·등록 {applied.Added}개 · 갱신 {applied.Updated}개" + (changedWhileWaiting > 0 ? $" (대기 중 목록이 바뀌어 {changedWhileWaiting}개 제외)" : "") + McpSaveNote.Audit(saved));
+        return McpImport.FormatApplied(applied, source.Warnings, changedWhileWaiting) + McpSaveNote.Result(saved);
     }
 }

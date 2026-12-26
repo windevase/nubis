@@ -42,6 +42,19 @@ public sealed record ImportDefaults
     };
 }
 
+/// <summary>
+/// 이미 있는 호스트를 갱신하면 바뀔 값 (이름 · 그룹 · 사용자명의 이전 → 이후). 미리보기 · 승인 창이 실제 결과를 보여 주고,
+/// 등록할 때도 같은 계산을 쓴다 (화면에 보인 것과 실제로 바뀌는 것이 어긋나지 않게)
+/// </summary>
+public sealed record ImportUpdate(string OldLabel, string NewLabel, string OldGroup, string NewGroup, string OldUsername, string NewUsername)
+{
+    /// <summary>실제로 바뀌는 값이 있는지</summary>
+    public bool HasChange => OldLabel != NewLabel || OldGroup != NewGroup || OldUsername != NewUsername;
+
+    /// <summary>호스트의 지금 값이 계산할 때와 같은지 (승인을 기다리는 동안 다른 경로가 바꿨는지)</summary>
+    public bool StillMatches(HostEntry h) => h.Label == OldLabel && h.Group == OldGroup && h.Username == OldUsername;
+}
+
 /// <summary>미리보기 한 줄. 체크(IsSelected)만 화면에서 바뀐다</summary>
 public sealed class ImportRow : INotifyPropertyChanged
 {
@@ -62,6 +75,8 @@ public sealed class ImportRow : INotifyPropertyChanged
     public HostEntry? Host { get; }
     /// <summary>목록에 이미 있는 같은 호스트 (Existing 일 때)</summary>
     public HostEntry? Existing { get; }
+    /// <summary>갱신하면 바뀔 값 (이미 있는, 클라우드가 아닌 호스트일 때만)</summary>
+    public ImportUpdate? Update { get; init; }
     /// <summary>경고·안내 (점프 서버를 못 찾음, 클라우드 호스트라 건너뜀 등)</summary>
     public string Message { get; }
 
@@ -93,9 +108,12 @@ public sealed class ImportRow : INotifyPropertyChanged
         Protocol.Rdp => "RDP",
         _ => "",
     };
-    public string GroupText => Host?.Group ?? ImportMerge.CleanText(Source.Group);
-    /// <summary>로그인 사용자 — Vault 를 지정했으면 그 계정 이름</summary>
-    public string UserText => Host?.VaultId is { } vid
+    // 이미 있는 호스트는 갱신한 뒤의 값: 가져온 그룹이 없으면 기존 그룹이 남고(앞에 붙일 이름만으로 바뀌지 않음), Vault 는 연결되지 않는다
+    public string GroupText => Update?.NewGroup ?? Host?.Group ?? ImportMerge.CleanText(Source.Group);
+    /// <summary>로그인 사용자 — 새 호스트에 Vault 를 지정했으면 그 계정 이름</summary>
+    public string UserText => Update?.NewUsername is { } updated ? updated
+        : Existing is { } old ? old.Username
+        : Host?.VaultId is { } vid
         ? (VaultStore.Get(vid) is { } v ? "Vault · " + v.Name : "Vault")
         : (Host?.Username is { Length: > 0 } u ? u : ImportMerge.CleanText(Source.Username));
     public string StatusText => Status switch
@@ -334,7 +352,8 @@ public static partial class ImportMerge
                 notes.Insert(0, match.IsCloud
                     ? L.F("클라우드 동기화 호스트 '{0}' 와 같아 바꾸지 않습니다.", match.DisplayName)
                     : L.F("목록의 '{0}' 와 같습니다.", match.DisplayName));
-                rows.Add(new ImportRow(h, ImportStatus.Existing, host, match, string.Join(" ", notes)));
+                rows.Add(new ImportRow(h, ImportStatus.Existing, host, match, string.Join(" ", notes))
+                    { Update = match.IsCloud ? null : PlanUpdate(match, h, d) });
                 continue;
             }
             // 점프 한 단계 규칙을 Apply 와 같은 순서(줄 순서, 먼저 연결한 쪽이 남음)로 미리 계산한다 — 새로 추가될 줄만
@@ -363,7 +382,8 @@ public static partial class ImportMerge
     /// <summary>
     /// 고른 줄을 호스트 목록에 반영한다 (목록을 바꾼다 — 저장은 호출한 쪽에서).
     /// 새 호스트는 추가, 이미 있는 호스트는 updateExisting 이면 이름·그룹·사용자명만 갱신 (Vault·클라우드 값 등은 그대로, 클라우드 호스트는 항상 건너뜀).
-    /// 등록 직전에 목록과 다시 대조하므로 미리보기 뒤에 목록이 바뀌어도 중복 등록하지 않는다.
+    /// 등록 직전에 목록과 다시 대조하므로 미리보기 뒤에 목록이 바뀌어도 중복 등록하지 않는다. 미리보기의 상태와 달라진 줄은 건너뛴다 —
+    /// "새 호스트" 로 본 줄이 그사이 생긴 호스트를 덮어쓰거나, "갱신" 으로 본 줄이 (대상의 주소가 바뀌어) 새 호스트로 추가되지 않게.
     /// Skipped = 미리보기 줄 중 추가·갱신되지 않은 줄 (체크 안 함 · 중복 · 오류 · 바뀐 값 없음 포함).
     /// </summary>
     public static ImportApplyResult Apply(ImportPlan plan, IEnumerable<ImportRow> selected, List<HostEntry> existing, bool updateExisting)
@@ -386,6 +406,7 @@ public static partial class ImportMerge
             if (match != null && name.Length > 0) byName.TryAdd(name, match);
             if (!picked.Contains(row) || !done.Add(Key(src.Protocol, src.Address, src.Port))) continue;
 
+            if (!ReferenceEquals(match, row.Existing)) continue;   // 미리보기 뒤 목록이 바뀜 (새 호스트 줄은 Existing 이 null)
             if (match != null)
             {
                 if (updateExisting && !match.IsCloud && UpdateExisting(match, row, plan.Defaults))
@@ -442,16 +463,25 @@ public static partial class ImportMerge
     /// <summary>기존 호스트 갱신: 이름·그룹·사용자명만 (가져온 값이 있을 때만). 바뀌었으면 true</summary>
     private static bool UpdateExisting(HostEntry target, ImportRow row, ImportDefaults d)
     {
-        var before = (target.Label, target.Group, target.Username);
-        var name = CleanText(row.Source.Name).Trim();
+        var u = PlanUpdate(target, row.Source, d);
+        if (!u.HasChange) return false;
+        (target.Label, target.Group, target.Username) = (u.NewLabel, u.NewGroup, u.NewUsername);
+        return true;
+    }
+
+    /// <summary>기존 호스트를 갱신하면 바뀔 값 (호스트는 건드리지 않음)</summary>
+    private static ImportUpdate PlanUpdate(HostEntry target, ImportedHost source, ImportDefaults d)
+    {
+        var (label, group, user) = (target.Label, target.Group, target.Username);
+        var name = CleanText(source.Name).Trim();
         // 이름 칸이 없어 파서가 주소를 이름으로 채운 줄("10.0.0.1")이면 사용자가 붙여 둔 이름을 주소로 덮지 않는다
-        if (name.Length > 0 && !IsAddressName(name, row.Source.Address)) target.Label = name;
+        if (name.Length > 0 && !IsAddressName(name, source.Address)) label = name;
         // 가져온 그룹 정보가 없으면 기존 그룹을 지우거나 "앞에 붙일 이름" 만으로 바꾸지 않는다
         // ("모두 이 그룹으로" 를 고른 경우만 그 값으로)
-        if (d.GroupOverride != null) target.Group = CleanText(d.GroupOverride).Trim();
-        else if (!string.IsNullOrWhiteSpace(CleanText(row.Source.Group))) target.Group = ResolveGroup(CleanText(row.Source.Group), d);
-        if (CleanText(row.Source.Username).Trim() is { Length: > 0 } user) target.Username = user;
-        return before != (target.Label, target.Group, target.Username);
+        if (d.GroupOverride != null) group = CleanText(d.GroupOverride).Trim();
+        else if (!string.IsNullOrWhiteSpace(CleanText(source.Group))) group = ResolveGroup(CleanText(source.Group), d);
+        if (CleanText(source.Username).Trim() is { Length: > 0 } u) user = u;
+        return new ImportUpdate(target.Label, label, target.Group, group, target.Username, user);
     }
 
     /// <summary>이름이 주소 그 자체인지 ("host:2222" · "[v6]" 처럼 포트 · 괄호가 붙은 형태 포함 — 이름 쪽에 괄호 · 포트가 있어도)</summary>

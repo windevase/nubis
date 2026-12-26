@@ -184,14 +184,14 @@ public class McpImportToolTests
     }
 
     [Fact]
-    public void 승인_대상은_앞_30개와_나머지_개수()
+    public void 승인_대상은_고른_줄을_모두_보여_준다()
     {
         var hosts = Enumerable.Range(1, 40).Select(i => H($"s{i}", $"10.2.0.{i}")).ToList();
         var plan = ImportMerge.Plan(hosts, new List<HostEntry>(), D);
         var lines = McpImport.ApprovalTargets(plan.Rows);
-        Assert.Equal(31, lines.Count);
+        Assert.Equal(40, lines.Count);
         Assert.StartsWith("+ s1  (SSH 10.2.0.1:22)", lines[0]);
-        Assert.Contains("10", lines[^1]);
+        Assert.StartsWith("+ s40  (SSH 10.2.0.40:22)", lines[^1]);   // 뒤쪽 줄에 끼운 주소도 보인다
     }
 
     [Fact]

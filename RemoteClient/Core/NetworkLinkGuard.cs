@@ -1,0 +1,74 @@
+using System;
+using System.IO;
+
+namespace Nubis;
+
+/// <summary>
+/// 로컬 경로 중간·끝의 심볼릭 링크·정션이 네트워크 공유(UNC)로 이어지는지 <b>대상을 열지 않고</b> 알아낸다.
+/// 경로를 여는 순간(CreateFile · File.Exists) Windows 가 링크를 따라가 그 서버에 이 PC 의 Windows 자격 증명(NTLM)을 보내므로,
+/// 최종 경로를 얻으려고 여는 것(McpHelpers.FinalPath) 자체가 유출이 된다. UI 와 무관 — 테스트 대상
+/// </summary>
+internal static class NetworkLinkGuard
+{
+    /// <summary>링크를 따라가는 최대 횟수 (Windows 의 재분석 지점 한도와 같음). 넘으면 순환으로 보고 멈춘다</summary>
+    private const int MaxHops = 63;
+
+    /// <summary>
+    /// fullPath(드라이브 절대 경로)가 링크를 거쳐 네트워크로 이어지면 그 네트워크 경로, 아니면 null.
+    /// 루트부터 한 조각씩 보므로 앞 조각이 로컬로 확인된 뒤에만 다음 조각을 본다.
+    /// linkTarget = 그 경로 자체가 링크면 대상, 아니면 null (테스트에서 바꿔 끼움)
+    /// </summary>
+    public static string? NetworkTarget(string fullPath, Func<string, string?>? linkTarget = null)
+    {
+        linkTarget ??= LinkTargetOf;
+        var path = fullPath;
+        for (var hop = 0; hop <= MaxHops; hop++)
+        {
+            if (!IsDrivePath(path)) return null;
+            string? next = null;
+            for (var end = path.IndexOf('\\', 3); ; end = path.IndexOf('\\', end + 1))
+            {
+                var part = end < 0 ? path : path[..end];
+                // 볼륨 마운트 지점(Normalize 가 null)은 이 PC 의 디스크라 그대로 지나간다
+                if (part.Length > 3 && linkTarget(part) is { Length: > 0 } raw && Normalize(raw, part) is { } target)
+                {
+                    var rest = end < 0 ? "" : path[end..];
+                    if (!IsDrivePath(target)) return target.TrimEnd('\\') + rest;
+                    next = Path.GetFullPath(target.TrimEnd('\\') + "\\" + rest.TrimStart('\\'));
+                    break;
+                }
+                if (end < 0) break;
+            }
+            if (next == null) return null;
+            path = next;
+        }
+        return null;
+    }
+
+    private static bool IsDrivePath(string p) => p.Length >= 3 && char.IsAsciiLetter(p[0]) && p[1] == ':' && p[2] == '\\';
+
+    /// <summary>링크 대상 → 절대 경로 (장치 접두어를 떼고, 상대 대상은 링크가 있는 폴더 기준). 볼륨 마운트 지점이면 null. 알 수 없는 장치 경로는 네트워크로 본다</summary>
+    private static string? Normalize(string raw, string link)
+    {
+        var t = raw.Replace('/', '\\');
+        if (t.StartsWith(@"\??\", StringComparison.Ordinal)) t = @"\\?\" + t[4..];
+        if (t.StartsWith(@"\\?\Volume{", StringComparison.OrdinalIgnoreCase)) return null;
+        if (t.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase)) return @"\\" + t[8..];
+        if (t.StartsWith(@"\\?\", StringComparison.Ordinal) && IsDrivePath(t[4..])) return t[4..];
+        if (t.StartsWith(@"\\", StringComparison.Ordinal)) return t;            // UNC · 그 밖의 장치 경로
+        return Path.GetFullPath(t, Path.GetDirectoryName(link) ?? link);
+    }
+
+    /// <summary>경로 자체가 링크(심볼릭 링크·정션)면 대상. 특성은 링크를 따라가지 않고 읽는다</summary>
+    private static string? LinkTargetOf(string path)
+    {
+        try
+        {
+            var attr = File.GetAttributes(path);
+            if ((attr & FileAttributes.ReparsePoint) == 0) return null;
+            FileSystemInfo info = (attr & FileAttributes.Directory) != 0 ? new DirectoryInfo(path) : new FileInfo(path);
+            return info.LinkTarget;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { return null; }
+    }
+}
