@@ -93,6 +93,15 @@ public partial class MainWindow
             spec.Equals(h.PrivateIp, StringComparison.OrdinalIgnoreCase) ||
             spec.Equals(h.PublicIp, StringComparison.OrdinalIgnoreCase) ||
             spec.Equals(h.CloudInstanceId, StringComparison.OrdinalIgnoreCase)).ToList();
+        // IP 로 지정하면 주소가 일치하는 호스트를 우선한다 — 클라우드 계정 사용자가 인스턴스 이름을 다른 서버의 IP 로 지어
+        // 두 호스트가 모두 "정확히 일치" 가 되는 것을 막는다 (이름은 공격자가 정할 수 있고 주소는 클라우드가 정한다)
+        if (exact.Count > 1 && System.Net.IPAddress.TryParse(spec, out _))
+        {
+            var byAddress = exact.Where(h => h.Address.Equals(spec, StringComparison.OrdinalIgnoreCase) ||
+                                             spec.Equals(h.PrivateIp, StringComparison.OrdinalIgnoreCase) ||
+                                             spec.Equals(h.PublicIp, StringComparison.OrdinalIgnoreCase)).ToList();
+            if (byAddress.Count > 0) return byAddress;
+        }
         if (exact.Count > 0) return exact;
 
         return _hosts.Where(h => h.DisplayName.Contains(spec, StringComparison.OrdinalIgnoreCase)).ToList();

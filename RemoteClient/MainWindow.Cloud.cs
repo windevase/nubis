@@ -88,6 +88,12 @@ public partial class MainWindow
             using var cts = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(60));
             candidates = await Task.Run(() => CloudProviders.Get(section.Provider).DiscoverAsync(cts.Token));
         }
+        catch (OperationCanceledException)
+        {
+            // 60초 제한에 걸린 것 — 로그인 문제가 아니다 (테넌트가 많은 Azure 계정 등). 다시 하면 이미 받은 토큰 캐시만큼 빨라진다
+            section.Message = L.T("목록 조회가 60초 안에 끝나지 않았습니다. 로그인은 정상일 수 있으니 잠시 뒤 다시 시도하세요 (테넌트가 많으면 반복할수록 빨라집니다).");
+            return;
+        }
         catch (Exception ex)
         {
             section.Message = L.F("목록 조회 실패: {0}  (\"로그인\" 버튼으로 CLI 로그인 후 다시 시도)", CloudProviders.FirstLine(ex.Message));
@@ -110,7 +116,7 @@ public partial class MainWindow
         foreach (var c in fresh)
         {
             var label = c.DisplayName.Equals(c.Name, StringComparison.OrdinalIgnoreCase) ? c.DisplayName : $"{c.DisplayName}   ({c.Name})";
-            var item = new MenuItem { Header = label };
+            var item = new MenuItem { Header = MenuText(label) };   // 메뉴가 밑줄을 접근 키로 먹지 않게 (my_prod → MYPROD 로 보이지 않게)
             item.Click += async (_, _) => await AddProfilesAsync(section, new List<CloudCandidate> { c });
             menu.Items.Add(item);
         }

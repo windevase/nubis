@@ -174,7 +174,7 @@ public class CloudSyncTests
         Assert.Equal(new[] { "10.0.0.1", "3.3.3.3" }, withEip.AddressCandidates());   // 명령 실행은 항상 사설 먼저
 
         var noEip = hosts.Single(h => h.CloudInstanceId == "i-2");
-        Assert.False(noEip.UsePublicIp);
+        Assert.True(noEip.UsePublicIp);   // 공인 IP 가 없어도 프로필 기본값을 저장 (생기면 공인으로) — 지금은 사설로 접속
         Assert.Equal("10.0.0.2", noEip.EffectiveAddress);
         Assert.Single(noEip.AddressCandidates());
         Assert.DoesNotContain(hosts, h => h.CloudInstanceId == "i-3");

@@ -117,6 +117,8 @@ public sealed class HostEntry : INotifyPropertyChanged
     public string? CloudInstanceId { get; set; }
     public string? CloudState { get; set; }
     public string? CloudRegion { get; set; }
+    /// <summary>OCI 컴파트먼트 ID (동기화로 채움). 권한이 없어 조회하지 못한 컴파트먼트의 호스트를 지우지 않으려고 쓴다 — 다른 클라우드는 비어 있다</summary>
+    public string? CloudCompartment { get; set; }
     /// <summary>동기화로 받은 클라우드 이름. 사용자가 Label 을 이 값과 다르게 바꿨으면 동기화가 덮어쓰지 않는다</summary>
     public string? CloudName { get; set; }
     public string? Purpose { get; set; }

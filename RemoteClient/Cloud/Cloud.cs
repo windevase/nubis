@@ -114,7 +114,7 @@ public sealed class CloudProfile : INotifyPropertyChanged
 
 /// <summary>
 /// 클라우드 인증 파일 위치. 기본은 각 CLI 의 표준 위치이고, 설정에서 바꾸면 해당 CLI 가 공식 지원하는 환경변수로
-/// 이 프로세스(와 로그인 버튼으로 띄우는 CLI)에 적용한다. 단 GCP(gcloud ADC 로그인)·Tencent(tccli configure)의 로그인 버튼은
+/// 이 프로세스(와 로그인 버튼으로 띄우는 CLI)에 적용한다. 단 GCP(gcloud ADC 로그인)·Tencent(tccli configure)·OCI(oci session authenticate)의 로그인 버튼은
 /// 경로 설정과 무관하게 CLI 기본 위치에 저장하므로 설정 경로는 동기화에만 적용된다.
 /// </summary>
 public static class CloudPaths
@@ -169,6 +169,9 @@ public sealed record CloudInstance(
 {
     public bool IsRunning => State.Equals("running", StringComparison.OrdinalIgnoreCase);
 
+    /// <summary>OCI 컴파트먼트 ID (다른 클라우드는 "")</summary>
+    public string Compartment { get; init; } = "";
+
     /// <summary>"이름:용도" 형식 태그 분리 (기존 스크립트 규칙)</summary>
     public static (string name, string purpose) SplitName(string raw)
     {
@@ -188,10 +191,19 @@ public sealed record CloudFetchResult(List<CloudInstance> Items, List<string> Er
     /// </summary>
     public List<string> DeniedRegions { get; init; } = new();
 
-    /// <summary>권한 거부 리전을 뺀 실제 조회 실패가 있는지 (있으면 어느 호스트도 지우면 안 된다)</summary>
-    // 거부 리전은 리전마다 Errors 에 한 줄씩 들어가므로 개수로 비교한다. 같은 리전이 두 번 들어가도 실제 오류를 가리지 않게 중복은 한 번만 센다
+    /// <summary>
+    /// 권한이 없어 조회하지 못한 (리전, 컴파트먼트) 범위 — OCI 전용, "리전|컴파트먼트ID". 범위마다 Errors 에 한 줄씩 들어 있다.
+    /// 그 컴파트먼트(와 컴파트먼트를 모르는 옛 호스트)의 호스트는 지우지 않고, 나머지는 정상 조회됐으면 삭제 판단에 쓴다 (CloudSync.ApplyResult)
+    /// </summary>
+    public List<string> DeniedScopes { get; init; } = new();
+
+    /// <summary>DeniedScopes 의 컴파트먼트 ID (중복 없이)</summary>
+    public List<string> DeniedCompartments => DeniedScopes.Select(s => s[(s.IndexOf('|') + 1)..]).Distinct(StringComparer.Ordinal).ToList();
+
+    /// <summary>권한 거부 리전·범위를 뺀 실제 조회 실패가 있는지 (있으면 어느 호스트도 지우면 안 된다)</summary>
+    // 거부 리전은 리전마다, 거부 범위는 범위마다 Errors 에 한 줄씩 들어가므로 개수로 비교한다. 같은 것이 두 번 들어가도 실제 오류를 가리지 않게 중복은 한 번만 센다
     public bool HasUnexpectedErrors =>
-        Errors.Count > DeniedRegions.Distinct(StringComparer.OrdinalIgnoreCase).Count();
+        Errors.Count > DeniedRegions.Distinct(StringComparer.OrdinalIgnoreCase).Count() + DeniedScopes.Distinct(StringComparer.Ordinal).Count();
 }
 
 /// <summary>
@@ -294,12 +306,29 @@ public static class CloudProviders
         var n = (name ?? "").Trim();
         if (n.Length == 0) return fallback;
         if (!char.IsAsciiLetterOrDigit(n[0]))
-            throw new InvalidOperationException($"Invalid cloud profile name: {n}");
+            throw InvalidCliName(n);
         foreach (var ch in n)
             if (!((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch is '_' or '.' or '@' or '-' || (allowSlash && ch == '/')))
-                throw new InvalidOperationException($"Invalid cloud profile name: {n}");
+                throw InvalidCliName(n);
         if (n == "." || n == ".." || n.Contains("..", StringComparison.Ordinal))
-            throw new InvalidOperationException($"Invalid cloud profile name: {n}");
+            throw InvalidCliName(n);
+        return n;
+    }
+
+    private static InvalidOperationException InvalidCliName(string n) =>
+        new(L.F("프로필 이름 '{0}' 은 CLI 명령에 쓸 수 없습니다 (영문·숫자로 시작, 영문·숫자·_ . @ - 만 가능). 이름을 바꾸거나 터미널에서 직접 실행하세요.", n));
+
+    /// <summary>
+    /// 이름을 파일 이름으로 쓸 때의 검증 (Tencent ~/.tccli/&lt;이름&gt;.credential 읽기). CLI 명령 규칙(SafeCliProfileName)보다 넓다 —
+    /// 한글·공백이 든 이름도 파일로는 읽을 수 있다. 폴더 구분자·잘못된 파일 이름 문자·상위 폴더 참조만 거부한다 (경로 탈출은 호출 쪽의 접두어 검사가 한 번 더 막는다)
+    /// </summary>
+    internal static string SafeFileProfileName(string? name, string fallback = "default")
+    {
+        var n = (name ?? "").Trim();
+        if (n.Length == 0) return fallback;
+        if (n.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 || n.IndexOfAny(new[] { '/', '\\' }) >= 0 || n.EndsWith('.') ||
+            n.Contains("..", StringComparison.Ordinal))
+            throw new InvalidOperationException(L.F("프로필 이름 '{0}' 을 인증 파일 이름으로 쓸 수 없습니다.", n));
         return n;
     }
 

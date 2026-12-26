@@ -156,6 +156,22 @@ public sealed class GcpProvider : ICloudProvider
          (message.Contains("compute.googleapis.com", StringComparison.OrdinalIgnoreCase) ||
           message.Contains("Compute Engine API", StringComparison.OrdinalIgnoreCase)));
 
+    /// <summary>
+    /// 호출하고, ADC 의 quota 프로젝트(다른 프로젝트일 수 있음)에서 "API 꺼짐" 오류가 나면 조회 대상 프로젝트를 quota 로 해서 한 번 더 부른다.
+    /// 첫 오류는 대상이 아니라 quota 프로젝트에 대한 것일 수 있어, 그대로 "이 프로젝트는 API 를 쓰지 않음"(GKE 는 빈 결과 → 이미 가져온 클러스터 카드 삭제)으로 읽으면 안 된다.
+    /// 두 번째 호출의 오류는 대상 프로젝트에 대한 것이므로 호출한 쪽이 그대로 판단한다 (권한이 없어 거부되면 빈 결과가 아니라 오류로 남는다)
+    /// </summary>
+    internal static async Task<JsonElement> GetWithQuotaFallbackAsync(Func<string?, Task<JsonElement>> call, string? quota, string target,
+        Func<string, bool> isApiDisabled)
+    {
+        try { return await call(quota); }
+        catch (HttpRequestException ex) when (!string.IsNullOrEmpty(quota) && !string.Equals(quota, target, StringComparison.OrdinalIgnoreCase) &&
+                                              isApiDisabled(ex.Message))
+        {
+            return await call(target);
+        }
+    }
+
     public async Task<CloudFetchResult> FetchAsync(CloudProfile p, CancellationToken ct)
     {
         string token;
@@ -179,7 +195,7 @@ public sealed class GcpProvider : ICloudProvider
             var url = $"https://compute.googleapis.com/compute/v1/projects/{Uri.EscapeDataString(p.Name)}/aggregated/instances" +
                       "?returnPartialSuccess=true" + (page != null ? "&pageToken=" + Uri.EscapeDataString(page) : "");
             JsonElement r;
-            try { r = await CloudProviders.GetJsonAsync(url, token, ct, quota); }
+            try { r = await GetWithQuotaFallbackAsync(q => CloudProviders.GetJsonAsync(url, token, ct, q), quota, p.Name, IsComputeApiDisabled); }
             catch (HttpRequestException ex) when (IsComputeApiDisabled(ex.Message))
             {
                 throw new InvalidOperationException(L.T("이 프로젝트는 Compute Engine API 를 사용하지 않습니다."));
@@ -260,8 +276,8 @@ public sealed class GcpProvider : ICloudProvider
         JsonElement r;
         try
         {
-            r = await CloudProviders.GetJsonAsync(
-                $"https://container.googleapis.com/v1/projects/{Uri.EscapeDataString(p.Name)}/locations/-/clusters", token, ct, quota);
+            var clustersUrl = $"https://container.googleapis.com/v1/projects/{Uri.EscapeDataString(p.Name)}/locations/-/clusters";
+            r = await GetWithQuotaFallbackAsync(q => CloudProviders.GetJsonAsync(clustersUrl, token, ct, q), quota, p.Name, IsContainerApiDisabled);
         }
         catch (HttpRequestException ex) when (IsContainerApiDisabled(ex.Message))
         {
