@@ -26,6 +26,7 @@ public partial class SftpPanel
         _closed = true;   // 지금 연결 중인 ClientCoreAsync 는 연결이 끝나면 스스로 닫는다
         // 여기서 예외가 나가면 부르는 쪽(CloseSession)의 SSH 정리가 통째로 빠진다 — 동기 부분은 무엇도 던지지 않게
         List<EditSession> sessions = [];
+        List<EditSession> retired = [];
         var uploading = false;
         List<string> temps = [];
         Window? owner = null;
@@ -48,6 +49,7 @@ public partial class SftpPanel
             uploading = sessions.Any(ed => ed.Uploading);
             foreach (var ed in sessions)
                 try { ed.Dispose(); } catch { }   // 감시·디바운스 중지 (대기 중이던 저장은 아래에서 마지막으로 올린다)
+            retired = [.. _retiredEdits];
             _edits.Clear();
             _retiredEdits.Clear();
             _navCts?.Cancel();
@@ -110,7 +112,7 @@ public partial class SftpPanel
                     {
                         var hasDirty = sessions.Any(s =>
                         {
-                            try { return ReadEditFile(s.Local) is { } read && read.Hash != s.Hash; }
+                            try { return ReadEditFile(s.Local) is { } read && s.Server.NeedsUpload(read.Hash); }
                             catch { return false; }
                         });
                         try
@@ -149,6 +151,8 @@ public partial class SftpPanel
                 SshAuth.DisposeClient(c);
                 if (locked) try { _clientLock.Release(); } catch { }
             }
+            // 서버의 새 내용으로 다시 연 뒤의 옛 사본 중 한 번도 저장하지 않은 것 — 자라는 로그를 여러 번 열면 전체 사본이 7일씩 쌓였다
+            foreach (var s in retired) DeletePristine(s);
             try { DeletePanelTemps(); } catch { }   // 위에서 못 지웠거나(전송이 아직 쓰던 중) 그 뒤 생긴 것
             cleaned.TrySetResult();
             if (failures.Count > 0)

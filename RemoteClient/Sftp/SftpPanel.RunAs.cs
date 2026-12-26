@@ -60,6 +60,7 @@ public partial class SftpPanel
                 if (_runAs != user) return false;   // 전환 실패 → OpenRunAsAsync 가 로그인 계정으로 되돌림
                 UpdateRunAsBadge();
                 if (user != null) ShowStatus(L.F("터미널을 따라 SFTP 를 {0} 권한으로 엽니다.", user));
+                RetryPendingEdits();   // 이 사용자 권한으로 연 파일의 미뤄 둔 저장분
                 return true;
             }
             catch (Exception ex)

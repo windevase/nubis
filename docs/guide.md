@@ -262,7 +262,8 @@ When you drag out, the download starts the moment you release the mouse button. 
 2. Nubis downloads it to a temporary folder and opens it in [the editor you set](#129-sftp).
 3. Each time you save in the editor and the content has changed, Nubis uploads it to the same path ("Saved → uploaded to server").
 4. If the file on the server changed while you were editing (modification time or size), Nubis asks whether to overwrite it. If you choose **No**, that save is not uploaded.
-5. If the connection drops, saves made meanwhile are uploaded automatically once the terminal reconnects.
+5. If the connection drops, saves made meanwhile are uploaded automatically once the terminal reconnects, even if the SFTP panel is hidden. If a file was opened as a user you switched to with `sudo` and the login account cannot write it, it is uploaded when the terminal switches to that user again.
+6. Some files are overwritten in place (for example, files owned by another user). If the connection drops during that upload, the file on the server may be cut off. Nubis uploads it again after reconnecting, and if it never succeeds, closing the tab tells you where the copy on this PC is.
 
 Double-clicking a file that is already open checks the server first: if the file changed there, Nubis downloads the new version. An editor window opened earlier still shows the old content, and saving from it asks before overwriting. File types that could run on this PC (scripts, installers, shortcuts and so on) open in Notepad unless you set an editor.
 

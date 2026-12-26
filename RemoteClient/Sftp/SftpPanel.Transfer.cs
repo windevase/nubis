@@ -323,6 +323,10 @@ public partial class SftpPanel
         // 연결을 기다리기 전에 전송 중으로 표시 — 그 사이 다른 전송이 끼어들어 서로의 상태(_busy·_cts)를 지우지 않게
         var ct = BeginTransfer(L.T("다운로드 목록 확인 중..."), 0);
         var tseq = _statusSeq;   // 늦게 도착한 진행 보고가 끝난 뒤의 결과 문구를 덮지 않게
+        var received = new List<string>();
+        var planned = 0;
+        // 중간에 멈춰도 그 전까지 받은 것은 이 PC 에 있다 — 폴더가 일부만 채워졌음을 알린다
+        string DoneNote() => received.Count > 0 ? " " + L.F("({1}개 중 {0}개는 이미 받았습니다 → {2})", received.Count, planned, destLabel) : "";
         try
         {
             var c = await ClientAsync();
@@ -363,7 +367,7 @@ public partial class SftpPanel
             if (DownloadGuardStream.FreeSpace(localDir) is { } free && total > free)
                 throw new IOException(L.F("이 PC 의 디스크 여유 공간이 부족합니다 (여유 {0}, 받을 파일 {1}).", HumanSize(free), HumanSize(total)));
             long done = 0, got = 0;
-            var received = new List<string>();
+            planned = files.Count;
             var meter = new TransferMeter(total);
             for (var n = 0; n < files.Count; n++)
             {
@@ -406,11 +410,12 @@ public partial class SftpPanel
                 throw new InvalidOperationException($"{unreadable[0].Path} — {unreadable[0].Reason}" + (unreadable.Count > 1 ? " " + UnreadableNote(unreadable) : ""));
             EndTransfer(L.F("다운로드 완료: {0}개 ({1}) → {2}", received.Count, HumanSize(got), destLabel) +
                         (skipped.Count > 0 ? " " + L.F("(폴더 링크·끊긴 링크·특수 파일 {0}개는 건너뜀)", skipped.Count) : "") +
-                        (UnreadableNote(unreadable) is { } note ? " " + note : ""), unreadable.Count > 0 ? ToastKind.Warning : ToastKind.Success);
+                        (UnreadableNote(unreadable) is { } note ? " " + note : ""),
+                unreadable.Count > 0 || (received.Count == 0 && skipped.Count > 0) ? ToastKind.Warning : ToastKind.Success);   // 고른 것을 하나도 못 받았으면 성공으로 보이지 않게
             return received;
         }
-        catch (OperationCanceledException) { EndTransfer(L.T("다운로드를 취소했습니다.")); }
-        catch (Exception ex) { EndTransfer(L.F("다운로드 실패: {0}", ex.Message), ToastKind.Error); }
+        catch (OperationCanceledException) { EndTransfer(L.T("다운로드를 취소했습니다.") + DoneNote()); }
+        catch (Exception ex) { EndTransfer(L.F("다운로드 실패: {0}", ex.Message) + DoneNote(), ToastKind.Error); }
         return null;
         });
     }

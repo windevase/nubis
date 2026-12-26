@@ -42,9 +42,10 @@ public partial class SftpPanel
     /// 기존 파일 덮어쓰기 경로로 넘겨도 되는가. 미승인 파일 덮어쓰기를 막으려면 <c>false</c>.
     /// </param>
     /// <param name="onRestoring">바로 덮어쓰다 멈춰 원래 내용을 되돌리기 시작할 때 (백그라운드 스레드에서 불릴 수 있다)</param>
+    /// <param name="trace">원본에 바로 덮어썼는지 · 되돌렸는지의 기록과 단계별 시간 제한 (편집 저장)</param>
     internal static async Task UploadOneAsync(SftpClient c, Func<Stream> open, string remote, IProgress<Renci.SshNet.UploadFileProgressReport> progress, CancellationToken ct,
         bool knownMissing = false, bool rawReplace = false, Action<uint>? onSpecialBitsLost = null,
-        bool noFollowSymlink = false, bool allowFallbackOverwrite = true, Action? onRestoring = null)
+        bool noFollowSymlink = false, bool allowFallbackOverwrite = true, Action? onRestoring = null, OverwriteTrace? trace = null)
     {
         if (rawReplace && !(SftpRaw.LStatSupported && SftpRaw.PosixRenameSupported && remote.StartsWith('/')))
             throw new McpToolException(McpSftpRules.RawReplaceUnavailableMessage(remote));
@@ -169,7 +170,7 @@ public partial class SftpPanel
         if (IsSwapReplaceUnsupported(c))
         {
             if (refuseLink) await RefuseIfLinkNowAsync(c, remote, rawReplace, ct);
-            await OverwriteDirectAsync(c, open, remote, old.Size, progress, ct, onRestoring);
+            await OverwriteDirectAsync(c, open, remote, old.Size, progress, ct, onRestoring, trace);
             return;
         }
 
@@ -195,7 +196,7 @@ public partial class SftpPanel
                 created = false;
                 await Task.Run(() => { RemoveQuietly(c, temp); });
             }
-            if (created) await UploadToAsync(c, open, temp, progress, ct);
+            if (created) await UploadToAsync(c, open, temp, progress, ct, trace?.OnStage);
         }
         catch (OperationCanceledException)
         {
@@ -212,7 +213,7 @@ public partial class SftpPanel
         {
             // 임시 파일을 못 만들었거나 남의 파일 → 원래 파일에 바로 덮어쓰기 (실패해도 다시 시도하지 않음)
             if (refuseLink) await RefuseIfLinkNowAsync(c, remote, rawReplace, ct);
-            await OverwriteDirectAsync(c, open, remote, old.Size, progress, ct, onRestoring);
+            await OverwriteDirectAsync(c, open, remote, old.Size, progress, ct, onRestoring, trace);
             return;
         }
 
@@ -258,7 +259,7 @@ public partial class SftpPanel
             try { await RefuseIfLinkNowAsync(c, remote, rawReplace, ct); }
             catch { await Task.Run(() => RemoveQuietly(c, temp)); throw; }
         }
-        await OverwriteAfterFailedSwapAsync(open, fs => OverwriteDirectAsync(c, fs, remote, old.Size, progress, ct, onRestoring), () => Task.Run(() => RemoveQuietly(c, temp)), temp, ct,
+        await OverwriteAfterFailedSwapAsync(open, fs => OverwriteDirectAsync(c, fs, remote, old.Size, progress, ct, onRestoring, trace), () => Task.Run(() => RemoveQuietly(c, temp)), temp, ct,
             originalIntact: ex => ex is not SftpPartialOverwriteException);
     }
 
@@ -351,9 +352,10 @@ public partial class SftpPanel
         catch { }
     }
 
-    private static async Task UploadToAsync(SftpClient c, Func<Stream> open, string path, IProgress<Renci.SshNet.UploadFileProgressReport> progress, CancellationToken ct)
+    private static async Task UploadToAsync(SftpClient c, Func<Stream> open, string path, IProgress<Renci.SshNet.UploadFileProgressReport> progress, CancellationToken ct, Action<long>? onStage)
     {
         await using var fs = open();
+        onStage?.Invoke(fs.CanSeek ? fs.Length : 0);
         await WriteOverAsync(c, fs, path, progress, ct, null);
     }
 

@@ -278,6 +278,9 @@ public sealed partial class SshSessionView
                 // 다시 연결된 경우는 새 연결로 목록을 새로 고친다
                 if (sftpShown && _sftp != null)
                     _sftpOpening = !_sftp.IsOpen ? OpenSftpAsync(_sftp) : sftpWasRunAs ? RefreshSftpToHomeAsync(_sftp) : _sftp.RefreshAsync();
+                // 패널을 숨긴 채 다시 연결됨 — 끊긴 동안 저장한 편집이 있을 때만 연결을 열어 올린다
+                else if (_sftp is { Visibility: not Visibility.Visible } hidden)
+                    _sftpOpening = hidden.ResumePendingEditsAsync();
                 if (IsVisible) _term.FocusTerminal();
                 if (connected != null) _ = ProbeDistroAfterSftpAsync(connected, connectedAddress, gen);
             });
