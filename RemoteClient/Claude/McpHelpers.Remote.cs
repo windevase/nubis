@@ -46,6 +46,28 @@ public static partial class McpHelpers
     internal static string ToTerminalNewlines(string text) => text.Replace("\r\n", "\r").Replace('\n', '\r');
 
     /// <summary>
+    /// text 만으로 Enter 가 눌리는가 — 줄바꿈은 터미널에 Enter 로 들어간다 (ToTerminalNewlines). press_enter=false 여도 줄바꿈 앞은 바로 실행된다
+    /// </summary>
+    internal static bool TextPressesEnter(string text) => text.AsSpan().IndexOfAny('\r', '\n') >= 0;
+
+    /// <summary>
+    /// send_to_terminal 승인 창 설명의 첫 부분 (번역됨): Enter 가 실제로 눌리는지. "누르지 않음" 은 text 에 줄바꿈이 없을 때만 말한다.
+    /// 제어 문자(Ctrl-C · Ctrl-O 등)는 Enter 없이도 중단 · 실행이 되므로 따로 알린다 (탭은 부르는 쪽에서)
+    /// </summary>
+    internal static string TerminalInputNotice(string text, bool enter)
+    {
+        if (enter) return L.T("아래 세션의 터미널에 텍스트를 입력하고 Enter 를 누릅니다.");
+        if (TextPressesEnter(text))
+            return L.T("아래 세션의 터미널에 텍스트를 입력합니다.") + "\n" + L.T("⚠ 텍스트에 줄바꿈이 있습니다 — 줄바꿈마다 Enter 가 눌려 그 앞의 내용이 바로 실행됩니다.");
+        return L.T("아래 세션의 터미널에 텍스트를 입력합니다 (Enter 는 누르지 않음).") +
+               (text.Any(ch => ch != '\t' && char.IsControl(ch)) ? "\n" + L.T("⚠ 입력에 제어 문자가 있습니다 — Enter 를 누르지 않아도 중단·실행 같은 동작이 바로 일어날 수 있습니다.") : "");
+    }
+
+    /// <summary>감사 로그의 Enter 표시 (rdp_type 과 같은 ⏎). press_enter=false 여도 text 의 줄바꿈으로 실행되면 그 사실을 남긴다</summary>
+    internal static string TerminalEnterMark(string text, bool enter) =>
+        enter ? " ⏎" : TextPressesEnter(text) ? " (줄바꿈마다 ⏎)" : "";
+
+    /// <summary>
     /// 커서 줄이 비밀번호·암호·OTP 를 묻는 질문인가 ("[sudo] password for ops:", "Enter passphrase for key …:", "Verification code:").
     /// 콜론으로 끝나는 질문만 — 애매하면 false. 서버가 꾸밀 수 있는 글자이므로 이 답만으로 기록을 가리거나 승인을 생략하지 않는다 (TerminalSecretProblem)
     /// </summary>
@@ -98,6 +120,13 @@ public static partial class McpHelpers
     internal static string? TerminalMovedReason(string? approved, string? now) =>
         string.Equals(approved, now, StringComparison.Ordinal) ? null
         : $"대기 중 터미널이 {approved ?? "이 탭의 서버"} 에서 {now ?? "이 탭의 서버"} (으)로 옮겨 감";
+
+    /// <summary>
+    /// 비밀 값으로 승인받은 답을 기다리던 비밀번호 질문이 보내기 직전에 사라졌으면(시간 초과 · 취소로 셸 프롬프트에 돌아옴) 그 사유, 아니면 null.
+    /// 그대로 보내면 비밀번호가 명령으로 실행돼 화면과 서버의 셸 기록에 남는다. 처음부터 질문이 없던 입력은 승인 창이 그렇다고 밝혔으므로 해당 없음
+    /// </summary>
+    internal static string? SecretPromptGoneReason(bool secret, bool atSecretPrompt, bool atSecretPromptNow) =>
+        secret && atSecretPrompt && !atSecretPromptNow ? "대기 중 비밀번호 질문이 사라짐" : null;
 
     /// <summary>승인 창 설명에 붙일 안내 (번역됨) — 기록에서 가리거나, 비밀번호 질문에 원문이 남는 입력이면 그 사실을 밝힌다. 보통 입력이면 ""</summary>
     internal static string TerminalSecretNotice(bool secret, bool atSecretPrompt) =>

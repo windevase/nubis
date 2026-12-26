@@ -32,8 +32,8 @@ public sealed class K8sCluster
     /// <summary>kubeconfig 안의 context 이름 (kubectl --context 로 고정)</summary>
     public string ContextName { get => _contextName; set => _contextName = value ?? ""; }
     private string _contextName = "";
-    /// <summary>API 서버 주소 (표시용)</summary>
-    public string Endpoint { get => _endpoint; set => _endpoint = value ?? ""; }
+    /// <summary>API 서버 주소 (표시용 — 카드 · 승인 창 · 감사 로그 · MCP 결과에 나가므로 주소에 든 계정 · 비밀번호는 가려서 둔다. 접속은 Kubeconfig 로 한다)</summary>
+    public string Endpoint { get => _endpoint; set => _endpoint = KubeUrl.MaskUserInfo(value); }
     private string _endpoint = "";
     /// <summary>기본 네임스페이스 ("" = kubeconfig 의 값 / default)</summary>
     public string DefaultNamespace { get => _defaultNamespace; set => _defaultNamespace = value ?? ""; }

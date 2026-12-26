@@ -65,6 +65,35 @@ internal static class KubeExecEnv
                CodePrefixes.Any(p => n.StartsWith(p, StringComparison.Ordinal)) || CodeParts.Any(p => n.Contains(p, StringComparison.Ordinal));
     }
 
+    private static readonly char[] BatchChars = { '"', '&', '|', '<', '>', '^', '%', '!', '\r', '\n' };
+
+    /// <summary>
+    /// 값이 배치 파일 안에서 명령으로 풀릴 수 있는가 — gcloud 는 gcloud.cmd 이고 <c>IF NOT "%CLOUDSDK_ENCODING%" == ""</c> 처럼 값을 그대로 펼친다.
+    /// 어떤 이름을 펼치는지는 버전마다 다르므로 이름이 아니라 CLOUDSDK_ 묶음 전체의 값을 본다 (정상 값에는 이런 글자가 없다).
+    /// 그 밖의 이름은 따옴표를 닫고 명령을 잇는 모양만 — 비밀번호 · 프로필 이름 · 주소에 &amp; 나 % 하나쯤은 정상이다.
+    /// KUBERNETES_EXEC_INFO 는 JSON 이고 kubectl 이 실행할 때 자기 값으로 덮어쓴다
+    /// </summary>
+    public static bool ValueRunsInBatch(string name, string value)
+    {
+        var n = name.Trim().ToUpperInvariant();
+        if (n.StartsWith("CLOUDSDK_", StringComparison.Ordinal)) return value.IndexOfAny(BatchChars) >= 0;
+        return n != "KUBERNETES_EXEC_INFO" && value.Contains('"') && value.IndexOfAny(['&', '|', '<', '>']) >= 0;
+    }
+
+    /// <summary>
+    /// 인증 도구의 설정 파일 · 폴더를 가리키는 변수인가 (AWS_CONFIG_FILE · AWS_SHARED_CREDENTIALS_FILE · AZURE_CONFIG_DIR · CLOUDSDK_CONFIG · KUBECONFIG …).
+    /// 그 설정이 다른 명령이나 확장을 실행하게 할 수 있다 (aws 의 credential_process, az 의 cliextensions). 정상 사용이 흔해 거부하지 않고 확인 창에 알린다
+    /// </summary>
+    public static bool PointsToToolConfig(string name, string value)
+    {
+        var n = name.Trim().ToUpperInvariant();
+        var v = value.Trim();
+        if (v.Length == 0 || !(n.Contains("CONFIG", StringComparison.Ordinal) || n.Contains("CREDENTIALS", StringComparison.Ordinal))) return false;
+        if (v.Contains("://", StringComparison.Ordinal) || v.ToLowerInvariant() is "0" or "1" or "true" or "false") return false;
+        return n.EndsWith("CONFIG", StringComparison.Ordinal) || n.EndsWith("_FILE", StringComparison.Ordinal) || n.EndsWith("_DIR", StringComparison.Ordinal) ||
+               n.EndsWith("_PATH", StringComparison.Ordinal) || v.IndexOfAny(['\\', '/']) >= 0;
+    }
+
     private static readonly string[] SecretParts = { "TOKEN", "SECRET", "PASSWORD", "PASSWD", "PASSPHRASE", "CREDENTIAL", "KEY", "COOKIE" };
     private static readonly HashSet<string> SecretWords = new(StringComparer.Ordinal) { "PASS", "PWD", "PAT", "JWT", "OTP", "PIN", "PSK", "SAS", "BEARER", "CRED", "CREDS" };
 

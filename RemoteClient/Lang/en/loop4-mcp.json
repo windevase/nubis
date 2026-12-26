@@ -1,0 +1,7 @@
+{
+  "아래 세션의 터미널에 텍스트를 입력합니다.": "The text will be typed into the terminal of the session below.",
+  "⚠ 텍스트에 줄바꿈이 있습니다 — 줄바꿈마다 Enter 가 눌려 그 앞의 내용이 바로 실행됩니다.": "⚠ The text contains line breaks. Each one presses Enter, so whatever comes before it runs immediately.",
+  "⚠ 입력에 제어 문자가 있습니다 — Enter 를 누르지 않아도 중단·실행 같은 동작이 바로 일어날 수 있습니다.": "⚠ The input contains control characters. They can act immediately (for example interrupt or run a command) even though Enter is not pressed.",
+  "exec 환경 변수 {0} 의 값에 명령으로 해석될 수 있는 문자(따옴표 · & | < > ^ % !)가 있어 받지 않습니다. 읽지 않습니다.": "The value of the exec environment variable {0} contains characters that could be interpreted as a command (double quote, & | < > ^ % !), so it is not accepted. It is not imported.",
+  "⚠ {0}: 이 파일·폴더의 설정에 따라 다른 명령이 이 PC 에서 실행될 수 있습니다. 아는 경로인지 확인하세요.": "⚠ {0}: settings in this file or folder can make other commands run on this PC. Check that you recognize the path."
+}
