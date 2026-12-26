@@ -5,7 +5,8 @@ namespace Nubis;
 
 public partial class CredentialDialog : Window
 {
-    private long _shownAt;
+    private readonly TypingGuard _guard;
+    private string _password = "";
 
     private CredentialDialog(string target, string? user, bool canSave)
     {
@@ -14,14 +15,18 @@ public partial class CredentialDialog : Window
         UserBox.Text = user ?? "";
         SaveBox.Visibility = canSave ? Visibility.Visible : Visibility.Collapsed;
         if (!canSave) SaveBox.IsChecked = false;
-        // 연결 스레드의 요청으로 뜨는 창 — 다른 창이 앞에 있어도 입력이 바로 이 창으로 가게 활성화한 뒤 포커스
-        ContentRendered += (_, _) =>
-        {
-            _shownAt = System.Environment.TickCount64;
-            Activate();
-            if (string.IsNullOrWhiteSpace(UserBox.Text)) Keyboard.Focus(UserBox);
-            else Keyboard.Focus(PassBox);
-        };
+        // 앞 탭의 창이 닫히길 기다리다 뜨거나 Claude 의 다시 연결로 뜰 수 있다 — 다른 곳에 치던 글자가 이 서버의 비밀번호로 들어가지 않게
+        // 입력이 잠시 멈춘 뒤에 포커스를 준다 (TypingGuard)
+        ContentRendered += (_, _) => Activate();
+        _guard = TypingGuard.Attach(this,
+            ready: () =>
+            {
+                GuardHint.Visibility = Visibility.Collapsed;
+                if (UserBox.IsKeyboardFocusWithin || PassBox.IsKeyboardFocusWithin) return;
+                if (string.IsNullOrWhiteSpace(UserBox.Text)) Keyboard.Focus(UserBox);
+                else Keyboard.Focus(PassBox);
+            },
+            dropped: () => GuardHint.Visibility = Visibility.Visible);
         Closed += (_, _) => PassBox.Clear();
     }
 
@@ -32,13 +37,15 @@ public partial class CredentialDialog : Window
         if (owner != null && owner.IsLoaded) dlg.Owner = owner;
         else dlg.WindowStartupLocation = WindowStartupLocation.CenterScreen;
         Dialog.RestoreIfMinimized(dlg.Owner);
-        return dlg.ShowDialog() == true ? (dlg.UserBox.Text.Trim(), dlg.PassBox.Password, canSave && dlg.SaveBox.IsChecked == true) : null;
+        return dlg.ShowDialog() == true ? (dlg.UserBox.Text.Trim(), dlg._password, canSave && dlg.SaveBox.IsChecked == true) : null;
     }
 
     private void OnOk(object sender, RoutedEventArgs e)
     {
-        if (_shownAt != 0 && System.Environment.TickCount64 - _shownAt < 200) return;
+        if (_guard.Locked) return;
         if (string.IsNullOrWhiteSpace(UserBox.Text)) { UserBox.Focus(); return; }
+        // 창이 닫힐 때(Closed) 비밀번호 칸을 비우고, 그것은 ShowDialog 가 돌아오기 전이다 — 값은 닫기 전에 꺼내 둔다
+        _password = PassBox.Password;
         DialogResult = true;
     }
 
