@@ -148,24 +148,26 @@ public class Loop2DialogsTests
     public void 치던_입력이_멈출_때까지만_버린다()
     {
         var g = new TypingGuard(now: 1000, lastTyping: 900);
-        Assert.True(g.OnKey(1050));
-        Assert.True(g.OnKey(1500));              // 앞 키에서 450ms — 아직 치는 중
-        Assert.False(g.TrySettle(1999));
-        Assert.True(g.TrySettle(2000));
-        Assert.False(g.OnKey(2001));
+        g.Shown(1010, 900);
+        Assert.True(g.OnKey(1050, 900));
+        Assert.True(g.OnKey(1500, 900));         // 앞 키에서 450ms — 아직 치는 중
+        Assert.False(g.TrySettle(1999, 900));
+        Assert.True(g.TrySettle(2000, 900));
+        Assert.False(g.OnKey(2001, 900));
         Assert.False(new TypingGuard(1000, 500).Locked);
         // 창을 만드는 사이에 다른 곳에 친 글자
         g = new TypingGuard(1000, 0);
-        g.Shown(1200, lastTyping: 1100);
+        g.Shown(1200, elsewhere: 1100);
         Assert.True(g.Locked);
-        g.OnClick(1300);                         // 뜨자마자 온 클릭은 창을 보고 누른 것이 아니다
+        g.OnClick(1300, 1100);                         // 뜨자마자 온 클릭은 창을 보고 누른 것이 아니다
         Assert.True(g.Locked);
-        g.OnClick(1400);
+        g.OnClick(1400, 1100);
         Assert.False(g.Locked);
+        Assert.False(g.OnKey(1410, 1100));       // 창을 눌렀으면 바로 받는다
         // 이 창에 이미 치기 시작했으면 그 글자 때문에 잠기지 않는다
         g = new TypingGuard(1000, 0);
-        Assert.False(g.OnKey(1100));
-        g.Shown(1200, lastTyping: 1100);
+        Assert.False(g.OnKey(1100, 0));
+        g.Shown(1200, 0);
         Assert.False(g.Locked);
     }
 

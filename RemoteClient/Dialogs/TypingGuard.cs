@@ -17,7 +17,8 @@ internal static class TypingActivity
 {
     private const int WM_KEYDOWN = 0x100, WM_SYSKEYDOWN = 0x104;
     private const int VK_RETURN = 0x0D, VK_ESCAPE = 0x1B, VK_CONTROL = 0x11, VK_MENU = 0x12;
-    private const long Never = long.MinValue / 2;
+    internal const long Never = long.MinValue / 2;
+    private const int MaxDelayMs = 60_000;
 
     /// <summary>지금 시각 (ms). 테스트에서 바꾼다</summary>
     internal static Func<long> Now = () => Environment.TickCount64;
@@ -25,15 +26,34 @@ internal static class TypingActivity
     /// <summary>마지막으로 글자를 친 시각 (치던 입력이 끝났으면 아주 먼 과거)</summary>
     internal static long Last { get; private set; } = Never;
 
-    internal static void Note() => Last = Now();
+    // 마지막 키를 받은 창 (터미널이면 0) 과, 그 창 말고 다른 곳에 마지막으로 친 시각
+    private static IntPtr _where;
+    private static long _elsewhere = Never;
+
+    private static void Set(IntPtr where, long last)
+    {
+        if (where != _where) (_where, _elsewhere) = (where, Last);
+        Last = last;
+    }
 
     /// <summary>치던 입력이 끝남 (사용자가 방금 스스로 연결을 시작함 등)</summary>
-    internal static void EndFlow() => Last = Never;
+    internal static void EndFlow() => (_where, _elsewhere, Last) = (IntPtr.Zero, Never, Never);
+
+    /// <summary>
+    /// 키를 실제로 친 시각. timestamp: 키 메시지의 시각(TickCount) — UI 스레드가 바빴으면 처리하는 지금보다 한참 전이다.
+    /// 원격 제어 · 자동화 도구가 엉뚱한 시각을 넣었으면(미래 · 너무 옛날) 지금으로 본다
+    /// </summary>
+    internal static long TypedAt(int timestamp)
+    {
+        var now = Now();
+        var age = unchecked((int)now - timestamp);
+        return age is > 0 and < MaxDelayMs ? now - age : now;
+    }
 
     /// <summary>터미널(WebView2 — 키가 이 프로세스의 창 메시지로 오지 않는다)의 입력. ESC 로 시작하는 것(방향키 · 마우스 · 서버의 질의에 대한 xterm 의 자동 응답)은 세지 않는다</summary>
     internal static void NoteTerminal(string data)
     {
-        if (data.Length > 0 && data[0] != '\x1b') Note();
+        if (data.Length > 0 && data[0] != '\x1b') Set(IntPtr.Zero, Now());
     }
 
     /// <summary>앱 시작 때 한 번 (UI 스레드): 이 스레드의 창(WPF · RDP 컨트롤)에 온 키를 본다</summary>
@@ -44,8 +64,8 @@ internal static class TypingActivity
         if (msg.message is not (WM_KEYDOWN or WM_SYSKEYDOWN)) return;
         switch (Classify((int)msg.wParam, GetKeyState(VK_CONTROL) < 0, GetKeyState(VK_MENU) < 0, HwndSource.FromHwnd(msg.hwnd) != null))
         {
-            case true: Note(); break;
-            case false: EndFlow(); break;
+            case true: Set(msg.hwnd, TypedAt(msg.time)); break;
+            case false: Set(msg.hwnd, Never); break;   // 다른 곳에 치던 시각(_elsewhere)은 남긴다 — 그 입력의 Enter 만 새 창으로 넘어온 것일 수 있다
         }
     }
 
@@ -62,15 +82,17 @@ internal static class TypingActivity
     /// 새 창이 뜨는 지금 기준의 마지막 입력 시각. RDP 화면에 포커스가 있으면 시스템의 마지막 입력 시각도 본다 —
     /// RDP 컨트롤의 입력 창은 mstscax 가 만들어 그 키가 이 스레드의 메시지로 온다는 보장이 없다 (마우스도 섞이지만 잠기는 시간이 짧다)
     /// </summary>
-    internal static long Recent()
+    /// <param name="except">이 창에 친 것은 뺀다 (0 이면 모두)</param>
+    internal static long Recent(IntPtr except = default)
     {
+        var last = except != IntPtr.Zero && except == _where ? _elsewhere : Last;
         var gui = new GUITHREADINFO { cbSize = Marshal.SizeOf<GUITHREADINFO>() };
-        if (!GetGUIThreadInfo(0, ref gui) || gui.hwndFocus == IntPtr.Zero) return Last;
+        if (!GetGUIThreadInfo(0, ref gui) || gui.hwndFocus == IntPtr.Zero) return last;
         GetWindowThreadProcessId(gui.hwndFocus, out var pid);
         var name = new StringBuilder(64);
         var input = new LASTINPUTINFO { cbSize = Marshal.SizeOf<LASTINPUTINFO>() };
-        if (pid != Environment.ProcessId || GetClassName(gui.hwndFocus, name, name.Capacity) == 0 || name.ToString() != "IHWindowClass" || !GetLastInputInfo(ref input)) return Last;
-        return Math.Max(Last, Now() - unchecked((uint)Environment.TickCount - input.dwTime));
+        if (pid != Environment.ProcessId || GetClassName(gui.hwndFocus, name, name.Capacity) == 0 || name.ToString() != "IHWindowClass" || !GetLastInputInfo(ref input)) return last;
+        return Math.Max(last, Now() - unchecked((uint)Environment.TickCount - input.dwTime));
     }
 
     [StructLayout(LayoutKind.Sequential)] private struct LASTINPUTINFO { public int cbSize; public uint dwTime; }
@@ -93,7 +115,8 @@ internal static class TypingActivity
 /// 사용자가 부르지 않았는데 뜰 수 있는 입력 창(서버의 인증 질문 · 호스트키 확인)이 다른 곳에 치던 글자를 받지 않게 한다.
 /// 질문을 보내는 순간은 서버가 정하므로, 악성 서버가 다른 탭에 sudo 비밀번호를 치는 순간 창을 띄우면 나머지 글자와 Enter 가 그 서버로 갔다.
 /// 창이 뜨기 직전까지 글자를 치고 있었을 때만(<see cref="TypingActivity"/>) 그 입력이 <see cref="QuietMs"/> 동안 멈출 때까지 키를 버리고,
-/// 그때 입력 칸에 포커스를 준다 (그 전에는 포커스가 없어 한글 조합 입력도 들어가지 않는다).
+/// 그때 입력 칸에 포커스를 준다 (그 전에는 포커스가 창 자체에 있다 — 아무 데도 없으면 키 이벤트가 오지 않아 계속 치고 있는지 알 수 없다).
+/// 간격은 키를 처리하는 시각이 아니라 친 시각으로 잰다 — 창을 만드는 동안 쌓인 키는 한꺼번에 늦게 처리된다.
 /// 치고 있지 않았으면 처음부터 받는다 — 창이 뜬 뒤에 시작한 입력은 아무리 빨라도 버리지 않는다.
 /// 버린 글자가 있으면 첫 확인을 한 번 붙잡는다 (<see cref="HoldSubmit"/>) — 뒷부분만 든 비밀번호가 제출되지 않게
 /// </summary>
@@ -104,14 +127,15 @@ internal sealed class TypingGuard
     /// <summary>창이 뜨자마자 온 클릭 · Enter 는 창을 보고 누른 것이 아니다</summary>
     internal const int SubmitGuardMs = 200;
 
-    private long _last;
+    private long _last;        // 치던 입력의 마지막 글자 (다른 곳에 친 것 + 이 창에서 버린 것)
+    private long _elsewhere;   // 지금까지 본, 다른 곳에 마지막으로 친 시각
     private long? _shownAt;
-    private bool _accepted, _held;
+    private bool _held;
 
     /// <param name="lastTyping">이 창이 뜨기 전 마지막으로 글자를 친 시각</param>
     internal TypingGuard(long now, long lastTyping)
     {
-        _last = lastTyping;
+        _last = _elsewhere = lastTyping;
         Locked = now - lastTyping < QuietMs;
     }
 
@@ -121,32 +145,51 @@ internal sealed class TypingGuard
     /// <summary>버린 글자가 있다 — 앞부분이 빠진 채 이어 쳤을 수 있다</summary>
     public bool Dropped { get; private set; }
 
-    /// <summary>키가 눌림 — 버려야 하면 true (치는 동안은 멈춤 시간을 다시 잰다)</summary>
-    internal bool OnKey(long now)
+    /// <summary>
+    /// 키가 눌림 — 치던 입력의 이어짐이면 버린다 (true). 풀려 있었어도 다른 곳에 치던 글자에 이어지면 다시 잠근다.
+    /// 잠긴 채로는 창이 그려지기 전에 친 키도 버린다 — 창을 보고 친 것이 아니다
+    /// </summary>
+    /// <param name="typed">친 시각 (<see cref="TypingActivity.TypedAt"/>)</param>
+    /// <param name="elsewhere">이 창 말고 다른 곳에 마지막으로 글자를 친 시각</param>
+    internal bool OnKey(long typed, long elsewhere)
     {
-        if (!Locked || TrySettle(now)) { _accepted = true; return false; }
-        _last = now;
-        return Dropped = true;
+        See(elsewhere);
+        if (typed - _last >= QuietMs && (!Locked || typed >= _shownAt)) return Locked = false;
+        _last = Math.Max(_last, typed);
+        return Locked = Dropped = true;
     }
 
-    /// <summary>충분히 조용했으면 잠금을 푼다 (풀려 있으면 true)</summary>
-    internal bool TrySettle(long now)
+    /// <summary>창이 그려졌고 충분히 조용했으면 잠금을 푼다 (풀려 있으면 true)</summary>
+    internal bool TrySettle(long now, long elsewhere)
     {
-        if (Locked && now - _last >= QuietMs) Locked = false;
+        See(elsewhere);
+        if (_shownAt != null && now - _last >= QuietMs) Locked = false;
         return !Locked;
     }
 
-    /// <summary>창이 화면에 그려짐. 창을 만드는 사이에 다른 곳에 친 글자가 있으면 이제라도 잠근다 (이 창에 이미 치기 시작했으면 그대로)</summary>
-    internal void Shown(long now, long lastTyping)
+    /// <summary>창이 화면에 그려짐. 창을 만드는 사이에 다른 곳에 친 글자가 있으면 이제라도 잠근다</summary>
+    internal void Shown(long now, long elsewhere)
     {
         _shownAt = now;
-        if (_accepted) return;
-        _last = Math.Max(_last, lastTyping);
+        See(elsewhere);
         if (now - _last < QuietMs) Locked = true;
     }
 
     /// <summary>창 안을 마우스로 누름 — 창을 보고 있다는 뜻이므로 바로 받는다</summary>
-    internal void OnClick(long now) { if (!JustShown(now)) Locked = false; }
+    internal void OnClick(long clicked, long elsewhere)
+    {
+        if (JustShown(clicked)) return;
+        See(elsewhere);
+        Locked = false;
+        _last = TypingActivity.Never;
+    }
+
+    private void See(long elsewhere)
+    {
+        if (elsewhere <= _elsewhere) return;
+        _elsewhere = elsewhere;
+        _last = Math.Max(_last, elsewhere);
+    }
 
     private bool JustShown(long now) => _shownAt is not { } t || now - t < SubmitGuardMs;
 
@@ -180,6 +223,16 @@ internal sealed class TypingGuard
         var guard = new TypingGuard(TypingActivity.Now(), TypingActivity.Recent());
         var timer = new DispatcherTimer(DispatcherPriority.Input, window.Dispatcher) { Interval = TimeSpan.FromMilliseconds(100) };
         var pressed = new HashSet<Key>();
+        // 포커스가 창 자체에 있는 동안(잠긴 동안)에는 한글 조합이 시작되지 않게 — 조합 중이던 글자가 나중에 입력 칸으로 들어간다
+        InputMethod.SetIsInputMethodEnabled(window, false);
+        long Elsewhere() => TypingActivity.Recent(new WindowInteropHelper(window).Handle);
+        void Lock()
+        {
+            // 이미 준 포커스를 거둬 창 자체에 둔다 (ClearFocus 로 없애면 키 이벤트가 오지 않는다). 기억된 칸을 먼저 비워야 창에 준 포커스가 그 칸으로 되돌아가지 않는다
+            FocusManager.SetFocusedElement(window, null);
+            Keyboard.Focus(window);
+            timer.Start();
+        }
         void Unlock()
         {
             timer.Stop();
@@ -193,26 +246,28 @@ internal sealed class TypingGuard
             if (e.IsRepeat && !pressed.Contains(key)) { e.Handled = true; return; }
             pressed.Add(key);
             var wasLocked = guard.Locked;
-            if (guard.OnKey(TypingActivity.Now())) { e.Handled = true; dropped?.Invoke(); }
+            if (guard.OnKey(TypingActivity.TypedAt(e.Timestamp), Elsewhere()))
+            {
+                e.Handled = true;
+                if (!wasLocked) Lock();
+                dropped?.Invoke();
+            }
             else if (wasLocked) Unlock();
         };
         window.PreviewTextInput += (_, e) => { if (guard.Locked) e.Handled = true; };
-        window.PreviewMouseDown += (_, _) =>
+        window.PreviewMouseDown += (_, e) =>
         {
             if (!guard.Locked) return;
-            guard.OnClick(TypingActivity.Now());
+            guard.OnClick(TypingActivity.TypedAt(e.Timestamp), Elsewhere());
             if (!guard.Locked) Unlock();
         };
         window.Loaded += (_, _) => { if (!guard.Locked) ready(); };
         window.ContentRendered += (_, _) =>
         {
-            var wasLocked = guard.Locked;
-            guard.Shown(TypingActivity.Now(), TypingActivity.Recent());
-            if (!guard.Locked) { ready(); return; }
-            if (!wasLocked) Keyboard.ClearFocus();   // Loaded 에서 준 포커스를 거둔다
-            timer.Start();
+            guard.Shown(TypingActivity.Now(), Elsewhere());
+            if (guard.Locked) Lock(); else ready();
         };
-        timer.Tick += (_, _) => { if (guard.TrySettle(TypingActivity.Now())) Unlock(); };
+        timer.Tick += (_, _) => { if (guard.TrySettle(TypingActivity.Now(), Elsewhere())) Unlock(); };
         window.Closed += (_, _) => timer.Stop();
         return guard;
     }
