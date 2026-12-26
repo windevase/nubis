@@ -33,8 +33,9 @@ public sealed class JumpTunnel : IDisposable
     /// <exception cref="JumpTunnelException">점프 서버 계정 없음·호스트키 거부·인증 실패·연결 실패 (대상 서버의 실패와 구분)</exception>
     /// <exception cref="AuthPromptCancelledException">점프 서버의 인증 질문(OTP 등) 입력을 사용자가 취소함</exception>
     /// <param name="info">점프 서버 인증 구성 정보를 돌려받을 상자 (저장된 비밀번호를 키 암호로 썼는지 등). null 이면 받지 않음</param>
+    /// <param name="ct">취소하면 점프 서버에 붙는 중(배너를 받기 전)이면 바로 그만둔다</param>
     public static JumpTunnel Open(HostEntry jump, string targetHost, int targetPort, AuthPrompter? prompter, Func<HostEntry, HostKeyEventArgs, string?> verifyHostKey,
-        AuthBuildInfo? info = null)
+        AuthBuildInfo? info = null, System.Threading.CancellationToken ct = default)
     {
         // 점프 서버로 지정한 호스트가 지워졌다 — 점프 없이 직접 연결하지 않는다
         if (jump.IsMissingJump)
@@ -59,7 +60,7 @@ public sealed class JumpTunnel : IDisposable
             e.CanTrust = (keyError = verifyHostKey(jump, e)) == null;
         };
         prompter?.Attach(client);
-        try { client.Connect(); }
+        try { SshConnect.Connect(client, ct); }
         catch (Exception ex)
         {
             // Detach 는 Dispose 전에 — 닫힌 클라이언트의 ConnectionInfo 에 접근하면 ObjectDisposedException 이 나서 진짜 사유를 덮는다

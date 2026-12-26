@@ -66,13 +66,19 @@ public partial class AuthPromptDialog : Window
 
     private static string ValueOf(Control c) => c is PasswordBox p ? p.Password : ((TextBox)c).Text;
 
-    /// <summary>UI 스레드에서 호출. 취소하면 null. "기억하기" 고른 질문은 req.Remember 에 표시한다</summary>
+    /// <summary>
+    /// UI 스레드에서 호출. 취소하면 null. "기억하기" 고른 질문은 req.Remember 에 표시한다.
+    /// 질문을 보낸 연결이 끝나면(req.Ended) 창을 스스로 닫고 null
+    /// </summary>
     public static string[]? Ask(Window? owner, string target, AuthPromptRequest req)
     {
+        if (req.Ended.IsCancellationRequested) return null;   // 차례를 기다리는 동안 연결이 끝남
         var dlg = new AuthPromptDialog(target, req);
         if (owner != null && owner.IsLoaded) dlg.Owner = owner;
         else dlg.WindowStartupLocation = WindowStartupLocation.CenterScreen;
         Dialog.RestoreIfMinimized(dlg.Owner);
+        // 신호는 연결 스레드에서 온다. ShowDialog 전에 와도 창이 뜬 뒤 처리되고, 이미 닫힌 창의 Close 는 아무 일도 하지 않는다
+        using var ended = req.Ended.Register(() => dlg.Dispatcher.BeginInvoke(dlg.Close));
         if (dlg.ShowDialog() != true) return null;
         for (var i = 0; i < dlg._remember.Count && i < req.Remember.Length; i++)
             req.Remember[i] = dlg._remember[i] is { IsChecked: true, IsEnabled: true };

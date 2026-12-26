@@ -1333,13 +1333,14 @@ public static class KnownHostStore
     /// <summary>
     /// 서명 알고리즘 이름 → 키 형식 이름. SSH.NET 의 HostKeyName 은 협상된 서명 알고리즘(rsa-sha2-512 등)이라
     /// 같은 RSA 키라도 서버 설정·버전에 따라 ssh-rsa / rsa-sha2-256 / rsa-sha2-512 로 달라진다. 지문(SHA256)은 키 자체의 것이라 형식만 맞춘다.
+    /// 호스트 인증서("ssh-ed25519-cert-v01@openssh.com")도 지문은 그 안의 키 것이므로 키 형식으로 — 서버가 인증서를 도입해도 키가 바뀐 것이 아니다.
     /// </summary>
-    public static string KeyType(string algorithm) => algorithm switch
+    public static string KeyType(string algorithm)
     {
-        "rsa-sha2-256" or "rsa-sha2-512" => "ssh-rsa",
-        "rsa-sha2-256-cert-v01@openssh.com" or "rsa-sha2-512-cert-v01@openssh.com" => "ssh-rsa-cert-v01@openssh.com",
-        _ => algorithm,
-    };
+        const string cert = "-cert-v01@openssh.com";
+        var type = algorithm.EndsWith(cert, StringComparison.Ordinal) ? algorithm[..^cert.Length] : algorithm;
+        return type is "rsa-sha2-256" or "rsa-sha2-512" ? "ssh-rsa" : type;
+    }
 
     /// <summary>
     /// 저장값 "형식 SHA256:..." (거부 표시 "REJECTED " 포함)의 형식 부분을 키 형식으로 맞춘다 — 예전에 "rsa-sha2-512 SHA256:..." 로

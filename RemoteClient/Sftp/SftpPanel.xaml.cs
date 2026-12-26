@@ -277,7 +277,7 @@ public partial class SftpPanel : UserControl
         var target = $"SFTP · {auth.User}@{auth.Host.DisplayName} ({auth.Host.Address})";
         var prompter = new AuthPrompter(req => Dispatcher.Invoke(() => AuthPromptDialog.Ask(Window.GetWindow(this), target, req)));
         var buildInfo = new AuthBuildInfo();
-        var client = new SftpClient(SshAuth.Build(auth.Host, auth.User, auth.Password, prompter: prompter, info: buildInfo))
+        var client = new SftpClient(SshAuth.Build(auth.Host, auth.User, auth.Password, prompter: prompter, info: buildInfo, originalAddresses: SiblingAddresses?.Invoke()))
         {
             // 끊긴 연결을 알아채고, 응답 없는 서버에서 무한정 멈추지 않게
             KeepAliveInterval = TimeSpan.FromSeconds(30),
@@ -290,7 +290,7 @@ public partial class SftpPanel : UserControl
         try
         {
             // Detach 는 Dispose 보다 먼저 — 닫힌 클라이언트의 ConnectionInfo 를 건드리면 ObjectDisposedException 이 진짜 오류(호스트 키·인증)를 가린다
-            try { await Task.Run(client.Connect); }
+            try { await Task.Run(() => SshConnect.Connect(client)); }
             finally { try { prompter.Detach(client); } catch { } }
         }
         catch when (keyError != null) { SshAuth.DisposeClient(client); throw new InvalidOperationException(keyError); }

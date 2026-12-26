@@ -109,12 +109,8 @@ public static class SshExec
         return AuthVerdict.Unknown;
     }
 
-    private static bool AllowsPublicKey(string message)
-    {
-        var m = System.Text.RegularExpressions.Regex.Match(message, @"\(([a-z0-9@.,\-]+)\)\s*\.?\s*$", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
-        return m.Success && m.Groups[1].Value.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .Contains("publickey", StringComparer.OrdinalIgnoreCase);
-    }
+    private static bool AllowsPublicKey(string message) =>
+        AuthMethodList.FromMessage(message)?.Contains("publickey", StringComparer.OrdinalIgnoreCase) == true;
 
     /// <summary>RunOne 이 인증 결과를 알려 주는 상자</summary>
     internal sealed class AuthOutcome
@@ -254,11 +250,13 @@ public static class SshExec
 
             // 점프 서버(ProxyJump)를 거치면 터널로 사설 주소에만 (비대화형 — 점프 서버가 OTP 를 요구하면 실패)
             JumpTunnel? tunnel = null;
-            try { tunnel = h.Jump is { } jump ? JumpTunnel.Open(jump, h.Address, h.Port, null, SshAuth.VerifyAcceptNew) : null; }
+            try { tunnel = h.Jump is { } jump ? JumpTunnel.Open(jump, h.Address, h.Port, null, SshAuth.VerifyAcceptNew, ct: ct) : null; }
             catch (JumpTunnelException jex)
             {
                 // 점프 서버의 인증 거부·인증 단계 끊김 — 같은 점프 서버에 같은 계정으로 가는 묶음의 나머지도 같은 실패를 점프 서버에 보내게 되므로 거부로 알린다
                 if (outcome != null && jex.RejectsAccount) outcome.Value = AuthVerdict.Rejected;
+                if (jex.Kind == JumpFailure.Network && ct.IsCancellationRequested)
+                    return new ExecResult(h, false, null, "", "취소되어 실행하지 않았습니다.", sw.ElapsedMilliseconds);
                 return new ExecResult(h, false, null, "", jex.Message, sw.ElapsedMilliseconds);
             }
             using var tunnelScope = tunnel;
@@ -275,7 +273,7 @@ public static class SshExec
                 var target = h.Clone();
                 target.Address = addr;
                 var info = new AuthBuildInfo();
-                var c = new SshClient(SshAuth.Build(target, h.Username, h.Password, tunnel: tunnel, info: info));
+                var c = new SshClient(SshAuth.Build(target, h.Username, h.Password, tunnel: tunnel, info: info, originalAddresses: OriginalAddresses(h)));
                 string? hostKeyError = null;
                 var reachedAuth = false;
                 // 비대화형이므로 처음 보는 서버는 저장 후 신뢰(accept-new), 저장값과 다르면 거부.
@@ -288,7 +286,7 @@ public static class SshExec
                 };
                 try
                 {
-                    c.Connect();
+                    SshConnect.Connect(c, ct);
                     if (outcome != null) outcome.Value = AuthVerdict.Accepted;
                     if (reachedAuth && hostKeyError == null)
                         SshServerOs.Report(h, c, bannerGen, addr, target.Port, h.JumpHostId);
@@ -302,6 +300,8 @@ public static class SshExec
                     if (reachedAuth && hostKeyError == null)
                         SshServerOs.Report(h, c, bannerGen, addr, target.Port, h.JumpHostId);
                     SshAuth.DisposeClient(c);
+                    if (ex is OperationCanceledException && ct.IsCancellationRequested)
+                        return new ExecResult(h, false, null, "", "취소되어 실행하지 않았습니다.", sw.ElapsedMilliseconds);
                     if (hostKeyError != null) return new ExecResult(h, false, null, "", $"{addr}: {hostKeyError}", sw.ElapsedMilliseconds);
                     if (ex is SshAuthenticationException)
                     {
@@ -359,8 +359,8 @@ public static class SshExec
 
     /// <summary>
     /// 명령을 실행하며 stdout/stderr 를 흘려 읽는다 (앞·뒷부분만 메모리에 남김 — 큰 출력도 메모리가 일정).
-    /// 시간 초과·취소·출력 한도 초과·신호 종료면 Failure 에 사유를 담는다 (앞의 셋은 원격 명령에 중단 신호(SIGTERM)를 보냄).
-    /// 그 밖의 오류(연결 끊김 등)는 예외로 던진다
+    /// 시간 초과·취소·출력 한도 초과·신호 종료·명령을 보낸 뒤의 연결 끊김이면 Failure 에 사유를 담는다 (앞의 셋은 원격 명령에 중단 신호(SIGTERM)를 보냄).
+    /// 명령을 시작하지 못한 오류(채널 열기 실패 등)는 예외로 던진다
     /// </summary>
     private static (int? Exit, string Output, string Error, string? Failure) ExecCapped(SshCommand cmd, int timeoutSec, CancellationToken ct)
     {
@@ -405,6 +405,11 @@ public static class SshExec
             failure = $"출력이 {HardCapBytes / 1024 / 1024}MB 를 넘어 중단했습니다 (원격 명령에 중단 신호를 보냄). 출력을 줄이는 명령으로 다시 실행하세요.";
         }
         catch (OperationCanceledException) { failure = "사용자가 취소해 중단했습니다 (원격 명령에 중단 신호를 보냄)."; }
+        catch (Exception ex)
+        {
+            // ExecuteAsync 가 작업을 돌려준 뒤이므로 명령은 이미 서버로 갔다 (재부팅·네트워크 재시작 명령 등). 받은 출력을 버리지 않고, 접속 실패로 보이지 않게 한다
+            failure = $"명령을 보낸 뒤 연결이 끊겼습니다 — {ex.Message} 명령이 일부 또는 전부 실행됐을 수 있으니, 다시 실행하기 전에 서버 상태를 확인하세요.";
+        }
         finally
         {
             // 명령이 끝나면(어떤 경로든) SSH.NET 이 출력 스트림을 닫아 읽기가 끝난다. 혹시 닫히지 않은 경로가 있어도
@@ -438,7 +443,7 @@ public static class SshExec
             // OperationTimeout 은 연결(서브시스템 열기·초기화) 전에 — 기본값 무제한이면 응답 없는 서버에서 스레드가 영원히 멈춘다
             try
             {
-                connInfo = SshAuth.Build(target, h.Username, h.Password, timeoutSec, tunnel: tunnel, info: info);
+                connInfo = SshAuth.Build(target, h.Username, h.Password, timeoutSec, tunnel: tunnel, info: info, originalAddresses: OriginalAddresses(h));
                 c = new TunneledSftpClient(connInfo, tunnel) { OperationTimeout = SharedSftpClient.RequestTimeout };
             }
             catch
@@ -458,7 +463,7 @@ public static class SshExec
             };
             try
             {
-                c.Connect();
+                SshConnect.Connect(c);
                 if (reachedAuth && hostKeyError == null)
                     SshServerOs.Report(h, c, bannerGen, addr, target.Port, h.JumpHostId);
                 return c;
@@ -467,9 +472,12 @@ public static class SshExec
             {
                 if (reachedAuth && hostKeyError == null)
                     SshServerOs.Report(h, c, bannerGen, addr, target.Port, h.JumpHostId);
+                var loggedIn = connInfo.IsAuthenticated;   // SftpClient 는 로그인한 뒤 서브시스템까지 열어야 연결이 끝난다
                 SshAuth.DisposeClient(c);
                 if (hostKeyError != null) throw new InvalidOperationException($"{addr}: {hostKeyError}");
                 if (ex is SshAuthenticationException) throw new InvalidOperationException($"{addr}: 인증 실패 — {ex.Message}{KeyPassphraseNote(info)}");
+                if (loggedIn)
+                    throw new InvalidOperationException($"{addr}: 로그인은 됐지만 SFTP 를 열지 못했습니다 — {ex.Message} (서버에 SFTP 서브시스템이 없거나 꺼져 있을 수 있음, 다른 주소로 재시도하지 않음)");
                 // 인증 단계의 시간 초과·끊김은 다른 주소로 다시 시도하지 않는다 (같은 계정으로 인증이 한 번 더 나감)
                 if (SshFailure.IsPermanent(ex, reachedAuth))
                     throw new InvalidOperationException($"{addr}: 인증 단계에서 실패 — {ex.Message} (다른 주소로 재시도하지 않음)");
