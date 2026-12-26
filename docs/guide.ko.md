@@ -661,6 +661,8 @@ Claude 는 `capture_screen` 으로 화면을 보고 사람처럼 조작합니다
 | PowerShell | `Get-*`, `Select-/Where-/Sort-/Format-*`, `Test-*` | `Invoke-*`, 메서드·.NET 호출, 모르는 명령 |
 | cmd · 공통 | `ipconfig` `sc query` `netstat` `tasklist` | `reg query` (레지스트리 조회는 항상 승인), `ipconfig /release` 같은 쓰기 옵션 |
 
+**인자로 값이 나가는 길** — 명령의 인자도 그 서버(또는 DNS)로 나가는 데이터입니다. 그래서 `ping`·`traceroute`·`dig`·`nslookup`·`host`·`getent hosts`·`Resolve-DnsName` 은 대상이 IP·`localhost`·등록된 호스트의 주소일 때만 자동 승인하고(임의 도메인 이름은 승인 창), 300자를 넘는 명령이나 인코딩한 값처럼 보이는 긴 낱말이 든 명령(전체 컨테이너 ID·UUID 도 해당)은 승인 창을 띄웁니다. 여러 줄 명령도 승인 창으로 가므로 여러 조회는 `;` 나 `&&` 로 이으세요. 짧고 읽을 수 있는 낱말까지 가려낼 수는 없습니다 — 믿을 수 없는 서버와 중요한 서버를 함께 다룰 때는 자동 승인을 끄세요.
+
 위험한 명령은 설정과 상관없이 항상 승인을 묻고, 자동 실행한 명령도 감사 로그에 "자동 승인(읽기 전용)" 으로 남습니다.
 
 ---

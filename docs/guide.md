@@ -661,6 +661,8 @@ Claude looks at the screen with `capture_screen` and works it like a person woul
 | PowerShell | `Get-*`, `Select-/Where-/Sort-/Format-*`, `Test-*` | `Invoke-*`, method or .NET calls, unknown commands |
 | cmd · common | `ipconfig` `sc query` `netstat` `tasklist` | `reg query` (registry reads always require approval), write options such as `ipconfig /release` |
 
+**Values leaving through arguments** — a command's arguments are data sent to that server (or to DNS). `ping`, `traceroute`, `dig`, `nslookup`, `host`, `getent hosts` and `Resolve-DnsName` are therefore auto-approved only when the target is an IP address, `localhost` or the address of a saved host (any other domain name asks), and commands longer than 300 characters or containing a long word that looks encoded (full container IDs and UUIDs included) ask too. Multi-line commands also ask, so join several lookups with `;` or `&&`. Short, readable words can't be told apart — turn auto-approve off when you work with an untrusted server and important ones at the same time.
+
 Dangerous commands always ask, whatever the setting, and commands that run automatically are still written to the audit log as "auto-approved (read-only)".
 
 ---
