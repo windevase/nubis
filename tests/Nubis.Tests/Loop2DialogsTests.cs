@@ -166,9 +166,10 @@ public class Loop2DialogsTests
         Assert.False(g.OnKey(1410, 1100));       // 창을 눌렀으면 바로 받는다
         // 이 창에 이미 치기 시작했으면 그 글자 때문에 잠기지 않는다
         g = new TypingGuard(1000, 0);
+        g.Shown(1100, 0);
         Assert.False(g.OnKey(1100, 0));
-        g.Shown(1200, 0);
-        Assert.False(g.Locked);
+        Assert.True(g.TrySettle(1200, 0));
+        Assert.False(g.OnKey(1210, 0));
     }
 
     [Theory]
