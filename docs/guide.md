@@ -836,7 +836,7 @@ Not on the Settings page either. The Kubernetes page shows where `kubectl` was f
 | `%APPDATA%\Nubis\users\<account>\` | Per-account profiles (when sign-in is used) |
 | `hosts.json` · `vault.json` · `cloud_profiles.json` · `known_hosts.json` | Hosts, Vault, cloud profiles, host keys (**whole file encrypted**) |
 | `k8s_clusters.json` | Kubernetes clusters (**whole file encrypted**; each cluster's kubeconfig is encrypted once more inside) |
-| `k8s-run\` | Decrypted kubeconfigs, only while a cluster tab or `kubectl` is running (readable only by your Windows account, deleted when closed) |
+| `k8s-run\` (under `%LOCALAPPDATA%\Nubis\`, not the roaming data folder) | Decrypted kubeconfigs, only while a cluster tab or `kubectl` is running (readable only by your Windows account, deleted when closed) |
 | `claude\` · `claude_audit.log` | Claude panel working folder and audit log |
 | `%LOCALAPPDATA%\Nubis\WebView2\` | Terminal view cache |
 
@@ -984,7 +984,7 @@ If a cluster needs a command that is not on this PC, its row shows a warning bad
 - **File...** — a kubeconfig file you choose
 - **Paste** — kubeconfig YAML pasted into the box
 
-Pick the contexts to import (optionally with a group). Each selected context is saved separately with only that cluster's credentials. Certificates and tokens (including `tokenFile`) that the kubeconfig points to by file path are read and stored inline, so the cluster keeps working if those files move; a pasted kubeconfig that points to files must be imported from a file instead. Security-sensitive settings such as `tokenFile`, `proxy-url`, and `insecure-skip-tls-verify` trigger a confirmation prompt during import. The original file is never changed. Contexts you have already imported are marked **Exists**. A context's namespace becomes the cluster's default namespace.
+Pick the contexts to import (optionally with a group). Each selected context is saved separately with only that cluster's credentials. Certificates and tokens (including `tokenFile`) that the kubeconfig points to by file path are read and stored inline, so the cluster keeps working if those files move; a pasted kubeconfig that points to files must be imported from a file instead. Security-sensitive settings such as `tokenFile`, `proxy-url`, and `insecure-skip-tls-verify` trigger a confirmation prompt during import. The original file is never changed. Contexts you have already imported are marked **Exists**; when the same context and API server was imported directly (not from a cloud profile), it is marked **Exists · credentials can be refreshed** and can be ticked to replace only its credentials (token / certificates) with the new kubeconfig — the name, group, default namespace and favorite stay. Exec / auth-provider commands, files, and environment variables (path-changing ones such as `PATH` are rejected) are confirmed as usual. A context's namespace becomes the cluster's default namespace.
 
 ### 16.3 Finding clusters in the cloud
 
@@ -1053,7 +1053,7 @@ describe and YAML run in the terminal on the right, but only while it shows a pr
 | Protection | Details |
 |---|---|
 | Storage | Each cluster's kubeconfig is encrypted separately with DPAPI, inside `k8s_clusters.json`, which is encrypted as a whole |
-| While in use | The decrypted kubeconfig is a temporary file under `k8s-run\` in the data folder, readable only by your Windows account, and exists only while a cluster tab is open or `kubectl` is running. It is deleted when they close; files left behind by a crash are cleaned up at the next start |
+| While in use | The decrypted kubeconfig is a temporary file under `k8s-run\` in `%LOCALAPPDATA%\Nubis\` (this PC only — never the roaming `%APPDATA%` folder), readable only by your Windows account, and exists only while a cluster tab is open or `kubectl` is running. It is deleted when they close; files left behind by a crash are cleaned up at the next start |
 | Running kubectl | Nubis starts `kubectl` directly, without a shell. Claude's `run_kubectl` refuses `--kubeconfig`, `--context`, `--cluster`, `--user`, `-s`/`--server`, `--token`, `--as` and similar options, so saved credentials cannot be sent to another server or swapped for another kubeconfig |
 | Port forwarding | Binds only to 127.0.0.1. Each forward has its own temporary kubeconfig that is deleted when it stops, and its `kubectl` is in a kill-on-close job object, so it ends with Nubis even after a crash |
 | Claude panel | Reading `k8s_clusters.json` and `k8s-run` is blocked by the deny rules (a second safety net). `run_kubectl` and `k8s_port_forward start` need approval and are audit-logged ([10.3](#103-approval-and-logging)) |

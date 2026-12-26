@@ -132,6 +132,11 @@ public static class ClaudeGuard
             rules.Add($"Read({b}/k8s-run/**)");
             rules.Add($"Edit({b}/k8s-run/**)");
         }
+        // 복호화한 임시 kubeconfig 는 %LOCALAPPDATA%\Nubis\k8s-run (SecureTempFile.K8sDir) — 데이터 폴더 밖이라 따로 건다 (8.3 짧은 이름 표기 포함)
+        foreach (var localBase in new[] { AppPaths.LocalDir }.Concat(PathVariants(AppPaths.LocalDir)))
+            if (ToRulePath(Path.Combine(localBase, SecureTempFile.K8sDirName)) is { } k8sRun)
+                foreach (var tool in new[] { "Read", "Edit" })
+                    if (!rules.Contains($"{tool}({k8sRun}/**)")) rules.Add($"{tool}({k8sRun}/**)");
         // 감사 로그(claude_audit.log · 회전 파일 .1)와 MCP 토큰 설정을 셸로 읽거나 덮어쓰는 것도 막는다 (2차 안전장치)
         rules.Add("Bash(*claude_audit*)");
         rules.Add("PowerShell(*claude_audit*)");

@@ -27,6 +27,8 @@ public partial class K8sResourcePanel : UserControl
     private ObservableCollection<K8sItemRow> _rows = new();
     private List<K8sItem> _items = new();
     private K8sKind _kind = K8sKind.Pods;
+    /// <summary>연달아 실패한 목록 불러오기 횟수 (성공하거나 종류·네임스페이스를 바꾸면 0)</summary>
+    private int _failStreak;
     private bool _busy, _auto = true, _loadedOnce, _settingNamespaces, _attached, _shutdown;
     private string? _namespace;   // null = 모든 네임스페이스
     private CancellationTokenSource? _loadCts;   // 지금 목록을 받는 kubectl (종류·네임스페이스를 바꾸면 취소)
@@ -207,7 +209,7 @@ public partial class K8sResourcePanel : UserControl
         {
             var r = await RunAsync(K8sResources.ListArgs(kind, ns), req.Token);
             if (kind != _kind || ns != _namespace) return;   // 그 사이 종류·네임스페이스를 바꿨다
-            if (r.TimedOut || r.ExitCode != 0) { ShowError(K8sResources.ErrorText(r)); return; }
+            if (r.TimedOut || r.ExitCode != 0) { LoadFailed(kind, ns, K8sResources.ErrorText(r)); return; }
             if (r.Truncated)
             {
                 // 잘린 JSON 은 읽을 수 없다 — 안내하고 같은 범위의 자동 새로고침은 멈춘다 (범위를 바꾸거나 F5 로 다시)
@@ -224,14 +226,15 @@ public partial class K8sResourcePanel : UserControl
             if (_shutdown || kind != _kind || ns != _namespace) return;
             _items = parsed;
             if (_pausedKey == ViewKey(kind, ns)) _pausedKey = null;
+            _failStreak = 0;
             _lastLoadUtc = DateTime.UtcNow;
             ApplyFilter(rebuild: false);
             var bad = _items.Count(i => !i.Healthy);
             SetStatus(L.F("{0}개 · {1:HH:mm:ss} 갱신", _items.Count, DateTime.Now) + (bad > 0 ? " · " + L.F("확인 필요 {0}개", bad) : ""));
         }
         catch (OperationCanceledException) { canceled = true; }
-        catch (JsonException) { ShowError(L.T("kubectl 출력을 읽지 못했습니다.")); }
-        catch (Exception ex) { ShowError(ex.Message); }
+        catch (JsonException) { LoadFailed(kind, ns, L.T("kubectl 출력을 읽지 못했습니다.")); }
+        catch (Exception ex) { LoadFailed(kind, ns, ex.Message); }
         finally
         {
             if (ReferenceEquals(_loadCts, req)) _loadCts = null;
@@ -248,9 +251,21 @@ public partial class K8sResourcePanel : UserControl
         }
     }
 
+    /// <summary>목록 불러오기 실패 표시. 연달아 MaxAutoRefreshFailures 번 실패하면 이 범위의 자동 새로고침을 멈춘다 (F5 · 범위 바꾸기로 다시)</summary>
+    private void LoadFailed(K8sKind kind, string? ns, string message)
+    {
+        if (kind == _kind && ns == _namespace && ++_failStreak >= K8sResources.MaxAutoRefreshFailures && _pausedKey != ViewKey(kind, ns))
+        {
+            _pausedKey = ViewKey(kind, ns);
+            message += " · " + L.T("자동 새로고침을 멈췄습니다 (F5 로 다시 시도)");
+        }
+        ShowError(message);
+    }
+
     /// <summary>종류·네임스페이스를 바꾸면 진행 중인 목록 kubectl 을 멈추고 새 범위로 다시 받는다</summary>
     private void ReloadForNewView()
     {
+        _failStreak = 0;
         try { _loadCts?.Cancel(); } catch { }
         _items = new List<K8sItem>();
         ApplyFilter(rebuild: true);

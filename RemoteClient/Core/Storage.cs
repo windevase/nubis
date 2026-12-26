@@ -44,6 +44,12 @@ public static class AppPaths
         ? Path.Combine(OverrideDir, "WebView2")
         : Path.Combine(Migrate(Environment.SpecialFolder.LocalApplicationData), "WebView2");
 
+    /// <summary>
+    /// 이 PC 에만 두는 데이터 폴더 (%LOCALAPPDATA%\Nubis — 로밍·폴더 리디렉션 안 됨): 복호화한 임시 kubeconfig(k8s-run) 등 평문 임시 파일.
+    /// NUBIS_DATA_DIR 를 쓰면 그 폴더 (테스트·포터블이 사용자 폴더를 건드리지 않게)
+    /// </summary>
+    public static string LocalDir { get; } = OverrideDir ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), AppName);
+
     public static string HostsFile => Path.Combine(DataDir, "hosts.json");
     public static string KnownHostsFile => Path.Combine(DataDir, "known_hosts.json");
 

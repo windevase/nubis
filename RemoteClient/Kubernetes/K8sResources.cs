@@ -22,7 +22,23 @@ public sealed record K8sItem(K8sKind Kind, string Name, string Namespace, string
         _ => "node/" + Name,
     };
 
-    public string ToolTipText => Namespace.Length > 0 ? $"{Namespace}/{Name}\n{Status}  {Extra}" : $"{Name}\n{Status}  {Extra}";
+    /// <summary>행 툴팁: 이름과 네 열 값 전부 + Extra (열이 좁아 잘리는 값 — 서비스 포트 · 노드 버전 · 역할 — 을 볼 수 있게)</summary>
+    public string ToolTipText
+    {
+        get
+        {
+            var (c1, c2, c3) = Kind switch
+            {
+                K8sKind.Pods => ("Ready", L.T("상태"), L.T("재시작")),
+                K8sKind.Deployments => ("Ready", L.T("상태"), L.T("가용")),
+                K8sKind.Services => (L.T("유형"), "Cluster IP", L.T("포트")),
+                _ => (L.T("역할"), L.T("상태"), L.T("버전")),
+            };
+            var head = Namespace.Length > 0 ? $"{Namespace}/{Name}" : Name;
+            var text = $"{head}\n{c1}: {Ready}\n{c2}: {Status}\n{c3}: {Restarts}\n{L.T("나이")}: {Age}";
+            return Extra.Length > 0 ? text + "\n" + Extra : text;
+        }
+    }
 
     /// <summary>알려진 포트 (파드·디플로이먼트: 컨테이너 포트, 서비스: 서비스 포트) — 포트 포워딩 창의 목록</summary>
     public IReadOnlyList<K8sPort> Ports { get; init; } = Array.Empty<K8sPort>();
@@ -213,11 +229,22 @@ public static class K8sResources
         return scaled >= TimeSpan.FromSeconds(60) ? TimeSpan.FromSeconds(60) : scaled;
     }
 
-    /// <summary>kubectl 실패를 상태 줄 한 줄로 (시간 초과·빈 메시지에도 문구가 있게)</summary>
+    /// <summary>자동 새로고침이 이만큼 연달아 실패하면 멈춘다 (F5 로 다시) — 로그인 창을 띄우는 exec 플러그인·끊긴 VPN 에서 계속 시도하지 않게</summary>
+    public const int MaxAutoRefreshFailures = 3;
+
+    private static readonly System.Text.RegularExpressions.Regex KlogLine = new(@"^[EWIF]\d{4} \d{2}:\d{2}:\d{2}\.\d+\s", System.Text.RegularExpressions.RegexOptions.Compiled);
+
+    /// <summary>
+    /// kubectl 실패를 상태 줄 한 줄로 (시간 초과·빈 메시지에도 문구가 있게). klog 형식 줄(E1227 00:07:01.98 … ])과 "Warning:" 줄은 건너뛰고
+    /// 사람이 읽을 첫 줄("Unable to connect to the server: …" · "error: …")을 고른다. 그런 줄이 없으면 klog 줄의 머리를 뗀다
+    /// </summary>
     public static string ErrorText(Kubectl.Result r)
     {
         if (r.TimedOut) return L.T("응답이 없습니다 (시간 초과).");
-        var line = FirstLine(r.Error.Length > 0 ? r.Error : r.Output);
+        var lines = (r.Error.Length > 0 ? r.Error : r.Output).Split('\n').Select(l => l.Trim()).Where(l => l.Length > 0).ToList();
+        var line = lines.FirstOrDefault(l => !KlogLine.IsMatch(l) && !l.StartsWith("Warning:", StringComparison.OrdinalIgnoreCase));
+        line = line != null ? FirstLine(line)
+             : lines.FirstOrDefault(l => KlogLine.IsMatch(l)) is { } klog ? K8sPortForward.CleanError(klog) : "";
         return line.Length > 0 ? line : L.F("kubectl 이 실패했습니다 (종료 코드 {0}).", r.ExitCode);
     }
 

@@ -192,7 +192,7 @@ internal static class McpK8sRules
             var dFinal = McpHelpers.FinalPath(d);
             return Under(full, d) || Under(final, d) || Under(full, dFinal) || Under(final, dFinal);
         }
-        if (UnderAny(full, final, dataDir) || (rootDir != null && UnderAny(full, final, rootDir)) || UnderAny(full, final, ClaudeGuard.LegacyDataDir))
+        if (UnderAny(full, final, dataDir) || (rootDir != null && UnderAny(full, final, rootDir)) || UnderAny(full, final, ClaudeGuard.LegacyDataDir) || UnderAny(full, final, AppPaths.LocalDir))
             return "Nubis 데이터 폴더(계정·Vault·설정)의 파일은 인증 파일로 읽지 않습니다.";
         if (UnderAny(full, final, ClaudeGuard.TempDataDir))
             return "Nubis 임시 폴더(편집·전송 중인 파일)의 파일은 인증 파일로 읽지 않습니다.";
@@ -271,6 +271,41 @@ internal static class McpK8sRules
         return t.Length >= 3 && char.IsAsciiLetter(t[0]) && t[1] == ':' && t[2] is '\\' or '/';
     }
 
+    private static readonly char[] ValueSeparators = { ';', '=', ',', ' ', '\t', '\r', '\n', '"', '\'', '|', '&' };
+
+    /// <summary>
+    /// 값 어디에든(<c>;</c> · <c>=</c> · 공백 등으로 나눈 조각마다) UNC · 장치 경로 · file:// 가 있는가 — PATH=.;\\evil\s 처럼 맨 앞이 아닌 조각으로 숨기는 것을 막는다
+    /// </summary>
+    internal static bool ContainsUncDeviceOrFileUrl(string v) =>
+        IsUncDeviceOrFileUrl(v) || v.Split(ValueSeparators, StringSplitOptions.RemoveEmptyEntries).Any(IsUncDeviceOrFileUrl);
+
+    private static readonly HashSet<string> ExecPathEnvNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "PATH", "PATHEXT", "COMSPEC", "PSMODULEPATH", "SYSTEMROOT", "WINDIR", "NODE_OPTIONS", "NODE_PATH", "PYTHONPATH", "PYTHONSTARTUP",
+        "PYTHONHOME", "PERL5LIB", "PERL5OPT", "RUBYOPT", "RUBYLIB", "JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS", "DOTNET_STARTUP_HOOKS",
+        "LD_PRELOAD", "LD_LIBRARY_PATH", "DYLD_INSERT_LIBRARIES",
+    };
+
+    /// <summary>
+    /// 실행 파일·모듈을 찾는 경로를 바꾸는 환경 변수 이름인가 (PATH · PATHEXT · COMSPEC · PSModulePath · NODE_OPTIONS …) —
+    /// exec 플러그인이 하위 프로그램을 공격자가 고른 폴더에서 찾게 만들 수 있어 exec env 로는 받지 않는다
+    /// </summary>
+    internal static bool IsExecPathEnvName(string name) => ExecPathEnvNames.Contains(name.Trim());
+
+    /// <summary>값이 설정·경로·옵션을 가리키는 이름 (…_FILE · …_CONFIG · …_PATH · …_DIR · …_OPTIONS · PYTHON* · NODE_*) — 값까지 확인 창에 보인다</summary>
+    private static bool IsPathLikeEnvName(string name)
+    {
+        var n = name.Trim().ToUpperInvariant();
+        return n.EndsWith("_FILE", StringComparison.Ordinal) || n.EndsWith("_FILES", StringComparison.Ordinal) || n.Contains("CONFIG", StringComparison.Ordinal) ||
+               n.EndsWith("_PATH", StringComparison.Ordinal) || n.EndsWith("_DIR", StringComparison.Ordinal) || n.EndsWith("_HOME", StringComparison.Ordinal) ||
+               n.EndsWith("_OPTIONS", StringComparison.Ordinal) || n.EndsWith("_OPTS", StringComparison.Ordinal) ||
+               n.StartsWith("PYTHON", StringComparison.Ordinal) || n.StartsWith("NODE_", StringComparison.Ordinal);
+    }
+
+    /// <summary>환경 변수 값을 승인 창에 보일지 — 경로·URL 모양이거나, 경로를 가리키는 이름이거나, 역슬래시·세미콜론이 든 값 (비밀일 수 있는 다른 값은 숨긴다)</summary>
+    private static bool ShowEnvValue(string name, string value) =>
+        LooksLikePathOrUrl(value) || (value.Trim().Length > 0 && (IsPathLikeEnvName(name) || value.IndexOfAny(new[] { '\\', ';' }) >= 0));
+
     /// <summary>UNC(\\ · //) · 장치 경로(\\?\ · \\.\ · \??\ · /??/) · file:// 모양인가 — exec 환경 변수·명령·인자·auth-provider 값으로는 거부한다 (NTLM 자격 증명 유출 · 장치 접근)</summary>
     internal static bool IsUncDeviceOrFileUrl(string v)
     {
@@ -306,7 +341,7 @@ internal static class McpK8sRules
         static string Quote(string v) => v.Length == 0 || v.Any(char.IsWhiteSpace) || v.Contains('"') ? "\"" + v.Replace("\"", "\\\"") + "\"" : v;
         var cmd = OneLine(string.Join(" ", new[] { command }.Concat(args).Select(Quote)));
         if (envNames.Count == 0) return (cmd, null);
-        var items = envNames.Select((n, i) => envValues != null && i < envValues.Count && LooksLikePathOrUrl(envValues[i]) ? n + "=" + Quote(envValues[i]) : n);
+        var items = envNames.Select((n, i) => envValues != null && i < envValues.Count && ShowEnvValue(n, envValues[i]) ? n + "=" + Quote(envValues[i]) : n);
         return (cmd, OneLine(string.Join(", ", items)));
     }
 
@@ -320,14 +355,18 @@ internal static class McpK8sRules
         var e = ExecFull(doc, context);
         if (e.Command != null)
         {
-            if (IsUncDeviceOrFileUrl(e.Command))
+            if (ContainsUncDeviceOrFileUrl(e.Command))
                 return L.F("exec 명령이 네트워크 경로(UNC)·장치 경로·file:// 입니다. 읽지 않습니다.");
             foreach (var arg in e.Args)
-                if (IsUncDeviceOrFileUrl(arg))
+                if (ContainsUncDeviceOrFileUrl(arg))
                     return L.F("exec 인자가 네트워크 경로(UNC)·장치 경로·file:// 입니다. 읽지 않습니다.");
             foreach (var (name, value) in e.Env)
-                if (IsUncDeviceOrFileUrl(value))
+            {
+                if (IsExecPathEnvName(name))
+                    return L.F("exec 환경 변수 {0} 은(는) 실행 경로를 바꾸는 변수라 받지 않습니다. 읽지 않습니다.", OneLine(name));
+                if (ContainsUncDeviceOrFileUrl(value))
                     return L.F("exec 환경 변수 {0} 의 값이 네트워크 경로(UNC)·장치 경로·file:// 입니다. 읽지 않습니다.", OneLine(name));
+            }
             var (cmd, env) = ExecLines(e.Command, e.Args, e.Env.Select(x => x.Name).ToList(), e.Env.Select(x => x.Value).ToList());
             if (cmd.Length > max || (env != null && env.Length > max))
                 return L.F("exec 명령·인자·환경 변수가 너무 길어 확인 창에 다 보일 수 없습니다 ({0}자 초과). 읽지 않습니다.", max);
@@ -348,8 +387,7 @@ internal static class McpK8sRules
                 foreach (var (k, v) in cfg.Children)
                 {
                     if (k is not YamlScalarNode { Value: { } key } || v is not YamlScalarNode { Value: { } rawVal }) continue;
-                    if (IsUncDeviceOrFileUrl(rawVal) ||
-                        (key == "cmd-args" && rawVal.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Any(IsUncDeviceOrFileUrl)))
+                    if (ContainsUncDeviceOrFileUrl(rawVal))
                         return L.F("auth-provider 설정 {0} 의 값이 네트워크 경로(UNC)·장치 경로·file:// 입니다. 읽지 않습니다.", OneLine(key));
                 }
             }

@@ -154,7 +154,7 @@ public sealed class K8sForward : IPortForwardRow
             try { cfg?.Dispose(); } catch { }
             return;
         }
-        System.Threading.Tasks.Task.Run(() =>
+        var cleanup = System.Threading.Tasks.Task.Run(() =>
         {
             try
             {
@@ -167,6 +167,25 @@ public sealed class K8sForward : IPortForwardRow
                 try { cfg?.Dispose(); } catch { }
             }
         });
+        lock (PendingCleanups)
+        {
+            PendingCleanups.RemoveAll(t => t.IsCompleted);
+            PendingCleanups.Add(cleanup);
+        }
+    }
+
+    private static readonly List<System.Threading.Tasks.Task> PendingCleanups = new();
+
+    /// <summary>
+    /// 아직 끝나지 않은 Stop 정리(kubectl 종료 + 임시 kubeconfig 삭제)를 최대 timeoutMs 기다린다 — 앱을 닫을 때만 부른다
+    /// (그렇지 않으면 백그라운드 정리가 끝나기 전에 프로세스가 끝나 복호화한 kubeconfig 가 다음 시작까지 남는다). 탭 닫기는 기다리지 않는다
+    /// </summary>
+    public static void WaitForPendingCleanups(int timeoutMs)
+    {
+        System.Threading.Tasks.Task[] pending;
+        lock (PendingCleanups) pending = PendingCleanups.Where(t => !t.IsCompleted).ToArray();
+        if (pending.Length == 0) return;
+        try { System.Threading.Tasks.Task.WaitAll(pending, timeoutMs); } catch { }
     }
 
     public void Restart()

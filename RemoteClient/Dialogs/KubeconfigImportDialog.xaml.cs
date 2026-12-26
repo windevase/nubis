@@ -32,6 +32,8 @@ public partial class KubeconfigImportDialog : Window
         public IReadOnlyList<string> TransportRisks { get; init; } = Array.Empty<string>();
         public bool NeedsAuthConfirm => ExecCommand != null || AuthProvider != null;
         public bool CanImport { get; init; } = true;
+        /// <summary>같은 context·서버로 이미 있는 직접 가져온 클러스터 — 고르면 새로 만들지 않고 이것의 인증(kubeconfig)만 갱신한다</summary>
+        public K8sCluster? Refresh { get; init; }
         private bool _selected;
         public bool Selected { get => _selected; set { _selected = value; PropertyChanged?.Invoke(this, new(nameof(Selected))); } }
         public event PropertyChangedEventHandler? PropertyChanged;
@@ -179,8 +181,8 @@ public partial class KubeconfigImportDialog : Window
             {
                 var c = i.Context;
                 // 인증 파일 참조 검사 (MCP 가져오기와 같은 규칙) — 걸리면 그 클러스터는 가져오지 않고 이유를 보인다.
-                // 이미 있는 것은 가져오지 않으니 검사할 필요 없다
-                var blocked = i.AlreadyImported ? null : KubeconfigImport.BlockedFile(doc, c.Name, baseDir, pasted, allowedDirs);
+                // 이미 있는 것은 가져오지 않으니 검사할 필요 없다 (인증 갱신으로 고를 수 있는 것은 새로 읽으므로 검사한다)
+                var blocked = i.AlreadyImported && i.Refreshable == null ? null : KubeconfigImport.BlockedFile(doc, c.Name, baseDir, pasted, allowedDirs);
                 var risks = Kubeconfig.ClusterTransportRisks(doc, c.Name);
                 var parts = new List<string>();
                 if (!string.IsNullOrEmpty(c.Server)) parts.Add(c.Server);
@@ -192,12 +194,13 @@ public partial class KubeconfigImportDialog : Window
                     Context = c,
                     Badge = AuthBadge(i),
                     Detail = string.Join("  ·  ", parts),
-                    Note = i.AlreadyImported ? L.T("이미 있음") : blocked != null ? L.T("가져올 수 없음") : "",
+                    Note = i.Refreshable != null ? L.T("이미 있음 · 인증 갱신 가능") : i.AlreadyImported ? L.T("이미 있음") : blocked != null ? L.T("가져올 수 없음") : "",
                     Reason = blocked ?? "",
                     ExecCommand = i.ExecCommand,
                     AuthProvider = i.AuthProvider,
                     TransportRisks = risks,
-                    CanImport = !i.AlreadyImported && blocked == null,
+                    CanImport = (!i.AlreadyImported || i.Refreshable != null) && blocked == null,
+                    Refresh = i.Refreshable,
                     Selected = i.DefaultSelected && blocked == null,
                 };
             }).ToList();
@@ -238,9 +241,16 @@ public partial class KubeconfigImportDialog : Window
     private void Apply(LoadResult r)
     {
         // 같은 원본을 다시 읽은 것이면(붙여넣기 수정) 체크 선택을 이름으로 유지한다
-        if (_rows.Count > 0) _remembered = _rows.Where(x => x.Selected).Select(x => x.Name).ToHashSet(StringComparer.Ordinal);
+        // 새 목록에만 있는 이름은 기억이 없으니 기본 선택(current-context)을 그대로 둔다 — 붙여넣은 내용을 다른 kubeconfig 로 바꿔도 처음처럼 체크된다
+        HashSet<string>? previous = null;
+        if (_rows.Count > 0)
+        {
+            _remembered = _rows.Where(x => x.Selected).Select(x => x.Name).ToHashSet(StringComparer.Ordinal);
+            previous = _rows.Select(x => x.Name).ToHashSet(StringComparer.Ordinal);
+        }
         if (_remembered != null)
-            foreach (var row in r.Rows) row.Selected = row.CanImport && _remembered.Contains(row.Name);
+            foreach (var row in r.Rows)
+                if (previous == null || previous.Contains(row.Name)) row.Selected = row.CanImport && _remembered.Contains(row.Name);
         _loaded = r;
         ShowList(r.Rows, r.Message);
     }
@@ -296,7 +306,12 @@ public partial class KubeconfigImportDialog : Window
         var list = new List<K8sCluster>();
         foreach (var r in picked)
         {
-            try { list.Add(KubeconfigImport.ToCluster(doc, r.Context, _loaded.BaseDir, group, _loaded.AllowedDirs)); }
+            try
+            {
+                var made = KubeconfigImport.ToCluster(doc, r.Context, _loaded.BaseDir, group, _loaded.AllowedDirs);
+                // 이미 있는 클러스터의 인증 갱신이면 이름·그룹·기본 네임스페이스를 유지한 채 kubeconfig 만 바꾼다
+                list.Add(r.Refresh != null ? KubeconfigImport.RefreshedCluster(r.Refresh, made) : made);
+            }
             // FormatException 만이 아니라 경로 해석(ArgumentException·NotSupportedException·PathTooLongException) 등도 — 처리 안 된 예외로 앱이 죽지 않게
             catch (Exception ex) { ShowError($"{r.Context.Name}: {ex.Message}"); return; }
         }

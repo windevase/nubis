@@ -558,6 +558,8 @@ public static class McpHelpers
         if (rootDir != null && PathIsUnderAny(full, final, rootDir)) return "Nubis 데이터 폴더(로그인 설정·계정별 프로필)의 파일은 업로드할 수 없습니다.";
         if (PathIsUnderAny(full, final, ClaudeGuard.LegacyDataDir)) return "이전 Nubis 데이터 폴더(계정·설정)의 파일은 업로드할 수 없습니다.";
         if (PathIsUnderAny(full, final, ClaudeGuard.TempDataDir)) return "Nubis 임시 폴더(편집·전송 중인 파일)의 파일은 업로드할 수 없습니다.";
+        // %LOCALAPPDATA%\Nubis — 복호화한 임시 kubeconfig(k8s-run)·WebView2 캐시
+        if (PathIsUnderAny(full, final, AppPaths.LocalDir)) return "Nubis 로컬 폴더(임시 kubeconfig·캐시)의 파일은 업로드할 수 없습니다.";
         return BlockedLocalCredentialReason(full, final, sshDir: null, allowSshDir: false, allowKubeDir: false, verb: "업로드할");
     }
 
