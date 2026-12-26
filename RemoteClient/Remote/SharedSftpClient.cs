@@ -14,7 +14,7 @@ namespace Nubis;
 /// 이 클라이언트를 닫을 때는 SFTP 채널만 닫고 세션은 놓아준다 — 세션은 터미널의 것이다.
 /// SSH.NET 이 바뀌어 속성을 찾지 못하면 <see cref="Supported"/> 가 false 이고 호출하는 쪽은 별도 연결로 넘어간다.
 /// </summary>
-public sealed class SharedSftpClient : SftpClient
+public sealed class SharedSftpClient : SftpClient, ISharedConnection
 {
     private static readonly PropertyInfo? SessionProperty =
         typeof(BaseClient).GetProperty("Session", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
@@ -26,6 +26,14 @@ public sealed class SharedSftpClient : SftpClient
     public static bool Supported => SessionProperty is { GetMethod: not null, SetMethod: not null };
 
     private readonly object _borrowedSession;
+    object ISharedConnection.SharedSession => _borrowedSession;
+
+    /// <summary>이 터미널 연결 위에 연 채널들이 얹혀 있는 세션 — <see cref="ServerWriteGuard"/> 가 채널의 쓰기를 터미널 연결로 찾을 때 쓴다 (모르거나 끊겼으면 null)</summary>
+    internal static object? SessionOf(SshClient? shell)
+    {
+        try { return shell == null ? null : SessionProperty?.GetValue(shell); }
+        catch { return null; }
+    }
 
     private SharedSftpClient(ConnectionInfo info, object borrowedSession) : base(info)
     {

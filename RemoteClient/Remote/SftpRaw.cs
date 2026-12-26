@@ -179,7 +179,11 @@ public static class SftpRaw
                         throw;
                     }
                 },
-                onProgress,
+                uploaded =>
+                {
+                    ServerWriteGuard.App.Moved(client);
+                    onProgress?.Invoke(uploaded);
+                },
                 ct).ConfigureAwait(false);
         }
         finally

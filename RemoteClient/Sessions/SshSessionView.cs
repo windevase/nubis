@@ -286,11 +286,23 @@ public sealed partial class SshSessionView : UserControl, ISessionView
         }
         _forwards.Detach();   // 리스너는 바로 닫는다 (연결을 닫기 전에)
         var fwdStopping = _forwards.Stopping;
-        Task.Run(() =>
+        Task.Run(() => CloseSshConnection(shell, client, tunnel, fwdStopping));
+    }
+
+    /// <summary>
+    /// SSH 연결을 닫는다. 이 연결 위의 SFTP 채널(Claude 의 session_id · 패널)이 서버의 원본에 쓰는 중이면 그 쓰기나 되돌리기가 끝난 뒤에 —
+    /// 먼저 끊으면 되돌리기도 함께 끊겨 서버의 파일이 잘린다. 쓰기가 없으면 바로 닫고, 서버가 멈춰 나아가지 않으면 소켓을 끊는다
+    /// </summary>
+    internal static async Task CloseSshConnection(ShellStream? shell, SshClient? client, JumpTunnel? tunnel, Task? forwardsStopping)
+    {
+        var shellClosed = shell == null ? Task.CompletedTask : Task.Run(() => { try { shell.Dispose(); } catch { } });
+        if (SharedSftpClient.SessionOf(client) is { } session && !await ServerWriteGuard.App.FinishAsync(session).ConfigureAwait(false))
+            SshSocket.Abort(client);
+        SshSocket.CloseBounded(client, () =>
         {
-            try { shell?.Dispose(); } catch { }
+            shellClosed.Wait();
             // 포워딩 포트를 목록에서 빼는 중에 Disconnect 가 같은 목록을 훑으면 예외로 끝나 세션이 남는다 — 끝나길 기다린다 (보통 바로 끝남)
-            try { fwdStopping.Wait(TimeSpan.FromSeconds(10)); } catch { }
+            try { forwardsStopping?.Wait(TimeSpan.FromSeconds(10)); } catch { }
             DisposeSshConnection(null, client, tunnel);   // 점프 서버 연결은 대상 서버 연결을 닫은 뒤에
         });
     }
@@ -343,7 +355,8 @@ public sealed partial class SshSessionView : UserControl, ISessionView
         }
         if (shell != null) _ = Task.Run(() => { try { shell.Dispose(); } catch { } });
         // SFTP 패널은 이 SSH 연결 위의 채널을 쓴다 — 편집 파일 자동 업로드(마지막 저장분 포함)가 끝난 뒤에 SSH 를 닫는다
-        // (Close 의 Task 는 최대 2분 안에 끝난다. DisposeSsh 는 잠금 + 백그라운드 해제라 어느 스레드에서 불러도 된다)
+        // (Close 의 Task 는 보통 최대 2분 안에 끝난다 — 서버의 원본에 쓰는 중이면 그 쓰기가 끝날 때까지. DisposeSsh 는 잠금 + 백그라운드 해제라
+        //  어느 스레드에서 불러도 되고, 패널이 모르는 Claude 의 session_id 쓰기는 DisposeSsh 가 기다린다)
         var sftpClosed = _sftp?.Close() ?? Task.CompletedTask;
         _term.Close();
         StatusChanged = null;

@@ -132,10 +132,16 @@ public partial class SftpPanel
         _followFailed = null;
         UpdateRunAsBadge();
         // 끊긴 옛 연결 위의 채널은 바로 놓는다 — 패널이 숨겨져 있어 새로 고치지 않으면 다음에 쓸 때까지
-        // 닫힌 옛 SSH 세션(버퍼·소켓 개체 등)을 _client 가 붙잡고 있었다. 아직 연결돼 있는 것(새 세션 위에 이미 연 것)은 그대로 둔다
+        // 닫힌 옛 SSH 세션(버퍼·소켓 개체 등)을 _client 가 붙잡고 있었다. 새 세션 위에 이미 연 것은 그대로 둔다.
+        // 옛 연결은 서버에 쓰던 것이 끝날 때까지 살아 있을 수 있다 — 거기에 연 채널(sudo 권한일 수도 있음)을 계속 쓰지 않게 연결까지 견준다
         var old = _client;
         bool alive;
-        try { alive = old?.IsConnected ?? true; } catch { alive = false; }
+        try
+        {
+            alive = old == null || (old.IsConnected &&
+                (old is not ISharedConnection s || ReferenceEquals(s.SharedSession, SharedSftpClient.SessionOf(_getShell?.Invoke()))));
+        }
+        catch { alive = false; }
         if (!alive)
         {
             _client = null;

@@ -123,6 +123,7 @@ public partial class SftpPanel
                                 {
                                     ct.ThrowIfCancellationRequested();
                                     await remoteStream.WriteAsync(buf.AsMemory(0, n), ct);
+                                    ServerWriteGuard.App.Moved(c);
                                     uploaded += (ulong)n;
                                     ReportUploadProgress(progress, uploaded);
                                 }

@@ -225,7 +225,7 @@ public partial class SftpPanel
         };
         // 탭 닫기의 시간 제한(ct)이 지나면 멈춘다 — 다만 원본을 이미 자른 뒤면 끝까지 쓴다 (timeout 은 그대로 걸린다).
         // 멈추면 되돌리는 데 그만큼 더 걸리고 저장분도 못 올라가며, 되돌릴 내용이 없으면 잘린 채 남는다
-        using var stop = ct.Register(() => { if (!trace.Truncated) timeout.Cancel(); });
+        using var stop = ct.Register(() => { if (!trace.Truncated) trace.Stop(timeout); });
         try
         {
             await UploadOneAsync(c, () => new MemoryStream(data, writable: false), s.Remote,

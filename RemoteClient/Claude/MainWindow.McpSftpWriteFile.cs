@@ -80,8 +80,9 @@ public partial class MainWindow
                 if (now != null && !now.IsRegularFile) throw new McpToolException($"승인을 기다리는 사이 일반 파일이 아니게 됐습니다: {path}");
                 if (McpSftpRules.WriteConflict(now != null, now?.LastWriteTimeUtc, now?.Size, info.Mtime, info.Size, !info.Exists) is { } changed)
                     throw new McpToolException("승인을 기다리는 사이 서버 파일이 바뀌어 쓰지 않았습니다. " + changed);
-                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                timeout.CancelAfter(SftpPanel.EditUploadTimeout(info.Bytes.Length));
+                using var timeout = new CancellationTokenSource(SftpPanel.EditUploadTimeout(info.Bytes.Length));
+                var trace = new OverwriteTrace();
+                using var stop = trace.StopOn(ct, timeout);   // 요청 취소 · 앱 닫기 — 멈추면 잘린 채 남는 쓰기는 끝까지
                 uint lostSpecial = 0;
                 if (!info.Exists)
                     CreateNewRemoteFile(c, path, info.Bytes, timeout.Token);
@@ -89,7 +90,7 @@ public partial class MainWindow
                     // 있는 내 파일은 임시 이름에 쓴 뒤 바꿔치기 (끊겨도 원래 파일은 그대로, 권한·그룹 유지) — 패널 편집 저장과 같은 경로.
                     // rawReplace: 마지막 교체는 REALPATH 없이, 원본에 바로 덮어쓰기 직전에는 링크 재확인 (위 확인 뒤 링크로 바뀌어도 링크가 가리키는 파일을 덮어쓰지 않게)
                     SftpPanel.UploadOneAsync(c, () => new MemoryStream(info.Bytes, writable: false), path,
-                        NoProgress<UploadFileProgressReport>.Instance, timeout.Token, rawReplace: true, onSpecialBitsLost: bits => lostSpecial = bits).GetAwaiter().GetResult();
+                        NoProgress<UploadFileProgressReport>.Instance, timeout.Token, rawReplace: true, onSpecialBitsLost: bits => lostSpecial = bits, trace: trace).GetAwaiter().GetResult();
                 var after = c.GetAttributes(path);
                 var modeWarning = lostSpecial != 0
                     ? $"\nWARNING: the original file's {SftpPanel.SpecialBitsText(lostSpecial)} permission bit(s) could not be set on the new file (the server refused); rwx permissions, owner and group are unchanged. Restore it manually if needed (chmod)."
@@ -104,7 +105,8 @@ public partial class MainWindow
 
     /// <summary>
     /// 새 파일 만들기: "없을 때만" 연다 (SSH_FXF_CREAT|EXCL — 승인 뒤 그 이름으로 링크나 파일이 생겼으면 따라가거나 덮어쓰지 않고 실패).
-    /// 쓰다가 실패 · 취소되면 방금 만든 파일을 SftpRaw.Remove 로 지운다 (DeleteFile 은 REALPATH 로 링크를 따라감)
+    /// 쓰다가 실패 · 취소되면 방금 만든 파일을 SftpRaw.Remove 로 지운다 (DeleteFile 은 REALPATH 로 링크를 따라감).
+    /// 만들기부터 지우기까지는 앱 종료 · 탭 닫기가 기다린다 (<see cref="ServerWriteGuard"/>) — 앞부분만 있는 파일이 남지 않게
     /// </summary>
     private static void CreateNewRemoteFile(SftpClient c, string path, byte[] bytes, CancellationToken ct)
     {
@@ -116,6 +118,7 @@ public partial class MainWindow
     private static void CreateNewRemoteFile(SftpClient c, string path, Stream source, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
+        using var writing = ServerWriteGuard.App.Begin(c, path, newFile: true);
         var s = SftpRaw.OpenCreateNewSupported && path.StartsWith('/')
             ? SftpRaw.OpenCreateNewWrite(c, path)
             : c.Open(path, FileMode.CreateNew, FileAccess.Write);
@@ -129,6 +132,7 @@ public partial class MainWindow
                 {
                     ct.ThrowIfCancellationRequested();
                     s.Write(buf, 0, n);
+                    ServerWriteGuard.App.Moved(c);
                 }
             }
             finally { s.Dispose(); }

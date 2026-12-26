@@ -284,11 +284,15 @@ public partial class SftpPanel : UserControl
         return client;
     }
 
-    /// <summary>연결 닫기는 UI 스레드를 막지 않게 백그라운드에서</summary>
+    /// <summary>연결 닫기는 UI 스레드를 막지 않게 백그라운드에서 — 그 연결로 서버의 원본에 쓰는 중이면 끝난 뒤에</summary>
     private static void DisposeLater(SftpClient? c)
     {
         if (c == null) return;
-        Task.Run(() => SshAuth.DisposeClient(c));
+        Task.Run(async () =>
+        {
+            await ServerWriteGuard.App.FinishAsync(c);
+            SshAuth.DisposeClient(c);
+        });
     }
 
     // 이동 요청 번호 — 빠르게 연달아 이동하면(터미널에서 cd 를 이어서 친 경우) 마지막 요청의 목록만 화면에 반영

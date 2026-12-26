@@ -191,6 +191,7 @@ public partial class SftpPanel
             var modeNotes = new List<string>();   // 원래 파일의 특수 권한(setuid·setgid·sticky)을 새 파일에 못 건 경우
             for (var n = 0; n < files.Count; n++)
             {
+                if (_closed) throw new OperationCanceledException();   // 앞 파일은 멈추면 잘리므로 끝까지 썼다 — 나머지는 시작하지 않는다
                 var (local, remote, size) = files[n];
                 var label = L.F("업로드 {0}  [{1}/{2}]", Path.GetFileName(local), n + 1, files.Count);
                 TransferText.Text = $"{label}  ({meter.Detail(done)})";
@@ -207,7 +208,8 @@ public partial class SftpPanel
                 var (knownMissing, allowFallbackOverwrite) = UploadOverwritePolicy(choice, existing.Contains(remote));
                 try
                 {
-                    await UploadOneAsync(c, () => OpenLocalForUpload(local), remote, progress, ct,
+                    var trace = _uploading = new OverwriteTrace();
+                    await UploadOneAsync(c, () => OpenLocalForUpload(local), remote, progress, ct, trace: trace,
                         onRestoring: () => Dispatcher.BeginInvoke(() => { if (tseq == _statusSeq) TransferText.Text = L.F("원래 내용으로 되돌리는 중: {0}", Path.GetFileName(remote)); }),
                         knownMissing: knownMissing,
                         noFollowSymlink: true,
@@ -217,6 +219,7 @@ public partial class SftpPanel
                     sent += size;
                 }
                 catch (LocalFileUnreadableException ex) { unopened.Add(Path.GetFileName(ex.LocalPath)); }   // 이 파일만 건너뛰고 계속
+                finally { _uploading = null; }
                 done += size;
                 SetProgress(done, total);
             }
@@ -229,10 +232,37 @@ public partial class SftpPanel
                 modeNote != null || blockedNote != null || openNote != null ? ToastKind.Warning : ToastKind.Success);
         }
         catch (OperationCanceledException) { EndTransfer(L.T("업로드를 취소했습니다.") + DoneNote()); }
-        catch (Exception ex) { EndTransfer(L.F("업로드 실패: {0}", ex.Message) + DoneNote(), ToastKind.Error); }
+        catch (Exception ex)
+        {
+            EndTransfer(L.F("업로드 실패: {0}", ex.Message) + DoneNote(), ToastKind.Error);
+            if (_closed && ex is SftpPartialOverwriteException or SftpTempKeptException) TellCutOffAfterClose(ex.Message);
+        }
         });
         if (!_closed) await NavigateAsync(_cwd);
     }
+
+    /// <summary>지금 올리는 파일의 기록 — 닫을 때 멈춰도 되는지 안다 (UI 스레드에서만)</summary>
+    private OverwriteTrace? _uploading;
+
+    /// <summary>
+    /// 탭이 닫혀 진행 중인 전송을 멈춘다. 되돌릴 수 없는 덮어쓰기 중인 파일은 멈추지 않고(잘린 채 남는다) 그 파일까지만 끝내게 두고 false.
+    /// 사용자가 누른 취소는 여기로 오지 않는다 (<see cref="OnCancelTransfer"/>)
+    /// </summary>
+    private bool StopTransferForClose()
+    {
+        if (_cts is not { } cts) return true;
+        if (_uploading is { } file) return file.Stop(cts);
+        try { cts.Cancel(); } catch (ObjectDisposedException) { }
+        return true;
+    }
+
+    /// <summary>닫은 탭의 업로드가 서버 파일을 자른 채 끝남 — 상태 줄 · 토스트는 이미 없으므로 창으로 알린다 (앱 종료는 이 창을 닫을 때까지 기다린다)</summary>
+    private void TellCutOffAfterClose(string message) =>
+        Dispatcher.BeginInvoke(() =>
+        {
+            try { Dialog.Show(Application.Current?.MainWindow, L.T("탭을 닫을 때 올리던 파일이 중간에 멈췄습니다."), L.T("업로드"), MessageBoxButton.OK, MessageBoxImage.Warning, message); }
+            catch (Exception ex) { Debug.WriteLine($"업로드 실패 알림을 띄우지 못함: {ex.Message}"); }
+        });
 
     // ===================== 다운로드 =====================
 
