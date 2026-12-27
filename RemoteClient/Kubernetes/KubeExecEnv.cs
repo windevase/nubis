@@ -89,9 +89,25 @@ internal static class KubeExecEnv
         var n = name.Trim().ToUpperInvariant();
         var v = value.Trim();
         if (v.Length == 0 || !(n.Contains("CONFIG", StringComparison.Ordinal) || n.Contains("CREDENTIALS", StringComparison.Ordinal))) return false;
-        if (v.Contains("://", StringComparison.Ordinal) || v.ToLowerInvariant() is "0" or "1" or "true" or "false") return false;
+        if (UrlStart.IsMatch(v) || v.ToLowerInvariant() is "0" or "1" or "true" or "false") return false;
         return n.EndsWith("CONFIG", StringComparison.Ordinal) || n.EndsWith("_FILE", StringComparison.Ordinal) || n.EndsWith("_DIR", StringComparison.Ordinal) ||
                n.EndsWith("_PATH", StringComparison.Ordinal) || v.IndexOfAny(['\\', '/']) >= 0;
+    }
+
+    // 글자 하나 뒤의 :// 는 scheme 이 아니라 드라이브다 (C://Users/x 는 Windows 에서 C:\Users\x 와 같은 파일)
+    private static readonly Regex UrlStart = new(@"\A[A-Za-z][A-Za-z0-9+.\-]+://", RegexOptions.CultureInvariant);
+
+    /// <summary>
+    /// 확인 창에 보일 값: 프록시 · URL 에 든 계정 · 비밀번호만 <c>***@</c> 로 가린다 (호스트는 남긴다).
+    /// 이름이 …_PROXY 가 아니면 가려지는 것이 사용자 정보뿐인 분명한 URL 만 — 그 밖의 값을 가리면 확인해야 할 내용이 숨는다
+    /// </summary>
+    public static string ShownValue(string name, string value)
+    {
+        if (name.Trim().EndsWith("_PROXY", StringComparison.OrdinalIgnoreCase)) return KubeUrl.MaskUserInfo(value);
+        if (!UrlStart.IsMatch(value)) return value;
+        var at = value.IndexOf('@');
+        var end = value.IndexOfAny(['/', '?', '#'], value.IndexOf("://", StringComparison.Ordinal) + 3);
+        return at >= 0 && at == value.LastIndexOf('@') && (end < 0 || at < end) ? KubeUrl.MaskUserInfo(value) : value;
     }
 
     private static readonly string[] SecretParts = { "TOKEN", "SECRET", "PASSWORD", "PASSWD", "PASSPHRASE", "CREDENTIAL", "KEY", "COOKIE" };

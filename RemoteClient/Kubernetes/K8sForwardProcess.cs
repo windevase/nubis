@@ -86,6 +86,7 @@ public sealed class K8sForward : IPortForwardRow
                 throw new InvalidOperationException(L.F("로컬 포트 {0} 은(는) 다른 포트 포워딩이 쓰고 있습니다.", LocalPort));
             if (!K8sPortForward.IsLocalPortFree(LocalPort))
                 throw new InvalidOperationException(L.F("로컬 포트 {0} 을(를) 이미 다른 프로그램이 쓰고 있습니다.", LocalPort));
+            var mask = KubeOutputMask.For(_cluster.Kubeconfig);   // 오류 줄은 화면 · MCP 결과 · 감사 로그로 간다
             _cfg = SecureTempFile.Create(SecureTempFile.K8sDir, Kubectl.EffectiveKubeconfig(_cluster));
             var psi = new ProcessStartInfo(exe)
             {
@@ -106,8 +107,8 @@ public sealed class K8sForward : IPortForwardRow
             psi.Environment["KUBERC"] = "off";
 
             var p = new Process { StartInfo = psi, EnableRaisingEvents = true };
-            p.OutputDataReceived += (_, e) => OnLine(run, e.Data, stderr: false);
-            p.ErrorDataReceived += (_, e) => OnLine(run, e.Data, stderr: true);
+            p.OutputDataReceived += (_, e) => OnLine(run, mask, e.Data, stderr: false);
+            p.ErrorDataReceived += (_, e) => OnLine(run, mask, e.Data, stderr: true);
             p.Exited += (_, _) => Ui(() => OnExited(p));
             p.Start();
             started = p;
@@ -194,7 +195,7 @@ public sealed class K8sForward : IPortForwardRow
         Start();
     }
 
-    private void OnLine(int run, string? line, bool stderr)
+    private void OnLine(int run, KubeOutputMask mask, string? line, bool stderr)
     {
         if (line == null) return;
         if (!stderr && K8sPortForward.ParseForwarding(line) != null)
@@ -209,7 +210,7 @@ public sealed class K8sForward : IPortForwardRow
             return;
         }
         if (K8sPortForward.IsNoise(line)) return;
-        var clean = K8sPortForward.CleanError(line);
+        var clean = K8sPortForward.CleanError(mask.Error(line));
         if (clean.Length == 0) return;
         Ui(() =>
         {

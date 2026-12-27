@@ -792,7 +792,7 @@ public static class Kubectl
 
     /// <summary>
     /// kubectl 을 셸 없이 실행한다 (인자는 ArgumentList, kubeconfig 는 KUBECONFIG 임시 파일, --context 고정).
-    /// 출력은 앞뒤만 남기고 자른다. 시간이 넘거나 취소하면 프로세스 트리를 끝낸다
+    /// 출력은 앞뒤만 남기고 자르고, kubeconfig 주소의 비밀번호는 가린다 (KubeOutputMask). 시간이 넘거나 취소하면 프로세스 트리를 끝낸다
     /// </summary>
     /// <param name="kubeconfigPath">
     /// 이미 만들어 둔 임시 kubeconfig 경로 (탭이 쥔 것). 주어지고 파일이 있으면 복호화·임시 파일 생성을 건너뛰고 그 경로를 쓴다.
@@ -851,7 +851,14 @@ public static class Kubectl
         }
         var output = await outTask.ConfigureAwait(false);
         var error = await errTask.ConfigureAwait(false);
-        return new Result(timedOut ? -1 : p.ExitCode, output.Text, error.Text, timedOut) { Truncated = output.Truncated };
+        var (outText, errText) = (output.Text, error.Text);
+        // kubectl 은 잘못된 proxy-url · server 를 오류에 원문 그대로 찍는다 — 결과는 화면 · Claude · 로그로 가므로 비밀번호를 여기서 가린다
+        if (errText.Length > 0 || outText.Contains('@'))
+        {
+            var mask = KubeOutputMask.For(cluster.Kubeconfig);
+            (outText, errText) = (mask.Output(outText), mask.Error(errText, error.Truncated));
+        }
+        return new Result(timedOut ? -1 : p.ExitCode, outText, errText, timedOut) { Truncated = output.Truncated };
     }
 
     internal static async Task<(string Text, bool Truncated)> ReadCappedAsync(TextReader reader, int max)
