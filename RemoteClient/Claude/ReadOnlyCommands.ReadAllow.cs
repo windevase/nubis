@@ -14,7 +14,7 @@ public static partial class ReadOnlyCommands
     // 그래서 자동 승인(run_command 읽기 전용)에서 "파일 내용을 읽는 명령"(cat · head · grep · type · Get-Content · findstr …)의 파일 인자는
     //   ① 비밀 경로가 아니고(Secrets.cs)  ② 아래 허용 위치 안일 때만 통과시킨다. 둘 중 하나라도 아니면 승인 창으로 보낸다(= false).
     // 이름 · 크기 · 해시 · 존재만 보는 메타 명령(ls · stat · wc · find …)은 대상이 아니다 (단 file -f · wc/du --files0-from · find -files0-from 은 파일 내용을 읽는다).
-    // 경로 판정은 문자열 기준이다 — 심볼릭 링크 · 마운트는 알 수 없다. 와일드카드는 마지막 구성 요소에서만 허용한다.
+    // 경로 판정은 문자열 기준이다 — 심볼릭 링크 · 마운트는 알 수 없다 (커널이 링크를 만드는 /sys · /proc 안의 .. 만 따로 거부: ClimbsInKernelFs). 와일드카드는 마지막 구성 요소에서만 허용한다.
 
     private const RegexOptions ReadOpts = RegexOptions.CultureInvariant | RegexOptions.Compiled;
 
@@ -141,8 +141,30 @@ public static partial class ReadOnlyCommands
         // 장치 · 끝나지 않는 파일(/sys/kernel/tracing/trace_pipe · trace_p*). sftp_read 는 명령 글자를 보는 규칙(EndlessSourceRx)을 거치지 않으므로 여기서 본다.
         // 링크 뒤의 .. 는 글자대로 접히지 않아 접기 전 경로도 본다
         if (n.StartsWith('/') && (ReachesDevice(n, quotedClose: true) || ReachesDevice(raw, cwd, quotedClose: true))) return false;
-        if (n.StartsWith('/') && LinuxLocationOk(n)) return true;
+        if (n.StartsWith('/') && LinuxLocationOk(n) && !ClimbsInKernelFs(raw, cwd) &&
+            !(cwd != null && cwd == _shCwd && ShCwdRetry() is { } retry && ClimbsInKernelFs(raw, retry))) return true;
         return LinuxLogNameRx.IsMatch(n[(n.LastIndexOf('/') + 1)..]);
+    }
+
+    /// <summary>
+    /// 접기 전 경로가 /sys · /proc 안에서 .. 로 올라간다. 커널이 만든 링크를 지난 .. 는 글자대로 접히지 않아 허용 위치 밖으로 나갈 수 있다
+    /// (/sys/class/net/lo/subsystem 은 /sys/class/net → 그 뒤의 ../../../opt/app/config.yml 은 /opt/app/config.yml)
+    /// </summary>
+    private static bool ClimbsInKernelFs(string raw, string? cwd)
+    {
+        var p = ExpandHomeVar(raw);
+        if (p.StartsWith('~')) { var s = p.IndexOf('/'); p = "/home/u" + (s < 0 ? "" : p[s..]); }   // NormalizeSecretPath 와 같은 자리
+        else if (!p.StartsWith('/') && cwd != null) p = cwd + "/" + p;
+        var stack = new List<string>();
+        foreach (var part in p.Split('/'))
+        {
+            if (part.Length == 0 || part == ".") continue;
+            if (!GlobMayBe(part, "..")) { stack.Add(part); continue; }
+            if (stack.Count == 0) continue;
+            if (stack[0] is "sys" or "proc") return true;
+            stack.RemoveAt(stack.Count - 1);
+        }
+        return false;
     }
 
     /// <summary>Linux 재귀 검색(grep -r · diff -r) 대상: /var/log 하위만</summary>

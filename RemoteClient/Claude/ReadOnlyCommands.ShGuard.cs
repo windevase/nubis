@@ -144,10 +144,25 @@ public static partial class ReadOnlyCommands
     /// <summary>
     /// 앞의 cd 들이 옮겼을 수 있는 폴더 (글자 그대로, 와일드카드 포함). 현재 폴더를 확실히 모를 때(_shCwd == null) 상대 경로를 이 모두와 합쳐 본다
     /// (cd /; wc dev/sda · cd /[d]ev &amp;&amp; wc sda). cd 가 실패했을 수도 있어 앞의 후보를 버리지 않는다.
-    /// .. 이 든 cd 뒤에는 현재 폴더를 알아도 함께 본다 — bash 는 글자대로 접은 폴더가 없으면 적힌 그대로 다시 옮긴다
-    /// (cd /var/run/../dev → /var/dev 가 없어 /dev · cd /proc/net/../cwd → /proc/PID/cwd)
+    /// 처음 폴더를 모르는 상대 cd 는 상대 경로 그대로 둔다 (/run 에서 cd shm; wc ../zero)
     /// </summary>
     [ThreadStatic] private static List<string>? _shCdBases;
+
+    /// <summary>현재 폴더(_shCwd)를 알 때, 그것을 글자대로 접기 전의 경로 (cd /var/run &amp;&amp; cd ../dev → /var/run/../dev)</summary>
+    [ThreadStatic] private static string? _shCwdRaw;
+
+    /// <summary>
+    /// 접은 현재 폴더와 함께 봐야 하는 접기 전 경로 (필요 없으면 null). bash 는 글자대로 접은 폴더가 없으면 적힌 그대로 다시 옮긴다
+    /// (cd /var/run/../dev → /var/dev 가 없어 /dev · cd /proc/net/../cwd → /proc/PID/cwd).
+    /// .. 뒤에 이름이 더 없으면(cd /srv/app/.. · cd ..) 접은 폴더는 지나온 폴더의 위 폴더라 언제나 있다 → 다시 옮기지 않는다
+    /// </summary>
+    private static string? ShCwdRetry()
+    {
+        if (_shCwd == null || _shCwdRaw == null) return null;
+        var c = _shCwdRaw.Split('/').Where(x => x.Length > 0 && x != ".").ToList();
+        var up = c.IndexOf("..");
+        return up >= 0 && c.Skip(up).Any(x => x != "..") ? _shCwdRaw : null;
+    }
 
     /// <summary>cd 의 대상을 후보에 더한다. 후보가 너무 많아 버렸으면 false (글자로 계산한 현재 폴더도 믿지 않는다)</summary>
     private static bool ShAddCdBase(string raw)
@@ -155,7 +170,7 @@ public static partial class ReadOnlyCommands
         var bases = _shCdBases ??= new List<string>();
         var p = ExpandHomeVar(raw);
         if (p.Contains('$')) return true;   // 모르는 변수는 ShCdReachesDev 가 본다
-        foreach (var b in p.StartsWith('/') || p.StartsWith('~') ? new List<string> { p } : bases.Select(b => b + "/" + p).ToList())
+        foreach (var b in p.StartsWith('/') || p.StartsWith('~') || bases.Count == 0 ? new List<string> { p } : bases.Select(b => b + "/" + p).ToList())
             if (!bases.Contains(b)) bases.Add(b);
         if (bases.Count <= 32) return true;
         bases.Clear();
@@ -170,6 +185,7 @@ public static partial class ReadOnlyCommands
     /// 조각마다 와일드카드가 그 이름으로 펼쳐질 수 있는지 본다 (/[d]ev/zero · /d*/sda · /???/zero). 링크 뒤의 .. 는 글자대로 접히지 않아
     /// (/var/run/../dev = /dev) .. 바로 뒤의 조각도 맨 앞처럼 보고, /proc · /sys 안에서 .. 로 되돌아온 것(/proc/self/../kmsg)도 그 바로 아래처럼,
     /// /proc 안의 .. 바로 뒤는 PID 폴더 바로 아래처럼도 본다 (/proc/net/../cwd = /proc/PID/cwd). .. 뒤라도 이름을 더 지난 dev 는 보통 폴더다 (../logs/dev/app.log).
+    /// Debian 의 /run/shm 은 /dev/shm 링크라 거기서 올라간 곳은 /dev 다 (/run/shm/../zero).
     /// 폴더 자체(/dev · /d*)는 해당 없다. endless=false 면 끝나지 않는 파일(kmsg · kcore · trace_pipe)은 보지 않는다 (내용을 열지 않는 명령)
     /// </summary>
     internal static bool ReachesDevice(string raw, string? cwd = null, bool literalStar = false, bool quotedClose = false, bool endless = true)
@@ -191,8 +207,23 @@ public static partial class ReadOnlyCommands
         bool Below(int top, int j) => j == top + 1 || (j > top + 1 && May(j - 1, ".."));   // j 가 top 폴더 바로 아래일 수 있다
         // /proc/PID 의 링크 이름. /proc/net 은 PID 가 아니라 그런 링크가 없다 (wc -l /proc/net/*)
         bool ProcAt(int j) => (c[j] != "net" && ProcLinkNames.Any(x => May(j + 1, x))) || (endless && j == c.Count - 1 && (May(j, "kmsg") || May(j, "kcore")));
+        // i 번째가 /dev/shm 으로 가는 링크일 때, 그 뒤의 어떤 조각이 /dev 바로 아래일 수 있다. lo · hi 는 shm 폴더에서 내려간 깊이의 범위 (-1 = /dev)
+        bool ClimbsFromShm(int i)
+        {
+            int lo = 0, hi = 0;
+            for (var j = i + 1; j < c.Count && hi >= -1; j++)
+            {
+                if (c[j] == "..") { lo--; hi--; continue; }
+                if (lo <= -1) return true;
+                if (May(j, "..")) lo--; else lo++;
+                hi++;
+            }
+            return false;
+        }
         for (var i = 0; i < c.Count; i++)
         {
+            // shm 이 /run 바로 아래일 수 있다: /run/shm · /var/run/shm · /var/lock/../shm · 폴더를 모르는 상대 경로의 맨 앞
+            if (May(i, "shm") && (i == 0 ? !p.StartsWith('/') : May(i - 1, "run") || May(i - 1, "..")) && ClimbsFromShm(i)) return true;
             // 앞 조각이 .. 일 수 있다 → 이 조각이 / 바로 아래일 수 있다
             if (i == 0 ? p.StartsWith('/') : May(i - 1, ".."))
             {
@@ -278,7 +309,7 @@ public static partial class ReadOnlyCommands
                 else bad = (n.StartsWith("..", StringComparison.Ordinal) && n.Split('/').Any(c => c is "dev" or "proc")) || (!x.StartsWith('-') && _shInDev);   // /dev 안으로 cd 한 뒤의 상대 경로 (cwd 를 모를 때)
                 if (!bad && !namePattern)
                 {
-                    var bases = !cand.StartsWith('/') && (_shCwd == null || _shCdBases?.Any(b => b.Contains("..", StringComparison.Ordinal)) == true) ? _shCdBases : null;
+                    var bases = cand.StartsWith('/') ? null : _shCwd == null ? _shCdBases : ShCwdRetry() is { } retry ? new List<string> { retry } : null;
                     bad = ReachesDevice(cand, _shCwd, literalStar, quotedClose, endless) || (bases != null && bases.Any(b => ReachesDevice(cand, b, literalStar && !b.Contains('*'), quotedClose, endless)));
                 }
                 if (bad) { why = $"/dev 아래 장치(끝나지 않거나 열면 부작용이 있는 대상): {x}"; return false; }

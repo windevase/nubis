@@ -312,7 +312,9 @@ public static partial class ReadOnlyCommands
                 if (ShCdReachesDev(x, quotedClose)) _shInDev = true;
                 if (!ShAddCdBase(x)) lost = true;
             }
-            _shCwd = lost ? null : NextShCwd(a);
+            var next = lost ? null : NextShCwd(a);
+            _shCwdRaw = next == null ? null : a[0].StartsWith('/') ? a[0] : _shCwdRaw + "/" + a[0];   // 상대 cd 는 앞 폴더를 알 때만 next 가 있다
+            _shCwd = next;
             afterCd = true;
             return true;
         }
