@@ -93,8 +93,9 @@ public static partial class SftpRaw
     /// 쓰다 멈추면 부르는 쪽이 원래 내용으로 되돌리는 쓰기일 때만 — 그 닫기를 기다리기 전에 한 번 부르고, 닫기는 <see cref="CloseWaitMax"/> 까지 기다린다.
     /// 그래도 답이 없으면 <see cref="SftpStoppedCloseUnansweredException"/> (<see cref="CloseStoppedAsync"/>)
     /// </param>
+    /// <param name="openTimeout">여는 요청의 응답 제한 (null = 연결의 OperationTimeout)</param>
     internal static async Task UploadOverwriteAsync(SftpClient client, Stream input, string path, Action<ulong>? onProgress, CancellationToken ct,
-        Action? onTruncated = null, Action? onWaiting = null, Action? onSlowClose = null, Action? beforeRestore = null)
+        Action? onTruncated = null, Action? onWaiting = null, Action? onSlowClose = null, Action? beforeRestore = null, TimeSpan? openTimeout = null)
     {
         if (!UploadOverwriteSupported)
             throw new NotSupportedException("ISftpSession async pipelined write methods are not available in this SSH.NET version.");
@@ -102,7 +103,7 @@ public static partial class SftpRaw
         var opened = false;
         try
         {
-            await UploadCoreAsync(client, input, path, WriteTruncateFlags!, onProgress, ct, () => { opened = true; onTruncated?.Invoke(); }, onWaiting, onSlowClose, beforeRestore).ConfigureAwait(false);
+            await UploadCoreAsync(client, input, path, WriteTruncateFlags!, onProgress, ct, () => { opened = true; onTruncated?.Invoke(); }, onWaiting, onSlowClose, beforeRestore, openTimeout).ConfigureAwait(false);
         }
         catch (Exception ex) when (!opened && ex is not SftpException)
         {
@@ -146,7 +147,8 @@ public static partial class SftpRaw
         Action? onCreated,
         Action? onWaiting = null,
         Action? onSlowClose = null,
-        Action? beforeRestore = null)
+        Action? beforeRestore = null,
+        TimeSpan? openTimeout = null)
     {
         RequireAbsolute(path);
         ArgumentNullException.ThrowIfNull(client);
@@ -169,17 +171,16 @@ public static partial class SftpRaw
         }
         try
         {
-            Task<byte[]> openTask;
-            try
+            Task<byte[]> RequestOpen()
             {
-                openTask = (Task<byte[]>)OpenAsyncMethod!.Invoke(session, new object[] { path, flags!, CancellationToken.None })!;
+                try { return (Task<byte[]>)OpenAsyncMethod!.Invoke(session, new object[] { path, flags!, CancellationToken.None })!; }
+                catch (TargetInvocationException ex) when (ex.InnerException != null)
+                {
+                    ExceptionDispatchInfo.Capture(ex.InnerException).Throw();
+                    throw;
+                }
             }
-            catch (TargetInvocationException ex) when (ex.InnerException != null)
-            {
-                ExceptionDispatchInfo.Capture(ex.InnerException).Throw();
-                throw;
-            }
-            handle = await openTask.ConfigureAwait(false);
+            handle = await (openTimeout is { } wait ? RequestWithTimeout(client, wait, RequestOpen) : RequestOpen()).ConfigureAwait(false);
             ServerWriteGuard.App.Moved(client);
             onCreated?.Invoke();
 

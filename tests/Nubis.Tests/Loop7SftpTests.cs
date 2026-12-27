@@ -280,6 +280,8 @@ public class FakeSftp : DispatchProxy
     public int Opens { get; private set; }
     /// <summary>여는 요청의 답을 언제 주는가 — 서버는 받자마자 열고(만들고) 답만 늦는다</summary>
     public Func<Task>? OpenAnswer { get; set; }
+    /// <summary>여는 요청(동기)을 서버가 처리한 뒤 답 대신 나는 오류</summary>
+    public Func<string, Exception?> OpenError { get; set; } = _ => null;
     /// <summary>닫는 요청(비동기)의 답을 언제 주는가</summary>
     public Func<Task>? CloseAnswer { get; set; }
     /// <summary>지금 요청에 걸리는 응답 제한 (밀리초, 음수 = 없음)</summary>
@@ -312,7 +314,9 @@ public class FakeSftp : DispatchProxy
                 case "GetCanonicalPath": return Real((string)a![0]!);
                 case "RequestLStat": return Stat((string)a![0]!);
                 case "RequestSetStat": _modes[(string)a![0]!] = SftpRaw.ModeOf((SftpFileAttributes)a[1]!) & 0xFFF; return null;
-                case "RequestOpen": return Open((string)a![0]!, a[1]!.ToString()!);
+                case "RequestOpen":
+                    var opened = Open((string)a![0]!, a[1]!.ToString()!);
+                    return OpenError((string)a[0]!) is { } late ? throw late : opened;
                 case "RequestOpenAsync":
                     try
                     {

@@ -1,4 +1,6 @@
 {
   "서버가 새 파일을 만들라는 요청에 제때 답하지 않아 올리지 못했습니다: {0} — 서버에 빈 파일이 남았을 수 있으니 확인하세요.": "Not uploaded: the server did not answer the request to create the new file in time: {0} — an empty file may have been left on the server, so check it.",
-  "업로드를 취소했습니다. 서버가 새 파일을 만들라는 요청에 제때 답하지 않아 빈 파일이 남았을 수 있으니 확인하세요: {0}": "Upload cancelled. The server did not answer the request to create the new file in time, so an empty file may have been left — check it: {0}"
+  "업로드를 취소했습니다. 서버가 새 파일을 만들라는 요청에 제때 답하지 않아 빈 파일이 남았을 수 있으니 확인하세요: {0}": "Upload cancelled. The server did not answer the request to create the new file in time, so an empty file may have been left — check it: {0}",
+  "서버가 임시 파일을 만들라는 요청에 제때 답하지 않아 올리지 못했습니다: {0} (원래 파일은 그대로입니다) — 서버에 빈 임시 파일이 남았을 수 있으니 확인하세요: {1}": "Not uploaded: the server did not answer the request to create a temporary file in time: {0} (the original file is unchanged) — an empty temporary file may have been left on the server, so check it: {1}",
+  "업로드를 취소했습니다. 원래 파일은 그대로입니다. 서버가 임시 파일을 만들라는 요청에 제때 답하지 않아 빈 임시 파일이 남았을 수 있으니 확인하세요: {0}": "Upload cancelled. The original file is unchanged. The server did not answer the request to create a temporary file in time, so an empty temporary file may have been left — check it: {0}"
 }
