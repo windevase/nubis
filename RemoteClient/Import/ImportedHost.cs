@@ -102,6 +102,8 @@ public sealed record ImportedHost
     public string? Username { get; init; }
     /// <summary>점프 서버 (ProxyJump) — 같은 가져오기 결과 안의 다른 항목 Name 또는 "user@host:port" 형태 (비밀번호는 ImportMerge.CleanJumpSpec 으로 뗀 값)</summary>
     public string? JumpHost { get; init; }
+    /// <summary>JumpHost 의 이름은 같은 파일의 별칭이 언제나 먼저다 (ssh_config) — 다른 항목의 HostName 과 같아도 모호하지 않다</summary>
+    public bool JumpAliasFirst { get; init; }
     /// <summary>OS 설명 (AD operatingSystem 등). Windows 가 들어 있으면 RDP 로 추정한다</summary>
     public string? Os { get; init; }
     /// <summary>설명 · 출처 메모 (미리보기에 표시)</summary>

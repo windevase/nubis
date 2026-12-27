@@ -705,6 +705,7 @@ public static class SshConfigImport
             GroupIsDefault = true,
             Username = user,
             JumpHost = jump,
+            JumpAliasFirst = true,
             Note = note,
         };
     }

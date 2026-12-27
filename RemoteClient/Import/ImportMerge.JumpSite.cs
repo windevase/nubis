@@ -19,15 +19,55 @@ public static partial class ImportMerge
         public bool Standard { get; init; }
         /// <summary>사설 IP 가 같은 다른 이름의 배스천이 또 있다 (목록에서는 포트가 같거나 적지 않았을 때, 표에서는 적지 않은 포트만 다를 때) — 연결하더라도 어느 배스천을 거치는 서버인지 견줄 때 쓰지 않는다</summary>
         public bool Twins { get; init; }
-        /// <summary>포트를 적지 않았고 표에는 기본 포트가 아닌 서버 하나뿐인데, 목록에 같은 주소 · 다른 포트의 서버가 또 있다 — 연결하되 체크를 끈다</summary>
-        public bool OtherPort { get; init; }
+        /// <summary>고른 서버의 포트가 적은 것 · 뜻한 것과 다를 수 있다 — 연결하되 체크를 끈다</summary>
+        public PortDoubt OtherPort { get; init; }
+    }
+
+    /// <summary>
+    /// 점프 서버의 포트가 의심스러운 까닭. InList = 포트를 적지 않았고 표에는 기본 포트가 아닌 서버 하나뿐인데 목록에 같은 주소 · 다른 포트의 서버가 또 있음,
+    /// InTable = 포트를 적지 않은 호스트명이라 목록의 기본 포트 서버로 연결하는데 표에 포트가 다른 서버가 있음, Written = 이름으로 찾은 서버의 포트가 적은 포트와 다름
+    /// </summary>
+    private enum PortDoubt { None, InList, InTable, Written }
+
+    // ───────── 이름으로 찾기 ─────────
+
+    /// <summary>이름 색인에 넣는다 — 이름만으로도, 이름 · 포트("bastion:2222")로도 찾게</summary>
+    private static void AddNamed<T>(SiteMap<T> names, string name, Site site, T value, ServerId id, IEnumerable<int> ports) where T : class
+    {
+        names.Add(name, site, value, id);
+        foreach (var p in ports) names.Add(NamePort(name, p), site, value, id);
+    }
+
+    /// <summary>이름 · 포트의 키 (이름에는 줄바꿈이 없다)</summary>
+    private static string NamePort(string name, int port) => name + "\n:" + port.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+    /// <summary>이 줄의 서버에 접속하는 포트로 적을 수 있는 값: 등록할 포트, 외부 포트, 외부 포트로 등록하는 줄이면 내부 포트</summary>
+    private static IEnumerable<int> JumpPortsOf(ImportedHost h, ImportDefaults d)
+    {
+        var ports = new List<int> { h.Port ?? SplitHostPort(h.Address).Port ?? d.SshPort };
+        if (h.OuterPort is { } outer) ports.Add(outer);
+        if (h.PublicPort == true || h.PrivateAddress != null) ports.Add(h.PrivatePort ?? d.SshPort);
+        return ports.Distinct();
+    }
+
+    /// <summary>점프 서버 표기를 이름으로 찾는다: 적은 값 그대로 → 이름 · 포트 → 이름. wrongPort = 이름은 있지만 적은 포트의 서버가 아님</summary>
+    private static bool FindByName<T>(SiteMap<T> names, string spec, string site, out T? value, out bool sameSite, out bool wrongPort) where T : class
+    {
+        wrongPort = false;
+        if (names.TryFind(spec.Trim(), site, out value, out sameSite)) return true;
+        var (host, port) = ParseJumpSpec(spec);
+        if (host.Length == 0 || (port is { } p && names.TryFind(NamePort(host, p), site, out value, out sameSite))) return host.Length > 0;
+        if (!names.TryFind(host, site, out value, out sameSite)) return false;
+        wrongPort = port != null;
+        return true;
     }
 
     /// <summary>
     /// 점프 서버로 쓸 호스트를 찾는다: 표에서 공인 IP 까지 같은 것 → 목록에서 공인 IP 까지 같은 것 → 표 → 목록.
-    /// site = 이 점프 서버를 거칠 줄의 공인 IP ("" = 모름). 이름 · 주소가 같은 서버가 여러 곳에 있으면 같은 곳의 것만 고른다
+    /// site = 이 점프 서버를 거칠 줄의 공인 IP ("" = 모름). 이름 · 주소가 같은 서버가 여러 곳에 있으면 같은 곳의 것만 고른다.
+    /// aliasFirst = 표의 이름이 언제나 먼저 (ImportedHost.JumpAliasFirst)
     /// </summary>
-    private static JumpPick ResolveJumpTarget(string spec, string site, SiteMap<ImportedHost> names, AddressMap<ImportedHost> addresses, SshLookup existingSsh)
+    private static JumpPick ResolveJumpTarget(string spec, string site, bool aliasFirst, SiteMap<ImportedHost> names, AddressMap<ImportedHost> addresses, SshLookup existingSsh)
     {
         spec = spec.Trim();
         var (host, port) = ParseJumpSpec(spec);
@@ -35,18 +75,21 @@ public static partial class ImportMerge
         // IP 로 적은 점프 서버는 주소로 먼저 찾는다. 이름이 그 IP 인 다른 서버로 찾아도 사설 IP 로 적은 것이다
         var address = addresses.Find(host, port, site);
         ImportedHost? t = null;
-        var here = false;
-        var byName = !(IsIpLiteral(host) && address != null) && (names.TryFind(spec, site, out t, out here) || (host.Length > 0 && names.TryFind(host, site, out t, out here)));
-        if (byName) t = OnlyOne(t, address);
+        var (here, wrongPort) = (false, false);
+        var byName = !(IsIpLiteral(host) && address != null) && FindByName(names, spec, site, out t, out here, out wrongPort);
+        if (byName) t = aliasFirst ? t : OnlyOne(t, address);
         else if (address is { } a) (t, here) = (a.Value, a.SameSite);
         var found = byName || address != null;
-        if (found && here) return new JumpPick(t, true, byPrivateIp);
+        if (found && here && !wrongPort) return new JumpPick(t, true, byPrivateIp);
         var listed = ResolveJump(spec, site, existingSsh);
+        // 표에서 이름은 찾았지만 적은 포트의 서버가 아니면, 적은 포트의 서버가 목록에 있을 때 그것이다. 어느 쪽이든 체크를 끈다
+        if (wrongPort && t != null) return (listed is { Target: not null, OtherPort: PortDoubt.None } ? listed : new JumpPick(t, here, byPrivateIp)) with { OtherPort = PortDoubt.Written };
         // 공인 IP · 호스트명을 포트 없이 적었는데 표에는 다른 포트의 서버만 있고 목록에 SSH 기본 포트의 서버가 있으면 그것이다 (사설 IP 는 다른 지점의 것일 수 있어 표가 먼저다)
         var otherPort = !byName && !byPrivateIp && address is { Standard: false } && listed is { Standard: true, Target: not null };
+        if (otherPort && !IsIpLiteral(host)) return listed with { OtherPort = PortDoubt.InTable };   // 공인 IP 하나를 포트로 나눠 쓰는 NAT 와 달리, 호스트명은 배스천의 포트를 옮긴 표일 수 있다
         if (!found || otherPort || listed is { SameSite: true, Target: not null }) return listed;
         var unsure = !byName && t != null && address is { Standard: false } && addresses.HasOther(host, existingSsh.Addresses);
-        return new JumpPick(t, false, byPrivateIp) { OtherPort = unsure, Twins = unsure || (!byName && address is { PortTwins: true }) };
+        return new JumpPick(t, false, byPrivateIp) { OtherPort = unsure ? PortDoubt.InList : PortDoubt.None, Twins = unsure || (!byName && address is { PortTwins: true }) };
     }
 
     /// <summary>고른 점프 서버를 얼마나 믿을 수 있는가: Exact = 같은 지점임이 확실함, Sure = 다른 지점이라는 근거가 없음, Unsure = 연결하되 체크를 끄고 알림, Other = 비움</summary>
@@ -392,10 +435,7 @@ public static partial class ImportMerge
         /// 이 줄이 고른 점프 서버를 얼마나 믿을 수 있는가 — 점프 서버를 적은 방법과 관계없이 이 함수 하나로 정한다.
         /// maybeSame = 앞 줄이나 목록의 호스트와 이름 · 주소가 같고 공인 IP 만 다른 줄: 같은 서버면 등록하지 않으므로, 등록한다면 다른 지점의 서버다
         /// </summary>
-        public JumpTrust Judge(int row, bool maybeSame = false) =>
-            JudgeSite(row, maybeSame) is var trust && trust != JumpTrust.Other && _picks[row].OtherPort ? JumpTrust.Unsure : trust;
-
-        private JumpTrust JudgeSite(int row, bool maybeSame)
+        public JumpTrust Judge(int row, bool maybeSame = false)
         {
             var pick = _picks[row];
             if (pick.Target is not { } target) return JumpTrust.Other;
