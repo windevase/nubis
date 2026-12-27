@@ -225,7 +225,8 @@ internal static partial class McpImport
         r.Status == ImportStatus.New || (updateExisting && r.Status == ImportStatus.Existing && r.IsSelectable);
 
     /// <summary>
-    /// select 로 줄 고르기. select 가 비어 있으면 후보 전체.
+    /// select 로 줄 고르기. select 가 비어 있으면 같은 서버일 수 있는 줄(LikelySame)을 뺀 후보 전체.
+    /// 항목이 그런 줄과 다른 줄에 함께 맞으면 다른 줄만 고른다 (이름 · 주소가 같은 호스트를 두 번 등록하지 않게).
     /// 각 항목은 이름(표시 이름 · 원본 이름) · 주소 · "주소:포트" 와 대소문자 무시로 정확히 비교한다.
     /// 후보 중 어느 줄과도 맞지 않는 항목은 unmatched 로 돌려준다 (호출한 쪽이 오류로 알림).
     /// 이미 같은 값이라 갱신해도 바뀌지 않는 줄은 고른 줄에서 뺀다 (갱신 수에 세지 않고 승인 창에도 넣지 않음 — unmatched 도 아님).
@@ -233,7 +234,7 @@ internal static partial class McpImport
     public static (List<ImportRow> Selected, List<string> Unmatched) SelectRows(IReadOnlyList<ImportRow> rows, IReadOnlyList<string> select, bool updateExisting)
     {
         var candidates = rows.Where(r => IsCandidate(r, updateExisting)).ToList();
-        if (select.Count == 0) return (candidates.Where(ChangesAnything).ToList(), new List<string>());
+        if (select.Count == 0) return (candidates.Where(r => !r.LikelySame && ChangesAnything(r)).ToList(), new List<string>());
 
         // 줄 키(이름·주소·주소:포트, 대소문자 무시) → 줄 색인. 항목마다 후보 전체를 훑지 않는다 (5000줄 × 5000 항목 ≈ 3초였음)
         var index = new Dictionary<string, List<ImportRow>>(StringComparer.OrdinalIgnoreCase);
@@ -249,7 +250,8 @@ internal static partial class McpImport
         foreach (var spec in select)
         {
             if (!index.TryGetValue(spec, out var hits)) { unmatched.Add(spec); continue; }
-            foreach (var h in hits) picked.Add(h);
+            var sure = hits.Exists(h => !h.LikelySame);
+            foreach (var h in hits) if (!sure || !h.LikelySame) picked.Add(h);
         }
         // 원래 순서 유지
         return (candidates.Where(r => picked.Contains(r) && ChangesAnything(r)).ToList(), unmatched);
@@ -310,6 +312,9 @@ internal static partial class McpImport
         var upd = selected.Count(r => r.Status == ImportStatus.Existing);
         sb.AppendLine($"apply=true 로 부르면: 추가 {add}개 · 갱신 {upd}개" +
                       (updateExisting ? "" : " (Existing 은 update_existing=true 일 때만 이름·그룹·사용자명 갱신)"));
+        if (rows.Count(r => r.LikelySame && !picked.Contains(r)) is > 0 and var likely)
+            sb.AppendLine($"같은 서버일 수 있어 뺀 New {likely}개 (이름·주소·포트가 같고 공인 IP 만 다름, 메모 참고) — 다른 서버인지 사용자에게 확인하세요. " +
+                          "목록의 호스트와만 같으면 select 로 지정하고, 이 표의 앞 줄과 같으면 select 로 구별할 수 없어 가져오기 창에서 골라야 합니다.");
         AppendWarnings(sb, warnings);
         if (rows.Count > 0)
         {

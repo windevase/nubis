@@ -282,13 +282,13 @@ public partial class ImportHostsDialog : Window
             foreach (var row in _plan.Rows)
             {
                 row.PropertyChanged -= OnRowChanged;
-                if (row.IsSelectable) _choices[row.Source] = row.IsSelected;
+                if (row.IsSelectable) _choices[row.Origin ?? row.Source] = row.IsSelected;
             }
 
         _plan = ImportMerge.Plan(_source.Hosts, _existing, CurrentDefaults());
         foreach (var row in _plan.Rows)
         {
-            if (_choices.TryGetValue(row.Source, out var chosen)) row.IsSelected = chosen;
+            if (_choices.TryGetValue(row.Origin ?? row.Source, out var chosen)) row.IsSelected = chosen;
             row.PropertyChanged += OnRowChanged;
         }
         _searchTimer.Stop();

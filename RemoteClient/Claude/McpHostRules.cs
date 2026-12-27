@@ -217,6 +217,7 @@ internal static class McpHostRules
         bool Changed(string label) => HasChange(changes, label);
         var targetChanged = false;
         // 주소·포트·프로토콜은 접속 대상을 정하는 한 묶음 — 하나라도 바뀌었으면 셋을 함께 (한쪽만 옛 값이면 엉뚱한 서버·포트로 이어질 수 있음)
+        var addressBefore = original.Address;
         if (TargetLabels.Any(Changed))
         {
             if (original.Address != copy.Address || original.Port != copy.Port || original.Protocol != copy.Protocol)
@@ -233,7 +234,7 @@ internal static class McpHostRules
             !string.Equals(original.PublicIp, publicIpBefore, StringComparison.OrdinalIgnoreCase))
             targetChanged = true;
         if (targetChanged)
-            original.ResetDetectedOsOnTargetChange();
+            original.ResetDetectedOsOnTargetChange(addressBefore, publicIpBefore);
         // 위에서 반영한 프로토콜이 SSH 가 아니면 포트 포워딩 규칙도 지운다 (편집 창과 같음). 승인 창에 보인 개수와 달라도
         // (대기 중 편집 창에서 규칙을 바꿈) SSH 가 아닌 호스트의 규칙은 쓰이지 않으므로 같이 지운다
         ClearForwardsIfNotSsh(original);
