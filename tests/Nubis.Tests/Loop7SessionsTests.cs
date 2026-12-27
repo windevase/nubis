@@ -59,7 +59,7 @@ public class Loop7SessionsTests
         Assert.Matches(@"var identifiedPrompt = await tab\.Session\.IsAtIdentifiedPromptAsync\(\);", tool);
         Assert.Matches(@"CanAutoApproveTerminalInput\([^;]*?\bidentifiedPrompt, t =>", tool);
         var ssh = File.ReadAllText(Path.Combine(app, "Sessions", "SshSessionView.Info.cs"));
-        Assert.Matches(@"IsAtPromptAsync\(\) =>[^;]*TerminalCwd\.IsPromptLine\(", ssh);
+        Assert.Matches(@"IsAtPromptAsync\(\) =>[^;]*TerminalCwd\.IsCommandDone\(", ssh);
         Assert.Matches(@"IsAtIdentifiedPromptAsync\(\) =>[^;]*TerminalCwd\.IsRemoteShellPrompt\(", ssh);
     }
 

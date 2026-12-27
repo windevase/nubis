@@ -88,9 +88,9 @@ public sealed partial class SshSessionView
         return (name.Length > 60 ? name[..60] + "…" : name, false);
     }
 
-    /// <summary>화면에 셸 프롬프트가 보이는가 (명령이 끝났는지 — 호스트를 읽지 못하는 프롬프트도 포함)</summary>
+    /// <summary>화면에 셸 프롬프트가 보이는가 (명령이 끝났는지 — 호스트를 읽지 못하는 프롬프트와 PowerShell 프롬프트도 포함)</summary>
     public async Task<bool> IsAtPromptAsync() =>
-        _status == SessionStatus.Connected && TerminalCwd.IsPromptLine(await _term.ReadPromptScreenAsync(4));
+        _status == SessionStatus.Connected && TerminalCwd.IsCommandDone(await _term.ReadPromptScreenAsync(4));
 
     /// <summary>어느 서버의 것인지 읽히는 셸 프롬프트가 보이는가 (send_to_terminal 의 읽기 전용 자동 승인 조건)</summary>
     public async Task<bool> IsAtIdentifiedPromptAsync() =>
