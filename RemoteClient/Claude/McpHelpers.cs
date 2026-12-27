@@ -68,13 +68,32 @@ public static partial class McpHelpers
     /// <summary>
     /// wait_for_output 시작 때 '패턴이 이미 나와 있으니 바로 끝냄' 을 적용할지. 셸 프롬프트로 돌아와 있을 때(명령이 끝남)만 —
     /// 마지막 명령 이후 출력(OutputSinceLastCommand, 못 찾으면 마지막 '프롬프트+명령' 줄 뒤)에 패턴이 있으면 true.
+    /// 그보다 아래에 같은 사용자·호스트의 프롬프트에서 친 명령이 있으면 그 뒤만 본다 (OutputAfterSameHostCommand).
     /// 아직 실행 중이면 false: tail -f 의 첫 줄에 남은 옛 ERROR 등 '이미 있던' 일치로 끝내지 않고 새로 나타나길 기다린다.
     /// </summary>
     public static bool AlreadyPresentAtPrompt(string screen, string pattern, bool regex, bool atPrompt)
     {
         if (!atPrompt || pattern.Length == 0) return false;
         var recent = OutputSinceLastCommand(screen) ?? OutputAfterLastPromptCommand(screen);
+        // 둘 다 화면의 뒷부분이다 — 짧은 쪽이 더 나중 명령의 것
+        if (OutputAfterSameHostCommand(screen) is { } later && (recent == null || later.Length < recent.Length)) recent = later;
         return recent != null && CountMatches(recent, pattern, regex) > 0;
+    }
+
+    /// <summary>
+    /// 지금 프롬프트와 사용자·호스트가 같은 프롬프트에서 친 마지막 명령 줄 뒤의 출력 + 지금 프롬프트 줄. 없으면 null.
+    /// 명령이 git 상태나 폴더를 바꾸면 꼬리가 "(main)" → "(main *)" 로 달라져 글자 비교로는 그 줄을 놓치고 더 앞 명령의 출력까지 '이번 결과' 로 본다.
+    /// 사용자·호스트가 다른 줄(출력에 섞인 남의 프롬프트)과 명령 없이 Enter 만 친 줄은 세지 않는다.
+    /// </summary>
+    private static string? OutputAfterSameHostCommand(string screen)
+    {
+        var lines = ScreenLines(screen).Select(l => l.TrimEnd()).ToList();
+        while (lines.Count > 0 && lines[^1].Length == 0) lines.RemoveAt(lines.Count - 1);
+        if (lines.Count < 2 || TerminalCwd.LeadingPrompt(lines[^1]) is not { } now) return null;
+        var name = now.User + "@" + now.Host;
+        var idx = lines.FindLastIndex(lines.Count - 2, l => l.Contains(name, StringComparison.Ordinal) && TerminalCwd.LeadingPrompt(l) == now
+            && !TerminalCwd.IsPromptLine(l) && TerminalCwd.PromptUser(l) == null);
+        return idx < 0 ? null : string.Join("\n", lines.Skip(idx + 1)) + " ";
     }
 
     /// <summary>

@@ -162,6 +162,13 @@ public static class TerminalCwd
     internal static bool IsCommandDone(string screen) => IsPromptLine(screen) || IsPowerShellPromptLine(screen);
 
     /// <summary>
+    /// 커서 줄에 셸 프롬프트가 보이는가 — get_terminal_info 의 상태 줄용. 끝남 판정(IsCommandDone)에 zsh·fish 처럼 사용자만 읽히는 프롬프트를 더한 것.
+    /// 자동 승인에는 쓰지 않는다 (IsRemoteShellPrompt)
+    /// </summary>
+    internal static bool IsShellWaiting(string screen) =>
+        CursorLineHasText(screen) && (PromptUser(screen) != null || IsCommandDone(screen));
+
+    /// <summary>
     /// PowerShell 프롬프트의 경로: "C:\x" · "HKLM:\SOFTWARE" · "\\srv\share" · "Microsoft.PowerShell.Core\FileSystem::\\srv\share".
     /// 명령을 친 줄(McpHelpers.PromptCommandLine)과 돌아온 프롬프트가 같은 모양을 쓰게 한 곳에 둔다
     /// </summary>
