@@ -225,7 +225,7 @@ public class Loop7SftpTests
     }
 
     /// <summary>손으로 돌리는 시계</summary>
-    private sealed class ManualClock : TimeProvider
+    internal sealed class ManualClock : TimeProvider
     {
         private readonly List<ManualTimer> _timers = [];
         private TimeSpan _now;
@@ -233,13 +233,15 @@ public class Loop7SftpTests
         {
             var t = new ManualTimer(this, callback, state);
             t.Change(dueTime, period);
-            _timers.Add(t);
+            lock (_timers) _timers.Add(t);
             return t;
         }
         public void Advance(TimeSpan by)
         {
             _now += by;
-            foreach (var t in _timers.ToList()) t.FireIfDue();
+            List<ManualTimer> all;
+            lock (_timers) all = [.. _timers];
+            foreach (var t in all) t.FireIfDue();
         }
         private sealed class ManualTimer(ManualClock clock, TimerCallback callback, object? state) : ITimer
         {
@@ -270,6 +272,14 @@ public class FakeSftp : DispatchProxy
     public Func<Exception>? WriteError { get; set; }
     public Func<string, Exception?> RenameError { get; set; } = _ => null;
     public int Renames { get; private set; }
+    /// <summary>내용을 쓴 파일을 닫는 데 걸리는 시간 — 그 요청의 응답 제한보다 길면 (기다리지 않고 바로) 시간 초과가 된다</summary>
+    public TimeSpan CloseTakes { get; set; }
+    /// <summary>닫기가 시간 초과된 뒤로는 다른 요청에도 답하지 않는가</summary>
+    public bool StuckAfterLateClose { get; set; }
+    public int Opens { get; private set; }
+    /// <summary>지금 요청에 걸리는 응답 제한 (밀리초, 음수 = 없음)</summary>
+    public int Timeout { get; private set; } = -1;
+    private bool _stuck;
 
     public static (SftpClient Client, FakeSftp Server) Create()
     {
@@ -285,8 +295,14 @@ public class FakeSftp : DispatchProxy
     protected override object? Invoke(MethodInfo? m, object?[]? a)
     {
         lock (_gate)
+        {
+            if (_stuck && m!.Name.StartsWith("Request") || _stuck && m!.Name == "GetCanonicalPath") throw new SshOperationTimeoutException("stuck");
             switch (m!.Name)
             {
+                case "get_IsOpen": return true;
+                case "get_OperationTimeout": return Timeout;
+                case "set_OperationTimeout": Timeout = (int)a![0]!; return null;
+                case "RequestWrite": Write((byte[])a![0]!, (int)(ulong)a[1]!, (byte[])a[2]!, (int)a[3]!, (int)a[4]!).GetAwaiter().GetResult(); return null;
                 case "GetCanonicalPath": return Real((string)a![0]!);
                 case "RequestLStat": return Stat((string)a![0]!);
                 case "RequestSetStat": _modes[(string)a![0]!] = SftpRaw.ModeOf((SftpFileAttributes)a[1]!) & 0xFFF; return null;
@@ -311,6 +327,7 @@ public class FakeSftp : DispatchProxy
                     var r = m.ReturnType;
                     return r.IsValueType && r != typeof(void) ? Activator.CreateInstance(r) : null;
             }
+        }
     }
 
     private object Stat(string p)
@@ -324,6 +341,7 @@ public class FakeSftp : DispatchProxy
 
     private byte[] Open(string path, string flags)
     {
+        Opens++;
         var p = Real(path);
         var names = flags.Split(", ");
         if (names.Contains("CreateNew") && Files.ContainsKey(p)) throw new SftpException(StatusCode.Failure, "Failure");
@@ -348,8 +366,15 @@ public class FakeSftp : DispatchProxy
     private Exception? Close(byte[] handle)
     {
         _handles.Remove(BitConverter.ToInt32(handle), out var h);
-        if (!h.Wrote || !LoseOnClose(h.Path)) return null;
-        Files[h.Path] = [];
+        if (!h.Wrote) return null;
+        var lost = LoseOnClose(h.Path);
+        if (lost) Files[h.Path] = [];
+        if (Timeout >= 0 && CloseTakes.TotalMilliseconds > Timeout)
+        {
+            _stuck = StuckAfterLateClose;
+            return new SshOperationTimeoutException("close");
+        }
+        if (!lost) return null;
         return CloseAnswersOk ? null : new SftpException(StatusCode.Failure, "Failure");
     }
 }
