@@ -180,7 +180,7 @@ public partial class SftpPanel : UserControl
         var auth = _getAuth() ?? throw new InvalidOperationException(L.T("터미널 로그인이 끝난 뒤 사용할 수 있습니다.\n잠시 후 새로고침을 누르세요."));
         // 터미널이 끊겨 있거나 다시 연결하는 중이면 기다린다 — 그 사이 새로고침·편집 저장이 별도 로그인(OTP 창)을 띄우지 않게
         if (_getShell != null && _getShell() is not { IsConnected: true })
-            throw new InvalidOperationException(L.T("터미널 연결을 기다리는 중입니다. 터미널이 다시 연결된 뒤 새로고침을 누르세요."));
+            throw WaitingForTerminal();
         var old = _client;   // 터미널이 재연결돼 이미 끊긴 채널일 수 있다
         _client = null;
         _ = DisposeLater(old);
@@ -195,6 +195,9 @@ public partial class SftpPanel : UserControl
         _client = client;
         return client;
     }
+
+    private static InvalidOperationException WaitingForTerminal() =>
+        new(L.T("터미널 연결을 기다리는 중입니다. 터미널이 다시 연결된 뒤 새로고침을 누르세요."));
 
     /// <summary>SFTP 요청 하나의 응답 대기 한도 — 터미널 공유·sudo·별도 연결 모두 같은 값</summary>
     private static readonly TimeSpan SftpOperationTimeout = TimeSpan.FromSeconds(60);
@@ -234,6 +237,9 @@ public partial class SftpPanel : UserControl
                 if (_closed) throw new OperationCanceledException();   // 기다리는 동안 패널(탭)이 닫힘 — 별도 연결로 넘어가지 않는다
             }
         }
+
+        // 위에서 여는 동안(sudo 비밀번호 창이 떠 있는 동안 등) 터미널이 끊겼다 — 별도 로그인으로 넘어가지 않고 다시 연결되길 기다린다
+        if (_getShell != null && _getShell() is not { IsConnected: true }) throw WaitingForTerminal();
 
         // 2) 별도 연결 — 서버가 OTP 등을 요구하면 다시 묻는다.
         //    점프 서버를 거치는 호스트는 터미널 연결 공유로만 (점프 서버를 건너뛰고 직접 붙지 않게)

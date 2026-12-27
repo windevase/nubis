@@ -22,6 +22,8 @@ public partial class SftpPanel
     private int _connection;
     /// <summary>사용자를 바꿀 때 옛 채널이 닫히기를 기다리는 한도 — 서버가 세션 수를 빠듯하게 제한하면(MaxSessions 2) 자리가 나야 새 채널을 연다</summary>
     internal static TimeSpan OldChannelWait = TimeSpan.FromSeconds(2);
+    /// <summary>sudo 로 여는 동작 (테스트에서 바꿔 끼움)</summary>
+    internal Func<SshClient?, string, string, string?, Func<string, string?>, (SftpClient Client, string Home, string? Password)> OpenSudo { get; set; } = SudoSftp.Open;
     /// <summary>전송 중이라 상태줄에 못 띄운 알림 — 전송이 끝날 때 결과 문구에 붙인다</summary>
     private string? _pendingNotice;
 
@@ -98,7 +100,7 @@ public partial class SftpPanel
         try
         {
             var (client, home, password) = await Task.Run(() =>
-                SudoSftp.Open(shell, user, loginPassword, _sudoPassword, reason => Dispatcher.Invoke(() => AskSudoPassword(auth, user, reason))));
+                OpenSudo(shell, user, loginPassword, _sudoPassword, reason => Dispatcher.Invoke(() => AskSudoPassword(auth, user, reason))));
             if (connection != _connection)
             {
                 _ = DisposeLater(client);   // 옛 연결 위에 열렸다 — 새 셸은 로그인 계정이다

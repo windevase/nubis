@@ -510,7 +510,7 @@ public class Loop20RunAsTests
         Assert.Equal("/srv/d", SharedSftpClient.HomeOf(client));
         // 경로 없는 sftp_list 가 쓰는 기본 폴더 — 승인 창이 있어야 불리는 코드라 소스로 본다
         if (TestEnvironment.Source("Claude", "MainWindow.McpSftp.cs") is { } source)
-            Assert.Equal(2, source.Split("path.Length > 0 ? path : SharedSftpClient.HomeOf(c)").Length - 1);
+            Assert.Equal(4, source.Split("SharedSftpClient.FromHome(c, path)").Length - 1);   // 목록 · 읽기, 실제 경로 승인 앞뒤
     }
 
     private static string Tag(string command, string name) => command[command.IndexOf(name, StringComparison.Ordinal)..].Split('=')[0] + "=";

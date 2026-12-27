@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
@@ -16,7 +17,7 @@ namespace Nubis;
 ///  1) sudo -n 으로 비밀번호 없이 되는지 본다 (NOPASSWD).
 ///  2) 비밀번호가 필요하면 로그인 비밀번호 → (틀리면·없으면) 사용자 입력으로 sudo -k -S 를 확인한다.
 ///     확인은 입력을 닫은 채로 해서, 틀려도 1번만 실패한다 (계정 잠금·sudo 실패 누적 방지). 틀리면 같은 연결에서는 누가 부르든
-///     (패널 · MCP · 닫을 때의 업로드) 다시 보내지 않는다 (<see cref="Refused"/>).
+///     (패널 · MCP · 닫을 때의 업로드) 다시 보내지 않는다. 답이 없었던 것은 틀린 것이 아니므로 자동으로만 안 보낸다 (<see cref="Attempts"/>).
 ///  3) 확인한 비밀번호를 sftp-server 앞에 한 줄 보내 연다. -k 로 sudo 캐시를 무시해 항상 비밀번호를 읽게 한다
 ///     (캐시가 있으면 sudo 가 묻지 않아 비밀번호 줄이 SFTP 데이터로 들어가 깨진다).
 /// sudo 권한 없이 su - (root 비밀번호)로 전환한 경우는 지원하지 않는다 — su 는 비밀번호에 tty 가 필요해 SFTP 데이터가 깨진다.
@@ -85,6 +86,17 @@ public static class SudoSftp
         stderr.Contains("암호가 제공되지", StringComparison.Ordinal) ||
         stderr.Contains("비밀번호가 제공되지", StringComparison.Ordinal);
 
+    /// <summary>
+    /// 계정이 잠겨 비밀번호를 확인하지 못했나 (pam_faillock · pam_tally2 의 안내) — 맞는 비밀번호도 이렇게 실패한다.
+    /// 틀렸다는 글이 먼저 나왔으면 이번에 틀려서 잠긴 것이므로 틀린 비밀번호다
+    /// </summary>
+    internal static bool IsLocked(string stderr)
+    {
+        var at = new[] { "account is locked", "account locked", "account temporarily locked", "계정이 잠" }
+            .Select(p => stderr.IndexOf(p, StringComparison.OrdinalIgnoreCase)).Where(i => i >= 0).DefaultIfEmpty(-1).Min();
+        return at >= 0 && !IsWrongPassword(stderr[..at]);
+    }
+
     /// <summary>sudo 오류(stderr)를 사용자에게 보일 원인으로</summary>
     public static string Explain(string stderr)
     {
@@ -95,6 +107,7 @@ public static class SudoSftp
             return L.T("sudo 설정이 sftp-server 실행을 허용하지 않습니다.");
         if (s.Contains("must have a tty", StringComparison.OrdinalIgnoreCase) || s.Contains("requiretty", StringComparison.OrdinalIgnoreCase))
             return L.T("서버의 sudo 설정(requiretty)이 터미널 없는 실행을 막고 있습니다.");
+        if (IsLocked(s)) return L.T("서버가 계정을 잠가 두어 sudo 비밀번호를 확인하지 못했습니다.");
         if (IsWrongPassword(s)) return L.T("sudo 비밀번호가 틀렸습니다.");
         if (s.Contains("unknown user", StringComparison.OrdinalIgnoreCase))
             return L.T("서버에 없는 사용자입니다.");
@@ -121,39 +134,62 @@ public static class SudoSftp
     }
 
     /// <summary>서버와 주고받는 동작 (테스트에서 바꿔 끼움)</summary>
-    /// <param name="Connection">SSH 연결 — 틀린 비밀번호를 연결마다 기억한다</param>
+    /// <param name="Connection">SSH 연결 — 비밀번호 확인 결과를 연결마다 기억한다</param>
     /// <param name="Run">명령 실행</param>
     /// <param name="Check">(sftp-server 경로, 비밀번호) 확인</param>
     /// <param name="Start">(명령, 먼저 보낼 바이트) 로 SFTP 열기</param>
     internal sealed record Server(object Connection, Func<string, (int Exit, string Output, string Error)> Run,
         Func<string, string, (int Exit, string Output, string Error)> Check, Func<string, byte[]?, SftpClient> Start);
 
-    /// <summary>한 연결에서 sudo 가 거절한 (사용자, 비밀번호). 비밀번호는 연결마다 다른 키의 해시로만 남긴다</summary>
-    private sealed class Refused
+    /// <summary>비밀번호를 확인해 본 결과</summary>
+    private enum Attempt
     {
-        private readonly byte[] _key = RandomNumberGenerator.GetBytes(32);
-        private readonly System.Collections.Generic.HashSet<string> _seen = [];
-        private string Of(string user, string password) => user + ":" + Convert.ToHexString(HMACSHA256.HashData(_key, Encoding.UTF8.GetBytes(password)));
-        public bool Has(string user, string password) => _seen.Contains(Of(user, password));
-        public void Add(string user, string password) => _seen.Add(Of(user, password));
+        None,
+        /// <summary>통과한 적이 있다</summary>
+        Passed,
+        /// <summary>맞는지 모른다: 답이 없었거나, 통과했던 것이 거절됐다(글 없이 잠긴 계정). 자동으로는 다시 보내지 않고, 사용자가 직접 입력하면 보낸다</summary>
+        Unsure,
+        /// <summary>틀렸다 — 누가 부르든 다시 보내지 않는다</summary>
+        Refused,
     }
 
-    private static readonly ConditionalWeakTable<object, Refused> RefusedOn = new();
-
-    /// <summary>비밀번호를 한 번 확인한다. 이 연결에서 이미 거절된 것이면 보내지 않고 null. 동시에 부르면 차례로 — 같은 비밀번호를 겹쳐 보내지 않게</summary>
-    private static (int Exit, string Output, string Error)? CheckOnce(Server on, string user, string server, string password)
+    /// <summary>한 연결에서 확인해 본 (사용자, 비밀번호) 의 결과. 비밀번호는 연결마다 다른 키의 해시로만 남긴다</summary>
+    private sealed class Attempts
     {
-        var refused = RefusedOn.GetOrCreateValue(on.Connection);
-        lock (refused)
+        private readonly byte[] _key = RandomNumberGenerator.GetBytes(32);
+        private readonly Dictionary<string, Attempt> _seen = [];
+        private readonly HashSet<string> _passed = [];
+        public string Of(string user, string password) => user + ":" + Convert.ToHexString(HMACSHA256.HashData(_key, Encoding.UTF8.GetBytes(password)));
+        public Attempt this[string key] => _seen.GetValueOrDefault(key);
+        public void Passed(string key) { _seen[key] = Attempt.Passed; _passed.Add(key); }
+        public void Refused(string key) => _seen[key] = _passed.Contains(key) ? Attempt.Unsure : Attempt.Refused;
+        /// <summary>답이 없었다 — 통과한 적이 있는 비밀번호면 서버가 늦었을 뿐이므로 그대로 둔다</summary>
+        public void Unanswered(string key) { if (this[key] == Attempt.None) _seen[key] = Attempt.Unsure; }
+    }
+
+    private static readonly ConditionalWeakTable<object, Attempts> AttemptsOn = new();
+
+    /// <summary>
+    /// 비밀번호를 한 번 확인한다. 이 연결에서 이미 거절된 것이면(typed 가 아니면 맞는지 모르는 것도) 보내지 않고 Result 가 null, Before 가 그 까닭.
+    /// 동시에 부르면 차례로 — 같은 비밀번호를 겹쳐 보내지 않게
+    /// </summary>
+    /// <param name="typed">사용자가 방금 직접 입력한 비밀번호</param>
+    private static ((int Exit, string Output, string Error)? Result, Attempt Before) CheckOnce(Server on, string user, string server, string password, bool typed)
+    {
+        var attempts = AttemptsOn.GetOrCreateValue(on.Connection);
+        lock (attempts)
         {
-            if (refused.Has(user, password)) return null;
+            var key = attempts.Of(user, password);
+            var before = attempts[key];
+            if (before == Attempt.Refused || before == Attempt.Unsure && !typed) return (null, before);
             try
             {
                 var r = on.Check(server, password);
-                if (r.Exit != 0 && IsWrongPassword(r.Error)) refused.Add(user, password);
-                return r;
+                if (r.Exit == 0) attempts.Passed(key);
+                else if (!IsLocked(r.Error) && IsWrongPassword(r.Error)) attempts.Refused(key);
+                return (r, before);
             }
-            catch (SshOperationTimeoutException) { refused.Add(user, password); throw; }   // 보냈지만 답이 없다 — 틀렸을 수 있어 다시 보내지 않는다
+            catch (SshOperationTimeoutException) { attempts.Unanswered(key); throw; }
         }
     }
 
@@ -215,17 +251,22 @@ public static class SudoSftp
         foreach (var candidate in new[] { cachedPassword, loginPassword }.Distinct())
         {
             if (string.IsNullOrEmpty(candidate) || HasNewline(candidate)) continue;
-            if (CheckOnce(on, user, server, candidate) is not { } r) { lastError = ""; continue; }
+            var (checkedNow, before) = CheckOnce(on, user, server, candidate, typed: false);
+            if (checkedNow is not { } r)
+            {
+                if (before == Attempt.Refused) lastError = "";   // 맞는지 모르는 것은 틀렸다고 하지 않는다
+                continue;
+            }
             if (r.Exit == 0) { RequireQuiet(r.Output); password = candidate; break; }
             lastError = r.Error;
-            if (!IsWrongPassword(r.Error)) throw new SudoException(Explain(r.Error));
+            if (IsLocked(r.Error) || !IsWrongPassword(r.Error)) throw new SudoException(Explain(r.Error));
         }
         if (password == null)
         {
             var typed = askPassword(lastError == null ? "" : L.T("sudo 비밀번호가 틀렸습니다."))
                 ?? throw new SudoException(L.T("sudo 비밀번호 입력이 취소되었습니다."));
             if (HasNewline(typed)) throw new SudoException(L.T("sudo 비밀번호에 줄바꿈 문자를 사용할 수 없습니다."));
-            if (CheckOnce(on, user, server, typed) is not { } r) throw new SudoException(L.T("sudo 비밀번호가 틀렸습니다."));
+            if (CheckOnce(on, user, server, typed, typed: true).Result is not { } r) throw new SudoException(L.T("sudo 비밀번호가 틀렸습니다."));
             if (r.Exit != 0) throw new SudoException(Explain(r.Error));
             RequireQuiet(r.Output);
             password = typed;
