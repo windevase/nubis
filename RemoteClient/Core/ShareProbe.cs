@@ -20,19 +20,28 @@ internal static class ShareProbe
 
     private static readonly Dictionary<string, (Task Task, long Started)> Probes = new(StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>답을 기다리지 않고 확인만 시작한다 — 여러 공유를 한꺼번에 시작해 두면 모두 꺼져 있어도 기다리는 시간은 하나와 같다</summary>
+    internal static void Start(string path) => Probe(path);
+
     internal static bool Responds(string path)
+    {
+        var probe = Probe(path);
+        var left = Limit - TimeSpan.FromMilliseconds(Environment.TickCount64 - probe.Started);
+        return probe.Task.Wait(left > TimeSpan.Zero ? left : TimeSpan.Zero);
+    }
+
+    private static (Task Task, long Started) Probe(string path)
     {
         var root = Path.GetPathRoot(path) is { Length: > 0 } r ? r : path;
         (Task Task, long Started) probe;
         lock (Probes)
-            // 앞서 답하지 않은 확인이 아직 끝나지 않았으면 새로 띄우지 않는다 — 아래에서 남은 시간(없으면 0)만 기다린다
-            if (!Probes.TryGetValue(root, out probe) || probe.Task.IsCompleted)
+            // 앞서 답하지 않은 확인이 아직 끝나지 않았으면 새로 띄우지 않는다 — 남은 시간(없으면 0)만 기다린다. 방금 답한 것도 다시 묻지 않는다
+            if (!Probes.TryGetValue(root, out probe) || (probe.Task.IsCompleted && Environment.TickCount64 - probe.Started > Limit.TotalMilliseconds))
             {
                 var touch = Touch;
                 Probes[root] = probe = (Task.Factory.StartNew(() => { try { touch(root); } catch { } }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default),
                     Environment.TickCount64);
             }
-        var left = Limit - TimeSpan.FromMilliseconds(Environment.TickCount64 - probe.Started);
-        return probe.Task.Wait(left > TimeSpan.Zero ? left : TimeSpan.Zero);
+        return probe;
     }
 }

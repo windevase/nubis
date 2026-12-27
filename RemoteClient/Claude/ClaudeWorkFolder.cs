@@ -19,7 +19,7 @@ namespace Nubis;
 /// 내용은 폴더마다 한 번만 확인한다: 앱이 만든 것과 안전한 설정뿐이면 조용히, 아니면 사용자에게 물어서. 확인한 뒤에는 다른 사용자가 고칠 수 없는 동안 다시 묻지 않는다.
 /// </para>
 /// </summary>
-internal static class ClaudeWorkFolder
+internal static partial class ClaudeWorkFolder
 {
     /// <param name="Open">지금 다른 사용자가 고칠 수 있는 폴더·파일</param>
     /// <param name="Unverified">지금은 아니지만 예전에 심어 뒀을 수 있어 사용자가 확인해야 하는 파일</param>
@@ -31,7 +31,6 @@ internal static class ClaudeWorkFolder
         public bool Clean => Open.Count == 0 && Unverified.Count == 0;
     }
 
-    private const int MaxFiles = 2000;
     private const long MaxFileBytes = 1024 * 1024;
 
     // ClaudeGuard 도 이 목록으로 Claude 의 편집을 막는다 — 스스로 읽는 것이 늘면 여기만 고친다
@@ -64,6 +63,8 @@ internal static class ClaudeWorkFolder
     /// <param name="userConfigDir">함께 볼 사용자 전체 Claude 설정 폴더 (null 이면 보지 않음)</param>
     internal static Result Check(string dataDir, string workDir, bool? overridden = null, string? userConfigDir = null, string? profileDir = null)
     {
+        DataDirGuard.StartProbes(WorkFiles.Append(".claude").Select(n => Path.Combine(workDir, n))
+            .Concat(userConfigDir == null ? Array.Empty<string>() : UserFiles.Concat(UserDirs).Select(n => Path.Combine(userConfigDir, n))));
         var open = new List<string>();
         foreach (var dir in new[] { dataDir, workDir }) if (DataDirGuard.CanOthersWrite(dir)) open.Add(dir);
         // 확인을 남길 수 있는 조건(DataDirTrust.MarkReviewed)과 같은 범위 — 프로필 폴더를 쓰면 공통 폴더까지. 다르면 고를 수 없는 "읽고 시작" 을 권하게 된다
@@ -123,11 +124,27 @@ internal static class ClaudeWorkFolder
             real.Where(r => !typedReal.Any(t => Same(t, r.Dir))).ToList());
     }
 
-    /// <summary>링크·정션·subst 드라이브를 푼 실제 경로 (폴더 · 파일). 아직 없으면 있는 상위 폴더까지만 푼다. 링크가 네트워크로 가면 열지 않고 푼다</summary>
-    internal static string RealPath(string path) =>
-        NetworkLinkGuard.NetworkTarget(Path.GetFullPath(path)) is { } network ? DataDirTrust.KeyOf(network) :
-        File.Exists(path) ? DataDirTrust.KeyOf(McpHelpers.FinalPath(Path.GetFullPath(path))) :
-        DataDirTrust.KeyOf(Path.Combine(McpHelpers.FinalPath(ClaudeGuard.ExistingParent(path, out var below)), below));
+    /// <summary>
+    /// 링크·정션·subst 드라이브를 푼 실제 경로 (폴더 · 파일). 아직 없으면 있는 상위 폴더까지만 푼다. 링크가 네트워크로 가면 열지 않고 푼다.
+    /// 끊긴 링크는 가리키는 자리의 경로다 — 거기에 새로 만들면 링크가 살아난다. 순환하는 링크는 받은 경로 그대로
+    /// </summary>
+    internal static string RealPath(string path)
+    {
+        var full = DataDirTrust.KeyOf(path);
+        var links = new List<string>();
+        var end = full;
+        if (NetworkLinkGuard.NetworkTarget(full, links: links, enter: p => { end = p; return true; }) is { } network) return DataDirTrust.KeyOf(network);
+        end = DataDirTrust.KeyOf(end);
+        if (DataDirGuard.OnNetworkDrive(end) && !DataDirGuard.CanEnter(full)) return end;
+        var real = File.Exists(full) ? RawPath.Final(full) : Path.Combine(RawPath.Final(ClaudeGuard.ExistingParent(full, out var below)), below);
+        if (links.Count > 0 && DataDirTrust.KeyOf(real).Equals(full, StringComparison.OrdinalIgnoreCase))
+        {
+            var again = new List<string>();
+            NetworkLinkGuard.NetworkTarget(end, links: again);
+            return again.Count > 0 ? full : RealPath(end);   // 끝까지 풀었는데도 링크면 순환
+        }
+        return DataDirTrust.KeyOf(RawPath.Exact(real));
+    }
 
     /// <summary>
     /// 내용을 확인할 상위 폴더의 끝: 이 데이터 폴더, 이번에 준비한 공통 폴더, 의심 기록이 남은 데이터 폴더 중 가장 위.
@@ -196,7 +213,7 @@ internal static class ClaudeWorkFolder
         if (!DataDirGuard.CanEnter(dir)) return new() { dir };
         if (!Directory.Exists(dir)) return new();
         var open = UserFiles.Select(n => Path.Combine(dir, n)).Prepend(dir).Where(p => Exists(p) && OthersCanChange(p)).ToList();
-        var w = Walk(UserDirs.Select(n => Path.Combine(dir, n)), skipBulky: true);
+        var w = Walk(UserDirs.Select(n => Path.Combine(dir, n)).ToArray(), skimBulky: true);
         open.AddRange(w.Found.Where(OthersCanChange));
         // 직접 둔 폴더를 읽을 수 없으면 claude 도 읽지 못한다. 링크 너머면 남의 폴더일 수 있어 알린다
         var own = RealPath(dir) + "\\";
@@ -214,61 +231,6 @@ internal static class ClaudeWorkFolder
         var w = Walk(new[] { Path.Combine(workDir, ".claude") });
         incomplete = w.TooMany || w.Unreadable.Count > 0;
         return WorkFiles.Select(n => Path.Combine(workDir, n)).Where(Exists).Concat(w.Found).ToList();
-    }
-
-    /// <param name="Unreadable">읽을 수 없는 폴더</param>
-    private sealed record Walked(List<string> Found, bool TooMany, List<string> Unreadable);
-
-    /// <summary>도구가 만드는 큰 폴더 — 권한만 볼 때는 폴더 자신까지만 본다 (안의 것은 이 폴더의 권한을 물려받는다)</summary>
-    private static readonly HashSet<string> BulkyDirs = new(StringComparer.OrdinalIgnoreCase) { "node_modules", ".git", ".venv", "venv", "__pycache__" };
-
-    /// <summary>한 폴더에 파일이 너무 많을 때 먼저 볼 것: claude 가 지침으로 읽거나 실행하기 쉬운 파일</summary>
-    private static readonly HashSet<string> RiskyExtensions = new(StringComparer.OrdinalIgnoreCase)
-        { ".md", ".json", ".ps1", ".psm1", ".bat", ".cmd", ".exe", ".dll", ".sh", ".py", ".js", ".mjs", ".cjs", ".ts" };
-
-    private const int MaxNames = 20_000;
-
-    /// <summary>
-    /// 폴더들과 그 아래 모든 파일·폴더 (위쪽부터, 한도는 모두 합쳐 하나). 한도를 넘으면 폴더 · 링크 · 지침 · 실행 파일을 먼저 넣고, 더 열지 않은 폴더도 그 자신은 넣는다.
-    /// claude 는 링크·정션 안의 것도 읽으므로 따라간다 (같은 곳은 한 번만). 다른 사용자가 바꿀 수 있는 링크는 그것만으로 알릴 것이라 안을 열지 않는다
-    /// </summary>
-    /// <param name="skipBulky"><see cref="BulkyDirs"/> 의 안을 보지 않는다. 내용을 확인할 목록에는 쓰지 않는다 — 거기 심어 둔 지침이 빠진다</param>
-    private static Walked Walk(IEnumerable<string> roots, bool skipBulky = false)
-    {
-        var tooMany = false;
-        var found = new List<string>();
-        var unreadable = new List<string>();
-        var pending = new Queue<string>(roots);
-        var visited = pending.Where(r => Directory.Exists(r) && !IsLink(r)).Select(RealPath).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        while (pending.TryDequeue(out var path))
-        {
-            if (File.Exists(path)) { found.Add(path); continue; }
-            if (!Directory.Exists(path)) continue;
-            found.Add(path);
-            if (skipBulky && BulkyDirs.Contains(Path.GetFileName(path))) continue;
-            if (IsLink(path) && (OthersCanChange(path) || !visited.Add(RealPath(path)))) continue;
-            var room = MaxFiles - found.Count - pending.Count;
-            if (room <= 0) { tooMany = true; continue; }
-            try
-            {
-                var entries = new DirectoryInfo(path).EnumerateFileSystemInfos().Take(MaxNames).ToList();
-                if (entries.Count > room)
-                {
-                    tooMany = true;
-                    entries = entries.OrderBy(e => (e.Attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0 || RiskyExtensions.Contains(e.Extension) ? 0 : 1).Take(room).ToList();
-                }
-                foreach (var e in entries) pending.Enqueue(Path.Combine(path, e.Name));
-            }
-            catch (DirectoryNotFoundException) { }   // 끊긴 링크 · 그 사이 지워짐 — 읽을 것이 없다
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { unreadable.Add(path); }   // 읽을 수 없으면 믿지 않는다
-        }
-        return new Walked(found, tooMany, unreadable);
-    }
-
-    private static bool IsLink(string path)
-    {
-        try { return (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0; }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return true; }
     }
 
     private static bool IsProjectSettings(string workDir, string path) =>

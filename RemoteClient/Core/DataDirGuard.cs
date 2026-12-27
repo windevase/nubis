@@ -89,7 +89,7 @@ internal static class DataDirGuard
     /// path 가 링크·정션이고, 지나가는 링크나 실제 위치를 다른 사용자가 고칠 수 있는지 — 링크의 권한을 읽으면 링크 자신의 것만 나온다.
     /// 클라우드 파일처럼 링크가 아닌 재분석 지점은 false.
     /// 끊긴 링크(대상을 지우거나 옮김)는 읽을 것이 없으니 다른 사용자가 그 자리에 만들 수 있는지만 본다: 대상의 상위 폴더 중 있는 가장 가까운 것을 고칠 수 있으면 true.
-    /// 빠진 드라이브는 일반 사용자가 만들 수 없어 false (다시 꽂으면 그때의 권한으로 판단한다). 순환 · 풀 수 없는 볼륨 · 답하지 않는 공유는 true
+    /// 빠진 드라이브는 false: 드라이브 문자는 이 PC 에 디스크를 꽂거나 이미지를 마운트해야 생기고, 생긴 뒤의 점검은 그때의 권한으로 판단한다 (점검한 뒤에 생긴 것은 알지 못한다). 순환 · 풀 수 없는 볼륨 · 답하지 않는 공유는 true
     /// </summary>
     private static bool LinkLeadsToOpen(string path)
     {
@@ -101,7 +101,7 @@ internal static class DataDirGuard
             var reachable = Follow(full, links, out var end);
             if (links.Count == 0) return false;
             if (!reachable || links.Any(l => Grants(l, WriteMask))) return true;
-            var real = McpHelpers.FinalPath(full);
+            var real = RawPath.Final(full);
             if (!real.Equals(full, StringComparison.OrdinalIgnoreCase) && Exists(real)) return Grants(real, WriteMask);
             // 열지 못했다: 끊긴 링크이거나, 실제 경로를 얻을 수 없는 볼륨에 있다 (드라이브 문자가 없는 프로필 디스크 등 — 링크만 푼 경로로는 보인다)
             if (Exists(end)) return links.Contains(end, StringComparer.OrdinalIgnoreCase) || Grants(end, WriteMask);
@@ -118,14 +118,19 @@ internal static class DataDirGuard
     /// 링크를 끝까지 푼다 (end). 네트워크로 나가게 되면 거기까지의 링크가 모두 이 사용자의 것이고 공유가 제때 답할 때만 true —
     /// 남이 심은 링크를 따라 네트워크로 나가지 않고(자격 증명이 나간다), 꺼진 서버를 기다리느라 화면이 멈추지 않게
     /// </summary>
-    private static bool Follow(string full, List<string> links, out string end)
+    /// <param name="wait">false 면 공유의 답을 기다리지 않고 확인만 시작한다 (결과는 쓰지 않는다)</param>
+    private static bool Follow(string full, List<string> links, out string end, bool wait = true)
     {
         var last = full;
         var reachable = true;
         NetworkLinkGuard.NetworkTarget(full, links: links, enter: p =>
         {
             last = DataDirTrust.KeyOf(p);   // 링크를 푼 경로는 \ 로 끝날 수 있다
-            return reachable = DriveOf(p) is { DriveType: not DriveType.Network } || (!links.Any(l => Grants(l, WriteMask)) && ShareProbe.Responds(p));
+            if (DriveOf(p) is { DriveType: not DriveType.Network }) return reachable = true;
+            if (links.Any(l => Grants(l, WriteMask))) return reachable = false;
+            if (wait) return reachable = ShareProbe.Responds(p);
+            ShareProbe.Start(p);
+            return reachable = false;
         });
         end = last;
         return reachable;
@@ -138,6 +143,23 @@ internal static class DataDirGuard
         catch { return true; }   // 잘못된 경로 — 여는 쪽이 없는 것으로 본다
     }
 
+    /// <summary>곧 볼 경로들이 가는 네트워크 공유의 응답 확인을 한꺼번에 시작한다 — 하나씩 시작하면 꺼진 공유마다 한도만큼 기다린다. 남이 바꿀 수 있는 링크는 따라가지 않는다</summary>
+    internal static void StartProbes(IEnumerable<string> paths)
+    {
+        foreach (var path in paths.Take(MaxProbes))
+            try { Follow(DataDirTrust.KeyOf(path), new(), out _, wait: false); }
+            catch { }   // 잘못된 경로 — 볼 때 판단한다
+    }
+
+    private const int MaxProbes = 64;
+
+    /// <summary>드라이브 문자로 연결한 네트워크 폴더인지 (UNC 는 아님)</summary>
+    internal static bool OnNetworkDrive(string path)
+    {
+        try { return DriveOf(path) is { DriveType: DriveType.Network }; }
+        catch { return false; }
+    }
+
     private static bool Grants(string path, int mask)
     {
         try
@@ -146,9 +168,10 @@ internal static class DataDirGuard
             var drive = DriveOf(full);
             var network = drive is null or { DriveType: DriveType.Network };
             if (!network && drive!.DriveFormat is not ("NTFS" or "ReFS")) return true;
+            var native = RawPath.Native(full);
             FileSystemSecurity acl = Directory.Exists(full)
-                ? new DirectoryInfo(full).GetAccessControl(AccessControlSections.Access | AccessControlSections.Owner)
-                : new FileInfo(full).GetAccessControl(AccessControlSections.Access | AccessControlSections.Owner);
+                ? new DirectoryInfo(native).GetAccessControl(AccessControlSections.Access | AccessControlSections.Owner)
+                : new FileInfo(native).GetAccessControl(AccessControlSections.Access | AccessControlSections.Owner);
             bool IsOther(SecurityIdentifier sid) => network ? IsBroadGroup(sid) : !IsTrusted(sid);
             // 소유자는 권한 목록과 상관없이 권한을 다시 바꿀 수 있다
             if (acl.GetOwner(typeof(SecurityIdentifier)) is not SecurityIdentifier owner || IsOther(owner)) return true;
