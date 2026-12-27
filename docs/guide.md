@@ -682,7 +682,7 @@ Claude looks at the screen with `capture_screen` and works it like a person woul
 | Account | The same host or cloud-profile account as RDP (`DOMAIN\user`, `user@domain`, local accounts) |
 | Server setup (Windows) | A WinRM listener (`winrm quickconfig`, plus a certificate binding for HTTPS) and firewall rules for 5986/5985 |
 
-**What read-only auto-approve covers** — when auto-approve is on in [Settings → Claude](#1212-claude), only read-only commands like the ones below run without an approval prompt. It is an allow list: commands must contain printable ASCII only, must not include non-terminating/mutating flags, file reads are limited to allowlisted log locations, and anything ambiguous brings the prompt back.
+**What read-only auto-approve covers** — when auto-approve is on in [Settings → Claude](#1212-claude), only read-only commands like the ones below run without an approval prompt. It is an allow list: commands must contain printable ASCII only, must not include non-terminating/mutating flags, file reads are limited to allowlisted log locations, options of Linux tools must be known read-only options written with their exact names (abbreviations and rare options ask), only filters such as `grep` or `head` may follow a `|` (`echo y | dnf check-update` asks), and anything ambiguous brings the prompt back.
 
 | Kind | Runs without approval (examples) | Asks for approval (examples) |
 |---|---|---|

@@ -37,6 +37,7 @@ public static partial class ReadOnlyCommands
 
     /// <summary>
     /// lsof -D 는 장치 캐시 파일을 만들거나 고친다 (-Db경로 · -Du경로, 묶음 -nDb경로 포함). 값의 글자(-iUDP · -uDOMAIN · -FpcD · -sUDP:Idle)는 옵션이 아니다.
+    /// -k · -m · -A 는 지정한 파일을 커널 이름 목록 · 메모리 · AFS 이름 목록으로 읽으므로 함께 본다.
     /// -o · -s · -L 등은 뒤가 숫자 등이 아니면 값 없이 묶음이 이어지므로(-oDb경로) 계속 본다
     /// </summary>
     private static bool LsofDeviceCache(string x)
@@ -44,7 +45,7 @@ public static partial class ReadOnlyCommands
         if (!IsShortOpt(x)) return false;
         for (var k = 1; k < x.Length; k++)
         {
-            if (x[k] == 'D') return true;
+            if (x[k] is 'D' or 'k' or 'm' or 'A') return true;
             var rest = x[(k + 1)..];
             if ("cdFipu".Contains(x[k]) && rest.Length > 0 && rest[0] is not ('-' or '+')) return false;
             if (x[k] == 's' && (rest.StartsWith("TCP:", StringComparison.Ordinal) || rest.StartsWith("UDP:", StringComparison.Ordinal))) return false;
@@ -70,6 +71,10 @@ public static partial class ReadOnlyCommands
         }
         return false;
     }
+
+    /// <summary>systemctl status 의 -o/--output 은 저널 줄의 형식이다 → journalctl 과 같은 한 줄 형식만 (verbose · json 은 명령줄까지 낸다). list-* 의 json 은 유닛 표라 괜찮다</summary>
+    private static bool SystemctlOutputOk(List<string> a, string sub) =>
+        sub != "status" || OptionValues(a, "o", "tnp", "output").All(JournalOutputOk.Contains);
 
     /// <summary>
     /// systemctl show: 옵션은 -p/--property(=)/-pX · --value · --no-pager · -l/--full 만 (-P · --prop= · -ap 묶음 · -a 거부).
