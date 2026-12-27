@@ -397,7 +397,7 @@ public partial class SftpPanel
                 return DateTime.MaxValue;
             var opts = new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint, IgnoreInaccessible = true };
             return Directory.EnumerateFiles(dir, "*", opts)
-                .Select(File.GetLastWriteTimeUtc).DefaultIfEmpty(DateTime.MinValue).Max();
+                .Select(f => File.GetLastWriteTimeUtc(RawPath.Exact(f))).DefaultIfEmpty(DateTime.MinValue).Max();
         }
         catch { return DateTime.MaxValue; }   // 못 읽으면 지우지 않는다
     }

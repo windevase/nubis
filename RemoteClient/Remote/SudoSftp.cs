@@ -4,6 +4,7 @@ using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using Renci.SshNet;
@@ -87,7 +88,13 @@ public static class SudoSftp
         stderr.Contains("비밀번호가 제공되지", StringComparison.Ordinal);
 
     /// <summary>
-    /// 계정이 잠겨 비밀번호를 확인하지 못했나 (pam_faillock · pam_tally2 의 안내) — 맞는 비밀번호도 이렇게 실패한다.
+    /// "account is locked" · "account locked" · "account temporary locked" · "account has been locked" · "account is currently locked out" 등.
+    /// 모듈마다 조동사와 부사만 다르다. "will be locked" 같은 예고는 잠긴 것이 아니다
+    /// </summary>
+    private static readonly Regex LockNotice = new(@"\baccount (?:(?:is|was|has been) )?(?:(?:now|currently|temporarily|temporary) )?locked\b|계정이 잠", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    /// <summary>
+    /// 계정이 잠겨 비밀번호를 확인하지 못했나 (pam_faillock · pam_tally2 · Samba pam_winbind 의 안내) — 맞는 비밀번호도 이렇게 실패한다.
     /// 틀렸다는 글이 먼저 나왔으면 이번에 틀려서 잠긴 것이므로 틀린 비밀번호다. tty 가 없으면 sudo 는 PAM 의 안내(PAM_TEXT_INFO)를
     /// 표준 출력에 쓴다 — 표준 오류의 "try again" 과는 순서를 알 수 없으므로, 거기에 있으면 잠긴 것으로 본다
     /// </summary>
@@ -96,9 +103,8 @@ public static class SudoSftp
         return Says(stderr) || Says(stdout);
         static bool Says(string text)
         {
-            var at = new[] { "account is locked", "account locked", "account temporarily locked", "account temporary locked", "계정이 잠" }
-                .Select(p => text.IndexOf(p, StringComparison.OrdinalIgnoreCase)).Where(i => i >= 0).DefaultIfEmpty(-1).Min();
-            return at >= 0 && !IsWrongPassword(text[..at]);
+            var m = LockNotice.Match(text);
+            return m.Success && !IsWrongPassword(text[..m.Index]);
         }
     }
 
