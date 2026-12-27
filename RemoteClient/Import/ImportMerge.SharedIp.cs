@@ -53,7 +53,8 @@ public static partial class ImportMerge
     /// 그 줄은 사설 IP 로만 등록하고 공인 IP 는 어느 곳의 서버인지 구별할 때만 쓴다(SharedPublicIp).
     /// 공인 IP 가 접속 주소이고 적힌 포트가 그 공인 IP 에 연 외부 포트면(NAT 포트 포워딩) 그 주소 · 포트로만 등록한다 — 그 포트는 사설 IP 에 열려 있지 않다.
     /// 외부 포트인지는 열 이름이 정하고(ImportedHost.PublicPort), 열 이름으로 모르면("포트") 같은 공인 IP 의 줄들에 적힌 포트로 본다(LooksLikeNatPorts).
-    /// 목록과는 그 줄의 서버만 비교한다: 이미 사설 IP · 포트로 등록된 서버와 외부 포트를 다른 서버가 쓰는 줄은 사설 IP 로 등록하고, 다른 줄의 판정은 바꾸지 않는다.
+    /// 그 줄의 사설 IP 는 PrivateAddress 에 남긴다 (사설 IP 로 적은 점프 서버를 찾을 때 쓴다).
+    /// 목록과는 그 줄의 서버만 비교한다: 이미 사설 IP · 포트(외부 포트 또는 내부 포트)로 등록된 서버와 외부 포트를 다른 서버가 쓰는 줄은 사설 IP 로 등록하고, 다른 줄의 판정은 바꾸지 않는다.
     /// Notes = 줄마다 미리보기에 보일 이유 (없으면 null), Shared = 같은 호스트인지 볼 때 쓰지 않을 공인 IP
     /// </summary>
     private static (List<ImportedHost> Hosts, string?[] Notes, IReadOnlySet<string> Shared) DropSharedPublicIps(
@@ -105,9 +106,24 @@ public static partial class ImportMerge
         // 이 줄의 서버가 목록에 이미 사설 IP · 포트로 등록돼 있는가 (공인 IP 나 이름이 달라 다른 곳의 서버로 볼 호스트는 빼고)
         bool ListedByPrivate(ImportedHost h, IpPair p) => WrittenPort(h) is { } port
             && Listed(p.Private!, port, e => IpKey(e.EffectiveAddress) == p.Private && !IsOtherSite(new Site(p.Public, true), CleanText(h.Name), h.Address, e));
+        // 이 줄의 서버가 목록에 이미 사설 IP · 내부 포트로 등록돼 있는가 (공인 IP · 외부 포트로도 등록돼 있으면 그 호스트가 먼저).
+        // 공인 IP 가 다르면 다른 곳의 서버이고, 목록의 호스트가 공인 IP 를 모르면 이름으로 본다. 내부 포트를 모르는 줄은 같은 서버인지 알 수 없다
+        bool ListedByInner(ImportedHost h, IpPair p, bool sharedIp)
+        {
+            if (h.PublicPort != true || h.PrivatePort is not { } inner || WrittenPort(h) is not { } outer || Listed(p.Public, outer, e => !IsOtherServer(e, p, h.Name))) return false;
+            var proto = InferProtocol(h with { Port = inner });
+            var name = CleanText(h.Name).Trim();
+            return Listed(p.Private!, inner, e =>
+            {
+                if (e.Protocol != proto) return false;
+                var sameName = name.Length > 0 && e.Label.Trim().Equals(name, StringComparison.OrdinalIgnoreCase);
+                var site = SiteOf(e).Ip;
+                return site == p.Public || (site.Length == 0 && (sameName || (sharedIp && IsAddressName(name, h.Address))));
+            });
+        }
         // 외부 포트로 접속하는 줄인가 (마지막 조건 = 목록에 이미 이 공인 IP · 포트로만 등록된 서버: NAT 표의 한 줄만 다시 가져옴)
         bool IsNatRow(ImportedHost h, IpPair p) => h.PublicPort != false && WrittenPort(h) is { } port
-            && !rowPorts.IsShared(PortKey(p.Public, port)) && !Listed(p.Public, port, e => IsOtherServer(e, p, h.Name)) && !ListedByPrivate(h, p)
+            && !rowPorts.IsShared(PortKey(p.Public, port)) && !Listed(p.Public, port, e => IsOtherServer(e, p, h.Name)) && !ListedByPrivate(h, p) && !ListedByInner(h, p, true)
             && (h.PublicPort == true || natTables.Contains(p.Public)
                 || (port is not (22 or 3389) && Listed(p.Public, port, e => Addresses(e).All(a => IpKey(a) == p.Public))));
         for (var i = 0; i < list.Count; i++)
@@ -117,14 +133,20 @@ public static partial class ImportMerge
             if (p.Private == null || p.Private == p.Public) continue;
             var rowShared = rowIps.IsShared(p.Public) || dropped.Contains(p.Public);
             var other = rowShared ? null : users.GetValueOrDefault(p.Public)?.Find(e => IsOtherServer(e, p, h.Name));
-            if (!rowShared && other == null) continue;
+            if (!rowShared && other == null)
+            {
+                // 공인 IP 를 혼자 쓰는 서버도 이미 내부 포트로 등록돼 있으면 외부 포트로 한 번 더 등록하지 않는다
+                if (p.PublicFirst && ListedByInner(h, p, false))
+                    list[i] = h with { Address = h.PrivateIp!, PrivateIp = null, PublicIp = h.Address, Port = h.PrivatePort, PublicPort = false, PrivatePort = null, Name = IsAddressName(h.Name, h.Address) ? h.PrivateIp! : h.Name };
+                continue;
+            }
             shared.Add(p.Public);
 
             if (p.PublicFirst)
             {
                 if (IsNatRow(h, p))
                 {
-                    list[i] = h with { PrivateIp = null };
+                    list[i] = h with { PrivateIp = null, PrivateAddress = h.PrivateIp, Name = IsAddressName(h.Name, h.Address) ? h.PrivateIp! : h.Name };
                     notes[i] = L.F("공인 IP {0} 를 여러 서버가 포트로 나눠 쓰므로 이 주소와 포트로만 등록하고 사설 IP {1} 는 저장하지 않습니다.", p.Public, p.Private);
                     continue;
                 }
@@ -205,7 +227,7 @@ public static partial class ImportMerge
     private static Site KnownSite(HostEntry e) =>
         SiteOf(e) is { Ip.Length: > 0 } site ? site : IsPublicIp(IpKey(e.PrimaryAddress)) ? new Site(IpKey(e.PrimaryAddress), false) : Site.Unknown;
 
-    private static bool IsPublicIp(string address) => IPAddress.TryParse(address, out var ip) && !WinRmPolicy.IsPrivateOrLocal(ip);
+    internal static bool IsPublicIp(string address) => IPAddress.TryParse(address, out var ip) && !WinRmPolicy.IsPrivateOrLocal(ip);
 
     /// <summary>목록 호스트의 공인 IP (접속에 쓰는 값, 없으면 가져올 때 구별용으로 남긴 값)</summary>
     private static Site SiteOf(HostEntry e) =>

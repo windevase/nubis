@@ -25,6 +25,8 @@ public static partial class TableImport
         public bool UnnamedCell;
         /// <summary>머리글 없는 줄에 IP 가 더 있어 첫 번째만 주소로 씀</summary>
         public bool ExtraIp;
+        /// <summary>외부 포트만 적혀 있는데 공인 IP 를 몰라 그 포트를 버림</summary>
+        public bool OuterPort;
     }
 
     /// <summary>엑셀 대장에서 "값 없음" 으로 적는 표시 — 빈 칸으로 본다</summary>
@@ -42,7 +44,7 @@ public static partial class TableImport
 
         var name = Get(Field.Name);
         var picked = PickAddress(cells, section);
-        var (port, publicPort, privatePort) = PickPort(cells, section, ref picked);
+        var (port, publicPort, privatePort) = PickPort(cells, section, ref picked, notes, out var serverPort);
         var address = picked.Address;
         if (section.NoAddressColumn && name != null && LooksLikeAddress(name)) address = name;
 
@@ -50,7 +52,7 @@ public static partial class TableImport
         if (name == null && !map.ContainsKey(Field.Name)) name = Get(Field.Host) ?? picked.Other;
 
         var host = Build(name, address, port, Get(Field.Protocol), Get(Field.Group), Get(Field.User),
-                         Get(Field.Os), Get(Field.Note), Get(Field.Jump), notes);
+                         Get(Field.Os), Get(Field.Note), Get(Field.Jump), notes, serverPort);
         if (host == null || (picked.PrivateIp ?? picked.PublicIp) == null) return host;
         host = host with { PrivateIp = picked.PrivateIp, PublicIp = picked.PublicIp, PublicPort = publicPort, PrivatePort = privatePort == null ? null : ParsePort(privatePort) };
         // 포트 열이 비었고 공인 IP 칸에 붙여 적은 포트("1.1.1.1:10122")도 외부 포트다. 공인 IP 를 못 쓰게 되면 그 값을 그대로 쓴다
@@ -117,8 +119,9 @@ public static partial class TableImport
         cell.Any(char.IsWhiteSpace) && cell.Split(TokenSeparators, StringSplitOptions.RemoveEmptyEntries) is { Length: > 1 } words
         && words.Any(w => w.Any(char.IsLetter) && IpOf(w) == null);
 
+    /// <summary>serverPort = 종류(SSH · RDP)를 추측할 서버 자신의 포트 — 등록할 포트(portRaw)가 외부 포트여도 이것으로 정한다 (없으면 portRaw)</summary>
     private static ImportedHost? Build(string? name, string? addressRaw, string? portRaw, string? protoRaw, string? group,
-                                       string? user, string? os, string? note, string? jump, RowNotes notes)
+                                       string? user, string? os, string? note, string? jump, RowNotes notes, string? serverPort = null)
     {
         if (string.IsNullOrWhiteSpace(addressRaw)) return null;
         var addr = SplitAddress(AddressToken(addressRaw, out var spacedPort), out var pwInAddr);
@@ -134,7 +137,9 @@ public static partial class TableImport
         port ??= addr.Port ?? spacedPort;
 
         os = OneLine(CapMeta(os));
-        Protocol? proto = ParseProtocol(protoRaw) ?? addr.Scheme ?? InferProtocol(port, os);
+        Protocol? proto = ParseProtocol(protoRaw) ?? addr.Scheme ?? InferProtocol(serverPort == null ? port : ParsePort(serverPort) ?? port, os);
+        // 서버 자신의 포트를 아는데도 모르면 SSH — 외부 포트가 우연히 3389 여도 RDP 로 보지 않는다
+        if (serverPort != null && serverPort != portRaw && port != null && ParsePort(serverPort) != null) proto ??= Nubis.Protocol.Ssh;
 
         if (note != null && NoteHasSecret(CapMeta(note)!)) { notes.NoteSecret = true; note = null; }
         if (jump != null)

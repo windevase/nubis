@@ -137,19 +137,24 @@ public static partial class ImportMerge
                 }
             }
         }
-        // 고르지 않은 쪽(사설 · 공인) IP 로 적은 점프 서버도 찾는다. 접속 주소로 쓰는 줄이 먼저이고, 여러 서버가 같은 값이면 넣지 않는다
+        // 고르지 않은 쪽(사설 · 공인) IP 로 적은 점프 서버도 찾는다. 접속 주소로 쓰는 줄이 먼저이고, 여러 서버가 같은 공인 IP 면 넣지 않는다.
+        // 사설 IP 는 겹쳐도 넣는다 — 어느 곳의 것인지는 SiteMap 이 가리고, 빼면 목록에 있는 다른 지점의 배스천을 고르게 된다
         var others = new IpOwners();
-        var otherRows = list.Where(h => InferProtocol(h) == Protocol.Ssh && AddressError(h) == null)
-            .Select(h => (Host: h, Pair: PairOf(h))).Where(x => x.Pair.Private != null)
-            .Select(x => (x.Host, Ip: x.Pair.PublicFirst ? x.Pair.Private! : x.Pair.Public, Main: x.Pair.PublicFirst ? x.Pair.Public : x.Pair.Private!)).ToList();
-        foreach (var (_, ip, main) in otherRows) others.Add(ip, main);
-        foreach (var (h, ip, _) in otherRows)
+        var jumpRows = list.Where(h => InferProtocol(h) == Protocol.Ssh && AddressError(h) == null).Select(h => (Host: h, Pair: PairOf(h))).ToList();
+        foreach (var (_, p) in jumpRows)
+            if (p is { Private: not null, PublicFirst: false }) others.Add(p.Public, p.Private);
+        foreach (var (h, p) in jumpRows)
         {
-            if (others.IsShared(ip)) continue;
+            var hidden = h.PrivateAddress != null ? IpKey(h.PrivateAddress) : p.PublicFirst ? p.Private : p.Private != null && !others.IsShared(p.Public) ? p.Public : null;
+            if (hidden == null) continue;
             var port = h.Port ?? SplitHostPort(h.Address).Port ?? d.SshPort;
-            addrs.Add(ip, port);
-            importedJump.Add("a:" + ip, KnownSite(h), h);
-            importedJump.Add("a:" + PortKey(ip, port), KnownSite(h), h);
+            importedJump.Add("a:" + hidden, KnownSite(h), h);
+            // 외부 포트로 접속하는 줄의 사설 IP 에는 내부 포트가 열려 있다 ("10.0.0.10:22")
+            foreach (var pp in h.PublicPort == true || h.PrivateAddress != null ? new[] { h.PrivatePort ?? d.SshPort, port }.Distinct() : new[] { port })
+            {
+                addrs.Add(hidden, pp);
+                importedJump.Add("a:" + PortKey(hidden, pp), KnownSite(h), h);
+            }
         }
         SshLookup? existingSsh = null;
         var keptJump = new HashSet<object>(ReferenceEqualityComparer.Instance);    // 점프가 남는 가져온 줄
@@ -410,7 +415,7 @@ public static partial class ImportMerge
         var (label, group, username) = (target.Label, target.Group, target.Username);
         var name = CleanText(source.Name).Trim();
         // 이름 칸이 없어 파서가 주소를 이름으로 채운 줄("10.0.0.1")이면 사용자가 붙여 둔 이름을 주소로 덮지 않는다
-        if (name.Length > 0 && !IsAddressName(name, source.Address)) label = name;
+        if (name.Length > 0 && !IsAddressName(name, source.Address) && !IsAddressName(name, source.PrivateAddress ?? "")) label = name;
         // 가져온 그룹 정보가 없으면 기존 그룹을 지우거나 "앞에 붙일 이름" 만으로 바꾸지 않는다
         // ("모두 이 그룹으로" 를 고른 경우만 그 값으로). 파서가 붙인 기본 그룹("SSH config" · "ungrouped")도 그룹 정보가 아니다
         if (d.GroupOverride != null) group = CleanText(d.GroupOverride).Trim();
