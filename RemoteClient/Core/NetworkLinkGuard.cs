@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 
 namespace Nubis;
@@ -18,7 +19,8 @@ internal static class NetworkLinkGuard
     /// 루트부터 한 조각씩 보므로 앞 조각이 로컬로 확인된 뒤에만 다음 조각을 본다.
     /// linkTarget = 그 경로 자체가 링크면 대상, 아니면 null (테스트에서 바꿔 끼움)
     /// </summary>
-    public static string? NetworkTarget(string fullPath, Func<string, string?>? linkTarget = null)
+    /// <param name="links">지나온 링크의 경로를 넣을 목록 (볼륨 마운트 지점은 빼고)</param>
+    public static string? NetworkTarget(string fullPath, Func<string, string?>? linkTarget = null, ICollection<string>? links = null)
     {
         linkTarget ??= LinkTargetOf;
         var path = fullPath;
@@ -32,6 +34,7 @@ internal static class NetworkLinkGuard
                 // 볼륨 마운트 지점(Normalize 가 null)은 이 PC 의 디스크라 그대로 지나간다
                 if (part.Length > 3 && linkTarget(part) is { Length: > 0 } raw && Normalize(raw, part) is { } target)
                 {
+                    links?.Add(part);
                     var rest = end < 0 ? "" : path[end..];
                     if (!IsDrivePath(target)) return target.TrimEnd('\\') + rest;
                     next = Path.GetFullPath(target.TrimEnd('\\') + "\\" + rest.TrimStart('\\'));

@@ -44,12 +44,16 @@ internal static class DataDirTrust
         /// <summary>마지막으로 봤을 때 비어 있었다 — 내용이 생긴 다음 실행을 처음 보는 것으로 다룬다</summary>
         public bool Empty { get; set; }
         public List<string> Reviewed { get; set; } = new();
+        /// <summary>권한이 없어 읽을 수 없는 다른 기록(파일 이름) 중 이미 확인에 반영한 것 — 계속 읽을 수 없어도 실행할 때마다 다시 묻지 않는다</summary>
+        public List<string>? Denied { get; set; }
         /// <summary>settings.json 항목: 이 사용자가 마지막으로 저장한 표시 (SettingsSeal)</summary>
         public string? Seal { get; set; }
 
         [JsonIgnore] public bool Suspect => Exposed || Arrived;
         /// <summary>파일은 있는데 지금 읽지 못해(다른 프로그램이 잠금 · 접근 거부) 대신 만든 기록 — 실제 내용을 모른다. 깨진 파일은 해당하지 않는다</summary>
         [JsonIgnore] public bool Unreadable { get; init; }
+        /// <summary><see cref="Unreadable"/> 중 접근 거부 — 잠금과 달리 다음 실행에도 풀리지 않을 수 있다</summary>
+        [JsonIgnore] public bool AccessDenied { get; init; }
     }
 
     private static readonly object Gate = new();
@@ -73,7 +77,7 @@ internal static class DataDirTrust
 
     private static Record? ReadFile(string file, string key)
     {
-        var unreadable = false;
+        bool unreadable = false, denied = false;
         for (var attempt = 1; File.Exists(file); attempt++)
         {
             try
@@ -83,10 +87,10 @@ internal static class DataDirTrust
                 break;
             }
             catch (IOException) when (attempt < 3) { Thread.Sleep(50); }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { unreadable = true; break; }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { unreadable = true; denied = ex is UnauthorizedAccessException; break; }
             catch { break; }
         }
-        return File.Exists(file) ? new Record { Dir = key, Exposed = true, Epoch = 1, Unreadable = unreadable } : null;
+        return File.Exists(file) ? new Record { Dir = key, Exposed = true, Epoch = 1, Unreadable = unreadable, AccessDenied = denied } : null;
     }
 
     private static List<(string File, Record Record)> All()
@@ -100,15 +104,22 @@ internal static class DataDirTrust
     private static int LastEpoch(IEnumerable<Record> records) => records.Select(r => r.Exposed ? Math.Max(1, r.Epoch) : 0).DefaultIfEmpty().Max();
 
     /// <summary>이 폴더와 상위·하위 폴더가 아닌 곳이 마지막으로 열린 번호 (없으면 0). 상위 폴더의 기록은 항목마다 따로 본다</summary>
-    /// <param name="unknown">지금 읽지 못한 다른 기록이 있다 — 어느 폴더가 몇 번째로 열렸는지 모른다 (번호에는 넣지 않는다)</param>
+    /// <param name="unknown">지금 잠겨 있어 읽지 못한 다른 기록이 있다 — 어느 폴더가 몇 번째로 열렸는지 모른다 (번호에는 넣지 않는다)</param>
+    /// <param name="denied">권한이 없어 읽지 못한 다른 기록의 파일 이름</param>
     /// <param name="except">이 폴더 아래의 기록은 세지 않는다</param>
-    private static int ExposedElsewhere(string key, out bool unknown, string? except = null)
+    private static int ExposedElsewhere(string key, out bool unknown, out List<string> denied, string? except = null)
     {
         var all = All();
         var mine = SelfAndAncestors(key).Select(FileOf).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var below = key.TrimEnd('\\') + "\\";
         var locked = all.Where(x => x.Record.Unreadable && !mine.Contains(x.File)).ToList();
-        unknown = locked.Count > 0 && locked.Select(x => x.File).Except(OwnRecordFiles(key), StringComparer.OrdinalIgnoreCase).Any();
+        if (locked.Count > 0)
+        {
+            var own = OwnRecordFiles(key);
+            locked.RemoveAll(x => own.Contains(x.File));
+        }
+        unknown = locked.Any(x => !x.Record.AccessDenied);
+        denied = locked.Where(x => x.Record.AccessDenied).Select(x => Path.GetFileName(x.File)).ToList();
         return LastEpoch(all.Where(x => !x.Record.Unreadable && !mine.Contains(x.File) && !x.Record.Dir.StartsWith(below, StringComparison.OrdinalIgnoreCase)
             && (except == null || !x.Record.Dir.StartsWith(except + "\\", StringComparison.OrdinalIgnoreCase))).Select(x => x.Record));
     }
@@ -193,15 +204,19 @@ internal static class DataDirTrust
             var r = Read(key);
             // 이 폴더의 기록을 지금 읽지 못한다 — 비어 있었는지 · 어디까지 봤는지 모르므로 이번 실행은 의심하고, 기록은 그대로 두어 다음 실행이 판단한다
             if (r is { Unreadable: true }) { Unsaved.Add(key); return; }
-            var elsewhere = ExposedElsewhere(key, out var unknown);
+            var elsewhere = ExposedElsewhere(key, out var unknown, out var denied);
             var empty = !HasContent(key);
-            // 다른 기록을 읽지 못하면 그 사이 새로 열린 폴더가 있는지 모른다 — 이번 실행만 의심하고, 본 것으로도 옮겨 온 것으로도 남기지 않는다
+            // 다른 기록이 잠겨 있으면 그 사이 새로 열린 폴더가 있는지 모른다 — 이번 실행만 의심하고, 본 것으로도 옮겨 온 것으로도 남기지 않는다
             if (unknown && !empty) { Unsaved.Add(key); return; }
-            if (r == null ? !overridden && elsewhere == 0 : empty ? r.Empty : !r.Empty && elsewhere <= r.Seen) return;
+            // 접근 거부는 잠금과 달리 저절로 풀리지 않는다 — 처음 보는 것이면 옮겨 온 것으로 보고 한 번만 확인한다. 다시 읽히면 목록에서 빼, 또 거부되면 다시 확인한다
+            var known = r?.Denied ?? new List<string>();
+            var newlyDenied = denied.Except(known, StringComparer.OrdinalIgnoreCase).Any();
+            var sameDenied = !newlyDenied && known.Count == denied.Count;
+            if (r == null ? !overridden && elsewhere == 0 && !newlyDenied : empty ? r.Empty : !r.Empty && elsewhere <= r.Seen && sameDenied) return;
             // 본 번호(Seen)에는 다른 계정의 프로필도 넣는다 — 공통 폴더의 확인이 끝난 뒤에 그 번호가 새로 열린 것으로 보이지 않게
-            var arrivedFrom = SharedUsersDir(key) is { } users ? ExposedElsewhere(key, out _, except: users) : elsewhere;
+            var arrivedFrom = SharedUsersDir(key) is { } users ? ExposedElsewhere(key, out _, out _, except: users) : elsewhere;
             // 비어 있는 채로만 본 이 폴더 자신의 기록은 아는 폴더로 치지 않는다 (열린 기록이 하나도 없는 PC 에서도 복사해 넣은 것을 확인한다)
-            var fromElsewhere = arrivedFrom > (r?.Seen ?? 0) || !SelfAndAncestors(key).Skip(r is { Empty: true } ? 1 : 0).Any(k => Read(k) != null);
+            var fromElsewhere = newlyDenied || arrivedFrom > (r?.Seen ?? 0) || !SelfAndAncestors(key).Skip(r is { Empty: true } ? 1 : 0).Any(k => Read(k) != null);
             if (r is { Empty: true } && !empty)
             {
                 r.Reviewed.Clear();
@@ -217,6 +232,7 @@ internal static class DataDirTrust
             }
             r.Seen = empty ? 0 : elsewhere;
             r.Empty = empty;
+            r.Denied = empty || denied.Count == 0 ? null : denied;   // 비어 있을 때 본 것은 확인한 것이 아니다
             if (!Write(key, r)) Unsaved.Add(key);
         }
     }

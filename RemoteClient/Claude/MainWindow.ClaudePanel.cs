@@ -193,7 +193,7 @@ public partial class MainWindow
             "Nubis", L.T("읽지 않고 시작"), L.T("모두 내가 만든 것 — 읽고 시작"), icon: MessageBoxImage.Warning, detail: string.Join("\n", check.Unverified));
         if (choice < 0) return false;
         if (choice == 1 && !ClaudeWorkFolder.Accept(ClaudeWorkDir))
-            Toast.Show(L.T("확인한 것을 저장하지 못해, 이번에는 작업 폴더의 Claude 설정을 읽지 않고 시작합니다."), ToastKind.Warning, 8000);
+            Toast.Show(L.F("확인한 것을 저장하지 못해, 이번에는 작업 폴더의 Claude 설정을 읽지 않고 시작합니다. 이 폴더의 기록 파일을 읽고 쓸 수 있는지 확인하세요: {0}", DataDirTrust.StoreDir), ToastKind.Warning, 8000);
         return _claudeFolderAccepted = true;
     }
 

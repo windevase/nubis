@@ -11,5 +11,5 @@
   "{0}  (너무 길어 확인할 수 없으므로 되돌립니다)": "{0}  (too long to check, so it is reverted)",
   "읽지 않고 시작": "Start without reading them",
   "모두 내가 만든 것 — 읽고 시작": "I wrote them all — read and start",
-  "확인한 것을 저장하지 못해, 이번에는 작업 폴더의 Claude 설정을 읽지 않고 시작합니다.": "Your confirmation could not be saved, so Claude starts without reading the settings in the working folder this time."
+  "확인한 것을 저장하지 못해, 이번에는 작업 폴더의 Claude 설정을 읽지 않고 시작합니다. 이 폴더의 기록 파일을 읽고 쓸 수 있는지 확인하세요: {0}": "Your confirmation could not be saved, so Claude starts without reading the settings in the working folder this time. Check that the record files in this folder can be read and written: {0}"
 }

@@ -20,6 +20,7 @@ public sealed class DataDirUnavailableException(string dir, Exception inner) : I
 /// - 이미 있는 폴더는 Nubis 파일만 들어 있을 때 좁힌다 (다른 용도로 함께 쓰는 폴더의 권한은 바꾸지 않는다)
 /// - 좁히기 전에 열려 있었다는 것은 <see cref="DataDirTrust"/> 에 영구히 남긴다. 그런 폴더의 settings.json 은 <see cref="SettingsSeal"/> 이 맞을 때만
 ///   실행 경로 설정을 믿고, Claude 작업 폴더의 내용은 사용자가 확인할 때까지 읽지 않는다 (ClaudeWorkFolder)
+/// - 기본 위치가 정션으로 프로필 밖에 있으면 권한은 그대로 두고 확인만 똑같이 한다 (<see cref="PrepareDefault"/>)
 /// - 네트워크 폴더(관리 그룹의 권한을 지우게 된다)와 이동식 드라이브(다른 PC 의 내 계정이 열지 못하게 된다)는 좁히지 않는다
 /// </summary>
 internal static class DataDirGuard
@@ -79,9 +80,31 @@ internal static class DataDirGuard
     /// <summary>
     /// 다른 사용자가 이 폴더·파일(폴더면 새로 생길 하위 항목 포함)을 고칠 수 있는지: 소유자가 남이거나 쓰기 권한이 있음, 권한이 없는 파일 시스템(FAT · exFAT).
     /// 권한을 읽지 못하면 true. 신뢰 판단은 모두 이 함수를 쓴다 (설정 · Claude 작업 폴더).
-    /// 네트워크 경로에서는 넓은 그룹만 다른 사용자로 본다 — 회사의 폴더 리디렉션은 관리 그룹이 다양해 기본 위치를 쓰는 사용자에게 늘 경고가 뜬다
+    /// 네트워크 경로에서는 넓은 그룹만 다른 사용자로 본다 — 회사의 폴더 리디렉션은 관리 그룹이 다양해 기본 위치를 쓰는 사용자에게 늘 경고가 뜬다.
+    /// 링크·정션이면 링크 자신과 가리키는 곳을 모두 본다
     /// </summary>
-    internal static bool CanOthersWrite(string path) => Grants(path, WriteMask);
+    internal static bool CanOthersWrite(string path) => Grants(path, WriteMask) || LinkLeadsToOpen(path);
+
+    /// <summary>
+    /// path 가 링크·정션이고, 지나가는 링크나 실제 위치를 다른 사용자가 고칠 수 있는지 — 링크의 권한을 읽으면 링크 자신의 것만 나온다.
+    /// 가리키는 곳이 없거나 풀 수 없으면 true (다른 사용자가 그 자리에 만들 수 있다). 클라우드 파일처럼 링크가 아닌 재분석 지점은 false.
+    /// 링크가 모두 이 사용자의 것일 때만 가리키는 곳을 연다 — 남이 심은 링크를 따라 네트워크로 나가지 않게
+    /// </summary>
+    private static bool LinkLeadsToOpen(string path)
+    {
+        try
+        {
+            var full = DataDirTrust.KeyOf(path);
+            if ((File.GetAttributes(full) & FileAttributes.ReparsePoint) == 0) return false;
+            var links = new List<string>();
+            NetworkLinkGuard.NetworkTarget(full, links: links);
+            if (links.Count == 0) return false;
+            if (links.Any(l => Grants(l, WriteMask))) return true;
+            var real = McpHelpers.FinalPath(full);
+            return real.Equals(full, StringComparison.OrdinalIgnoreCase) || Grants(real, WriteMask);
+        }
+        catch { return true; }
+    }
 
     private static bool Grants(string path, int mask)
     {
@@ -135,6 +158,36 @@ internal static class DataDirGuard
         }
         if (CanOthersWrite(dir)) DataDirTrust.MarkExposed(dir);
         DataDirTrust.NoteArrival(dir, overridden: true);
+    }
+
+    /// <summary>
+    /// 기본 위치(%APPDATA%\Nubis · 로그인 프로필)를 쓰기 전에. 보통은 옮겨 온 것인지만 본다. 정션 등으로 실제 위치가 프로필 밖이면(<see cref="LeftProfile"/>)
+    /// NUBIS_DATA_DIR 폴더처럼 열려 있다는 것을 기록해 설정을 확인하고 시작할 때 알린다. 사용자가 직접 정한 권한이라 좁히지는 않는다
+    /// </summary>
+    internal static void PrepareDefault(string dir, string? profileDir = null)
+    {
+        if (LeftProfile(dir, profileDir))
+        {
+            lock (Prepared) Prepared.Add(DataDirTrust.KeyOf(dir));
+            if (Directory.Exists(dir) && CanOthersWrite(dir)) DataDirTrust.MarkExposed(dir);
+        }
+        DataDirTrust.NoteArrival(dir, overridden: false);
+    }
+
+    /// <summary>
+    /// 이 경로의 실제 위치가 사용자 프로필 밖의 로컬 디스크인지 — 프로필 권한으로 보호된다고 볼 수 없어 지금 권한을 봐야 한다. 폴더 리디렉션(네트워크)은 해당하지 않는다.
+    /// 프로필 폴더 자체가 정션이어도(C:\Users\나 → D:\나) 밖으로 본다: 실제 권한만 확인하므로 제대로 보호된 폴더면 달라지는 것이 없다
+    /// </summary>
+    internal static bool LeftProfile(string path, string? profileDir = null)
+    {
+        try
+        {
+            var profile = profileDir ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            var real = ClaudeWorkFolder.RealPath(path);
+            if (profile.Length == 0 || (real + "\\").StartsWith(profile.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase)) return false;
+            return DriveOf(real) is { DriveType: not DriveType.Network };
+        }
+        catch { return true; }
     }
 
     private static bool CanNarrow(string dir)

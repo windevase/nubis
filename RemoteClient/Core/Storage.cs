@@ -53,7 +53,7 @@ public static class AppPaths
     public static string HostsFile => Path.Combine(DataDir, "hosts.json");
     public static string KnownHostsFile => Path.Combine(DataDir, "known_hosts.json");
 
-    /// <summary>NUBIS_DATA_DIR 로 폴더를 바꿨는지 (그 폴더만 권한을 확인·보호한다 — DataDirGuard)</summary>
+    /// <summary>NUBIS_DATA_DIR 로 폴더를 바꿨는지 (그 폴더만 권한을 좁힌다 — DataDirGuard)</summary>
     internal static bool IsOverridden => OverrideDir != null;
 
     private static string Ensure(string dir)
@@ -61,7 +61,7 @@ public static class AppPaths
         try
         {
             if (OverrideDir != null) DataDirGuard.Prepare(dir);
-            else DataDirTrust.NoteArrival(dir, overridden: false);   // 열려 있던 NUBIS_DATA_DIR 폴더에서 기본 위치로 옮겨 온 것일 수 있다
+            else DataDirGuard.PrepareDefault(dir);   // 열려 있던 NUBIS_DATA_DIR 폴더에서 기본 위치로 옮겨 온 것이거나, 정션으로 프로필 밖에 둔 것일 수 있다
             Directory.CreateDirectory(dir);
             // 다른 PC 나 다시 설치하기 전의 Windows 에서 권한을 좁힌 폴더는 열 수 없다 — 빈 목록으로 시작해 아무것도 저장하지 못하는 대신 이유를 알린다
             if (OverrideDir != null) _ = Directory.EnumerateFileSystemEntries(dir).Any();
@@ -1018,15 +1018,21 @@ public static class SettingsStore
     /// 공통 설정은 false: 사용자가 settings.json 을 직접 고치다 틀려도 예전(로그인이 켜진) 설정으로 되돌아가지 않고 기본값으로.
     /// 로그인 설정이 없는 계정별 프로필 설정은 true (직전 저장본으로 복구)
     /// </param>
-    internal static AppSettings Load(string path, out bool failed, bool restoreBackup = false)
+    /// <param name="overridden">NUBIS_DATA_DIR 로 정한 폴더인지 (테스트용, null = 지금 설정)</param>
+    /// <param name="profileDir">사용자 프로필 폴더 (테스트용, null = 지금 사용자)</param>
+    internal static AppSettings Load(string path, out bool failed, bool restoreBackup = false, bool? overridden = null, string? profileDir = null)
     {
         var s = SafeFile.Load(path, Parse, () => new AppSettings(), out failed, restoreBackup);
         // 프로필 설정(restoreBackup)의 로그인 설정은 아무도 읽지 않는다 — 예전 버전이 남긴 사본을 확인해 달라고 묻지 않게 먼저 비운다
         if (restoreBackup) StripGlobalOnly(s);
-        // 기본 위치는 프로필 권한으로 보호된다 — 열려 있던 폴더에서 옮겨 왔을 때만 확인한다
-        if (!failed) DropUntrusted(path, s, AppPaths.IsOverridden ? DataDirGuard.MayBeTampered(path) : DataDirTrust.NeedsReview(path));
+        // 기본 위치는 프로필 권한으로 보호된다 — 열려 있던 폴더에서 옮겨 왔거나 실제로는 프로필 밖에 있을 때만 확인한다
+        if (!failed) DropUntrusted(path, s, NeedsSeal(path, overridden, profileDir) ? DataDirGuard.MayBeTampered(path) : DataDirTrust.NeedsReview(path));
         return s;
     }
+
+    /// <summary>프로필 권한으로 보호된다고 볼 수 없는 settings.json 인지 — 지금 권한을 보고, 저장한 표시를 데이터 폴더 밖에도 남긴다</summary>
+    private static bool NeedsSeal(string path, bool? overridden = null, string? profileDir = null) =>
+        (overridden ?? AppPaths.IsOverridden) || DataDirGuard.LeftProfile(path, profileDir);
 
     /// <summary>다른 사용자가 고쳤을 수 있는 settings.json 이면, 이 사용자가 저장한 것이 아닌 실행 경로·보안 설정을 되돌린다 (되돌린 값의 목록)</summary>
     internal static List<SettingsSeal.Change> DropUntrusted(string path, AppSettings s, bool mayBeTampered)
@@ -1200,7 +1206,7 @@ public static class SettingsStore
                 throw new IOException(SafeFile.BlockedSaveMessage(path, L.F("{0} 을(를) 읽지 못했고 원본 사본도 만들지 못해, 덮어쓰지 않도록 저장하지 않았습니다.", Path.GetFileName(path))));
             settings.TrustSeal = SettingsSeal.Create(settings);
             SafeFile.WriteDurable(path, new UTF8Encoding(false).GetBytes(JsonSerializer.Serialize(settings, WriteOptions)), keepBackup);
-            if (AppPaths.IsOverridden) SettingsSeal.Remember(path, settings);
+            if (NeedsSeal(path)) SettingsSeal.Remember(path, settings);
             LastWriteError = null;
             _lastLoggedError = null;
             return true;
