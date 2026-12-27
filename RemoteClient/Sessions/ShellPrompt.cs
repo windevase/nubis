@@ -92,9 +92,10 @@ internal sealed record ShellPrompt(string User, string Host, string? Folder, boo
     /// </summary>
     private const string HostValue = @":(?:[^\s\]~/][^\s\]]*)?";
     /// <summary>
-    /// 대괄호로 두른 DB 프롬프트: MySQL 의 "[root@localhost mydb]&gt;", psql 의 "[postgres@db:5432 mydb]#"(값이 세 자리 이상 숫자 = 포트이고 뒤가 경로가 아님)
+    /// 대괄호로 두른 DB 프롬프트: MySQL 의 "[root@localhost mydb]&gt;", psql 의 "[postgres@db:5432 mydb]#"(값이 네 자리 이상 숫자 = 포트이고 뒤가 경로가 아님.
+    /// 세 자리는 PS1 의 \l — 접속이 많은 서버의 터미널 번호다)
     /// </summary>
-    private const string NotDbBracket = @"(?!\[[^\s\]]*@(?:(?:localhost|127\.0\.0\.1) [^~/\]][^\]]*\]\s*>|[^\s:\]]+:\d{3,5} [^~/\]]))";
+    private const string NotDbBracket = @"(?!\[[^\s\]]*@(?:(?:localhost|127\.0\.0\.1) [^~/\]][^\]]*\]\s*>|[^\s:\]]+:\d{4,5} [^~/\]]))";
     /// <summary>
     /// "[user@host 폴더]$" (RHEL) · "[user@host:값 폴더]$" (Oracle 서버) · "[user@host: 폴더]$" — 닫는 괄호 뒤에 꼬리가 와도 된다.
     /// 값이 붙은 모양은 끝 글자가 $ # % 일 때만 (MySQL 의 "[root@db:3306 mydb]&gt;" 와 헷갈리지 않게)

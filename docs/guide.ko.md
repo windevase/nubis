@@ -507,7 +507,7 @@ Claude 가 서버에 명령을 실행하는 동안 패널 위에 **실행 중 ·
 | 호스트 8개 넘게 한 번에 접속 (`connect_hosts`) | 승인 창 |
 | 원격 파일 읽기 (`sftp_list`, `sftp_read`), SFTP 패널 폴더 이동 (`sftp_panel_navigate`) | 승인 창 (읽기 전용 자동 승인을 켜면 생략. 단 `sftp_read` 는 `run_command` 의 `cat` 과 같이 로그와 지정된 시스템 정보 파일만 자동으로 읽고, 앱 설정 같은 그 밖의 파일, 개인키·`/etc/shadow`·`.env` 같은 민감한 파일, `//서버/공유` 처럼 네트워크 공유 모양의 경로, 탭의 sudo 권한으로 읽을 때는 항상 승인) |
 | 여러 서버 명령 실행 (`run_command`) | 승인 창 (읽기 전용 자동 승인을 켜면 조회 명령만 생략. Windows 로 보이거나 OS 를 모르는 SSH 서버는 항상 승인) |
-| 터미널 입력 (`send_to_terminal`) | 승인 창 (읽기 전용 자동 승인을 켜면, 화면이 셸 프롬프트일 때 한 줄 조회 명령만 생략 — 비밀번호 질문·vim, 로컬 PowerShell 탭, Windows·OS 를 모르는 서버는 항상 승인) |
+| 터미널 입력 (`send_to_terminal`) | 승인 창 (읽기 전용 자동 승인을 켜면, 화면이 셸 프롬프트일 때 한 줄 조회 명령만 생략 — 비밀번호 질문·vim, 서버 이름을 읽을 수 없는 프롬프트(`root@(none):/#` 등), 로컬 PowerShell 탭, Windows·OS 를 모르는 서버는 항상 승인) |
 | RDP 화면: 클릭·끌기·스크롤·키 조합 (`rdp_click`, `rdp_drag`, `rdp_scroll`, `rdp_key`) | 탭마다 처음 한 번 승인 창, 이후 그 연결에서 10분 동안 생략 — 다시 연결하면 새로 승인 (감사 로그에 기록) |
 | RDP 화면: 글자 입력 (`rdp_type`) | **항상 승인 창** (입력할 글자를 보여 줌) |
 | 호스트·그룹: 호스트 추가·수정·복제·삭제, 일괄 편집 (`bulk_update_hosts`), 그룹 기본값 (`set_group_defaults`), 그룹 이름 바꾸기 (`rename_group`) | **항상 승인 창** |

@@ -46,6 +46,11 @@ public interface ISessionView
     System.Threading.Tasks.Task<string?> GetTerminalInfoAsync() => System.Threading.Tasks.Task.FromResult<string?>(null);
     /// <summary>화면에 셸 프롬프트가 보이는가 (명령 입력 대기 중). 모르면 false. UI 스레드에서 호출</summary>
     System.Threading.Tasks.Task<bool> IsAtPromptAsync() => System.Threading.Tasks.Task.FromResult(false);
+    /// <summary>
+    /// 읽기 전용 자동 승인을 해도 되는 셸 프롬프트인가. IsAtPromptAsync 는 명령이 끝났는지만 본다 — SSH 탭은 여기서 어느 서버인지도 읽혀야 한다.
+    /// UI 스레드에서 호출
+    /// </summary>
+    System.Threading.Tasks.Task<bool> IsAtIdentifiedPromptAsync() => IsAtPromptAsync();
     /// <summary>커서 줄이 비밀번호·OTP 를 묻는 질문인가 (입력을 감사 로그에 원문으로 남기지 않게). 모르면 false. UI 스레드에서 호출</summary>
     System.Threading.Tasks.Task<bool> IsAtSecretPromptAsync() => System.Threading.Tasks.Task.FromResult(false);
 }

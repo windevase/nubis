@@ -177,8 +177,9 @@ public partial class MainWindow
                     var atSecretPrompt = await tab.Session.IsAtSecretPromptAsync();
                     if (McpHelpers.TerminalSecretProblem(text, secretArg, atSecretPrompt) is { } secretProblem) throw new McpToolException(secretProblem);
                     var logged = McpHelpers.TerminalInputForAudit(text, secret, atSecretPrompt) + McpHelpers.TerminalEnterMark(text, enter);
-                    var atPromptBefore = await tab.Session.IsAtPromptAsync();
-                    // 읽기 전용 자동 승인: 설정을 켰고 + 원격(SSH) 탭이고 + 셸 프롬프트가 보이고(비밀번호 질문·vim 등에 들어가지 않게) + 한 줄 읽기 전용 명령 + Enter
+                    var atPromptBefore = await tab.Session.IsAtPromptAsync();   // 끝났는지 기다리는 데만 쓴다
+                    var identifiedPrompt = await tab.Session.IsAtIdentifiedPromptAsync();
+                    // 읽기 전용 자동 승인: 설정을 켰고 + 원격(SSH) 탭이고 + 어느 서버인지 읽히는 셸 프롬프트가 보이고(비밀번호 질문·vim 등에 들어가지 않게) + 한 줄 읽기 전용 명령 + Enter
                     // + 제어 문자 없음(Ctrl-U 등으로 줄을 지우고 바꾸지 못하게).
                     // 로컬 탭은 gc ~\.ssh\id_rsa 같은 '읽기 전용' 명령으로 이 PC 의 비밀 파일을 화면에 띄워 read_terminal 로 읽을 수 있어 제외
                     // OS 가 Windows 로 보이거나 OS 를 모르는(직접 추가한 호스트 등) SSH 대상은 Windows OpenSSH(기본 셸 cmd/PowerShell)일 수 있어
@@ -195,7 +196,7 @@ public partial class MainWindow
                     var isCloud = (storedHost ?? tab.Host)?.IsCloud ?? false;
                     // 기록에서 가리는 입력과 비밀번호 질문에 넣는 입력은 절대 자동 승인하지 않는다
                     var auto = McpHelpers.CanAutoApproveTerminalInput(SettingsStore.Current.AutoApproveReadOnly, text, enter,
-                        atPromptBefore, t => ReadOnlyCommands.IsReadOnly(t, shell, McpHelpers.HostAddresses(_hosts)), localTerminal: tab.Protocol == Protocol.Local,
+                        identifiedPrompt, t => ReadOnlyCommands.IsReadOnly(t, shell, McpHelpers.HostAddresses(_hosts)), localTerminal: tab.Protocol == Protocol.Local,
                         windowsHost: McpHelpers.ShellNotKnownSh(McpHelpers.EffectiveOsForShellCheck(isCloud, sessionOs), bannerOs),
                         mustAsk: secret || atSecretPrompt || otherHost != null || placeUnsure);
                     // 승인 창은 제어 문자를 \xNN 으로 보여 준다 (ApprovalDialog). 탭은 창에서 공백처럼 보이므로 설명에 따로 알린다

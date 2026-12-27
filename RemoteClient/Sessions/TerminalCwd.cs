@@ -83,12 +83,13 @@ public static class TerminalCwd
         runAs != null ? promptUser == runAs : promptUser == authUser || promptUser == loginUser;
 
     /// <summary>
-    /// "user@host:경로$" · "[user@host 폴더]$" — send_to_terminal 의 읽기 전용 자동 승인 조건(IsRemoteShellPrompt)에만 쓴다.
+    /// "user@host:경로$" · "[user@host 폴더]$" · "[user@host:경로]$" — 명령이 끝났는지(IsPromptLine)와 읽기 전용 자동 승인(IsRemoteShellPrompt)에 쓴다.
+    /// 여기서 알아보는 모양은 McpHelpers.PromptCommandLine(명령을 친 줄)과 맞춘다 — 어긋나면 wait_for_output 이 끝난 명령을 제한 시간까지 기다린다.
     /// ShellPrompt 가 알아보는 zsh·fish 등의 프롬프트로 넓히지 않는다: 자동 승인 판정(ReadOnlyCommands)은 sh 문법 기준이다.
     /// 경로에 공백 두 개나 "$ "·"# " 가 끼면 명령을 입력 중인 줄이나 표 같은 출력으로 본다
     /// </summary>
     private static readonly Regex PosixPrompt =
-        new(@"^(?:\([^)]*\)\s*)?(?:[^@\s\[]+@[^:\s]+:[~/](?:(?![$#]\s|\s\s).)*?\s*[$#]|\[[^@\s\]]+@[^\s\]]+ [^\]]+\][$#])$", RegexOptions.Compiled);
+        new(@"^(?:\([^)]*\)\s*)?(?:[^@\s\[]+@[^:\s]+:[~/](?:(?![$#]\s|\s\s).)*?\s*[$#]|\[[^@\s\]]+@(?:[^\s\]]+ [^\]]+|[^:\s\[\]]+:[~/][^\]]*)\][$#])$", RegexOptions.Compiled);
 
     /// <summary>
     /// 커서 줄의 새 프롬프트에 보이는 사용자 ("root@db:~#", "[root@db ~]#") — sudo su - 같은 사용자 전환 감지용.
@@ -139,11 +140,17 @@ public static class TerminalCwd
     }
 
     /// <summary>
-    /// 커서 줄에 원격 셸 프롬프트(user@host:경로$ 또는 [user@host 폴더]$)가 있는가 (빈 커서 줄은 false).
-    /// 호스트를 읽지 못하는 모양은 어느 서버인지 확인할 수 없으므로 아니다 — 다른 서버로 ssh 한 것을 모르고 자동 승인하지 않게
+    /// 커서 줄이 셸 프롬프트로 돌아와 있는가 — 명령이 끝났는지 볼 때 쓴다 (빈 커서 줄은 false).
+    /// 호스트를 읽지 못하는 모양("root@web(prod):~#" · "root@(none):/#")도 프롬프트이므로 자동 승인에는 IsRemoteShellPrompt 를 쓴다
     /// </summary>
-    public static bool IsRemoteShellPrompt(string screen) =>
-        CursorLineHasText(screen) && PosixPrompt.IsMatch(screen.Replace("\r", "").Split('\n')[^1].TrimEnd()) && PromptHost(screen) != null;
+    internal static bool IsPromptLine(string screen) =>
+        PosixPrompt.IsMatch(screen.Replace("\r", "").Split('\n')[^1].TrimEnd());
+
+    /// <summary>
+    /// 읽기 전용 자동 승인을 해도 되는 프롬프트인가: 셸 프롬프트이고(IsPromptLine) 호스트도 읽힌다.
+    /// 호스트를 읽지 못하면 어느 서버인지 확인할 수 없으므로 아니다 — 다른 서버로 ssh 한 것을 모르고 자동 승인하지 않게
+    /// </summary>
+    public static bool IsRemoteShellPrompt(string screen) => IsPromptLine(screen) && PromptHost(screen) != null;
 
     private static readonly Regex PowerShellPrompt = new(@"^PS (?<p>[A-Za-z]:\\[^>]*|\\\\[^>]+|[A-Za-z]+::[^>]*)>\s*$", RegexOptions.Compiled);
 
