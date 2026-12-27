@@ -3,7 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:l="clr-namespace:Nubis"
         l:DialogFit.Enabled="True"
-        Title="{l:Tr '호스트 가져오기'}" Width="960" Height="700" MinWidth="780" MinHeight="560"
+        Title="{l:Tr '호스트 가져오기'}" Width="960" Height="700" MinWidth="780" MinHeight="600"
         WindowStyle="None" ResizeMode="CanResize" AllowsTransparency="True" Background="#01000000" ShowInTaskbar="False"
         WindowStartupLocation="CenterOwner" PreviewKeyDown="OnWindowPreviewKeyDown"
         AllowDrop="True" PreviewDragOver="OnRdpPreviewDragOver" PreviewDrop="OnRdpPreviewDrop" FontFamily="{StaticResource UiFont}" Foreground="{StaticResource TextPrimary}" FontSize="13">
