@@ -17,6 +17,9 @@ public static partial class SftpRaw
     /// </summary>
     internal static readonly TimeSpan CloseWaitMax = TimeSpan.FromMinutes(15);
 
+    /// <summary>다 쓴 뒤 닫기의 답이 이보다 늦으면 화면에 알린다 (보통은 바로 와서 문구가 깜빡이기만 한다)</summary>
+    private static readonly TimeSpan SlowCloseNotice = TimeSpan.FromSeconds(1);
+
     private static readonly ConditionalWeakTable<SftpClient, object> CloseGates = [];
 
     /// <summary>
@@ -40,10 +43,18 @@ public static partial class SftpRaw
     /// 크기도 알 수 없으면 <see cref="SftpCloseUnansweredException"/>
     /// </summary>
     /// <param name="onWaiting">보통 요청의 제한만큼 기다릴 때마다 — 멈춘 시간으로 재는 부르는 쪽의 제한이 이 기다림을 끊지 않게</param>
+    /// <param name="onSlow">답이 바로 오지 않을 때 한 번 (화면 안내)</param>
     /// <param name="ct">취소하면 보통 요청의 제한까지만 기다린다. 그때의 예외는 InnerException 이 <see cref="SftpCloseUnansweredException"/> 이다</param>
-    internal static async Task CloseWrittenAsync(SftpClient client, Func<Task> requestClose, string path, long sent, Action? onWaiting, CancellationToken ct, TimeProvider? clock = null)
+    internal static async Task CloseWrittenAsync(SftpClient client, Func<Task> requestClose, string path, long sent, Action? onWaiting, CancellationToken ct, TimeProvider? clock = null, Action? onSlow = null)
     {
         var close = RequestWithTimeout(client, CloseWaitMax, requestClose);
+        if (onSlow != null && !close.IsCompleted)
+        {
+            using var notice = new CancellationTokenSource();
+            await Task.WhenAny(close, Task.Delay(SlowCloseNotice, clock ?? TimeProvider.System, notice.Token)).ConfigureAwait(false);
+            notice.Cancel();
+            if (!close.IsCompleted) onSlow();
+        }
         for (var first = true; !close.IsCompleted; first = false)
         {
             using var tick = CancellationTokenSource.CreateLinkedTokenSource(first ? CancellationToken.None : ct);
@@ -70,11 +81,28 @@ public static partial class SftpRaw
     }
 
     /// <summary>
+    /// 쓰다 멈춘 파일을 닫는다. 닫기의 실패는 버린다 — 부르는 쪽은 멈춘 까닭(cause)을 던진다.
+    /// 되돌릴 쓰기(beforeRestore 가 있음)면 답을 <see cref="CloseWaitMax"/> 까지 기다린다: 서버는 요청을 차례로 처리하므로 답이 오기 전에 되돌리려고 다시 열면
+    /// 그 '잘라 열기'가 줄만 서 있다가 시간 초과로 끝난 뒤 처리돼, 되돌리지도 못한 파일을 비운다. 끝내 답이 없으면 되돌리지 말라고 <see cref="SftpStoppedCloseUnansweredException"/>
+    /// </summary>
+    private static async Task CloseStoppedAsync(SftpClient client, Func<Task> requestClose, string path, Exception cause, Action? beforeRestore)
+    {
+        beforeRestore?.Invoke();
+        try { await (beforeRestore != null ? RequestWithTimeout(client, CloseWaitMax, requestClose) : requestClose()).ConfigureAwait(false); }
+        catch (SshOperationTimeoutException) when (beforeRestore != null) { throw new SftpStoppedCloseUnansweredException(path, cause); }
+        catch { }
+        ServerWriteGuard.App.Moved(client);   // 이어질 되돌리기 · 지우기가 닫기를 기다린 시간 때문에 끊기지 않게
+    }
+
+    /// <summary>
     /// 닫기에 답하지 않는 서버인가 — 서버는 요청을 차례로 처리하므로 이때 되돌리려고 파일을 다시 열면(잘라 열기)
     /// 그 요청만 뒤에 줄을 섰다가, 다 저장된 파일을 나중에 비워 버린다
     /// </summary>
     internal static bool IsCloseUnanswered(Exception ex) => ex is SftpCloseUnansweredException || ex.InnerException is SftpCloseUnansweredException;
 }
+
+/// <summary>쓰다 멈춘 파일의 닫기에 서버가 끝내 답하지 않았다 — 되돌리려고 다시 열면 안 된다. InnerException 은 멈춘 까닭 (화면에는 그것을 보인다)</summary>
+internal sealed class SftpStoppedCloseUnansweredException(string path, Exception cause) : IOException($"close unanswered: {path}", cause);
 
 /// <summary>내용은 모두 보냈지만 서버가 닫기에 끝내 답하지 않아 저장됐는지 알 수 없다</summary>
 public sealed class SftpCloseUnansweredException(string path)

@@ -276,7 +276,12 @@ public class FakeSftp : DispatchProxy
     public TimeSpan CloseTakes { get; set; }
     /// <summary>닫기가 시간 초과된 뒤로는 다른 요청에도 답하지 않는가</summary>
     public bool StuckAfterLateClose { get; set; }
+    /// <summary>열기 요청이 온 횟수 (멈춘 서버에 줄만 선 것도)</summary>
     public int Opens { get; private set; }
+    /// <summary>여는 요청의 답을 언제 주는가 — 서버는 받자마자 열고(만들고) 답만 늦는다</summary>
+    public Func<Task>? OpenAnswer { get; set; }
+    /// <summary>닫는 요청(비동기)의 답을 언제 주는가</summary>
+    public Func<Task>? CloseAnswer { get; set; }
     /// <summary>지금 요청에 걸리는 응답 제한 (밀리초, 음수 = 없음)</summary>
     public int Timeout { get; private set; } = -1;
     private bool _stuck;
@@ -296,6 +301,7 @@ public class FakeSftp : DispatchProxy
     {
         lock (_gate)
         {
+            if (_stuck && m!.Name.StartsWith("RequestOpen")) Opens++;
             if (_stuck && m!.Name.StartsWith("Request") || _stuck && m!.Name == "GetCanonicalPath") throw new SshOperationTimeoutException("stuck");
             switch (m!.Name)
             {
@@ -308,12 +314,16 @@ public class FakeSftp : DispatchProxy
                 case "RequestSetStat": _modes[(string)a![0]!] = SftpRaw.ModeOf((SftpFileAttributes)a[1]!) & 0xFFF; return null;
                 case "RequestOpen": return Open((string)a![0]!, a[1]!.ToString()!);
                 case "RequestOpenAsync":
-                    try { return Task.FromResult(Open((string)a![0]!, a[1]!.ToString()!)); }
+                    try
+                    {
+                        var handle = Open((string)a![0]!, a[1]!.ToString()!);
+                        return OpenAnswer?.Invoke() is { } answer ? Late(handle, answer, (CancellationToken)a[2]!) : Task.FromResult(handle);
+                    }
                     catch (Exception ex) { return Task.FromException<byte[]>(ex); }
                 case "CalculateOptimalWriteLength": return (uint)Chunk;
                 case "RequestWriteAsync": return Write((byte[])a![0]!, (int)(ulong)a[1]!, (byte[])a[2]!, (int)a[3]!, (int)a[4]!);
                 case "RequestClose": if (Close((byte[])a![0]!) is { } e) throw e; return null;
-                case "RequestCloseAsync": return Close((byte[])a![0]!) is { } ex2 ? Task.FromException(ex2) : Task.CompletedTask;
+                case "RequestCloseAsync": return Close((byte[])a![0]!) is { } ex2 ? Task.FromException(ex2) : CloseAnswer?.Invoke() ?? Task.CompletedTask;
                 case "RequestRemove":
                     if (!Files.Remove((string)a![0]!)) throw new SftpPathNotFoundException("gone");
                     return null;
@@ -328,6 +338,12 @@ public class FakeSftp : DispatchProxy
                     return r.IsValueType && r != typeof(void) ? Activator.CreateInstance(r) : null;
             }
         }
+    }
+
+    private static async Task<byte[]> Late(byte[] handle, Task answer, CancellationToken ct)
+    {
+        await answer.WaitAsync(ct);
+        return handle;
     }
 
     private object Stat(string p)

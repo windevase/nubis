@@ -199,7 +199,7 @@ public partial class SftpPanel
                 // 화면 갱신은 0.25초에 한 번만 UI 스레드로 (보고마다 올리면 빠른 전송에서 UI 스레드가 바빠진다)
                 var progress = ThrottledProgress<Renci.SshNet.UploadFileProgressReport>.OnDispatcher(Dispatcher, r =>
                 {
-                    if (tseq != _statusSeq) return;   // 전송이 이미 끝남
+                    if (tseq != _statusSeq || ct.IsCancellationRequested) return;   // 전송이 이미 끝남 · '취소하는 중'
                     var now = baseDone + (long)r.TotalBytesUploaded;
                     SetProgress(now, total);
                     TransferText.Text = $"{label}  ({meter.Detail(now)})";
@@ -208,7 +208,14 @@ public partial class SftpPanel
                 var (knownMissing, allowFallbackOverwrite) = UploadOverwritePolicy(choice, existing.Contains(remote));
                 try
                 {
-                    var trace = _uploading = new OverwriteTrace();
+                    var index = n;
+                    var trace = _uploading = new OverwriteTrace
+                    {
+                        OnFinishing = () => Dispatcher.BeginInvoke(() =>
+                        {
+                            if (tseq == _statusSeq && n == index && !ct.IsCancellationRequested) TransferText.Text = L.F("서버가 저장을 마무리하는 중: {0}", Path.GetFileName(remote));
+                        }),
+                    };
                     await UploadOneAsync(c, () => OpenLocalForUpload(local), remote, progress, ct, trace: trace,
                         onRestoring: () => Dispatcher.BeginInvoke(() => { if (tseq == _statusSeq) TransferText.Text = L.F("원래 내용으로 되돌리는 중: {0}", Path.GetFileName(remote)); }),
                         knownMissing: knownMissing,
@@ -407,7 +414,7 @@ public partial class SftpPanel
                 var baseDone = done;
                 var progress = ThrottledProgress<Renci.SshNet.DownloadFileProgressReport>.OnDispatcher(Dispatcher, r =>
                 {
-                    if (tseq != _statusSeq) return;   // 전송이 이미 끝남
+                    if (tseq != _statusSeq || ct.IsCancellationRequested) return;   // 전송이 이미 끝남 · '취소하는 중'
                     var now = baseDone + (long)r.TotalBytesDownloaded;
                     SetProgress(now, total);
                     TransferText.Text = $"{label}  ({meter.Detail(now)})";
