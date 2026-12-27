@@ -174,7 +174,7 @@ public static partial class TableImport
         if (webPort.Count > 0)
             result.Warnings.Add(L.F("외부 포트 80 · 443 을 웹 서비스의 포트로 보고 쓰지 않은 줄 ({0}개): {1}", webPort.Count, FormatRows(webPort)));
         if (outerPort.Count > 0)
-            result.Warnings.Add(L.F("공인 IP 를 알 수 없어 외부 포트를 쓰지 않고 사설 IP 와 기본 포트로 가져온 줄 ({0}개): {1}", outerPort.Count, FormatRows(outerPort)));
+            result.Warnings.Add(L.F("공인 IP 를 알 수 없어 외부 포트를 쓰지 않고 사설 IP 와 내부 포트(없으면 기본 포트)로 가져온 줄 ({0}개): {1}", outerPort.Count, FormatRows(outerPort)));
 
         if (missing.Count > 0)
             result.Warnings.Add(L.F("주소가 없어 건너뛴 줄 ({0}개): {1}", missing.Count, FormatRows(missing)));

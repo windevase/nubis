@@ -176,14 +176,13 @@ public static partial class ImportMerge
 
         // 점프 서버는 표 전체를 보고 고른다 (여러 지점의 줄이 같은 배스천을 가리키면 어느 지점의 것인지 모른다)
         var picks = new JumpPick[list.Count];
-        var jumpSites = new JumpSites(origins, sharedIps);
         for (var i = 0; i < list.Count; i++)
         {
             var spec = CapMetadata(list[i].JumpHost).Trim();
             if (spec.Length == 0 || AddressError(list[i]) != null || InferProtocol(list[i]) != Protocol.Ssh || !CanResolveJump(spec, names, addrs)) continue;
             picks[i] = ResolveJumpTarget(spec, KnownSite(list[i]).Ip, importedJump, existingSsh);
-            jumpSites.Add(picks[i], KnownSite(list[i]).Ip);
         }
+        var jumpSites = new JumpSites(origins, list, picks, existing, sharedIps, h => FindListed(h, index, d) is { } e && !IsOtherJumpSite(h, e) ? e : null);
 
         // 1) 줄마다 오류 · 점프 서버 · 앞 줄과의 중복을 먼저 정하고
         var lines = new List<PlanLine>(list.Count);
@@ -209,7 +208,7 @@ public static partial class ImportMerge
             }
 
             var target = jumpCandidate ? picks[i].Target : null;
-            var otherSites = jumpCandidate && (target == null || jumpSites.IsDoubtful(picks[i], KnownSite(h).Ip));
+            var otherSites = jumpCandidate && (target == null || jumpSites.IsDoubtful(i));
             if (target is ImportedHost t)
             {
                 otherSites |= IsOtherJumpSite(t, FindListed(t, index, d));

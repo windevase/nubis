@@ -108,6 +108,7 @@ public static partial class ImportMerge
             && Listed(p.Private!, port, e => IpKey(e.EffectiveAddress) == p.Private && !IsOtherSite(new Site(p.Public, true), CleanText(h.Name), h.Address, e));
         // 사설 IP|서버 자신의 포트 → 그것을 쓰는 줄들의 공인 IP (모르는 줄은 "?이름"), 사설 IP|공인 IP → 줄 수
         var innerSites = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+        var namedSites = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);   // 위 키|이름 → 그 이름으로 적은 줄들의 공인 IP
         var serverRows = new Dictionary<string, int>(StringComparer.Ordinal);
         static string UnknownSite(ImportedHost h) => "?" + CleanText(h.Name).Trim().ToLowerInvariant();
         // 이 줄을 사설 IP · 포트로 바꾸면 공인 IP 를 모르는 다른 이름의 줄과 같아지는가 — 그러면 둘 중 하나가 "앞 줄과 같음" 으로 빠진다
@@ -120,10 +121,15 @@ public static partial class ImportMerge
             var key = PortKey(ip, (h.PublicPort == true ? h.PrivatePort : WrittenPort(h)) ?? (InferProtocol(h) == Protocol.Rdp ? d.RdpPort : d.SshPort));
             if (!innerSites.TryGetValue(key, out var sites)) innerSites[key] = sites = new HashSet<string>(StringComparer.Ordinal);
             sites.Add(p.Private == null ? UnknownSite(h) : p.Public);
+            if (p.Private != null)
+            {
+                if (!namedSites.TryGetValue(key + UnknownSite(h), out var named)) namedSites[key + UnknownSite(h)] = named = new HashSet<string>(StringComparer.Ordinal);
+                named.Add(p.Public);
+            }
             serverRows[ip + "|" + p.Public] = serverRows.GetValueOrDefault(ip + "|" + p.Public) + 1;
         }
         // 이 줄의 서버가 목록에 이미 사설 IP · 내부 포트로 등록돼 있으면 그 포트 (공인 IP · 외부 포트로도 등록돼 있으면 그 호스트가 먼저).
-        // 공인 IP 가 다르면 다른 곳의 서버다. 목록의 호스트가 공인 IP 를 모르면 이름으로 보되, 표의 다른 곳에도 그 사설 IP · 포트가 있으면 어느 곳의 서버인지 모른다.
+        // 공인 IP 가 다르면 다른 곳의 서버다. 목록의 호스트가 공인 IP 를 모르면 이름으로 보되, 표의 다른 곳에도 그 이름 · 사설 IP · 포트의 줄이 있으면 어느 곳의 서버인지 모른다.
         // 내부 포트를 모르는 줄은 이름 · 사설 IP · 공인 IP 가 모두 같은 호스트가 하나일 때만 같은 서버로 본다
         int? ListedByInner(ImportedHost h, IpPair p, bool sharedIp)
         {
@@ -139,11 +145,12 @@ public static partial class ImportMerge
             var proto = InferProtocol(h with { Port = inner });
             if (Collides(h, p, inner)) return null;
             var oneSite = !innerSites[PortKey(p.Private!, inner)].Any(s => s != p.Public && !s.StartsWith('?'));
+            var oneName = namedSites[PortKey(p.Private!, inner) + UnknownSite(h)].Count == 1;
             return Listed(p.Private!, inner, e =>
             {
                 if (e.Protocol != proto) return false;
                 var site = SiteOf(e).Ip;
-                return site == p.Public || (oneSite && site.Length == 0 && (SameName(e) || (sharedIp && IsAddressName(name, h.Address))));
+                return site == p.Public || (site.Length == 0 && (SameName(e) ? oneName : oneSite && sharedIp && IsAddressName(name, h.Address)));
             }) ? inner : null;
         }
         // 사설 IP 로 접속하는 줄의 서버가 목록에 이미 공인 IP · 외부 포트로만 등록돼 있는가 (이름까지 같을 때만)
