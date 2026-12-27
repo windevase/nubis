@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 
 namespace Nubis;
 
@@ -13,13 +14,25 @@ internal static class RawPath
 {
     private const string Prefix = @"\\?\", UncPrefix = @"\\?\UNC\";
 
-    /// <summary>보통 경로로는 열 수 없는 이름인지. 장치 이름의 범위는 Windows 버전마다 달라 Windows 에 묻는다</summary>
-    internal static bool IsOddName(string name)
+    /// <summary>
+    /// 보통 경로로는 열 수 없는 이름인지. 장치 이름의 범위는 Windows 버전마다 달라 Windows 에 묻는다.
+    /// 디스크를 보지 않는다: Path.GetFullPath 는 ~ 가 든 이름을 실제 폴더에서 긴 이름으로 바꾸므로, 남이 만든 폴더(ABCDEF~1.)로 답을 바꿀 수 있다
+    /// </summary>
+    internal static bool IsOddName(string name) => IsOddName(name, @"C:\x");
+
+    /// <param name="dir">이름을 붙여 볼 폴더 (테스트용 — 결과는 이 폴더에 무엇이 있는지와 상관없다)</param>
+    internal static bool IsOddName(string name, string dir)
     {
         if (name is "" or "." or "..") return false;
-        var probe = @"C:\x\" + name;
-        return !Path.GetFullPath(probe).Equals(probe, StringComparison.Ordinal);
+        if (name[^1] is '.' or ' ') return true;
+        var probe = dir + @"\" + name;
+        var full = new char[probe.Length + 1];
+        return GetFullPathNameW(probe, (uint)full.Length, full, IntPtr.Zero) != probe.Length || !probe.AsSpan().SequenceEqual(full.AsSpan(0, probe.Length));
     }
+
+    /// <summary>글자만 정리한다 (디스크를 보지 않음)</summary>
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern uint GetFullPathNameW(string path, uint size, [Out] char[] buffer, IntPtr filePart);
 
     /// <summary>폴더를 훑어 얻은 항목의 경로</summary>
     internal static string Child(string dir, string name) => Path.Combine(dir, name) is var path && IsOddName(name) ? WithPrefix(path) : path;

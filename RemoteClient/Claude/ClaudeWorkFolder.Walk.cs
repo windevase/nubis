@@ -15,10 +15,19 @@ internal static partial class ClaudeWorkFolder
     /// <param name="Unreadable">읽을 수 없는 폴더</param>
     private sealed record Walked(List<string> Found, bool TooMany, List<string> Unreadable);
 
-    /// <param name="Cost">작을수록 먼저 본다</param>
+    /// <param name="Cost">같은 묶음에서 작을수록 먼저 본다</param>
     /// <param name="Depth">roots = 0</param>
     /// <param name="Bulky">도구가 만든 큰 폴더 안의 몇 단계째인지 (0 = 밖)</param>
     private readonly record struct Item(string Path, int Cost, int Depth, int Bulky);
+
+    /// <summary>한도를 고르게 나누는 단위: 스킬 하나, 또는 스킬 하나의 큰 폴더들 (한도를 따로 세므로 묶음도 따로)</summary>
+    private sealed class Group
+    {
+        internal readonly PriorityQueue<Item, (int Cost, int Order)> Items = new();
+        internal Group? Bulky;
+        internal int Taken;
+        internal bool Waiting;
+    }
 
     private const int MaxFiles = 2000;
 
@@ -39,45 +48,68 @@ internal static partial class ClaudeWorkFolder
         { ".md", ".json", ".ps1", ".psm1", ".bat", ".cmd", ".exe", ".dll", ".sh", ".py", ".js", ".mjs", ".cjs", ".ts" };
 
     /// <summary>
-    /// 폴더들과 그 아래 모든 파일·폴더. 한도를 넘으면 폴더마다 고르게 앞의 것부터 본다: 항목의 순서는 폴더의 순서 + 그 폴더에서 몇 번째인지(링크 · 폴더 · 지침과 실행 파일을 따로 셈)라서,
-    /// 파일이 아주 많은 스킬 하나가 다른 스킬의 몫을 쓰지 못한다. roots 바로 아래(스킬 하나하나)는 모두 맨 앞이다.
+    /// 폴더들과 그 아래 모든 파일·폴더. 한도를 넘으면 스킬마다 고르게 앞의 것부터 본다: 스킬(<see cref="Group"/>)마다 번갈아 하나씩 꺼내므로, 파일이나 폴더가 아주 많은 스킬 하나가
+    /// 다른 스킬의 몫을 쓰지 못한다. 스킬 안에서의 순서는 폴더의 순서 + 그 폴더에서 몇 번째인지(링크 · 폴더 · 지침과 실행 파일을 따로 셈)다.
     /// claude 는 링크·정션 안의 것도 읽으므로 따라간다 (같은 곳은 한 번만). 다른 사용자가 바꿀 수 있는 링크는 그것만으로 알릴 것이라 안을 열지 않는다
     /// </summary>
     /// <param name="skimBulky"><see cref="BulkyDirs"/> 의 안은 얕게만 본다. roots 바로 아래는 이름이 같아도 스킬 · 명령 폴더라 다 본다.
     /// 내용을 확인할 목록에는 쓰지 않는다 — 거기 심어 둔 지침이 빠진다</param>
-    private static Walked Walk(IReadOnlyCollection<string> roots, bool skimBulky = false)
+    /// <param name="skillDepth">스킬 폴더가 roots 의 몇 단계 아래인지 (.claude 를 통째로 볼 때는 .claude\skills\이름 = 2)</param>
+    private static Walked Walk(IReadOnlyCollection<string> roots, bool skimBulky = false, int skillDepth = 1)
     {
         var tooMany = false;
         var found = new List<string>();
         var unreadable = new List<string>();
-        var queue = new PriorityQueue<Item, (int Cost, int Order)>();
+        // 묶음은 볼 항목이 있는 동안 꼭 한 번 들어 있다. 지침도 실행 파일도 아닌 것(Later)만 남은 묶음은 다른 묶음을 모두 본 뒤에
+        var queue = new PriorityQueue<Group, (bool Later, int Taken, int Order)>();
         int order = 0, seen = 0, seenBulky = 0, names = 0;
-        void Add(Item item) => queue.Enqueue(item, (item.Cost, order++));
+        void Wait(Group group)
+        {
+            if (group.Waiting || !group.Items.TryPeek(out var next, out _)) return;
+            group.Waiting = true;
+            queue.Enqueue(group, (next.Cost >= Later, group.Taken, order++));
+        }
+        void Add(Group group, Item item) => group.Items.Enqueue(item, (item.Cost, order++));
 
         DataDirGuard.StartProbes(roots);
-        foreach (var r in roots) Add(new Item(r, 0, 0, 0));
+        foreach (var r in roots)
+        {
+            var group = new Group();
+            Add(group, new Item(r, 0, 0, 0));
+            Wait(group);
+        }
         // 대소문자를 구별하는 폴더(WSL)에는 이름이 대소문자만 다른 폴더가 함께 있을 수 있다
         var visited = roots.Where(r => Directory.Exists(r) && !IsLink(r)).Select(RealPath).ToHashSet(StringComparer.Ordinal);
-        while (queue.TryDequeue(out var item, out _))
+        while (queue.TryDequeue(out var group, out _))
+        {
+            var item = group.Items.Dequeue();
+            group.Waiting = false;
+            group.Taken++;
+            Visit(group, item);
+            Wait(group);
+        }
+        return new Walked(found, tooMany, unreadable);
+
+        void Visit(Group group, Item item)
         {
             var path = item.Path;
-            if (item.Bulky > 0 ? seenBulky >= MaxBulky : seen >= MaxFiles) { tooMany = true; continue; }
+            if (item.Bulky > 0 ? seenBulky >= MaxBulky : seen >= MaxFiles) { tooMany = true; return; }
             FileAttributes attributes;
             try { attributes = File.GetAttributes(path); }
-            catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException) { continue; }   // 그 사이 지워짐 · 없는 root
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { found.Add(path); continue; }   // 권한도 읽을 수 없어 알리게 된다
+            catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException) { return; }   // 그 사이 지워짐 · 없는 root
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { found.Add(path); return; }   // 권한도 읽을 수 없어 알리게 된다
             if (item.Bulky > 0) seenBulky++; else seen++;
             found.Add(path);
-            if ((attributes & FileAttributes.Directory) == 0 || item.Bulky > 1) continue;
+            if ((attributes & FileAttributes.Directory) == 0 || item.Bulky > 1) return;
             var link = (attributes & FileAttributes.ReparsePoint) != 0;
             // 큰 폴더 안의 링크는 링크와 가리키는 곳의 권한까지만 본다
-            if (link && (item.Bulky > 0 || OthersCanChange(path) || !visited.Add(RealPath(path)))) continue;
-            if (names >= MaxAllNames) { tooMany = true; continue; }
+            if (link && (item.Bulky > 0 || OthersCanChange(path) || !visited.Add(RealPath(path)))) return;
+            if (names >= MaxAllNames) { tooMany = true; return; }
 
             List<FileSystemInfo> entries;
             try { entries = new DirectoryInfo(path).EnumerateFileSystemInfos().Take(MaxNames + 1).ToList(); }
-            catch (DirectoryNotFoundException) when (link || !Directory.Exists(path)) { continue; }   // 끊긴 링크 · 그 사이 지워짐 — 읽을 것이 없다
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { unreadable.Add(path); continue; }   // 읽을 수 없으면 믿지 않는다
+            catch (DirectoryNotFoundException) when (link || !Directory.Exists(path)) { return; }   // 끊긴 링크 · 그 사이 지워짐 — 읽을 것이 없다
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { unreadable.Add(path); return; }   // 읽을 수 없으면 믿지 않는다
             if (entries.Count > MaxNames) tooMany = true;
             names += entries.Count;
 
@@ -93,11 +125,15 @@ internal static partial class ClaudeWorkFolder
                 else if (RiskyExtensions.Contains(e.Extension)) place = nRisky++;
                 else if (bulky > 0) continue;
                 else place = Later + nOther++;
-                Add(new Item(child, item.Depth == 0 ? place / Later * Later : item.Cost + 1 + place, item.Depth + 1, bulky));
+                var added = new Item(child, item.Depth == 0 ? place / Later * Later : item.Cost + 1 + place, item.Depth + 1, bulky);
+                // roots 바로 아래는 하나하나가 스킬 · 명령이다. 그보다 아래에서는 폴더만 새 묶음이다 — 파일이 많은 rules 가 스킬의 몫을 쓰지 않게
+                var own = item.Depth == 0 || (item.Depth < skillDepth && (e.Attributes & FileAttributes.Directory) != 0);
+                var to = own ? new Group() : bulky > 0 && item.Bulky == 0 ? group.Bulky ??= new Group() : group;
+                Add(to, added);
+                if (to != group) Wait(to);
             }
             DataDirGuard.StartProbes(links);
         }
-        return new Walked(found, tooMany, unreadable);
     }
 
     private static int InstructionFirst(string name) =>
