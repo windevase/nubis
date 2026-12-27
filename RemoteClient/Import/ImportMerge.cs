@@ -216,6 +216,8 @@ public static partial class ImportMerge
                 // 공인 IP 가 적히지 않은 줄은 같은 주소의 어느 줄과도 중복이다 — 둘 중 먼저 나온 줄이 등록된다
                 var same = new[] { targetKey, targetKey + SiteOf(t).Ip }.Where(firstByKey.ContainsKey).Select(k => firstByKey[k]).ToList();
                 if (same.Count > 0) target = same.MinBy(x => x.Order).Host;
+                // 대신 등록되는 줄의 이름이 다르면 다른 지점의 배스천일 수 있다 — 적은 줄과 이름까지 같은 호스트가 목록에 있으면 그 호스트를 거치는 서버로 본다 (PlanJumps 의 연결과 같게)
+                if (target is ImportedHost stand && !ReferenceEquals(stand, t) && HasOtherName(t, CleanText(stand.Name), stand) && FindNamed(t, index, d) is { } named) target = named;
             }
             var jumpId = JumpId(target, index, d);
 
@@ -241,7 +243,8 @@ public static partial class ImportMerge
             if ((pairs[i].Match ?? pairs[i].TakenBy) is { } m) existingOf[active[i].Source] = m;
         }
 
-        var jumpPlans = PlanJumps(lines, pairOf, existingOf, index);
+        var jumpPlans = PlanJumps(lines, pairOf, existingOf, index, d);
+        var onlyAddress = jumpPlans.Values.Where(p => p.OnlyAddress).Select(p => p.Listed!).ToHashSet<HostEntry>(ReferenceEqualityComparer.Instance);
 
         // 3) 줄 순서대로 미리보기를 만든다
         foreach (var line in lines)
@@ -267,17 +270,22 @@ public static partial class ImportMerge
                 notes.Insert(0, match.IsCloud
                     ? L.F("클라우드 동기화 호스트 '{0}' 와 같아 바꾸지 않습니다.", match.DisplayName)
                     : L.F("목록의 '{0}' 와 같습니다.", match.DisplayName));
+                // 다른 지점의 배스천일 수 있는 호스트 · 점프 서버가 어느 지점의 것인지 모르는데 이름도 다른 호스트는 이름 · 사용자를 바꾸지 않는다
+                var keep = !match.IsCloud && (onlyAddress.Contains(match) || (line.OtherSites && !IsNamed(match, host.Label)));
+                if (keep) notes.Insert(1, L.T("이름이 다르고 주소만 같아 다른 지점의 서버일 수 있으므로 갱신하지 않습니다."));
                 rows.Add(new ImportRow(h, ImportStatus.Existing, host, match, string.Join(" ", notes))
                 {
                     JumpTarget = target,
-                    Update = match.IsCloud ? null : PlanUpdate(match, h, d),
+                    Update = match.IsCloud ? null : keep ? KeepAsIs(match) : PlanUpdate(match, h, d),
                 });
                 continue;
             }
             if (line.SharedIpNote != null) notes.Add(line.SharedIpNote);
             var jump = jumpPlans[line];
-            if (jump.SiteNote != null) notes.Add(jump.SiteNote);
-            if (line.MaybeSame && !jump.SameAsList) notes.Add(L.T("앞 줄과 이름·주소·포트가 같고 공인 IP 만 다릅니다. 같은 서버일 수 있으니 다른 서버일 때만 등록하세요."));
+            var unclear = pairOf[line].Unclear;
+            if (unclear != null) notes.Add(L.F("목록에 주소가 같은 호스트가 {0}개('{1}' 등) 있어 어느 것과 같은지 알 수 없습니다. 모두와 다른 서버일 때만 등록하세요.", unclear.Count, unclear[0].DisplayName));
+            else if (jump.SiteNote != null) notes.Add(jump.SiteNote);
+            if (unclear == null && line.MaybeSame && !jump.SameAsList) notes.Add(L.T("앞 줄과 이름·주소·포트가 같고 공인 IP 만 다릅니다. 같은 서버일 수 있으니 다른 서버일 때만 등록하세요."));
             var jumpSpec = TruncateSpec(CapMetadata(h.JumpHost).Trim());
             if (jump.OtherSites) notes.Insert(0, L.F("점프 서버 '{0}' 에 맞는 서버가 여러 곳에 있어 비워 둡니다.", jumpSpec));
             else if (jump.Dropped) notes.Add(L.F("점프 서버는 한 단계만 지원합니다. 이미 점프 서버를 거치거나 다른 호스트의 점프 서버로 쓰이는 호스트가 있어 {0} 의 점프 설정은 비웁니다.", host.DisplayName));
@@ -291,9 +299,9 @@ public static partial class ImportMerge
             rows.Add(new ImportRow(h, ImportStatus.New, host, null, string.Join(" ", notes))
             {
                 JumpTarget = target, JumpLabel = linked ? JumpLabel(jump.Listed ?? jump.Via!, d) : "",
-                JumpAmbiguous = jump.OtherSites, JumpDropped = jump.Dropped, JumpUnsure = linked && jump.Unsure,
+                JumpAmbiguous = jump.OtherSites, JumpDropped = jump.Dropped, JumpUnsure = linked && jump.Unsure, MatchUnclear = unclear != null,
             });
-            if (line.SameName || jump.SameAsList) likelySame.Add(rows[^1]);
+            if (line.SameName || jump.SameAsList || unclear != null) likelySame.Add(rows[^1]);
         }
         var rowOf = new Dictionary<object, ImportRow>(ReferenceEqualityComparer.Instance);
         foreach (var r in rows) rowOf.TryAdd(r.Source, r);
@@ -348,7 +356,8 @@ public static partial class ImportMerge
             if (match != null) registered[row.Source] = match;
             if (!picked.Contains(row)) continue;
 
-            if (!ReferenceEquals(match, row.Existing)) continue;   // 미리보기 뒤 목록이 바뀜 (새 호스트 줄은 Existing 이 null)
+            // 새 호스트로 보였는데 그사이 같은 주소의 호스트가 여럿 생겨 어느 것과 같은지 모르게 된 줄도 추가하지 않는다
+            if (!ReferenceEquals(match, row.Existing) || (pairs[i].Unclear != null && !row.MatchUnclear)) continue;   // 미리보기 뒤 목록이 바뀜 (새 호스트 줄은 Existing 이 null)
             if (match != null)
             {
                 if (updateExisting && !match.IsCloud && UpdateExisting(match, row, plan.Defaults))
@@ -440,6 +449,9 @@ public static partial class ImportMerge
         (target.Label, target.Group, target.Username) = (u.NewLabel, u.NewGroup, u.NewUsername);
         return true;
     }
+
+    /// <summary>아무 값도 바꾸지 않는 갱신 (이미 있음으로 보이지만 다른 지점의 호스트일 수 있을 때)</summary>
+    private static ImportUpdate KeepAsIs(HostEntry e) => new(e.Label, e.Label, e.Group, e.Group, e.Username, e.Username);
 
     private static string? JumpIdOf(HostEntry e) => e.JumpHostId?.ToString("N");
 

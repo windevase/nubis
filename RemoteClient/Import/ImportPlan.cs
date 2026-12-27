@@ -104,8 +104,11 @@ public sealed class ImportRow : INotifyPropertyChanged
     /// <summary>체크할 수 있는 줄 — 새 호스트, 또는 클라우드가 아닌 기존 호스트 (갱신 옵션용)</summary>
     public bool IsSelectable => Status == ImportStatus.New || (Status == ImportStatus.Existing && Existing is { IsCloud: false });
 
+    /// <summary>목록에 주소가 같은 호스트가 여럿인데 이름으로도 가릴 수 없어 새 호스트로 둔 줄 (LikelySame 으로 기본 선택에서 뺀다)</summary>
+    internal bool MatchUnclear { get; init; }
+
     private bool _likelySame;
-    /// <summary>앞 줄이나 목록의 호스트와 공인 IP 만 달라 같은 서버일 수 있는 새 호스트 — 기본으로 고르지 않는다 (미리보기를 만들 때만 정함)</summary>
+    /// <summary>앞 줄이나 목록의 호스트와 공인 IP 만 다르거나 맞는 호스트가 여럿이라(MatchUnclear) 같은 서버일 수 있는 새 호스트 — 기본으로 고르지 않는다 (미리보기를 만들 때만 정함)</summary>
     internal bool LikelySame
     {
         get => _likelySame;

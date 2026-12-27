@@ -71,8 +71,8 @@ public static partial class ImportMerge
         if (target is HostEntry e) return e.Id.ToString("N");
         if (target is not ImportedHost h) return null;
         var (address, addrPort) = SplitHostPort(h.Address);
-        // 다른 지점의 배스천일 수 있으면 그 호스트를 거치는 목록의 서버와 같다고 보지 않는다 (그 서버의 이름 · 사용자를 바꾸지 않게)
-        if (FindListed(h, index, d) is { } listed && !IsOtherJumpSite(h, listed)) return listed.Id.ToString("N");
+        // 다른 지점의 배스천일 수 있으면(공인 IP 가 다름 · 이름이 다르고 한쪽만 공인 IP 를 앎) 그 호스트를 거치는 목록의 서버와 같다고 보지 않는다 (그 서버의 이름 · 사용자를 바꾸지 않게)
+        if (FindListed(h, index, d) is { } listed && !IsOtherJumpSite(h, listed) && !IsMaybeOtherBastion(h, listed)) return listed.Id.ToString("N");
         return "new:" + Key(Protocol.Ssh, address, h.Port ?? addrPort ?? d.SshPort) + "|" + SiteOf(h).Ip;
     }
 

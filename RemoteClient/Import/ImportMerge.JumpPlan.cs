@@ -17,10 +17,12 @@ public static partial class ImportMerge
     private sealed record JumpPlan(object? Via, HostEntry? Listed, string? SiteNote, bool SameAsList, bool OtherSites, bool Unsure, string? Reason)
     {
         public bool Dropped { get; set; }
+        /// <summary>점프 서버 줄이 이름은 다르고 주소만 같은 목록의 호스트(Listed)와 맞음 — 다른 지점의 배스천일 수 있어 그 호스트의 이름 · 사용자도 바꾸지 않는다</summary>
+        public bool OnlyAddress { get; init; }
     }
 
     /// <summary>새로 등록할 줄(중복 · 이미 있음 · 오류가 아닌 줄)의 점프 서버 판정</summary>
-    private static Dictionary<PlanLine, JumpPlan> PlanJumps(List<PlanLine> lines, Dictionary<PlanLine, ExistingMatch> pairOf, Dictionary<object, HostEntry> existingOf, ExistingIndex index)
+    private static Dictionary<PlanLine, JumpPlan> PlanJumps(List<PlanLine> lines, Dictionary<PlanLine, ExistingMatch> pairOf, Dictionary<object, HostEntry> existingOf, ExistingIndex index, ImportDefaults d)
     {
         var stands = new StandIns(lines, pairOf);
         var inTable = existingOf.Values.ToHashSet<HostEntry>(ReferenceEqualityComparer.Instance);
@@ -29,31 +31,33 @@ public static partial class ImportMerge
         {
             if (line.Host is not { } host || line.Duplicate || pairOf[line] is not { Match: null, TakenBy: null }) continue;
             var via = stands.Find(line.Target);
-            var reason = via is HostEntry e && !inTable.Contains(e) ? L.F("이 표에 점프 서버 줄이 없어 목록의 '{0}' 로 연결합니다.", e.DisplayName) : null;
+            var reason = via is HostEntry e && line.Picked is not ImportedHost && !inTable.Contains(e) ? L.F("이 표에 점프 서버 줄이 없어 목록의 '{0}' 로 연결합니다.", e.DisplayName) : null;
             // 점프 서버로 적은 줄과 실제로 거칠 줄의 이름이 다르면, 주소만 같은 다른 지점의 배스천일 수 있다 — 적은 줄과 이름까지 같은 호스트가 목록에 있으면 그것이 맞다
             var written = line.Picked as ImportedHost;
             var renamed = via is ImportedHost stand && written != null && !ReferenceEquals(stand, written) && HasOtherName(written, CleanText(stand.Name), stand);
-            if (renamed && stands.FindNamed(written!, index) is { } named) (via, renamed) = (named, false);
+            if (renamed && FindNamed(written!, index, d) is { } named) (via, renamed) = (named, false);
             var listed = via is ImportedHost row ? existingOf.GetValueOrDefault(row) : null;   // 점프 서버가 이미 목록에 있으면 실제로 연결될 호스트
             var otherSites = line.OtherSites || (via == null && line.Target != null) || (via is ImportedHost own && IsOtherJumpSite(own, listed));
             if (ReferenceEquals(via, line.Source)) (via, listed) = (null, null);   // 자기 자신은 거칠 수 없다
             var note = OtherSiteNote(host, index, otherSites, out var sameAsList);
             otherSites |= sameAsList && line.SameTrust == JumpTrust.Other;
-            var onlyIp = false;
+            bool onlyIp = false, onlyAddress = false;
             if (via is ImportedHost jump)
             {
                 if (IsMaybeOtherBastion(jump, listed) || (written != null && IsMaybeOtherBastion(written, listed)))
-                    (onlyIp, reason) = (true, L.F("표의 점프 서버가 목록의 '{0}' 와 이름이 다르고 주소만 같습니다.", listed!.DisplayName));
+                    (onlyIp, onlyAddress, reason) = (true, true, L.F("표의 점프 서버가 목록의 '{0}' 와 이름이 다르고 주소만 같습니다.", listed!.DisplayName));
                 else if (renamed && (KnownSite(jump).Ip.Length == 0) != (KnownSite(written!).Ip.Length == 0))
                     (onlyIp, reason) = (true, L.F("표의 '{0}' 줄과 '{1}' 줄은 이름이 다르고 주소만 같습니다.", NameOf(written!), NameOf(jump)));
+                else if (stands.IsUnclear(jump))   // 기본으로 고르면 가져올 때마다 같은 배스천이 하나씩 늘어난다
+                    (onlyIp, reason) = (true, L.F("표의 '{0}' 줄과 주소가 같은 호스트가 목록에 여럿이라 어느 것인지 알 수 없습니다.", NameOf(jump)));
             }
-            plans[line] = new JumpPlan(via, listed, note, sameAsList, otherSites, onlyIp || line.Trust == JumpTrust.Unsure, reason);
+            plans[line] = new JumpPlan(via, listed, note, sameAsList, otherSites, onlyIp || line.Trust == JumpTrust.Unsure, reason) { OnlyAddress = onlyAddress };
         }
 
         // 점프는 한 단계만: 먼저 연결한 쪽이 남는다. 기본으로 체크하지 않는 줄은 나중에 본다 — 등록되지 않을 줄 때문에 등록할 줄의 점프 서버가 비지 않게
         var kept = new HashSet<object>(ReferenceEqualityComparer.Instance);    // 점프가 남는 줄
         var used = new HashSet<object>(ReferenceEqualityComparer.Instance);    // 다른 줄의 점프 서버가 된 줄 · 호스트
-        foreach (var line in lines.Where(plans.ContainsKey).OrderBy(l => plans[l].Unsure || plans[l].SameAsList || l.SameName))
+        foreach (var line in lines.Where(plans.ContainsKey).OrderBy(l => plans[l].Unsure || plans[l].SameAsList || l.SameName || pairOf[l].Unclear != null))
         {
             var p = plans[line];
             if (p.Via == null || p.OtherSites) continue;
@@ -68,11 +72,11 @@ public static partial class ImportMerge
     }
 
     /// <summary>
-    /// 점프 서버가 될 표의 줄(jump)이 목록의 호스트와 "이미 있음" 으로 맞았지만 이름이 다르고, 표에는 있는 공인 IP 가 목록에는 없는가 —
+    /// 점프 서버가 될 표의 줄(jump)이 목록의 호스트와 "이미 있음" 으로 맞았지만 이름이 다르고, 공인 IP 를 한쪽만 아는가 —
     /// 사설 IP 만 같은 다른 지점의 배스천일 수 있다. 클라우드 호스트는 이름이 표와 다른 것이 보통이라 보지 않는다
     /// </summary>
     private static bool IsMaybeOtherBastion(ImportedHost jump, HostEntry? listed) =>
-        listed is { IsCloud: false } && KnownSite(jump).Ip.Length > 0 && KnownSite(listed).Ip.Length == 0 && HasOtherName(jump, listed.Label, null);
+        listed is { IsCloud: false } && (KnownSite(jump).Ip.Length > 0) != (KnownSite(listed).Ip.Length > 0) && HasOtherName(jump, listed.Label, null);
 
     /// <summary>표의 줄(row)과 주소가 같은 다른 줄(other) · 목록의 호스트(other = null)의 이름(name)이 다른가. 이름 칸이 없어 주소를 이름으로 채운 줄은 이름을 모르는 것이라 다르다고 보지 않는다</summary>
     private static bool HasOtherName(ImportedHost row, string name, ImportedHost? other)
@@ -82,6 +86,10 @@ public static partial class ImportMerge
 
         static bool IsUnnamed(ImportedHost h, string name) => name.Length == 0 || IsAddressName(name, h.Address) || IsAddressName(name, h.PrivateAddress ?? "");
     }
+
+    /// <summary>점프 서버로 적은 표의 줄과 이름 · 주소 · 포트가 같은 목록의 SSH 호스트. 공인 IP 가 다르거나 그런 호스트가 여럿이면 어느 것인지 몰라 null</summary>
+    private static HostEntry? FindNamed(ImportedHost row, ExistingIndex index, ImportDefaults d) =>
+        FindListed(row, index, d) is { } e && IsNamed(e, CleanText(row.Name)) && !IsOtherJumpSite(row, e) ? e : null;
 
     private static string NameOf(ImportedHost h) => TruncateSpec(CleanText(h.Name).Trim());
 
@@ -119,13 +127,8 @@ public static partial class ImportMerge
             return found.Count == 1 ? ((PlanLine)found[0]!).Source : null;
         }
 
-        /// <summary>표의 줄과 이름 · 주소 · 포트가 같은 목록의 SSH 호스트. 공인 IP 가 다르거나 그런 호스트가 여럿이면 어느 것인지 몰라 null</summary>
-        public HostEntry? FindNamed(ImportedHost row, ExistingIndex index)
-        {
-            if (_lineOf.GetValueOrDefault(row)?.Host is not { } host) return null;
-            var same = index.Candidates(host, samePublic: false).Where(e => e.Label.Trim().Equals(host.Label.Trim(), StringComparison.OrdinalIgnoreCase)).Take(2).ToList();
-            return same.Count == 1 && !IsOtherJumpSite(row, same[0]) ? same[0] : null;
-        }
+        /// <summary>이 줄이 목록의 어느 호스트와 같은지 가리지 못해 새 호스트로 둔 줄인가</summary>
+        public bool IsUnclear(ImportedHost row) => _lineOf.GetValueOrDefault(row) is { } l && _pairOf.GetValueOrDefault(l).Unclear != null;
 
         private PlanLine Owner(PlanLine l) => _pairOf[l].TakenBy is { } taken ? _ownerOf.GetValueOrDefault(taken, l) : l;
     }

@@ -64,8 +64,9 @@ public class Loop2ImportTests
         var plan = ImportMerge.Plan(new[] { H("b-web", "10.0.0.10") }, hosts, D);
         Assert.Same(b, plan.Rows[0].Existing);
         Assert.False(plan.Rows[0].Update!.HasChange);
-        // 이름이 다르면 전처럼 주소가 같은 첫 호스트
-        Assert.Same(a, ImportMerge.Plan(new[] { H("x", "10.0.0.10") }, hosts, D).Rows[0].Existing);
+        // 이름이 다르면 어느 지점의 호스트인지 몰라 짝짓지 않는다 (첫 호스트를 고르면 다른 지점의 호스트가 갱신된다)
+        var row = ImportMerge.Plan(new[] { H("x", "10.0.0.10") }, hosts, D).Rows[0];
+        Assert.True(row is { Status: ImportStatus.New, Existing: null, IsSelected: false }, row.DetailText);
     }
 
     [Fact]
