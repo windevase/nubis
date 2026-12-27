@@ -91,12 +91,59 @@ public partial class ApprovalDialog : Window
         {
             Lock();
             timer.Start();
+            EnsureTopmost();
             // 사용자가 돌아왔으므로 작업 표시줄 깜박임을 멈춘다 (모달이라 소유 창 대신 이 창이 활성화돼 TIMERNOFG 로는 안 멈출 수 있음)
             if (Owner != null) StopFlash(Owner);
         };
         Deactivated += (_, _) => Lock();
         Closed += (_, _) => timer.Stop();
+        SourceInitialized += (_, _) =>
+            System.Windows.Interop.HwndSource.FromHwnd(new System.Windows.Interop.WindowInteropHelper(this).Handle)?.AddHook(OnEnabledChanged);
     }
+
+    /// <summary>
+    /// 이 창이 열려 있는 동안 다른 모달 창(서버가 묻는 계정 · OTP · 호스트 키 확인 등)이 뜨면 그 창이 이 창을 비활성으로 만든다.
+    /// 그동안 맨 위(Topmost)를 내려놓는다 — 그대로 두면 답해야 할 창이 뒤에 가려지고, 거부하려고 누른 Esc 를 보이지 않는 그 창이 받아
+    /// 보지도 못한 호스트 키가 거부로 기록된다. 그 창이 닫히면(취소 · 예외 포함) WPF 가 다시 활성으로 돌리므로 그때 맨 위로 되돌린다
+    /// </summary>
+    private IntPtr OnEnabledChanged(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+    {
+        if (msg != 0x000A /* WM_ENABLE */) return IntPtr.Zero;
+        Topmost = wParam != IntPtr.Zero;
+        // 맨 위를 내려도 이 창은 보통 창들 가운데서는 맨 앞이다. 사용자가 다른 프로그램을 쓰고 있어 새 창이 활성화되지 못하면 여전히 뒤에 있을 수 있으므로,
+        // 새 창이 화면에 나온 뒤 그 바로 아래로 옮긴다
+        Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Loaded, Topmost ? EnsureTopmost : () => PlaceBelowModal(hwnd));
+        return IntPtr.Zero;
+    }
+
+    /// <summary>
+    /// 활성 창이 아닐 때 켠 Topmost 는 Windows 가 활성 창 뒤로 바꿔 버려 속성만 켜지고 창은 그대로일 수 있다 — 메시지 처리가 끝난 뒤와 활성화될 때 다시 적용한다
+    /// </summary>
+    private void EnsureTopmost()
+    {
+        var hwnd = new System.Windows.Interop.WindowInteropHelper(this).Handle;
+        if (hwnd != IntPtr.Zero && Topmost && IsWindowEnabled(hwnd)) SetWindowPos(hwnd, new IntPtr(-1) /* HWND_TOPMOST */, 0, 0, 0, 0, KeepPlace);
+    }
+
+    private const uint KeepPlace = 0x0001 | 0x0002 | 0x0010 | 0x0200;   // NOSIZE | NOMOVE | NOACTIVATE | NOOWNERZORDER
+
+    private static void PlaceBelowModal(IntPtr hwnd)
+    {
+        if (IsWindowEnabled(hwnd) || Application.Current == null) return;   // 그사이 닫혔다
+        foreach (Window w in Application.Current.Windows)
+        {
+            var h = new System.Windows.Interop.WindowInteropHelper(w).Handle;
+            if (h == IntPtr.Zero || h == hwnd || !w.IsVisible || !IsWindowEnabled(h)) continue;   // 지금 답할 수 있는 창은 모달 창뿐이다
+            SetWindowPos(hwnd, h, 0, 0, 0, 0, KeepPlace);
+            return;
+        }
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool IsWindowEnabled(IntPtr hwnd);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int cx, int cy, uint flags);
 
     /// <summary>
     /// 승인 창의 대상 표시: 항목마다 제어 문자·폭 없는 문자를 드러내고(VisibleControlChars), 항목 안의 줄바꿈·줄/문단 구분자도
