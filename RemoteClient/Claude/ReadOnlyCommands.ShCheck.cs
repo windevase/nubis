@@ -14,6 +14,9 @@ public static partial class ReadOnlyCommands
     private static bool CheckSh(string command, out string reason)
     {
         reason = "";
+        // fish 는 작은따옴표 안에서도 \' 를 이스케이프로 읽어 문자열이 끝나는 자리가 달라진다: echo '\' '(명령)' 의 괄호가 따옴표 밖이 되어 실행된다.
+        // 서버의 로그인 셸은 알 수 없다 → 닫는 작은따옴표 바로 앞의 역슬래시가 홀수 개면 거부 (짝수 개는 어느 셸이나 같은 자리에서 끝난다)
+        if (SingleQuotedInner(command).Any(q => (q.Length - q.TrimEnd('\\').Length) % 2 == 1)) { reason = "작은따옴표를 닫기 전의 역슬래시"; return false; }
         var bare = StripQuoted(command);   // 작은따옴표·큰따옴표 내용을 지운 구조
         if (HasUnbalancedQuotes(command)) { reason = "따옴표 짝이 맞지 않음"; return false; }
         // 큰따옴표 안에서도 명령 치환·변수 확장·히스토리 확장이 일어난다. 백슬래시는 \" 로 따옴표 해석을 어긋나게 하므로 거부

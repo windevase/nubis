@@ -139,7 +139,7 @@ public static partial class ReadOnlyCommands
         @"^\s*select\s+(?:\*|[A-Za-z_][A-Za-z0-9_]*(?:\s*,\s*[A-Za-z_][A-Za-z0-9_]*)*)\s+from\s+([A-Za-z][A-Za-z0-9_]*)(?:\s+where\s+([^*?;]*))?\s*\z",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
-    private static readonly Regex PsWqlBadWordRx = new(@"\b(?:associators|references|join|within|group|having|isa|union)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
+    private static readonly Regex PsWqlBadWordRx = new(@"(?<![A-Za-z_])(?:associators|references|join|within|group|having|isa|union)(?!\w)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
     private static readonly string[] PsWmiCimParams =
         { "classname", "class", "query", "namespace", "filter", "property", "keyonly", "shallow", "erroraction", "warningaction", "informationaction", "verbose", "debug", "ea", "wa", "infa", "vb", "db" };

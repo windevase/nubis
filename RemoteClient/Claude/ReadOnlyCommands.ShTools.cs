@@ -1,4 +1,4 @@
-// sh(리눅스) 도구별 판정 보조 — systemctl · kubectl · awk · rpm · jq · ps · journalctl
+// sh(리눅스) 도구별 판정 보조 — systemctl · kubectl · rpm · jq · ps · journalctl
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -101,8 +101,11 @@ public static partial class ReadOnlyCommands
             }
             else if (IsShortOpt(x))
             {
-                var o = x.IndexOf('o', 1);
-                if (o < 0) continue;
+                // 값을 받는 글자(-nproduction · -lapp=foo · -c · -L · -v)나 -x=값 을 만나면 그 뒤는 값이라 o 가 있어도 -o 가 아니다
+                var o = 1;
+                while (o < x.Length && x[o] != 'o')
+                    o = "nlcLv".IndexOf(x[o]) >= 0 || (o + 1 < x.Length && x[o + 1] == '=') ? x.Length : o + 1;
+                if (o >= x.Length) continue;
                 var rest = x[(o + 1)..];
                 if (rest.StartsWith('=')) rest = rest[1..];
                 if (rest.Length > 0) outs.Add(rest);
@@ -116,9 +119,6 @@ public static partial class ReadOnlyCommands
     /// <summary>인자 중 리소스 종류(pods,cm / pod/이름 / deployments.apps 형태 포함)가 목록에 든 것이 있다</summary>
     private static bool KubectlKindIn(IEnumerable<string> args, Func<string, bool> pick) =>
         args.Where(x => !x.StartsWith('-')).Any(x => x.ToLowerInvariant().Split(',').Any(p => pick(p.Split('/', 2)[0].Split('.', 2)[0])));
-
-    /// <summary>awk 프로그램 안의 ENVIRON · ARGV · ARGC (환경 변수·명령줄을 읽는다)</summary>
-    private static readonly Regex AwkEnvRx = new(@"\b(?:ENVIRON|ARGV|ARGC|SYMTAB|FUNCTAB|PROCINFO)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
     /// <summary>
     /// rpm 질의 형식(--qf)·인자 안의 매크로 내장 함수: %{expand:…} · %{getenv:…} · %{uncompress:…} · %{load:…} · %{echo:…} 등은 셸 없이도
@@ -135,7 +135,7 @@ public static partial class ReadOnlyCommands
 
     /// <summary>jq: --rawfile · --slurpfile · --argfile · --run-tests · -f/--from-file · -L/--library-path 는 임의 파일을 읽는다. 프로그램에 환경 변수·모듈 접근이 없어야 한다</summary>
     private static bool ShJqOk(List<string> a) =>
-        !a.Any(x => LongPrefix(x, "rawfile", "slurpfile", "argfile", "run-tests", "from-file", "library-path", "args", "jsonargs") || ShortHas(x, "fL") || JqUnsafeRx.IsMatch(x) || JqEndlessRx.IsMatch(x));
+        !a.Any(x => LongPrefix(x, "rawfile", "slurpfile", "argfile", "run-tests", "from-file", "library-path", "args", "jsonargs") || ShortHas(x, "fL") || JqUnsafeRx.IsMatch(x) || JqEndlessRx.IsMatch(x) || JqHuge(x));
 
     private static readonly HashSet<string> PsLongValue = new(StringComparer.Ordinal)
     {

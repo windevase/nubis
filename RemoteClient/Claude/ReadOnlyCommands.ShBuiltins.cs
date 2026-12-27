@@ -78,6 +78,9 @@ public static partial class ReadOnlyCommands
     /// <summary>수로 쓰는 변환(%d %i %u %o %x %X %f %e %g …)</summary>
     private static readonly Regex PrintfNumberRx = new(@"%[-+ #0']*[0-9]*(?:\.[0-9]+)?[diouxXfFeEgG]", RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
+    /// <summary>형식 안에서 이스케이프로 만든 %(\x25 · \45 · \045 · \u0025). bash · dash 는 글자로 찍지만, 이스케이프를 먼저 푸는 셸에서는 뒤의 n 과 만나 %n 이 된다</summary>
+    private static readonly Regex PrintfEscapedPercentRx = new(@"\\(?:0*45|[xuU]\{?0*25)", RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
     private static readonly Regex PrintfNumberArgRx = new(@"^[-+]?[0-9]+(?:\.[0-9]+)?\z", RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
     /// <summary>
@@ -86,8 +89,10 @@ public static partial class ReadOnlyCommands
     /// </summary>
     private static bool ShPrintfOk(List<string> a)
     {
+        if (a.Count > 0 && a[0] == "--") a = a.Skip(1).ToList();   // printf -- '--- 구분선 ---\n'
+        else if (a.Count > 0 && a[0].StartsWith('-')) return false;
         if (a.Count == 0) return true;
-        if (a[0].StartsWith('-')) return false;
+        if (PrintfEscapedPercentRx.IsMatch(a[0])) return false;
         var text = PrintfTextRx.Replace(a[0], "");
         var rest = PrintfNumberRx.Replace(text, "");
         if (rest.Contains('%')) return false;
@@ -166,11 +171,21 @@ public static partial class ReadOnlyCommands
         return true;
     }
 
-    // ================================================================ 끝나지 않는 awk · jq 프로그램
-
-    /// <summary>끝나지 않을 수 있는 awk 구문: while · do · 조건 없는 for(;;) · 사용자 함수(재귀). for (i = 1; i &lt;= NF; i++) 는 해당 없다</summary>
-    private static readonly Regex AwkEndlessRx = new(@"\b(?:while|do|func|function)\b|\bfor\s*\([^;)]*;\s*;", RegexOptions.CultureInvariant | RegexOptions.Compiled);
+    // ================================================================ 끝나지 않거나 메모리를 크게 잡는 jq 프로그램 (awk 는 .ShAwk)
 
     /// <summary>끝나지 않을 수 있는 jq 함수: def(재귀) · repeat · while · until · range · 인자 있는 recurse. 필드 이름(.while)은 해당 없다</summary>
     private static readonly Regex JqEndlessRx = new(@"(?<![\w.$])(?:def|repeat|while|until|range)(?!\w)|(?<![\w.$])recurse\s*\(", RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
+    /// <summary>combinations(수) · 빈 자리에 맞는 gsub("";…) · gsub("^";…) (jq 1.6 까지 끝나지 않는다)</summary>
+    private static readonly Regex JqHugeCallRx = new(@"(?<![\w.$])(?:combinations\s*\(|gsub\s*\(\s*""[\^$]*"")", RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
+    /// <summary>문자열에 바로 붙은 곱셈("x" * 1000000000 — 그만큼 되풀이한다)과 아주 큰 수(아홉 자리 이상 · 1e9)를 곱하는 것. 수끼리의 .a * 100 은 해당 없다</summary>
+    private static readonly Regex JqHugeRepeatRx = new(@"""[\s)]*\*|\*[\s(]*""|\*[\s(]*(?:[0-9]{9}|[0-9.]+[eE])|(?:[0-9]{9}|[0-9][eE]\+?[0-9]+)[\s)]*\*", RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
+    private static readonly Regex JqStringRx = new(@"""(?:[^""\\]|\\.)*""", RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
+    private static bool JqHuge(string x) =>
+        JqHugeCallRx.IsMatch(x) ||
+        JqHugeRepeatRx.IsMatch(JqStringRx.Replace(x, "\"\"")) ||               // 문자열 안의 * 는 글자다 (test("^a.*"))
+        (x.Contains("\\(", StringComparison.Ordinal) && JqHugeRepeatRx.IsMatch(x));   // "\(…)" 안은 다시 식이라 원문도 본다
 }
