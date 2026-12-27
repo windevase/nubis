@@ -244,6 +244,7 @@ public partial class MainWindow
         catch (Renci.SshNet.Common.SftpPathNotFoundException) { throw new McpToolException("원격 경로가 없습니다." + P()); }
         catch (Renci.SshNet.Common.SftpPermissionDeniedException) { throw new McpToolException("원격 경로에 권한이 없습니다." + P()); }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw new McpToolException("요청이 취소되어 중단했습니다." + P()); }
+        catch (SftpCloseUnansweredException ex) { throw new McpToolException(ex.Message + P()); }
         catch (Renci.SshNet.Common.SshOperationTimeoutException)
         {
             throw new McpToolException($"SFTP 서버가 {SftpOperationTimeout.TotalSeconds:0}초 동안 응답하지 않아 중단했습니다." + P());

@@ -1,0 +1,4 @@
+{
+  "내용은 모두 보냈지만 서버가 저장을 마쳤다고 답하지 않아 확인하지 못했습니다: {0}": "Everything was sent, but the server never confirmed that it finished saving, so the result is unknown: {0}",
+  "서버가 저장을 마쳤다고 답하지 않았고, 저장된 크기도 올린 크기와 다릅니다: {0} ({1} / {2} 바이트). 서버의 디스크 공간이나 할당량을 확인하세요.": "The server never confirmed that it finished saving, and the stored size doesn't match what was uploaded: {0} ({1} / {2} bytes). Check the disk space or quota on the server."
+}

@@ -119,27 +119,13 @@ public partial class MainWindow
     {
         ct.ThrowIfCancellationRequested();
         using var writing = ServerWriteGuard.App.Begin(c, path, newFile: true);
-        var s = SftpRaw.OpenCreateNewSupported && path.StartsWith('/')
-            ? SftpRaw.OpenCreateNewWrite(c, path)
-            : c.Open(path, FileMode.CreateNew, FileAccess.Write);
-        try
-        {
-            try
-            {
-                var buf = new byte[32 * 1024];
-                int n;
-                while ((n = source.Read(buf, 0, buf.Length)) > 0)
-                {
-                    ct.ThrowIfCancellationRequested();
-                    s.Write(buf, 0, n);
-                    ServerWriteGuard.App.Moved(c);
-                }
-            }
-            finally { s.Dispose(); }
-        }
+        // 상대 경로는 서버의 작업 폴더 기준 (SftpClient 와 같은 뜻). 패널 업로드와 같은 쓰기 — 닫기 거절은 실패, 늦은 닫기는 기다린다
+        var abs = path.StartsWith('/') ? path : SftpPanel.Combine(c.WorkingDirectory, path);
+        var created = false;
+        try { SftpRaw.UploadCreateNewAsync(c, source, abs, null, ct, () => created = true).GetAwaiter().GetResult(); }
         catch
         {
-            try { SftpRaw.Remove(c, path); } catch { }
+            if (created) try { SftpRaw.Remove(c, abs); } catch { }
             throw;
         }
     }

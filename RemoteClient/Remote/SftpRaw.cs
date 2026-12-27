@@ -23,7 +23,7 @@ namespace Nubis;
 /// SSH.NET 이 바뀌어 찾지 못하면 <see cref="Supported"/> 가 false 이고, 링크 작업은 거부한다
 /// (DeleteFile / RenameFile 로 대신하면 원본이 지워지므로 절대 대신하지 않는다).
 /// </summary>
-public static class SftpRaw
+public static partial class SftpRaw
 {
     private const BindingFlags Any = BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public;
 
@@ -84,9 +84,11 @@ public static class SftpRaw
     /// SftpClient.UploadFileAsync 와 달리 취소·실패해도 서버의 파일 핸들을 반드시 닫는다 — 열린 채 남으면 Windows 서버에서 그 임시 파일을 지우지 못했다.
     /// 여는 요청은 취소하지 않고 응답까지 기다린다: 취소하면 서버가 이미 파일을 잘랐는지 알 수 없다.
     /// 다 쓴 뒤의 닫기를 서버가 거절해도 예외 — 받아 둔 내용을 저장하지 못했다는 뜻이다 (NFS 의 할당량 · 디스크 가득 참).
+    /// 답이 늦는 것은 거절이 아니다 (<see cref="CloseWrittenAsync"/>)
     /// </summary>
     /// <param name="onTruncated">원래 내용이 사라졌거나 사라졌을 수 있는 순간 (열기 성공, 또는 응답을 못 받음). 서버가 열기를 거절하면 부르지 않는다</param>
-    internal static async Task UploadOverwriteAsync(SftpClient client, Stream input, string path, Action<ulong>? onProgress, CancellationToken ct, Action? onTruncated = null)
+    /// <param name="onWaiting">다 쓴 뒤 닫기의 답을 오래 기다리는 동안 가끔</param>
+    internal static async Task UploadOverwriteAsync(SftpClient client, Stream input, string path, Action<ulong>? onProgress, CancellationToken ct, Action? onTruncated = null, Action? onWaiting = null)
     {
         if (!UploadOverwriteSupported)
             throw new NotSupportedException("ISftpSession async pipelined write methods are not available in this SSH.NET version.");
@@ -94,7 +96,7 @@ public static class SftpRaw
         var opened = false;
         try
         {
-            await UploadCoreAsync(client, input, path, WriteTruncateFlags!, CancellationToken.None, onProgress, ct, () => { opened = true; onTruncated?.Invoke(); }).ConfigureAwait(false);
+            await UploadCoreAsync(client, input, path, WriteTruncateFlags!, CancellationToken.None, onProgress, ct, () => { opened = true; onTruncated?.Invoke(); }, onWaiting).ConfigureAwait(false);
         }
         catch (Exception ex) when (!opened && ex is not SftpException)
         {
@@ -125,7 +127,8 @@ public static class SftpRaw
         CancellationToken openCt,
         Action<ulong>? onProgress,
         CancellationToken ct,
-        Action? onCreated)
+        Action? onCreated,
+        Action? onWaiting = null)
     {
         RequireAbsolute(path);
         ArgumentNullException.ThrowIfNull(client);
@@ -137,6 +140,7 @@ public static class SftpRaw
 
         byte[]? handle = null;
         var written = false;
+        long sent = 0;
         try
         {
             Task<byte[]> openTask;
@@ -183,6 +187,7 @@ public static class SftpRaw
                 },
                 uploaded =>
                 {
+                    sent = (long)uploaded;
                     ServerWriteGuard.App.Moved(client);
                     onProgress?.Invoke(uploaded);
                 },
@@ -193,16 +198,20 @@ public static class SftpRaw
         {
             if (handle != null)
             {
-                try
+                Task RequestClose()
                 {
-                    await ((Task)CloseAsyncMethod!.Invoke(session, new object[] { handle, CancellationToken.None })!).ConfigureAwait(false);
+                    try { return (Task)CloseAsyncMethod!.Invoke(session, new object[] { handle, CancellationToken.None })!; }
+                    catch (TargetInvocationException ex) when (ex.InnerException != null)
+                    {
+                        ExceptionDispatchInfo.Capture(ex.InnerException).Throw();
+                        throw;
+                    }
                 }
                 // 쓰다 실패했으면 그 예외가 먼저다. 다 썼으면 닫기 실패도 실패 — 서버는 미뤄 둔 쓰기의 오류를 닫을 때에야 알리기도 한다
-                catch (TargetInvocationException ex) when (written && ex.InnerException != null)
-                {
-                    ExceptionDispatchInfo.Capture(ex.InnerException).Throw();
-                }
-                catch when (!written) { }
+                if (written) await CloseWrittenAsync(client, RequestClose, path, sent, onWaiting, ct).ConfigureAwait(false);
+                else
+                    try { await RequestClose().ConfigureAwait(false); }
+                    catch { }
             }
         }
     }

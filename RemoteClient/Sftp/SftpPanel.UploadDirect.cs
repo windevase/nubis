@@ -61,6 +61,7 @@ public partial class SftpPanel
     /// <summary>
     /// 바로 덮어쓰기의 순서만 (UI·연결 독립): 원래 내용 받기 → 쓰기 → 원본을 건드린 뒤 실패하면 되돌리기.
     /// 원본을 건드리기 전의 실패·취소, 그리고 되돌리기에 성공한 경우는 원래 예외를 그대로 던진다 (원래 파일은 그대로).
+    /// 다 쓴 뒤 서버가 닫기에 답하지 않으면 되돌리지 않는다 (<see cref="SftpRaw.IsCloseUnanswered"/>).
     /// 원래 내용을 받아 두지 못했으면 닫기 · 요청 취소로는 멈추지 않는다 (<see cref="OverwriteTrace.EnterNoReturn"/> — 사용자가 누른 취소는 멈춘다).
     /// 쓰기부터 되돌리기까지는 앱이 끝나지 않게 <see cref="ServerWriteGuard"/> 에 알린다 — 앱이 이미 끝나는 중이면 쓰기를 시작하지 않는다
     /// </summary>
@@ -83,7 +84,7 @@ public partial class SftpPanel
         }
         catch (Exception ex) when (truncated)
         {
-            if (original == null) throw new SftpPartialOverwriteException(remote, ex);
+            if (original == null || SftpRaw.IsCloseUnanswered(ex)) throw new SftpPartialOverwriteException(remote, ex);
             try
             {
                 onRestoring?.Invoke();
@@ -111,7 +112,7 @@ public partial class SftpPanel
         catch { return null; }
     }
 
-    /// <summary>있는 파일(임시 파일·원본)을 잘라 쓴다. onTruncated 는 원래 내용이 사라졌을 수 있는 순간에, onMoved 는 한 조각을 서버가 받을 때마다 부른다</summary>
+    /// <summary>있는 파일(임시 파일·원본)을 잘라 쓴다. onTruncated 는 원래 내용이 사라졌을 수 있는 순간에, onMoved 는 한 조각을 서버가 받을 때마다 (다 쓴 뒤 닫기의 답을 기다리는 동안에도 가끔) 부른다</summary>
     /// <returns>올린 바이트 수 (알 수 없으면 -1)</returns>
     private static async Task<long> WriteOverAsync(SftpClient c, Stream fs, string path, IProgress<Renci.SshNet.UploadFileProgressReport> progress, CancellationToken ct, Action? onTruncated, Action? onMoved = null)
     {
@@ -123,7 +124,7 @@ public partial class SftpPanel
                 sent = (long)uploaded;
                 onMoved?.Invoke();
                 ReportUploadProgress(progress, uploaded);
-            }, ct, onTruncated);
+            }, ct, onTruncated, onMoved);
             return sent;
         }
         var from = fs.CanSeek ? fs.Position : -1;
