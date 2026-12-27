@@ -42,15 +42,19 @@ public static partial class TableImport
 
         var name = Get(Field.Name);
         var picked = PickAddress(cells, section);
+        var (port, publicPort, privatePort) = PickPort(cells, section, ref picked);
         var address = picked.Address;
         if (section.NoAddressColumn && name != null && LooksLikeAddress(name)) address = name;
 
         // IP 열과 Host 열이 함께 있고 이름 열이 없으면 Host 가 이름이다
         if (name == null && !map.ContainsKey(Field.Name)) name = Get(Field.Host) ?? picked.Other;
 
-        var host = Build(name, address, Get(Field.Port), Get(Field.Protocol), Get(Field.Group), Get(Field.User),
+        var host = Build(name, address, port, Get(Field.Protocol), Get(Field.Group), Get(Field.User),
                          Get(Field.Os), Get(Field.Note), Get(Field.Jump), notes);
-        return host != null && (picked.PrivateIp ?? picked.PublicIp) != null ? host with { PrivateIp = picked.PrivateIp, PublicIp = picked.PublicIp } : host;
+        if (host == null || (picked.PrivateIp ?? picked.PublicIp) == null) return host;
+        host = host with { PrivateIp = picked.PrivateIp, PublicIp = picked.PublicIp, PublicPort = publicPort, PrivatePort = privatePort == null ? null : ParsePort(privatePort) };
+        // 포트 열이 비었고 공인 IP 칸에 붙여 적은 포트("1.1.1.1:10122")도 외부 포트다. 공인 IP 를 못 쓰게 되면 그 값을 그대로 쓴다
+        return port == null && picked.Kind == AddrKind.Public && host.Port != null ? host with { PublicPort = true, PrivatePort = host.Port } : host;
     }
 
     /// <summary>칸 값 — 빈 칸 · "값 없음" 표시("-" · "N/A" 등)면 null</summary>

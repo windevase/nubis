@@ -127,27 +127,57 @@ public static partial class ImportMerge
     }
 
     /// <summary>
+    /// 이름이 같은 두 항목이 한 서버인지 볼 값. Own = 서버 자신의 주소(사설 IP · 호스트명), 공인 IP 만 아는 서버는 "".
+    /// Endpoint = 공인 IP 만 아는 서버의 접속 주소|포트 (NAT 에서는 포트가 다르면 다른 서버다)
+    /// </summary>
+    private readonly record struct ServerId(string Own, string Endpoint, Site Site)
+    {
+        private static ServerId Make(string? own, string address, int port, Site site) =>
+            !string.IsNullOrEmpty(own) ? new(own, "", site) : IsPublicIp(address) ? new("", PortKey(address, port), site) : new(address, "", site);
+
+        /// <summary>origin = 사설 IP 를 버리기 전의 줄 (NAT 줄은 사설 IP 로만 구별할 수 있다)</summary>
+        public static ServerId Of(ImportedHost h, ImportedHost origin, ImportDefaults d)
+        {
+            var (address, port) = SplitHostPort(h.Address);
+            return Make(PairOf(origin).Private, IpKey(address), h.Port ?? port ?? d.SshPort, KnownSite(h));
+        }
+
+        public static ServerId Of(HostEntry e) => Make(null, IpKey(e.PrimaryAddress), e.Port, KnownSite(e));
+
+        /// <summary>같은 서버로 볼 수 있는가 (공인 IP 가 서로 다른지는 SiteMap 이 따로 본다). 한쪽만 공인 IP 뿐이면 그 공인 IP 를 혼자 쓰는 서버일 때만</summary>
+        public bool Same(ServerId o) =>
+            (Own.Length > 0) == (o.Own.Length > 0) ? Own == o.Own && Endpoint == o.Endpoint
+            : Site.Ip.Length > 0 && Site.Ip == o.Site.Ip && !Site.Shared && !o.Site.Shared;
+
+        /// <summary>같은 서버의 다른 항목에서 모르던 값을 채운다</summary>
+        public ServerId Fill(ServerId o) => new(Own.Length > 0 ? Own : o.Own, Own.Length > 0 || o.Own.Length > 0 ? "" : Endpoint, Site.Ip.Length > 0 ? Site : o.Site);
+    }
+
+    /// <summary>
     /// 이름 · 주소 → 처음 넣은 값 (대소문자 무시). 같은 이름 · 주소가 공인 IP 가 다른 여러 곳에 있으면 찾는 쪽과 같은 곳의 값을 고르고,
     /// 같은 곳의 값이 없으면 고르지 않는다 (사설 IP 가 겹치는 다른 곳의 점프 서버로 연결해 그곳의 서버에 로그인하지 않게).
-    /// 이름으로 찾을 때(address 를 넣음)는 접속 주소가 다르면 공인 IP 를 몰라도 여러 곳으로 본다 — 한 서버를 사설 주소와 그 공인 주소로 두 번 적은 것이 분명하면 한 곳
+    /// 이름으로 찾을 때(id 를 넣음)는 다른 서버면(ServerId.Same) 공인 IP 를 모르거나 같아도 고르지 않는다 — 한 공인 IP 뒤에도 이름이 같은 배스천이 둘일 수 있다
     /// </summary>
     private sealed class SiteMap<T> where T : class
     {
-        private readonly Dictionary<string, (T Value, Site Site, string? Address, bool Ambiguous)> _first = new(StringComparer.OrdinalIgnoreCase);
-        private readonly Dictionary<string, T> _bySite = new(StringComparer.OrdinalIgnoreCase);
+        private readonly record struct Entry(T Value, ServerId Id, bool Ambiguous);
 
-        public void Add(string key, Site site, T value, string? address = null)
+        private readonly Dictionary<string, Entry> _first = new(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, Entry> _bySite = new(StringComparer.OrdinalIgnoreCase);
+
+        public void Add(string key, Site site, T value, ServerId? id = null)
         {
-            if (!_first.TryGetValue(key, out var f)) _first[key] = (value, site, address, false);
-            else if (!f.Ambiguous && address != f.Address && !(site.Ip.Length > 0 && site.Ip == f.Site.Ip && (address == site.Ip || f.Address == site.Ip)))
-                _first[key] = f with { Ambiguous = true };
-            else if (!f.Ambiguous && site.Ip.Length > 0)
+            var own = id ?? new ServerId("", "", site);
+            Put(_first, key);
+            if (site.Ip.Length > 0) Put(_bySite, key + "\n" + site.Ip);
+
+            void Put(Dictionary<string, Entry> map, string k)
             {
-                // 처음 값의 공인 IP 를 모르면 다음에 나온 공인 IP 를 기억해 뒤의 값과 비교한다
-                if (f.Site.Ip.Length == 0) _first[key] = f with { Site = site };
-                else if (f.Site.Ip != site.Ip) _first[key] = f with { Ambiguous = true };
+                if (!map.TryGetValue(k, out var f)) map[k] = new Entry(value, own, false);
+                else if (f.Ambiguous) return;
+                else if ((id != null && !f.Id.Same(own)) || (site.Ip.Length > 0 && f.Id.Site.Ip.Length > 0 && f.Id.Site.Ip != site.Ip)) map[k] = f with { Ambiguous = true };
+                else map[k] = f with { Id = f.Id.Fill(own) };   // 처음 값이 모르던 것을 기억해 뒤의 값과 비교한다
             }
-            if (site.Ip.Length > 0) _bySite.TryAdd(key + "\n" + site.Ip, value);
         }
 
         /// <summary>key 가 있으면 true — 어느 곳의 것인지 정할 수 없으면 value 는 null</summary>
@@ -155,7 +185,8 @@ public static partial class ImportMerge
         {
             value = null;
             if (!_first.TryGetValue(key, out var f)) return false;
-            if (site.Length == 0 || !_bySite.TryGetValue(key + "\n" + site, out value)) value = f.Ambiguous ? null : f.Value;
+            if (site.Length > 0 && _bySite.TryGetValue(key + "\n" + site, out var here)) f = here;
+            value = f.Ambiguous ? null : f.Value;
             return true;
         }
     }
@@ -173,7 +204,7 @@ public static partial class ImportMerge
             {
                 if (e.Protocol != Protocol.Ssh) continue;
                 var site = KnownSite(e);
-                _label.Add(e.Label.Trim(), site, e, IpKey(e.EffectiveAddress));
+                _label.Add(e.Label.Trim(), site, e, ServerId.Of(e));
                 foreach (var a in Addresses(e, sharedIps))
                 {
                     _addr.Add(a, site, e);

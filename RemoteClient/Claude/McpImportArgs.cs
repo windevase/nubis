@@ -226,7 +226,7 @@ internal static partial class McpImport
 
     /// <summary>
     /// select 로 줄 고르기. select 가 비어 있으면 같은 서버일 수 있는 줄(LikelySame)을 뺀 후보 전체.
-    /// 항목이 그런 줄과 다른 줄에 함께 맞으면 다른 줄만 고른다 (이름 · 주소가 같은 호스트를 두 번 등록하지 않게).
+    /// 항목이 그런 줄과 다른 줄에 함께 맞으면 다른 줄만, 그런 줄끼리 이름 · 주소 · 포트가 같으면 첫 줄만 고른다 (이름 · 주소가 같은 호스트를 두 번 등록하지 않게).
     /// 각 항목은 이름(표시 이름 · 원본 이름) · 주소 · "주소:포트" 와 대소문자 무시로 정확히 비교한다.
     /// 후보 중 어느 줄과도 맞지 않는 항목은 unmatched 로 돌려준다 (호출한 쪽이 오류로 알림).
     /// 이미 같은 값이라 갱신해도 바뀌지 않는 줄은 고른 줄에서 뺀다 (갱신 수에 세지 않고 승인 창에도 넣지 않음 — unmatched 도 아님).
@@ -254,7 +254,8 @@ internal static partial class McpImport
             if (!index.TryGetValue(spec, out var hits)) { unmatched.Add(spec); continue; }
             var sure = hits.Exists(h => !h.LikelySame);
             if (!sure && registered.Contains(spec)) { unmatched.Add(spec); continue; }
-            foreach (var h in hits) if (!sure || !h.LikelySame) picked.Add(h);
+            // 공인 IP 만 다른 줄끼리면 첫 줄만 (같은 이름 · 주소의 호스트를 여러 개 등록하지 않게)
+            foreach (var h in sure ? hits.Where(h => !h.LikelySame) : hits.DistinctBy(h => (h.NameText, h.AddressText, h.PortText))) picked.Add(h);
         }
         // 원래 순서 유지
         return (candidates.Where(r => picked.Contains(r) && ChangesAnything(r)).ToList(), unmatched);

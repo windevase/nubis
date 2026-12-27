@@ -31,6 +31,10 @@ public static partial class TableImport
         /// <summary>값이 있었지만 주소로도 사설/공인 짝으로도 쓰지 않은 주소 열</summary>
         public readonly bool[] DroppedAddress = new bool[MaxColumns];
 
+        private bool?[]? _portSides;
+        /// <summary>포트 열마다: true = 외부 포트, false = 내부 포트, null = 이름만으로 모름 (Map[Field.Port] 와 같은 순서)</summary>
+        public bool?[] PortSides => _portSides ??= Map[Field.Port].Select(i => PortSide(Narrow(Header[i]))).ToArray();
+
         private readonly AddrKind?[] _kinds = new AddrKind?[MaxColumns];   // 줄마다 열 이름을 다시 해석하지 않게
         public AddrKind KindOf(int column) => _kinds[column] ??= AddressKind(NormHeader(Narrow(Header[column])));
     }
@@ -42,6 +46,48 @@ public static partial class TableImport
         if (n.Contains("사설") || n.Contains("내부") || n.Contains("private") || n.Contains("internal")) return AddrKind.Private;
         return HeaderNames.TryGetValue(n, out var f) && f == Field.Address || n.Contains("서버") || n.Contains("server") || n.Contains("primary") || n.Contains("ipv4")
             ? AddrKind.Basic : AddrKind.Other;
+    }
+
+    // "Alternate Port" · "Native Port" 의 nat 는 NAT 이 아니다
+    private static readonly Regex NatWordRx = new(@"(?<![a-z])nat(?=port|[^a-z]|$)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    /// <summary>포트 열이 어느 쪽 포트인가: true = 공인 IP 에 연 외부 포트("외부 포트" · "NAT 포트" · "External Port"), false = 내부 포트, null = 모름("포트" · "SSH 포트")</summary>
+    private static bool? PortSide(string header)
+    {
+        var n = NormHeader(header).Replace("비공인", "사설");
+        bool outer = n.Contains("외부") || n.Contains("공인") || n.Contains("external") || n.Contains("public") || n.Contains("포워딩") || n.Contains("forward") || NatWordRx.IsMatch(header);
+        bool inner = n.Contains("내부") || n.Contains("사설") || n.Contains("internal") || n.Contains("private");
+        return outer == inner ? null : outer;
+    }
+
+    /// <summary>
+    /// 포트 칸 고르기: 외부 포트는 공인 IP 와, 나머지 포트는 사설 IP 와 짝이다. 공인 IP 로 접속하는 줄이면 외부 포트를 먼저 쓴다.
+    /// 사설 IP 열이 앞이어도 그 줄에 외부 포트만 적혀 있으면 공인 IP 로 접속하게 바꾼다 (그 포트는 사설 IP 에 열려 있지 않다)
+    /// </summary>
+    private static (string? Port, bool? IsPublic, string? PrivatePort) PickPort(List<string> cells, Section s, ref Picked picked)
+    {
+        if (!s.Map.TryGetValue(Field.Port, out var idx)) return default;
+        string? outer = null, own = null, any = null;
+        bool? ownSide = s.PortSides.Contains(true) ? false : null;   // 외부 포트 열이 따로 있으면 나머지는 서버 자신의 포트다
+        for (int i = 0; i < idx.Count; i++)
+        {
+            if (Value(cells, idx[i]) is not { } v) continue;
+            any ??= v;
+            if (s.PortSides[i] == true) outer ??= v;
+            else if (own == null) { own = v; ownSide ??= s.PortSides[i]; }
+        }
+        if (outer == null) return (own, own == null ? null : ownSide, null);
+        if (picked.Kind == AddrKind.Public) return (outer, true, own);
+        if (picked.PublicIp != null)
+        {
+            if (own != null) return (own, false, null);
+            if (ParsePort(outer) != null && picked.Address is { } a && IpOf(a) is { } ip && !a.Contains('@') && !a.Contains("://", StringComparison.Ordinal))
+            {
+                picked = picked with { Address = picked.PublicIp, PrivateIp = ip, PublicIp = null, Kind = AddrKind.Public };
+                return (outer, true, null);
+            }
+        }
+        return (picked.Kind == AddrKind.Private ? own ?? outer : any, null, null);
     }
 
     /// <summary>게이트웨이 · 서브넷 · 대역 — 서버의 주소가 아니다 ("Gateway IP"). 이런 열밖에 없으면 주소 열이 없는 표로 본다</summary>
@@ -111,8 +157,8 @@ public static partial class TableImport
     private static string? NarrowValue(List<string> row, int i) =>
         i < row.Count && Narrow(row[i]).Trim() is { Length: > 0 } v && !IsPlaceholder(v) ? v : null;
 
-    /// <summary>한 줄의 접속 주소. PrivateIp · PublicIp = 주소로 고르지 않은 쪽 (둘 중 하나만), Other = 이름 열이 없을 때 이름으로 쓸 호스트명</summary>
-    private readonly record struct Picked(string? Address, string? Other, string? PrivateIp, string? PublicIp);
+    /// <summary>한 줄의 접속 주소. PrivateIp · PublicIp = 주소로 고르지 않은 쪽 (둘 중 하나만), Other = 이름 열이 없을 때 이름으로 쓸 호스트명, Kind = 고른 주소 열의 뜻</summary>
+    private readonly record struct Picked(string? Address, string? Other, string? PrivateIp, string? PublicIp, AddrKind Kind = AddrKind.Basic);
 
     /// <summary>
     /// 주소 고르기: Host 가 접속 주소인 표면 Host → 주소 열 중 앞에서부터 IPv4 → IPv6 → 호스트명 모양 → 처음 값 → (빈 줄이면) Host.
@@ -158,7 +204,7 @@ public static partial class TableImport
             }
             s.DroppedAddress[i] = true;
         }
-        return new Picked(address, name >= 0 && name != chosen ? cells[name] : null, privateIp, publicIp);
+        return new Picked(address, name >= 0 && name != chosen ? cells[name] : null, privateIp, publicIp, kind);
     }
 
     /// <summary>칸에 든 IP (포트 · 설명은 뗌), 없으면 null</summary>
