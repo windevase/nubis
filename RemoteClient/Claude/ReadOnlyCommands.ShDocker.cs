@@ -1,6 +1,8 @@
 // sh 판정 보조 — docker · podman 의 --format 템플릿(Go text/template) 허용 문법
 // 템플릿은 작은 프로그램이다: pad 는 상한 없는 공백을 만들고, 변수 · with · 파이프 · 괄호로 print 의 결과를 다시 print 하면 단계마다 두 배가 되며,
-// define · template 은 자기를 부르고, 수를 도는 range(.MemTotal)는 몇십억 번 돈다. 그래서 결과가 입력 크기에 비례하는 꼴만 받는다
+// define · template 은 자기를 부르고, 수를 도는 range(.MemTotal)는 몇십억 번 돈다. 그래서 결과가 입력 크기에 비례하는 꼴만 받는다.
+// 예외는 table 형식이다: 칸을 맞추느라 줄 수 × 가장 긴 칸만큼 공백이 붙어, 라벨 값에 탭과 줄바꿈이 많으면 {{.Labels}} 만으로도 입력의 제곱이 된다. 흔한 명령이고 공백은
+// 모으지 않고 흘려 쓰므로 받는 쪽의 출력 상한(SshExec)에 맡기고, 줄을 템플릿이 만드는 range · join 만 막는다
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -66,20 +68,30 @@ public static partial class ReadOnlyCommands
     private static readonly Regex DockerArgNumberRx = new(@"\[[0-9]+\]", RegexOptions.CultureInvariant | RegexOptions.Compiled);
     private static readonly Regex DockerDigitsRx = new("[0-9]+", RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
-    /// <summary>문자열에 적힌 너비 · 정밀도의 합: "%-30s %[1]8.3f" 는 41</summary>
+    /// <summary>수를 찍는 변환(%d · %c · %f …, %#v)은 바이트열을 바이트마다 채운다 — podman 의 IP 주소(net.IP)는 하나가 16바이트다</summary>
+    private const int DockerBytesPerCell = 16;
+
+    /// <summary>문자열에 적힌 너비 · 정밀도의 합: "%-30s" 는 30, 값 하나를 통째로 채우는 s · q · x · v 가 아니면 바이트 수만큼 곱해 "%5d" 는 80</summary>
     private static int DockerWidths(string text) =>
-        DockerWidthRx.Matches(text).SelectMany(m => DockerDigitsRx.Matches(DockerArgNumberRx.Replace(m.Value, "")))
-            .Sum(d => d.Length > 3 ? MaxDockerWidths + 1 : int.Parse(d.Value, System.Globalization.CultureInfo.InvariantCulture));
+        DockerWidthRx.Matches(text).Sum(m => DockerDigitsRx.Matches(DockerArgNumberRx.Replace(m.Value, ""))
+            .Sum(d => d.Length > 3 ? MaxDockerWidths + 1 : int.Parse(d.Value, System.Globalization.CultureInfo.InvariantCulture)) * (DockerWholeVerb(text, m) ? 1 : DockerBytesPerCell));
+
+    private static bool DockerWholeVerb(string text, Match width) =>
+        width.Index + width.Length < text.Length && text[width.Index + width.Length] is var verb && (verb is 's' or 'q' or 'x' or 'X' || (verb == 'v' && !width.Value.Contains('#')));
+
+    /// <summary>table 형식인지 — 첫 {{ 앞의 글자에 있으면 그렇게 본다 (--format=table… 처럼 옵션에 붙여 쓸 수 있고, docker 는 table 뒤의 빈칸도 요구하지 않는다)</summary>
+    private static bool DockerIsTable(string template) => template[..template.IndexOf("{{", StringComparison.Ordinal)].Contains("table", StringComparison.Ordinal);
 
     private static char DockerShape(Match t) =>
         t.Groups["text"].Success ? 't' : t.Groups["num"].Success ? 'n' : t.Groups["field"].Success ? 'f' : t.Groups["root"].Success || t.Groups["var"].Success ? 'v' :
         t.Groups["op"].Success ? t.Groups["op"].Value[0] :
         t.Groups["word"].Value switch { "range" => 'r', "with" => 'w', "printf" => 'p', "join" => 'j', "json" => 'o', "split" => 's', "index" => 'i', _ => 'x' };
 
-    /// <summary>{{ }} 가 든 낱말이 단순한 템플릿인지. 모르는 함수(pad 등) · 변수 대입 · 글자 그대로가 아닌 printf 형식과 join 구분자 · 두 겹이 넘는 range · 합이 큰 너비는 false</summary>
+    /// <summary>{{ }} 가 든 낱말이 단순한 템플릿인지. 모르는 함수(pad 등) · 변수 대입 · 글자 그대로가 아닌 printf 형식과 join 구분자 · 두 겹이 넘는 range · 합이 큰 너비 · 바이트열을 주는 메서드 · table 안의 range 와 join 은 false</summary>
     private static bool DockerTemplateOk(string template)
     {
         int ranges = 0, at = 0, widths = 0;
+        var table = DockerIsTable(template);
         var loopVars = new List<string>();   // 마지막으로 연 range 가 만든 변수
         var blocks = new Stack<int>();   // 열린 블록이 range 몇 겹인지 (0 = range 가 아님)
         while ((at = template.IndexOf("{{", at, StringComparison.Ordinal)) >= 0)
@@ -99,6 +111,8 @@ public static partial class ReadOnlyCommands
                 var text = t.Value.TrimStart();
                 tokens.Add(text);
                 shape += DockerShape(t);
+                // .MarshalJSON 은 행 전체의 JSON 을 바이트열로 준다: 다음 {{ }} 나 with 를 거쳐도 printf 의 너비가 바이트마다 붙는다. 같은 일은 {{json .}} 이 한다
+                if (!t.Groups["text"].Success && text.Contains(".Marshal", StringComparison.Ordinal)) return false;
                 // podman 은 템플릿을 목록의 range 로 감싸므로 거기서 $ 는 목록 전체지만, 목록에는 이름이 없어 $.이름 은 오류로 끝난다
                 if (t.Groups["root"].Success && ranges > 0) return false;
                 // 안쪽 range 에서 바깥 range 의 변수를 쓰면 그 값 전체가 안쪽 칸마다 나온다($c 안의 라벨 수 × $c 의 크기 = 제곱). 안쪽 range 의 대상으로 쓰는 것($v.Labels)은 여기 오지 않는다
@@ -110,6 +124,7 @@ public static partial class ReadOnlyCommands
                 if (!t.Groups["word"].Success) continue;
                 if (DockerGrowing.Contains(text)) growing++;
                 else if (!DockerWords.Contains(text)) return false;
+                if (table && text is "range" or "join") return false;
                 words.Add(text);
             }
             at += end.Length;
