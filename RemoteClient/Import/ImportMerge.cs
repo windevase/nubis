@@ -116,13 +116,14 @@ public static partial class ImportMerge
         var addrs = new JumpAddressSet();
         // 가져온 SSH 호스트 색인 (점프 서버가 또 점프 서버를 거치는지 미리 보기 위함) — 이름 · 주소 · 주소|포트
         var importedJump = new SiteMap<ImportedHost>();
-        foreach (var h in list)
+        for (var i = 0; i < list.Count; i++)
         {
+            var h = list[i];
             // 점프 서버는 SSH 호스트만 될 수 있다 (등록할 때도 SSH 만 찾음) — RDP 항목 이름으로 "찾음" 이라 미리 보이지 않게
             // 주소가 잘못돼 등록되지 않을 줄도 점프 서버가 될 수 없다
             if (InferProtocol(h) != Protocol.Ssh || AddressError(h) != null) continue;
             var cleanName = CapMetadata(h.Name).Trim();
-            if (cleanName.Length > 0) { names.Add(cleanName); importedJump.Add("n:" + cleanName, KnownSite(h), h, IpKey(SplitHostPort(h.Address).Host)); }
+            if (cleanName.Length > 0) { names.Add(cleanName); importedJump.Add("n:" + cleanName, KnownSite(h), h, ServerId.Of(h, origins[i], d)); }
             if (!string.IsNullOrWhiteSpace(h.Address))
             {
                 var (ha, hp) = SplitHostPort(h.Address);
@@ -248,12 +249,12 @@ public static partial class ImportMerge
                 continue;
             }
             if (line.SharedIpNote != null) notes.Add(line.SharedIpNote);
-            if (OtherSiteNote(host, index, out var sameAsList) is { } siteNote) notes.Add(siteNote);
-            if (line.MaybeSame && !sameAsList) notes.Add(L.T("앞 줄과 이름·주소·포트가 같고 공인 IP 만 다릅니다. 같은 서버일 수 있으니 다른 서버일 때만 등록하세요."));
             // 점프 한 단계 규칙을 Apply 와 같은 순서(줄 순서, 먼저 연결한 쪽이 남음)로 미리 계산한다 — 새로 추가될 줄만
             var jumpLabel = "";
             var listed = target is ImportedHost jumpRow ? existingOf.GetValueOrDefault(jumpRow) : null;   // 점프 서버가 이미 목록에 있으면 실제로 연결될 호스트
             var otherSites = line.OtherSites || (target is ImportedHost own && IsOtherJumpSite(own, listed));
+            if (OtherSiteNote(host, index, otherSites, out var sameAsList) is { } siteNote) notes.Add(siteNote);
+            if (line.MaybeSame && !sameAsList) notes.Add(L.T("앞 줄과 이름·주소·포트가 같고 공인 IP 만 다릅니다. 같은 서버일 수 있으니 다른 서버일 때만 등록하세요."));
             if (otherSites)
             {
                 notes.Insert(0, L.F("점프 서버 '{0}' 에 맞는 서버가 여러 곳에 있어 비워 둡니다.", TruncateSpec(CapMetadata(h.JumpHost).Trim())));

@@ -116,13 +116,13 @@ public class Loop7ImportTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void 바꾼_포트가_사설_IP_로_이미_등록돼_있으면_NAT_로_보지_않는다(bool cloud)
+    public void 바꾼_포트가_사설_IP_로_이미_등록된_서버는_그대로_둔다(bool cloud)
     {
         var hosts = new List<HostEntry> { E("db01", "10.0.0.11", port: 2222, cloud: cloud) };
-        // web02 를 빼면 포트가 적힌 줄이 절반을 넘는다 — 목록에 없는 db02 도 사설 IP 로
+        // web02 를 빼면 포트가 적힌 줄이 절반을 넘는다 — 목록에 있는 db01 만 사설 IP 로 보고 나머지 줄은 표만 보고 정한다
         var (plan, _) = Import(hosts, CustomPortTable.Where(l => !l.StartsWith("web02")).ToArray());
         Assert.Equal(ImportStatus.Existing, plan.Rows[1].Status);
-        Assert.Equal(new[] { "db01=10.0.0.11:2222", "web01=10.0.0.1:22", "db02=10.0.0.12:10022" }, Show(hosts));
+        Assert.Equal(new[] { "db01=10.0.0.11:2222", "web01=10.0.0.1:22", "db02=1.1.1.1:10022" }, Show(hosts));
     }
 
     // ───────── e-04 · e-05 ─────────

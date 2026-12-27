@@ -84,6 +84,10 @@ public sealed record ImportedHost
     public string? SharedPublicIp { get; init; }
     /// <summary>포트 (없으면 프로토콜 기본 포트)</summary>
     public int? Port { get; init; }
+    /// <summary>Port 가 어느 쪽 포트인지 (표의 열 이름으로 안 것): true = 공인 IP 에 연 외부 포트, false = 서버 자신의 포트(내부 포트), null = 모름</summary>
+    public bool? PublicPort { get; init; }
+    /// <summary>PublicPort 가 true 일 때 사설 IP 로 접속하면 쓸 포트 (내부 포트 열의 값, 없으면 기본 포트)</summary>
+    public int? PrivatePort { get; init; }
     /// <summary>SSH / RDP. null = 출처에 정보가 없음 (미리보기에서 포트·OS 로 추정, 기본 SSH)</summary>
     public Protocol? Protocol { get; init; }
     /// <summary>그룹 (폴더 · 인벤토리 그룹 · OU 등). 여러 단계면 " / " 로 잇는다</summary>
