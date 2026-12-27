@@ -1,0 +1,126 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text.RegularExpressions;
+using YamlDotNet.RepresentationModel;
+
+namespace Nubis;
+
+/// <summary>
+/// kubectl 출력에서 kubeconfig 주소(server · proxy-url · exec 의 프록시)에 든 계정 · 비밀번호를 가린다 (UI 와 무관, Loop6K8sTests).
+/// 비밀번호의 <c>% / #</c> 를 인코딩하지 않았거나 scheme 을 빠뜨린 주소는 kubectl 이 오류에 원문 그대로 찍고, 그 오류는 MCP 결과 · 감사 로그로 간다.
+/// 출력에서 주소 모양을 찾는 것만으로는 그런 주소를 가릴 수 없어, 저장된 kubeconfig 의 값을 그대로 찾아 바꾼다
+/// </summary>
+internal sealed class KubeOutputMask
+{
+    private const string Hidden = "***";
+    // 짧은 조각까지 바꾸면 오류 문구가 깨진다. 이보다 짧은 조각은 GoParts 가 맡는다
+    private const int MinPiece = 4, MinPassword = 6;
+
+    private static readonly Regex UrlUser = new(@"://[^\s""'/?#]*@", RegexOptions.CultureInvariant);
+    // Go 의 주소 해석 오류는 비밀번호의 일부만 따로 찍기도 한다: invalid port ":S3r" after host · invalid URL escape "%xy"
+    private static readonly Regex GoParts = new(@"(invalid port|invalid URL escape) (?:""(?:[^""\\]|\\.)*""|\S+)", RegexOptions.CultureInvariant);
+    private static readonly Regex Clip = new(@"[^\n]*(\n\.\.\. \(출력이 길어 가운데 \d+자 생략\) \.\.\.\n)[^\n]*", RegexOptions.CultureInvariant);
+
+    // 주소 전체 (표준 출력에도 적용) 와, 오류에만 적용하는 비밀번호 조각. 긴 것부터
+    private readonly List<(string Text, string Shown)> _urls = new(), _pieces = new();
+
+    private KubeOutputMask() { }
+
+    public static KubeOutputMask For(string? kubeconfig)
+    {
+        var mask = new KubeOutputMask();
+        // 대부분의 kubeconfig 에는 가릴 것이 없다 — 해석하지 않고 끝낸다 (\ 는 이스케이프로 적은 @)
+        if (string.IsNullOrEmpty(kubeconfig) || kubeconfig.IndexOfAny(['@', '\\']) < 0) return mask;
+        try { mask.Collect(Kubeconfig.Load(kubeconfig).Root, null); }
+        catch (FormatException) { }   // 읽지 못하는 kubeconfig — 주소 모양으로만 가린다
+        mask._urls.Sort((a, b) => b.Text.Length.CompareTo(a.Text.Length));
+        mask._pieces.Sort((a, b) => b.Text.Length.CompareTo(a.Text.Length));
+        return mask;
+    }
+
+    /// <summary>표준 출력: 주소에 든 것만 바꾼다 — JSON 으로 해석하는 값이라 비밀번호와 같은 낱말까지 바꾸지 않는다</summary>
+    public string Output(string text) => Replace(text, _urls);
+
+    /// <summary>오류 출력. truncated: 가운데를 잘랐다 — 잘린 자리에 걸친 줄에는 비밀번호의 일부만 남을 수 있어 그 줄을 버린다</summary>
+    public string Error(string text, bool truncated = false)
+    {
+        if (text.Length == 0) return text;
+        if (_urls.Count > 0)
+        {
+            if (truncated) text = Clip.Replace(text, "$1");
+            text = GoParts.Replace(Replace(Replace(text, _urls), _pieces), $"$1 \"{Hidden}\"");
+        }
+        return UrlUser.Replace(text, $"://{Hidden}@");
+    }
+
+    private static string Replace(string text, List<(string Text, string Shown)> items)
+    {
+        foreach (var (from, to) in items) text = text.Replace(from, to, StringComparison.Ordinal);
+        return text;
+    }
+
+    private void Collect(YamlNode node, string? key)
+    {
+        switch (node)
+        {
+            case YamlMappingNode map:
+                foreach (var (k, v) in map.Children) Collect(v, (k as YamlScalarNode)?.Value);
+                break;
+            case YamlSequenceNode list:
+                foreach (var v in list.Children) Collect(v, null);
+                break;
+            case YamlScalarNode { Value: { } value } when value.Contains('@'):
+                var sep = value.IndexOf("://", StringComparison.Ordinal);
+                if (sep >= 0)
+                {
+                    // --proxy=http://… 처럼 앞에 다른 글자가 붙을 수 있다
+                    var start = sep;
+                    while (start > 0 && (char.IsAsciiLetterOrDigit(value[start - 1]) || value[start - 1] is '+' or '.' or '-')) start--;
+                    AddUrl(value[start..(sep + 3)], value[(sep + 3)..].TrimEnd());
+                }
+                else if (key is "server" or "proxy-url") AddUrl("", value.Trim());
+                break;
+        }
+    }
+
+    /// <param name="rest">scheme 뒤 전체</param>
+    private void AddUrl(string scheme, string rest)
+    {
+        var at = rest.LastIndexOf('@');
+        if (at < 0) return;
+        var user = rest[..at];
+        var clean = user.IndexOfAny(['/', '?', '#']) < 0;
+        // 비밀번호에 / ? # 가 든 것인지 경로에 @ 가 든 것인지 알 수 없으면 호스트를 짐작해 보이지 않는다
+        var shown = clean ? Hidden + rest[at..] : Hidden;
+        var colon = user.IndexOf(':');
+        if (colon < 0)
+        {
+            // 비밀번호가 없는 주소의 이름@호스트 는 다른 출력(메일 주소 등)과 겹칠 수 있어 scheme 까지 맞을 때만
+            Add(_urls, scheme + rest, scheme + shown);
+            return;
+        }
+        Add(_urls, rest, shown);
+        Add(_urls, user + "@", Hidden + "@");
+        var password = user[(colon + 1)..];
+        if (password.Length >= (clean ? MinPassword : MinPiece)) Add(_pieces, password, Hidden);
+        string decoded;
+        try { decoded = Uri.UnescapeDataString(password); } catch (UriFormatException) { decoded = password; }
+        if (decoded != password && decoded.Length >= MinPassword) Add(_pieces, decoded, Hidden);
+        if (clean) return;
+        // kubectl 은 첫 / ? # 앞을 호스트:포트로 읽는다 — "svc:비밀번호앞부분" 이 접속 오류에 나온다
+        Add(_pieces, user[..user.IndexOfAny(['/', '?', '#'])], Hidden, colonOnly: true);
+        foreach (var piece in password.Split(['/', '?', '#']).Where(x => x.Length >= MinPiece)) Add(_pieces, piece, Hidden);
+    }
+
+    /// <summary>원문과, 출력에서 이스케이프된 모양 (Go 의 %q · 그것을 한 번 더 감싼 로그 · JSON · YAML 작은따옴표)</summary>
+    private static void Add(List<(string Text, string Shown)> to, string text, string shown, bool colonOnly = false)
+    {
+        if (text.Length == 0 || (colonOnly && !text.Contains(':'))) return;
+        static string Quoted(string v) => v.Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("\t", "\\t");
+        var q = Quoted(text);
+        var json = q.Replace("&", "\\u0026").Replace("<", "\\u003c").Replace(">", "\\u003e");
+        foreach (var form in new[] { text, q, Quoted(q), json, text.Replace("'", "''") }.Distinct(StringComparer.Ordinal))
+            if (!to.Any(x => x.Text == form)) to.Add((form, shown));
+    }
+}

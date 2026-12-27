@@ -310,7 +310,7 @@ internal static class McpK8sRules
         var cmd = OneLine(string.Join(" ", new[] { command }.Concat(args).Select(Quote)));
         if (envNames.Count == 0) return (cmd, null);
         var items = envNames.Select((n, i) => envValues == null || i >= envValues.Count ? n
-            : KubeExecEnv.HidesValue(n, envValues[i]) ? $"{n} ({L.T("값 숨김")})" : n + "=" + Quote(envValues[i]));
+            : KubeExecEnv.HidesValue(n, envValues[i]) ? $"{n} ({L.T("값 숨김")})" : n + "=" + Quote(KubeExecEnv.ShownValue(n, envValues[i])));
         return (cmd, OneLine(string.Join(", ", items)));
     }
 

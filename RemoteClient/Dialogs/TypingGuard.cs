@@ -202,7 +202,7 @@ internal sealed class TypingGuard
     }
 
     /// <summary>창이 아직 그려지지 않았거나, 그려졌어도 사람이 보고 누른 것일 수 없는 때</summary>
-    private bool JustShown(long now) => _shownAt is not { } t || now - t < SubmitGuardMs;
+    internal bool JustShown(long now) => _shownAt is not { } t || now - t < SubmitGuardMs;
 
     /// <summary>
     /// 확인(제출)을 지금 받으면 안 되는가. warn: 버린 글자가 있어 처음 한 번 붙잡은 것 — 화면에 알려야 한다 (다시 누르면 받는다)
@@ -272,8 +272,11 @@ internal sealed class TypingGuard
         window.PreviewTextInput += (_, e) => { if (guard.Locked) e.Handled = true; };
         window.PreviewMouseDown += (_, e) =>
         {
+            var clicked = TypingActivity.TypedAt(e.Timestamp);
+            // 창을 보기 전에 누른 클릭은 버튼까지 가지 않게 한다 — 버튼의 Click 에서 막으면 IsCancel 버튼은 그래도 창을 닫는다
+            if (guard.JustShown(clicked)) { e.Handled = true; return; }
             if (!guard.Locked) return;
-            guard.OnClick(TypingActivity.TypedAt(e.Timestamp), Elsewhere());
+            guard.OnClick(clicked, Elsewhere());
             if (!guard.Locked) Unlock();
         };
         window.Loaded += (_, _) => HoldFocus();   // 입력 칸의 포커스는 그려진 뒤에 — 그 전의 키는 버리므로 한글 조합도 칸에서 시작되면 안 된다
