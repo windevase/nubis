@@ -319,7 +319,9 @@ internal static partial class McpImport
         if (rows.Count(r => r.LikelySame && !picked.Contains(r)) is > 0 and var likely)
             sb.AppendLine($"같은 서버일 수 있어 뺀 New {likely}개 (이름·주소·포트가 같고 공인 IP 만 다르거나, 목록에 주소가 같은 호스트가 여럿이라 어느 것인지 모름. 메모 참고) — 다른 서버인지 사용자에게 확인하세요. " +
                           "목록의 호스트와만 같으면 select 로 지정하고, 이 표의 앞 줄과 같으면 select 로 구별할 수 없어 가져오기 창에서 골라야 합니다.");
-        if (rows.Count(r => r.JumpUnsure && !r.LikelySame && !picked.Contains(r)) is > 0 and var unsure)
+        if (rows.Count(r => r.JumpPortOnly && !r.LikelySame && !picked.Contains(r)) is > 0 and var ports)
+            sb.AppendLine($"점프 서버의 포트가 적은 것과 다를 수 있어 뺀 New {ports}개 (메모 참고) — 연결할 서버가 맞는지 사용자에게 확인하고, 맞으면 select 로 지정하세요 (점프 서버 줄도 New 면 함께).");
+        if (rows.Count(r => r is { JumpUnsure: true, JumpPortOnly: false, LikelySame: false } && !picked.Contains(r)) is > 0 and var unsure)
             sb.AppendLine($"점프 서버가 다른 지점의 것일 수 있어 뺀 New {unsure}개 (메모 참고) — 잘못된 점프 서버로 접속하면 다른 지점의 서버에 로그인하게 됩니다. " +
                           "그 점프 서버가 맞는지 사용자에게 확인하고, 맞으면 select 로 지정하세요. select 를 주면 그 줄만 등록하므로 점프 서버 줄도 New 면 함께 지정해야 합니다 (빠지면 점프 서버 없이 등록됨).");
         AppendWarnings(sb, warnings);

@@ -116,11 +116,15 @@ public static partial class ImportMerge
     {
         var result = new ExistingMatch[rows.Count];
         var claimed = new Dictionary<HostEntry, string>(ReferenceEqualityComparer.Instance);   // 호스트 → 차지한 줄의 키
+        // 단계 3 에서는 자기 자신을 적은 줄(OwnJumpId)이 먼저 차지한다 — 둘 다 이름이 없어 가릴 수 없는데 점프 서버를 모르는 줄이 먼저 차지하면, 자신을 적은 줄이 다시 가져올 때마다 새 호스트가 된다
+        var inOrder = Enumerable.Range(0, rows.Count).ToArray();
+        var ownFirst = inOrder.OrderBy(i => rows[i].JumpId == OwnJumpId ? 0 : 1).ToArray();
         foreach (var samePublic in new[] { true, false })
         {
+        var awaited = new HashSet<HostEntry>(ReferenceEqualityComparer.Instance);   // 미룬 줄(late)이 이름으로 기다리는 호스트 — 단계 4 에서 이름이 다른 줄이 차지하지 못한다 (이름이 같거나 없는 줄은 먼저 차지한다)
         var late = new bool[rows.Count];   // 이름이 같은 호스트의 점프 서버가 줄의 것과 달라 맨 뒤로 미룬 줄 — 단계 5 에서 그 호스트를, 다른 줄이 차지했으면 단계 6 에서 점프 서버 없는 호스트를 본다
         for (var tier = 0; tier < 7; tier++)
-            for (var i = 0; i < rows.Count; i++)
+            foreach (var i in tier == 3 ? ownFirst : inOrder)
             {
                 if (result[i].Match != null || result[i].Unclear != null || (tier > 2 && late[i] != (tier > 4))) continue;
                 var (host, jumpId) = rows[i];
@@ -138,8 +142,10 @@ public static partial class ImportMerge
                 if (tier == 2 && jumpId != null && c.JumpHostId is { } other && other.ToString("N") != jumpId)
                 {
                     late[i] = true;
+                    awaited.Add(c);
                     continue;
                 }
+                if (tier == 4 && awaited.Contains(c) && !IsUnnamed(host.Label) && !IsNamed(c, host.Label)) continue;
                 // 클라우드 호스트는 바꾸지 않으므로 여러 줄(사설 · 공인 주소)에 맞아도 된다
                 if (claimed.TryGetValue(c, out var by) && !c.IsCloud)
                 {

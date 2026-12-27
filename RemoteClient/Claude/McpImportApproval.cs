@@ -76,17 +76,20 @@ internal static partial class McpImport
         if ((r.JumpLabel ?? r.Source.JumpHost) is not { Length: > 0 } jump) return "";
         var clean = TextSanitizer.OneLine(jump);
         var note = picked != null && r.LosesJump(picked) ? translate ? L.T("함께 등록하지 않아 점프 서버 없이 등록") : "함께 등록하지 않아 점프 서버 없이 등록"
+            : r.JumpPortOnly ? translate ? L.T("적은 포트와 다를 수 있음") : "적은 포트와 다를 수 있음"
             : r.JumpUnsure ? translate ? L.T("다른 지점의 것일 수 있음") : "다른 지점의 것일 수 있음" : "";
         return "  · " + (translate ? L.F("점프 서버 {0}", clean) : $"점프 서버 {clean}") + (note.Length > 0 ? " — " + note : "");
     }
 
-    /// <summary>승인 창 설명에 더할 점프 서버 안내 (줄마다 앞에 줄바꿈, 없으면 ""): 다른 지점의 것일 수 있는 점프 서버에 연결될 줄 · 점프 서버를 함께 등록하지 않아 비워질 줄의 개수</summary>
+    /// <summary>승인 창 설명에 더할 점프 서버 안내 (줄마다 앞에 줄바꿈, 없으면 ""): 다른 지점의 것일 수 있는 점프 서버 · 포트가 적은 것과 다를 수 있는 점프 서버에 연결될 줄 · 점프 서버를 함께 등록하지 않아 비워질 줄의 개수</summary>
     public static string JumpWarnings(IEnumerable<ImportRow> selected)
     {
         var picked = selected.ToHashSet();
         var lost = picked.Count(r => r.LosesJump(picked));
-        var unsure = picked.Count(r => r.JumpUnsure && !r.LosesJump(picked));
+        var unsure = picked.Count(r => r is { JumpUnsure: true, JumpPortOnly: false } && !r.LosesJump(picked));
+        var ports = picked.Count(r => r.JumpPortOnly && !r.LosesJump(picked));
         return (unsure > 0 ? "\n" + L.F("점프 서버가 다른 지점의 것일 수 있는 호스트 {0}개 — 틀리면 다른 지점의 서버에 로그인하게 됩니다. 맞는 점프 서버인지 확인하세요.", unsure) : "") +
+               (ports > 0 ? "\n" + L.F("점프 서버의 포트가 적은 것과 다를 수 있는 호스트 {0}개 — 틀리면 다른 서버에 로그인하게 됩니다. 포트를 확인하세요.", ports) : "") +
                (lost > 0 ? "\n" + L.F("점프 서버를 함께 등록하지 않아 점프 서버 없이 등록되는 호스트 {0}개", lost) : "");
     }
 
