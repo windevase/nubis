@@ -174,7 +174,7 @@ public static partial class ReadOnlyCommands
 
     /// <summary>
     /// 글롭(* ? [..])을 정규식으로 (* · ? 는 / 를 넘지 않는다). 비밀 · 제외 이름과 겹칠 수 있는지 보는 데만 쓰므로 실제보다 넓게 잡는다:
-    /// 해석이 갈리는 묶음([^]x] · [[:alpha:]] · [c,])은 그 조각의 마지막 ] 까지 아무 글자, 글자 범위([A-Z])는 로캘마다 달라 아무 영숫자. 닫히지 않은 [ 만 글자 그대로
+    /// 해석이 갈리는 묶음([^]x] · [[:alpha:]] · [c,])은 그 조각의 마지막 ] 까지 아무 글자, 글자 범위([A-Z])는 로캘마다 달라 아무 영숫자(종류를 넘는 [A-z] 는 아무 글자). 닫히지 않은 [ 만 글자 그대로
     /// </summary>
     private static string GlobToRegex(string g)
     {
@@ -329,9 +329,14 @@ public static partial class ReadOnlyCommands
             texts.UnionWith(words);
             texts.ExceptWith(files);
         }
-        foreach (var x in a)
+        // journalctl 의 검색어 · 식별자 · 유닛, pgrep 의 이름 패턴도 파일이 아니다 (-g '[[]ERROR[]]'). 같은 글자가 위치 인자에도 있을 수 있어 자리로 가른다
+        var textAt = new HashSet<int>();
+        if (cmd == "journalctl") JournalArgsOk(a, textAt);
+        else if (cmd == "pgrep") textAt.UnionWith(Enumerable.Range(0, a.Count).Where(i => !ShOpensRelative(cmd, a, i)));
+        for (var i = 0; i < a.Count; i++)
         {
-            if (SecretPathHit(x, windows: false, globs: !texts.Contains(x))) { why = $"민감 경로 {x}"; return false; }
+            var x = a[i];
+            if (SecretPathHit(x, windows: false, globs: !texts.Contains(x) && !textAt.Contains(i))) { why = $"민감 경로 {x}"; return false; }
             if (afterCd && SecretCandidates(x, false).Any(c => ShBareSecretRx.IsMatch(NormalizeSecretPath(c, false))))
             { why = $"cd 뒤의 민감 이름 {x}"; return false; }
         }
@@ -428,8 +433,11 @@ public static partial class ReadOnlyCommands
     private static bool WinSecretOk(string exe, List<string> a, out string reason)
     {
         reason = "";
+        // findstr 의 검색 문자열은 파일이 아니다 ("[[]ERROR[]]") → 와일드카드 겹침만 뺀다. 파일 자리는 허용 위치 판정(WinReaderPaths)과 같은 해석으로 찾는다
+        var find = exe.Equals("findstr", StringComparison.OrdinalIgnoreCase) ? ParseFindstr(a, keepPathLikeFirst: true) : null;
+        bool IsText(string x) => find is { Ok: true } && !find.Paths.Any(p => x == p || (x.Length > 0 && x[0] is '/' or '-' && x.EndsWith(p, StringComparison.Ordinal)));
         foreach (var x in a)
-            if (SecretPathHit(x, windows: true)) { reason = $"민감 경로·레지스트리: {x}"; return false; }
+            if (SecretPathHit(x, windows: true, globs: !IsText(x))) { reason = $"민감 경로·레지스트리: {x}"; return false; }
         if (exe.Equals("findstr", StringComparison.OrdinalIgnoreCase) && !FindstrRecursiveOk(a)) { reason = "비밀 폴더를 품을 수 있는 findstr /s"; return false; }
         // 내용을 읽는 기본 명령(type · more · find · findstr · sort): 파일 인자는 허용 위치만
         return !WinContentReaders.Contains(exe) || WinReadersOk(exe, a, out reason);

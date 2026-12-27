@@ -108,7 +108,6 @@ public static partial class ReadOnlyCommands
         if (n.IndexOfAny(GlobChars) >= 0)
         {
             if (SysSecretDirRx.IsMatch(n[..n.LastIndexOf('/')])) return false;
-            if (ReachesDevice(n, quotedClose: true)) return false;   // /sys/kernel/tracing/trace_p* — 끝나지 않는 trace_pipe
             // /sys/f* · /sys/kernel/d* 처럼 제외 폴더로 펼쳐질 수 있는 이름
             var slash = n.LastIndexOf('/');
             var rx = new Regex("^" + GlobToRegex(n[(slash + 1)..]) + "$", RegexOptions.CultureInvariant);
@@ -130,7 +129,7 @@ public static partial class ReadOnlyCommands
     }
 
     /// <summary>
-    /// Linux: 파일 내용을 읽어도 되는 위치인가. 비밀 경로가 아니고 (/var/log 하위 · 로그 형태 이름 · /proc · /sys · /etc · /etc/ssl/certs · /usr/share/doc 의 지정 파일).
+    /// Linux: 파일 내용을 읽어도 되는 위치인가. 비밀 경로가 아니고 (/var/log 하위 · 로그 형태 이름 · /proc · /sys · /etc · /etc/ssl/certs · /usr/share/doc 의 지정 파일). 장치 · 끝나지 않는 파일(ReachesDevice)은 어디서든 아니다.
     /// 상대 경로와 ~ 아래는 로그 형태 이름만 (cd 가 절대 경로였으면 합쳐서 같은 규칙)
     /// </summary>
     internal static bool ReadAllowedLinux(string raw, string? cwd)
@@ -139,6 +138,9 @@ public static partial class ReadOnlyCommands
         if (raw.Length == 0) return false;
         var n = LinuxResolve(raw, cwd);
         if (n.Length == 0 || SecretPathHit(n, windows: false) || !GlobShapeOk(n) || ReachesAutomount(raw, cwd)) return false;
+        // 장치 · 끝나지 않는 파일(/sys/kernel/tracing/trace_pipe · trace_p*). sftp_read 는 명령 글자를 보는 규칙(EndlessSourceRx)을 거치지 않으므로 여기서 본다.
+        // 링크 뒤의 .. 는 글자대로 접히지 않아 접기 전 경로도 본다
+        if (n.StartsWith('/') && (ReachesDevice(n, quotedClose: true) || ReachesDevice(raw, cwd, quotedClose: true))) return false;
         if (n.StartsWith('/') && LinuxLocationOk(n)) return true;
         return LinuxLogNameRx.IsMatch(n[(n.LastIndexOf('/') + 1)..]);
     }
