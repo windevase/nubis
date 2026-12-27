@@ -15,6 +15,7 @@ namespace Nubis;
 /// 읽지 않고 띄운다 (ClaudeLaunch.Args 의 userSettingsOnly).
 /// <para>
 /// 권한 판단은 DataDirGuard, "좁히기 전에 열려 있었는가 · 내용을 확인했는가" 는 DataDirTrust 가 한다 (설정 파일과 같은 기록).
+/// claude 는 상위 폴더의 지침도 읽으므로 확인은 데이터 폴더(프로필이면 공통 폴더)까지 한다 — 데이터 폴더를 통째로 옮기면 그 바로 아래에 심어 둔 것도 함께 온다.
 /// 내용은 폴더마다 한 번만 확인한다: 앱이 만든 것과 안전한 설정뿐이면 조용히, 아니면 사용자에게 물어서. 확인한 뒤에는 다른 사용자가 고칠 수 없는 동안 다시 묻지 않는다.
 /// </para>
 /// </summary>
@@ -72,8 +73,10 @@ internal static class ClaudeWorkFolder
         var profile = profileDir ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         bool InProfile(string path) => profile.Length > 0 && (DataDirTrust.KeyOf(path) + "\\").StartsWith(profile.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase);
         var workInProfile = InProfile(workDir);
+        var parents = new List<ParentItems>();
         for (var d = Path.GetDirectoryName(DataDirTrust.KeyOf(workDir)); !string.IsNullOrEmpty(d); d = Path.GetDirectoryName(d))
-            open.AddRange(OpenInParent(d, aboveHome: workInProfile && !InProfile(d)));
+            parents.Add(LoadedFromParent(d, aboveHome: workInProfile && !InProfile(d)));
+        foreach (var p in parents) open.AddRange(p.Unreadable.Concat(p.Found.Where(OthersCanChange)));
 
         var inProfile = InProfile(dataDir);
         // 프로필 밖 데이터 폴더는 열려 있었다는 기록이 없어도 한 번은 확인한다 — 기록이 생기기 전에 사용자가 직접 권한을 좁혔을 수 있다.
@@ -85,6 +88,10 @@ internal static class ClaudeWorkFolder
         {
             unverified.AddRange(files.Where(f => !IsHarmless(workDir, f)));
             if (tooMany) unverified.Add(Path.Combine(workDir, ".claude"));
+            // 데이터 폴더 밖의 상위 폴더는 넣지 않는다 — 옮겨 온 것이 아니라 사용자가 그 자리에 둔 지침이다 (지금 열려 있으면 위의 Open 이 알린다)
+            var top = ReviewTop(dataDir, workDir);
+            foreach (var p in parents.Where(p => p.Dir.Length >= top.Length))
+                unverified.AddRange(p.Unreadable.Concat(p.Found.Where(f => !IsHarmless(p.Dir, f))));
         }
         else if (unknown)
             unverified.AddRange(files.Where(f => IsProjectSettings(workDir, f) && RunsCode(f)));   // 폴더 리디렉션된 기본 위치
@@ -92,11 +99,22 @@ internal static class ClaudeWorkFolder
     }
 
     /// <summary>
-    /// 상위 폴더 하나에서 claude 가 읽는 것 중 다른 사용자가 바꿀 수 있는 것. D:\ 처럼 누구나 파일을 만들 수 있는 곳이면 데이터 폴더 권한과 상관없이 심을 수 있다.
-    /// 폴더는 권한이 막혀 있어도 안의 파일만 남의 것일 수 있어 그 아래까지 본다. 다 볼 수 없으면(너무 많음 · 읽을 수 없음) 그 폴더를 넣는다
+    /// 내용을 확인할 상위 폴더의 끝: 이 데이터 폴더, 이번에 준비한 공통 폴더, 의심 기록이 남은 데이터 폴더 중 가장 위.
+    /// 모두 작업 폴더의 상위 폴더라 길이로 위아래를 안다
+    /// </summary>
+    private static string ReviewTop(string dataDir, string workDir) =>
+        DataDirGuard.PreparedAbove(workDir).Concat(DataDirTrust.SuspectsAbove(workDir)).Append(DataDirTrust.KeyOf(dataDir)).MinBy(d => d.Length)!;
+
+    /// <param name="Found">claude 가 이 상위 폴더에서 읽는 파일 · 폴더</param>
+    /// <param name="Unreadable">다 볼 수 없는 폴더 (너무 많음 · 읽을 수 없음)</param>
+    private sealed record ParentItems(string Dir, List<string> Found, List<string> Unreadable);
+
+    /// <summary>
+    /// 상위 폴더 하나에서 claude 가 읽는 것. D:\ 처럼 누구나 파일을 만들 수 있는 곳이면 데이터 폴더 권한과 상관없이 심을 수 있다.
+    /// 폴더는 권한이 막혀 있어도 안의 파일만 남의 것일 수 있어 그 아래까지 본다
     /// </summary>
     /// <param name="aboveHome">홈 폴더 안에서 시작하는데 이 폴더는 홈 폴더 위인지 — claude 가 읽지 않는 폴더(<see cref="DirsUpToHome"/>)로 경고하지 않는다</param>
-    private static List<string> OpenInParent(string dir, bool aboveHome)
+    private static ParentItems LoadedFromParent(string dir, bool aboveHome)
     {
         var claude = Path.Combine(dir, ".claude");
         // 홈 폴더의 .claude 는 사용자 전체 설정이다 — 작업 폴더를 읽지 않게 해도 읽히므로 여기 넣지 않고 UserConfig 가 따로 알린다
@@ -105,15 +123,14 @@ internal static class ClaudeWorkFolder
             names.Select(n => Path.Combine(dir, n)).Where(p => Exists(p) && !(userConfig && p.StartsWith(claude + "\\", StringComparison.OrdinalIgnoreCase))).ToList();
         var found = Present(ParentFiles);
         var folders = Present(aboveHome ? ParentDirs.Except(DirsUpToHome) : ParentDirs);
-        var open = new List<string>();
+        var unreadable = new List<string>();
         if (folders.Concat(found).Any(p => p.StartsWith(claude + "\\", StringComparison.OrdinalIgnoreCase))) found.Insert(0, claude);
         foreach (var folder in folders)
         {
             found.AddRange(Walk(folder, out var tooMany));
-            if (tooMany) open.Add(folder);
+            if (tooMany) unreadable.Add(folder);
         }
-        open.AddRange(found.Where(OthersCanChange));
-        return open;
+        return new ParentItems(dir, found, unreadable);
     }
 
     private static bool Exists(string path) => File.Exists(path) || Directory.Exists(path);
@@ -182,6 +199,7 @@ internal static class ClaudeWorkFolder
     /// <summary>
     /// 묻지 않고 믿어도 되는 것: 폴더 자체, 빈 파일, 앱이 만든 CLAUDE.md 그대로, 허용을 늘리지 않는 설정 파일. 나머지(지침 · 스킬 · 명령 · 훅 스크립트)는 내용으로 안전을 판단할 수 없다
     /// </summary>
+    /// <param name="workDir">작업 폴더 또는 path 를 읽는 상위 폴더</param>
     private static bool IsHarmless(string workDir, string path)
     {
         if (IsLink(path)) return false;

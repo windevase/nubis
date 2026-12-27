@@ -48,6 +48,8 @@ internal static class DataDirTrust
         public string? Seal { get; set; }
 
         [JsonIgnore] public bool Suspect => Exposed || Arrived;
+        /// <summary>파일은 있는데 지금 읽지 못해(다른 프로그램이 잠금 · 접근 거부) 대신 만든 기록 — 실제 내용을 모른다. 깨진 파일은 해당하지 않는다</summary>
+        [JsonIgnore] public bool Unreadable { get; init; }
     }
 
     private static readonly object Gate = new();
@@ -71,6 +73,7 @@ internal static class DataDirTrust
 
     private static Record? ReadFile(string file, string key)
     {
+        var unreadable = false;
         for (var attempt = 1; File.Exists(file); attempt++)
         {
             try
@@ -80,9 +83,10 @@ internal static class DataDirTrust
                 break;
             }
             catch (IOException) when (attempt < 3) { Thread.Sleep(50); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { unreadable = true; break; }
             catch { break; }
         }
-        return File.Exists(file) ? new Record { Dir = key, Exposed = true, Epoch = 1 } : null;
+        return File.Exists(file) ? new Record { Dir = key, Exposed = true, Epoch = 1, Unreadable = unreadable } : null;
     }
 
     private static List<(string File, Record Record)> All()
@@ -107,12 +111,13 @@ internal static class DataDirTrust
 
     /// <summary>
     /// 로그인 프로필(공통 폴더\users\계정)이고 공통 폴더도 열려 있었으면 그 users 폴더: 다른 계정의 프로필은 같은 데이터 폴더의 일부라 함께 열려 있었을 뿐
-    /// 거기서 옮겨 온 것이 아니다. 이 프로필의 내용은 공통 폴더의 기록으로 확인한다 — 그 확인이 하나라도 끝났거나 공통 폴더가 열린 적이 없으면 null (다른 프로필도 센다)
+    /// 거기서 옮겨 온 것이 아니다. 이 프로필의 내용은 공통 폴더의 기록으로 확인한다 — 그 확인이 하나라도 끝났거나 공통 폴더가 열린 적이 없으면 null (다른 프로필도 센다).
+    /// 공통 폴더의 기록을 지금 읽지 못해도 null — 열려 있었는지 모른 채 다른 프로필을 빼면, 본 번호(Seen)만 올라가 다시는 확인하지 않는다
     /// </summary>
     private static string? SharedUsersDir(string key)
     {
         if (Path.GetDirectoryName(key) is not { } users || !Path.GetFileName(users).Equals("users", StringComparison.OrdinalIgnoreCase)
-            || Path.GetDirectoryName(users) is not { } root || Read(root) is not { Exposed: true } r) return null;
+            || Path.GetDirectoryName(users) is not { } root || Read(root) is not { Exposed: true, Unreadable: false } r) return null;
         return r.Reviewed.Any(x => x.StartsWith(key + "\\", StringComparison.OrdinalIgnoreCase)) ? null : users;
     }
 
@@ -161,6 +166,8 @@ internal static class DataDirTrust
         lock (Gate)
         {
             var r = Read(key);
+            // 이 폴더의 기록을 지금 읽지 못한다 — 비어 있었는지 · 어디까지 봤는지 모르므로 이번 실행은 의심하고, 기록은 그대로 두어 다음 실행이 판단한다
+            if (r is { Unreadable: true }) { Unsaved.Add(key); return; }
             var elsewhere = ExposedElsewhere(key);
             var empty = !HasContent(key);
             if (r == null ? !overridden && elsewhere == 0 : empty ? r.Empty : !r.Empty && elsewhere <= r.Seen) return;
@@ -187,11 +194,11 @@ internal static class DataDirTrust
         }
     }
 
-    /// <summary>상위 폴더의 기록에서 이 폴더 아래 항목의 확인을 지운다</summary>
+    /// <summary>상위 폴더의 기록에서 이 폴더 아래 항목의 확인을 지운다. 기록을 읽지 못하면 지울 확인이 있는지 알 수 없으므로 지우지 못한 것(false)이다</summary>
     private static bool ForgetReviewsBelow(string key)
     {
         foreach (var k in SelfAndAncestors(key).Skip(1))
-            if (Read(k) is { } r && r.Reviewed.RemoveAll(x => x.StartsWith(key + "\\", StringComparison.OrdinalIgnoreCase)) > 0 && !Write(k, r)) return false;
+            if (Read(k) is { } r && (r.Unreadable || r.Reviewed.RemoveAll(x => x.StartsWith(key + "\\", StringComparison.OrdinalIgnoreCase)) > 0 && !Write(k, r))) return false;
         return true;
     }
 
@@ -212,6 +219,12 @@ internal static class DataDirTrust
     {
         var key = KeyOf(item);
         lock (Gate) return SelfAndAncestors(key).Any(k => Unsaved.Contains(k) || Read(k) is { Suspect: true } r && !Has(r, key));
+    }
+
+    /// <summary>이 항목의 상위 폴더 중 열려 있었거나 옮겨 왔다는 기록이 있는 폴더 (확인이 끝났는지와 무관)</summary>
+    internal static List<string> SuspectsAbove(string item)
+    {
+        lock (Gate) return SelfAndAncestors(item).Skip(1).Where(k => Unsaved.Contains(k) || Read(k) is { Suspect: true }).ToList();
     }
 
     /// <summary>내용을 확인하고 믿기로 한 항목인지 (열린 적이 없는 폴더의 항목도 확인해 둘 수 있다)</summary>
