@@ -105,15 +105,12 @@ public class Loop15ForwardEditorTests
         Assert.Equal("A:15432:on;:18080:on", e.Rules);   // 고치기가 아니라 추가
     });
 
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void 고치기를_취소하면_원래_규칙이_남고_이어_적은_값은_새_규칙이다(bool byClearing) => UiTestHost.Run(_ =>
+    [Fact]
+    public void 고치기를_취소하면_원래_규칙이_남고_이어_적은_값은_새_규칙이다() => UiTestHost.Run(_ =>
     {
         var e = new Editor(A(), B());
         e.Pencil(0);
-        if (byClearing) e.Port = e.Host = e.TargetPort = e.Name = "";
-        else e.Pencil(0);
+        e.Pencil(0);   // ✕ — 칸을 비우는 것은 취소가 아니다 (Loop16MiscTests)
         Assert.Equal("", e.Port);
         Assert.Equal("A:15432:on;B:16379:on", e.Rules);
         Assert.Null(e.SaveError);

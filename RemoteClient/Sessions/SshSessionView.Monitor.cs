@@ -15,7 +15,7 @@ namespace Nubis;
 /// 탭의 SSH 연결 위에 exec 채널로 고정된 읽기 전용 명령(<see cref="ServerStats.LinuxCommand"/>)을 2초마다 실행한다 — 다시 인증하지 않는다 (OTP 서버도).
 /// 탭이 보일 때만(고른 탭 · 나란히 보기의 다른 쪽) 읽고, 숨겨지거나 끊기면 멈추고 다시 보이거나 다시 연결되면 이어 간다.
 /// 값은 화면에 보일 마지막 값과 스파크라인용 최근 몇 개만 메모리에 둔다 — 기록·저장하지 않는다.
-/// 읽기 · 계산은 백그라운드, 화면 갱신은 UI 스레드 (루프 자체가 UI 스레드에서 돌고 명령 실행만 Task.Run)
+/// 읽기 · 계산은 백그라운드, 화면 갱신은 UI 스레드 (루프 자체가 UI 스레드에서 돌고 명령 실행만 <see cref="ProbeServerAsync"/> 가 백그라운드로 넘긴다)
 /// </summary>
 public sealed partial class SshSessionView
 {
@@ -231,7 +231,7 @@ public sealed partial class SshSessionView
                         continue;
                     }
                     _monProbeAt = Stopwatch.GetTimestamp();
-                    var probe = ProbeServerAsync(client);
+                    var probe = ProbeServerAsync(client, ct);
                     _monProbe = probe;
                     var (sample, error) = await probe;
                     if (run != _monRun || ct.IsCancellationRequested || !ReferenceEquals(client, _monClient)) return;
@@ -282,13 +282,23 @@ public sealed partial class SshSessionView
     }
 
     /// <summary>
+    /// 상태 명령을 백그라운드에서 한 번 실행한다 — 부른 스레드(UI)를 막지 않는다. SSH.NET 의 ExecuteAsync 는 채널 열기 · 실행 요청의 서버 응답을
+    /// 동기로 기다린 뒤에야 Task 를 돌려주므로(응답 없는 서버면 ConnectionInfo.Timeout 15초까지) 바로 부르면 앱 창 전체가 멈춘다
+    /// </summary>
+    private static Task<(ServerSample? Sample, string? Error)> ProbeServerAsync(SshClient client, CancellationToken ct) =>
+        Task.Run(() => ProbeCoreAsync(client, ct), CancellationToken.None);
+
+    /// <summary>
     /// 탭의 SSH 연결에서 상태 명령을 한 번 실행 (백그라운드). 실패는 화면에 보일 짧은 사유로 돌려준다.
     /// 출력은 흘려 읽으며 합계가 <see cref="ServerStats.MaxOutputChars"/> 를 넘으면 명령을 바로 취소한다 (다 받은 뒤 검사하면 메모리가 이미 찼다)
     /// </summary>
-    private static async Task<(ServerSample? Sample, string? Error)> ProbeServerAsync(SshClient client)
+    private static async Task<(ServerSample? Sample, string? Error)> ProbeCoreAsync(SshClient client, CancellationToken ct)
     {
         try
         {
+            // 백그라운드로 넘어오는 사이 탭이 닫히거나 숨겨지거나 끊겼으면 보내지 않는다 (취소된 결과는 루프가 버린다)
+            if (ct.IsCancellationRequested) return (null, null);
+            if (!client.IsConnected) return (null, L.T("연결되지 않음"));
             using var cmd = client.CreateCommand(ServerStats.LinuxCommand);
             cmd.CommandTimeout = TimeSpan.FromSeconds(10);
             var cap = new CappedProbeOutput(ServerStats.MaxOutputChars);

@@ -99,6 +99,13 @@ public sealed class PortForwardRow : Border
         return b;
     }
 
+    /// <summary>
+    /// 두 번 클릭의 둘째 클릭은 무시한다 — 누르면 목록을 다시 그려 같은 자리에 다른 동작(연필 → 취소, 다음 줄의 삭제)이 놓이는 버튼에.
+    /// 클릭 수는 WPF 가 위치·시간으로 세므로 새로 그린 버튼에서도 이어진다. 키보드는 그대로
+    /// </summary>
+    public static void IgnoreRepeatClicks(Button b) =>
+        b.PreviewMouseLeftButtonDown += (_, e) => { if (e.ClickCount > 1) e.Handled = true; };
+
     /// <summary>오른쪽에 켜기/끄기 스위치 추가</summary>
     public CheckBox AddToggle(bool on, string toolTip, Action<bool> onChanged)
     {
@@ -135,7 +142,7 @@ public sealed class PortForwardForm : StackPanel
 
     public Func<PortForwardRule, string?>? Submit { get; set; }
 
-    /// <summary>칸에서 고치는 중인 규칙 (새로 적는 중이면 null). 목록에서 빼지 않고 Submit 이 그 자리에서 바꾼다. 칸을 모두 비우면 고치기를 그만둔 것</summary>
+    /// <summary>칸에서 고치는 중인 규칙 (새로 적는 중이면 null). 목록에서 빼지 않고 Submit 이 그 자리에서 바꾼다. 칸을 모두 비워도 고치는 중이다(지우고 다시 적는 사이) — 취소는 Clear</summary>
     public PortForwardRule? Editing { get; private set; }
     public event Action? EditingChanged;
 
@@ -187,14 +194,14 @@ public sealed class PortForwardForm : StackPanel
         foreach (var b in new[] { _local, _host, _port, _name })
         {
             b.KeyDown += (_, e) => { if (e.Key == Key.Enter) { e.Handled = true; OnAdd(); } };
-            b.TextChanged += (_, _) => { if (Editing != null && !HasInput) Clear(); };
+            b.TextChanged += (_, _) => { if (!HasPending) ShowError(null); };
         }
     }
 
     /// <summary>목록의 규칙을 칸에서 고치기 시작</summary>
     public void Load(PortForwardRule r)
     {
-        Editing = null;   // 채우는 동안은 "칸을 비웠다" 로 보지 않게
+        Editing = null;
         _local.Text = r.LocalPort.ToString(System.Globalization.CultureInfo.InvariantCulture);
         _host.Text = r.TargetHost == PortForwards.DefaultTargetHost ? "" : r.TargetHost;
         _port.Text = r.TargetPort.ToString(System.Globalization.CultureInfo.InvariantCulture);

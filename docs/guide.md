@@ -196,7 +196,7 @@ Multi-line text asks first with a preview (not when the server has bracketed pas
 
 Open a database (3306, 5432) or an admin web page that sits behind a server on a port of this PC — the same as `ssh -L localport:targethost:targetport`.
 
-- **Saved rules** — in the host editor (SSH), fill in local port · target host · target port · name (optional) under **Port forwarding**, click **Add**, then **Save**. The target host is the address **as seen from the SSH server**; left empty it is `localhost` (the server itself). Each rule has its own on/off switch. To change a rule, click its pencil, edit the fields and click **Apply**; it stays in the list unchanged until then, and **✕** (or clearing the fields) cancels. Two enabled rules can't share a local port.
+- **Saved rules** — in the host editor (SSH), fill in local port · target host · target port · name (optional) under **Port forwarding**, click **Add**, then **Save**. The target host is the address **as seen from the SSH server**; left empty it is `localhost` (the server itself). Each rule has its own on/off switch. To change a rule, click its pencil, edit the fields and click **Apply**; it stays in the list unchanged until then, and **✕** cancels (clearing the fields does not). Two enabled rules can't share a local port.
 - **Opened and closed for you** — when the SSH tab connects, the enabled rules open; they close when the tab closes or the connection drops, and reopen when it reconnects. They use the tab's SSH connection, so there is no second sign-in (OTP servers included).
 - **This PC only** — always opened on `127.0.0.1`. Other PCs can't use the tunnel; other programs on this PC can.
 - **If a local port is already in use**, only that rule is marked as failed (also noted in the terminal) and the rest still open.
@@ -455,7 +455,7 @@ Click **Claude** in the title bar (or press `Ctrl+Shift+A`) to open the official
 2. When you first open the panel, Claude asks whether to trust the working folder (`%APPDATA%\Nubis\claude`). Choose **Yes**.
 3. If you are not signed in, type `/login`.
 
-`CLAUDE.md` in the working folder is your own note to Claude: write there what it should always know. Claude itself cannot edit it, or the other instructions it loads on its own (`CLAUDE.md` and `.mcp.json` in parent folders, rules, skills, agents and commands in `~/.claude`, the original folder of a skill you keep as a link, and so on), so ask-to-remember requests have to be written by you.
+`CLAUDE.md` in the working folder is your own note to Claude: write there what it should always know. Claude itself cannot edit it, or the other instructions it loads on its own (`CLAUDE.md` and `.mcp.json` in parent folders, rules, skills, agents, commands and plugins in `~/.claude`, the original folder of a skill you keep as a link, and so on), so ask-to-remember requests have to be written by you.
 
 Before starting the panel, Nubis checks the working folder so that Claude does not follow instructions or commands planted by other users of the PC (this mostly matters when `NUBIS_DATA_DIR` points outside your user profile).
 
