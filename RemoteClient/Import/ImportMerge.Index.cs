@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 
 namespace Nubis;
 
@@ -58,12 +59,18 @@ public static partial class ImportMerge
             }
         }
 
-        /// <summary>종류 · 포트 · 주소가 같은 첫 호스트. 공인 IP 도 적힌 줄이면 그것까지 같은 호스트가 먼저이고, 다른 곳의 서버(IsOtherSite)는 뺀다</summary>
-        public HostEntry? Find(Protocol protocol, string address, int port, Site site, string name) =>
-            !_map.TryGetValue(IndexKey(protocol, address.Trim(), port), out var list) ? null
-            : site.Ip.Length == 0 ? list[0]
-            : _bySite.TryGetValue(SiteKey(IndexKey(protocol, address.Trim(), port), site), out var same) ? same[0]
-            : list.Find(e => !IsOtherSite(site, name, address, e));
+        /// <summary>
+        /// 종류 · 포트 · 주소가 같은 호스트. 공인 IP 도 적힌 줄이면 그것까지 같은 호스트가 먼저이고, 다른 곳의 서버(IsOtherSite)는 뺀다.
+        /// 그래도 여럿이면 이름까지 같은 하나만 고르고, 이름으로도 가릴 수 없으면 null — 목록의 첫 호스트는 다른 지점의 서버일 수 있다 (MatchExisting 과 같은 규칙)
+        /// </summary>
+        public HostEntry? Find(Protocol protocol, string address, int port, Site site, string name)
+        {
+            var key = IndexKey(protocol, address.Trim(), port);
+            if (!_map.TryGetValue(key, out var list)) return null;
+            if (site.Ip.Length > 0) list = _bySite.TryGetValue(SiteKey(key, site), out var same) ? same : list.FindAll(e => !IsOtherSite(site, name, address, e));
+            if (list.Count > 1) list = list.FindAll(e => IsNamed(e, name));
+            return list.Count == 1 ? list[0] : null;
+        }
 
         /// <summary>종류 · 포트 · 주소가 같은 호스트 모두 (목록 순서). samePublic 이면 공인 IP 까지 같은 호스트만</summary>
         public IReadOnlyList<HostEntry> Candidates(HostEntry h, bool samePublic)
@@ -78,13 +85,17 @@ public static partial class ImportMerge
             ((int)p).ToString(System.Globalization.CultureInfo.InvariantCulture) + "|" + port.ToString(System.Globalization.CultureInfo.InvariantCulture) + "|" + address;
     }
 
-    /// <summary>목록의 호스트와 짝지은 결과. TakenBy = 맞는 호스트가 있지만 (다른 주소로 적힌) 앞 줄이 이미 차지함</summary>
-    private readonly record struct ExistingMatch(HostEntry? Match, HostEntry? TakenBy);
+    /// <summary>목록의 호스트 이름이 이 이름과 같은가 (앞뒤 공백 · 대소문자 무시, 빈 이름은 같지 않음)</summary>
+    private static bool IsNamed(HostEntry e, string name) => name.Trim() is { Length: > 0 } n && e.Label.Trim().Equals(n, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>목록의 호스트와 짝지은 결과. TakenBy = 맞는 호스트가 있지만 (다른 주소로 적힌) 앞 줄이 이미 차지함, Unclear = 맞을 수 있는 호스트가 여럿인데 이름으로도 가릴 수 없어 짝짓지 않음 (그 호스트들)</summary>
+    private readonly record struct ExistingMatch(HostEntry? Match, HostEntry? TakenBy, IReadOnlyList<HostEntry>? Unclear = null);
 
     /// <summary>
     /// 가져온 줄들을 목록의 같은 호스트와 짝짓는다 (미리보기와 Apply 가 같이 쓴다). 사이트마다 사설 IP 가 겹칠 수 있으므로
     /// 점프 서버와 이름이 모두 같은 것 → 점프 서버가 같은 것 → 이름이 같은 것 → 둘 중 한쪽에 점프 서버가 없는 것 순으로 고르고,
     /// 공인 IP 까지 같은 호스트를 먼저 보고, 다른 곳의 서버(IsOtherSite)는 맞추지 않는다.
+    /// 같은 단계에 맞는 호스트가 여럿이면 어느 것인지 모르므로 짝짓지 않는다(Unclear) — 목록의 첫 호스트를 고르면 다른 지점의 호스트가 갱신된다.
     /// 한 호스트는 한 줄에만 맞춘다 — 두 줄이 같은 호스트를 갱신해 다른 서버의 이름으로 바꾸지 않게.
     /// 점프 서버가 서로 다른 같은 주소의 앞 줄이 차지했으면 남은 줄은 새 서버다
     /// </summary>
@@ -96,26 +107,33 @@ public static partial class ImportMerge
         for (var tier = 0; tier < 4; tier++)
             for (var i = 0; i < rows.Count; i++)
             {
-                if (result[i].Match != null) continue;
+                if (result[i].Match != null || result[i].Unclear != null) continue;
                 var (host, jumpId) = rows[i];
                 var site = SiteOf(host);
                 if (samePublic && site.Ip.Length == 0) continue;
-                foreach (var c in index.Candidates(host, samePublic))
+                var fits = index.Candidates(host, samePublic).Where(Fits).ToList();
+                if (fits.Count == 0) continue;
+                if (fits.Count > 1)
                 {
-                    if (!samePublic && IsOtherSite(site, host.Label, host.Address, c)) continue;
-                    var jump = c.JumpHostId?.ToString("N");
+                    result[i] = new ExistingMatch(null, null, fits);
+                    continue;
+                }
+                var c = fits[0];
+                // 클라우드 호스트는 바꾸지 않으므로 여러 줄(사설 · 공인 주소)에 맞아도 된다
+                if (claimed.TryGetValue(c, out var by) && !c.IsCloud)
+                {
+                    if (by != Key(host)) result[i] = new ExistingMatch(null, result[i].TakenBy ?? c);
+                    continue;
+                }
+                claimed[c] = Key(host);
+                result[i] = new ExistingMatch(c, null);
+
+                bool Fits(HostEntry e)
+                {
+                    if (!samePublic && IsOtherSite(site, host.Label, host.Address, e)) return false;
+                    var jump = e.JumpHostId?.ToString("N");
                     var sameJump = jumpId != null && jump == jumpId;
-                    var sameName = host.Label.Length > 0 && c.Label.Trim().Equals(host.Label, StringComparison.OrdinalIgnoreCase);
-                    if (!(tier switch { 0 => sameJump && sameName, 1 => sameJump, 2 => sameName, _ => jumpId == null || jump == null })) continue;
-                    // 클라우드 호스트는 바꾸지 않으므로 여러 줄(사설 · 공인 주소)에 맞아도 된다
-                    if (claimed.TryGetValue(c, out var by) && !c.IsCloud)
-                    {
-                        if (by != Key(host)) result[i] = new ExistingMatch(null, result[i].TakenBy ?? c);
-                        continue;
-                    }
-                    claimed[c] = Key(host);
-                    result[i] = new ExistingMatch(c, null);
-                    break;
+                    return tier switch { 0 => sameJump && IsNamed(e, host.Label), 1 => sameJump, 2 => IsNamed(e, host.Label), _ => jumpId == null || jump == null };
                 }
             }
         return result;

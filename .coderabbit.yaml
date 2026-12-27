@@ -43,6 +43,12 @@ reviews:
         - claude 가 스스로 읽는 지침·설정의 목록은 `ClaudeWorkFolder`(`ParentFiles`·`ParentDirs`·`WorkFiles`·`UserFiles`·`UserDirs`)에만 둔다 — 점검과 `ClaudeGuard` 의 Edit 거부 규칙이 같은 목록을 써야 한다. 옮겨 온 폴더의 확인은 작업 폴더만이 아니라 그 위의 데이터 폴더(프로필이면 공통 폴더)까지 한다. 상위 폴더 점검과 거부 규칙은 적힌 경로와 실제 경로(정션·링크를 푼 것) 양쪽에 건다. 다른 사용자가 고칠 수 있는지는 `DataDirGuard.CanOthersWrite` 로만 판단한다(링크면 링크 자신과 가리키는 곳 모두. 끊긴 링크는 대상의 있는 가장 가까운 상위 폴더로 판단). 파일이 많아 다 보지 못한 것을 "다른 사용자가 고칠 수 있음" 으로 알리지 않는다. 폴더를 훑어 얻은 이름은 `RawPath.Child` 로 연다(끝의 점·공백, `nul` 같은 이름은 보통 경로로 다시 물으면 없는 것이 되어 점검을 조용히 지나간다). 링크를 따라 네트워크로 나가기 전에는 `DataDirGuard.CanEnter`(응답 확인 `ShareProbe`)를 거친다.
         - 탭을 바꾸거나 여는 동작은 RDP 입력 잠금(`UnderRdpInputSectionAsync`) 안에서, 승인 대기는 잠금 밖에서.
         - MCP 도구 설명·결과·`McpToolException` 문구는 번역하지 않는다(Claude 만 읽음). 하지만 승인 창·Dialog·화면 문구는 번역 대상이다.
+    - path: "RemoteClient/Import/**"
+      instructions: |
+        가져온 서버를 기존 호스트와 짝짓고 점프 서버를 연결하는 코드다. 지점마다 사설 IP 가 겹칠 수 있다.
+        - 주소가 같은 목록의 호스트가 여럿이면 첫 호스트를 고르지 않는다: 공인 IP · 점프 서버 · 이름으로 하나로 가려지지 않으면 짝짓지 않고(`ExistingMatch.Unclear`) 확인 필요 줄로 두어 이유를 보인다.
+        - 이름이 다르고 공인 IP 를 한쪽만 아는 배스천(`IsMaybeOtherBastion`, 양방향)은 체크를 끄고 알리며, 그 호스트의 이름·그룹·사용자명을 갱신하지 않는다.
+        - 미리보기·가져오기 창·MCP 승인·`Apply` 는 같은 판정(`ImportRow`)을 쓴다. 다른 곳에서 다시 판정하는 변경은 지적한다.
     - path: "RemoteClient/Remote/**"
       instructions: |
         SSH/SFTP/WinRM 실행 코드다.
