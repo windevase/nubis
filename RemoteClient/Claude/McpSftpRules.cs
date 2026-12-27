@@ -186,6 +186,27 @@ public static class McpSftpRules
     }
 
     /// <summary>
+    /// 올릴 로컬 경로를 열면 접속하게 될 네트워크 경로: UNC 로 적은 것, 또는 네트워크로 가는 로컬 링크 · 정션 아래. 이 PC 의 파일이면 null. 접속하지 않는다.
+    /// 링크가 어디로 가는지 알 수 없으면 장치 경로(\\?\…)를 돌려준다
+    /// </summary>
+    internal static string? UploadNetworkTarget(string local)
+    {
+        var unc = McpImport.IsUncLike(local);
+        try
+        {
+            if (!unc && !Path.IsPathFullyQualified(local)) return null;
+            var full = RawPath.Full(local);
+            return unc ? full : NetworkLinkGuard.NetworkTarget(full);
+        }
+        catch (Exception e) when (e is ArgumentException or NotSupportedException or PathTooLongException) { return unc ? local : null; }
+    }
+
+    /// <summary>local 이 사용자가 승인하지 않은 네트워크로 이어지면 거부 사유, 아니면 null. approved 는 승인된 <see cref="UploadNetworkTarget"/> 의 값 — 확인한 뒤 링크로 바뀐 것도 열기 전에 막는다</summary>
+    internal static string? UnapprovedNetworkReason(string local, IReadOnlyCollection<string> approved) =>
+        UploadNetworkTarget(local) is { } network && !approved.Any(a => ImportPathGuard.IsSameOrUnder(network, a))
+            ? $"승인받지 않은 네트워크 경로로 이어져 중단했습니다: {McpHelpers.OneLine(local)} → {McpHelpers.OneLine(network)}" : null;
+
+    /// <summary>
     /// 올릴 로컬 항목이 원격 폴더 안에서 가질 이름 — 정리하지 않은 "C:\a\.." 는 ".." 가 되어 원격 지정 폴더 밖에 쓰이므로
     /// 전체 경로로 정리한 뒤 마지막 이름을 쓰고, 드라이브 루트·빈 이름·"."·".."·구분자가 남으면 null (올리지 않음)
     /// </summary>
