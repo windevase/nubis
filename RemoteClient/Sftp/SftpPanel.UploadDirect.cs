@@ -51,20 +51,26 @@ public partial class SftpPanel
                 return WriteOverAsync(c, fs, remote, progress, ct, onTruncated, trace?.OnMoved, trace?.OnFinishing,
                     beforeRestore: restorable ? () => onRestoring?.Invoke() : null);   // 닫기를 기다리는 것부터 되돌리기의 일부다
             },
-            async original =>
-            {
-                // 되돌리기는 사용자의 취소와 따로 — 다만 멈춘 채널에서 끝없이 기다리지 않게
-                using var limit = new CancellationTokenSource(RestoreTimeout(original.Length));
-                using var ms = new MemoryStream(original, writable: false);
-                await WriteOverAsync(c, ms, remote, NoProgress<Renci.SshNet.UploadFileProgressReport>.Instance, limit.Token, null,
-                    () => limit.CancelAfter(ServerWriteGuard.App.StallLimit));   // 느려도 나아가면 끊지 않는다
-                var size = await Task.Run(() => c.GetAttributes(remote).Size);
-                if (size != original.Length) throw new IOException($"restored size {size} != {original.Length}");
-            },
+            original => RestoreOriginalAsync(c, original, remote),
             remote, onRestoring, ct, trace, c);
     }
 
-    /// <summary>되돌리기의 처음 시간 제한 — 30초 + 64KB/s. 한 조각이라도 나아가면 그때부터는 멈춘 시간으로 잰다 (<see cref="ServerWriteGuard.StallLimit"/>)</summary>
+    /// <summary>
+    /// 받아 둔 원래 내용을 다시 쓴다. 사용자의 취소와 따로 — 다만 멈춘 채널에서 끝없이 기다리지 않게 제한을 둔다.
+    /// 제한은 파일을 연 뒤부터 잰다: 여는 순간 서버가 파일을 비우므로, 여는 답이 늦었다고(그것은 요청의 OperationTimeout 이 끊는다) 쓰지 않고 멈추면 0바이트로 남는다
+    /// </summary>
+    internal static async Task RestoreOriginalAsync(SftpClient c, byte[] original, string remote, TimeProvider? clock = null)
+    {
+        using var limit = new CancellationTokenSource(Timeout.InfiniteTimeSpan, clock ?? TimeProvider.System);
+        using var ms = new MemoryStream(original, writable: false);
+        await WriteOverAsync(c, ms, remote, NoProgress<Renci.SshNet.UploadFileProgressReport>.Instance, limit.Token,
+            () => limit.CancelAfter(RestoreTimeout(original.Length)),
+            () => limit.CancelAfter(ServerWriteGuard.App.StallLimit));   // 느려도 나아가면 끊지 않는다
+        var size = await Task.Run(() => c.GetAttributes(remote).Size);
+        if (size != original.Length) throw new IOException($"restored size {size} != {original.Length}");
+    }
+
+    /// <summary>되돌리려고 파일을 연 뒤의 처음 시간 제한 — 30초 + 64KB/s. 한 조각이라도 나아가면 그때부터는 멈춘 시간으로 잰다 (<see cref="ServerWriteGuard.StallLimit"/>)</summary>
     internal static TimeSpan RestoreTimeout(long bytes) => TimeSpan.FromSeconds(30 + Math.Max(0, bytes) / (64 * 1024));
 
     /// <summary>

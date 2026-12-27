@@ -112,7 +112,8 @@ public partial class SftpPanel
     /// keepIfBusy 면 전송이 끝날 때 결과 문구에 붙인다 (자동 업로드 실패처럼 놓치면 안 되는 알림)
     /// </summary>
     /// <param name="kind">알림 종류 — 상태 줄 아이콘. 경고 · 실패는 토스트로도 띄운다 (편집기에서 저장하느라 패널을 안 보고 있을 때도 알게)</param>
-    private async void ShowStatus(string text, bool keepIfBusy = false, ToastKind kind = ToastKind.Info)
+    /// <param name="untilReplaced">몇 초 뒤 숨기지 않는다 — 끝나면 반드시 다른 문구로 덮는 '…하는 중' 에만</param>
+    private async void ShowStatus(string text, bool keepIfBusy = false, ToastKind kind = ToastKind.Info, bool untilReplaced = false)
     {
         var toast = (kind is ToastKind.Error or ToastKind.Warning) && !_closed;
         if (_busy)
@@ -133,6 +134,7 @@ public partial class SftpPanel
         if (toast) Toast.Show(text, kind, 6000);
         TransferText.Text = text;
         TransferText.ToolTip = text;
+        if (untilReplaced) return;
         await Task.Delay(7000);
         if (!_busy && seq == _statusSeq) TransferBar.Visibility = Visibility.Collapsed;
     }
