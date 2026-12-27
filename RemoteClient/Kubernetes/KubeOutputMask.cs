@@ -88,10 +88,10 @@ internal sealed class KubeOutputMask
             var colon = password ? -1 : part.IndexOf(':');
             if (colon >= 0)
             {
-                account.Append(Encode(Decode(part[..colon]), GoUser)).Append(':');
+                account.Append(Encode(DecodeJson(part[..colon]), GoUser)).Append(':');
                 (password, part) = (true, part[(colon + 1)..]);
             }
-            account.Append(Encode(Decode(part), GoUser));
+            account.Append(Encode(DecodeJson(part), GoUser));
             if (_accountLengths.Contains(account.Length) && IsSaved(account.ToString(), url, at + 1)) found = at;
             if (at >= last || account.Length > _longestAccount) return found;
             account.Append("%40");
@@ -140,9 +140,11 @@ internal sealed class KubeOutputMask
             return false;
         }
 
-        /// <summary>뒤에 영문 숫자가 이어져도 end 에서 호스트가 끝났는가: 문장부호가 겹쳤거나(<c>h...and</c>) 포트 뒤에 숫자가 아닌 글자가 왔다(<c>h:6443.and</c>)</summary>
+        /// <summary>뒤에 영문 숫자가 이어져도 end 에서 호스트가 끝났는가: 문장부호가 겹쳤거나(<c>h...and</c>) 포트 뒤에 숫자가 아닌 글자가 왔거나(<c>h:6443.and</c>),
+        /// 여는 괄호가 없는 ] 가 왔다(<c>[https://토큰@h]see</c>). <c>h.see</c> · <c>h-and</c> 는 다른 호스트와 구별할 수 없다</summary>
         private static bool Ends(string host, int end)
         {
+            if (host[end] == ']' && host.AsSpan(0, end) is var before && before.LastIndexOf('[') <= before.LastIndexOf(']')) return true;
             if (HostMarks.Contains(host[end]) && end + 1 < host.Length && HostMarks.Contains(host[end + 1])) return true;
             if (char.IsAsciiDigit(host[end])) return false;
             var port = end;
@@ -235,7 +237,7 @@ internal sealed class KubeOutputMask
     {
         var at = rest.LastIndexOf('@');
         if (at < 0) return;
-        AddAccount(rest);
+        AddAccount(scheme, rest);
         var user = rest[..at];
         var clean = user.IndexOfAny(['/', '?', '#']) < 0;
         // 비밀번호에 / ? # 가 든 것인지 경로에 @ 가 든 것인지 알 수 없으면 호스트를 짐작해 보이지 않는다
@@ -268,7 +270,7 @@ internal sealed class KubeOutputMask
     }
 
     /// <summary>kubectl 이 읽는 대로 (첫 / ? # 앞의 마지막 @ 까지) 계정을 기억하고, 다시 쓴 모양을 찾을 글자에 넣는다</summary>
-    private void AddAccount(string rest)
+    private void AddAccount(string scheme, string rest)
     {
         var end = rest.IndexOfAny(['/', '?', '#']);
         var authority = end < 0 ? rest : rest[..end];
@@ -278,18 +280,32 @@ internal sealed class KubeOutputMask
         var colon = user.IndexOf(':');
         if (colon < 0 || colon == user.Length - 1)
         {
-            var token = Remember(Account(user));
+            var token = Remember(Key(user));
             if (!_tokens.TryGetValue(token, out var hosts)) _tokens[token] = hosts = new();
-            hosts.Add(Host(authority[(at + 1)..]));
+            foreach (var host in WithDefaultPort(scheme, Host(authority[(at + 1)..]))) hosts.Add(host);
             return;
         }
-        _accounts.Add(Remember(Account(user)));
+        _accounts.Add(Remember(Key(user)));
         // 주소 모양(://)이 아닌 곳에 나올 때
         var (name, password) = (Decode(user[..colon]), Decode(user[(colon + 1)..]));
         foreach (var form in new[]
         {
             user, Account(user), Encode(name, "") + ":" + Encode(password, ""), Encoding.UTF8.GetString(name) + ":" + Encoding.UTF8.GetString(password),
         }) AddTo(_urls, _seenUrls, form + "@", Hidden + "@");
+    }
+
+    /// <summary>저장된 호스트와, 기본 포트를 붙이거나 뗀 같은 호스트 (<c>https://h</c> = <c>https://h:443</c>). scheme 이 없으면 http · https 둘 다로 본다</summary>
+    private static IEnumerable<string> WithDefaultPort(string scheme, string host)
+    {
+        yield return host;
+        string[] ports = scheme.ToLowerInvariant() switch
+        {
+            "https://" => [":443"], "http://" => [":80"], "" => [":443", ":80"], _ => [],
+        };
+        var hasPort = host.IndexOf(':', host.LastIndexOf(']') + 1) >= 0;   // [::1] 안의 : 은 포트가 아니다
+        foreach (var port in ports)
+            if (!hasPort) yield return host + port;
+            else if (host.EndsWith(port, StringComparison.Ordinal)) yield return host[..^port.Length];
     }
 
     private string Remember(string account)
@@ -309,6 +325,13 @@ internal sealed class KubeOutputMask
         return colon < 0 ? Encode(Decode(user), GoUser) : Encode(Decode(user[..colon]), GoUser) + ":" + Encode(Decode(user[(colon + 1)..]), GoUser);
     }
 
+    /// <summary>출력의 계정과 비교할 값 — Account 와 같지만 JSON 의 <c>\u0026</c> 도 푼다 (저장된 값 · 출력 양쪽에 똑같이)</summary>
+    private static string Key(string user)
+    {
+        var colon = user.IndexOf(':');
+        return colon < 0 ? Encode(DecodeJson(user), GoUser) : Encode(DecodeJson(user[..colon]), GoUser) + ":" + Encode(DecodeJson(user[(colon + 1)..]), GoUser);
+    }
+
     /// <summary>비교할 호스트 — 경로가 있으면 Go 는 한글 도메인도 %ED… 로 다시 쓴다</summary>
     private static string Host(string host) => Encoding.UTF8.GetString(Decode(host)).ToLowerInvariant();
 
@@ -325,6 +348,24 @@ internal sealed class KubeOutputMask
                 i += 2;
             }
             else bytes[n++] = bytes[i];
+        }
+        return bytes[..n];
+    }
+
+    /// <summary>Decode 뒤에 Go 의 JSON 이 바꿔 쓰는 &amp; &lt; &gt; (<c>\u0026 \u003c \u003e</c>)도 푼다</summary>
+    private static byte[] DecodeJson(string text)
+    {
+        var bytes = Decode(text);
+        if (Array.IndexOf(bytes, (byte)'\\') < 0) return bytes;
+        var n = 0;
+        for (var i = 0; i < bytes.Length; i++)
+        {
+            var rest = bytes.AsSpan(i);
+            var c = rest.StartsWith("\\u0026"u8) ? '&'
+                  : rest.StartsWith("\\u003c"u8) || rest.StartsWith("\\u003C"u8) ? '<'
+                  : rest.StartsWith("\\u003e"u8) || rest.StartsWith("\\u003E"u8) ? '>' : '\0';
+            bytes[n++] = c == '\0' ? bytes[i] : (byte)c;
+            if (c != '\0') i += 5;
         }
         return bytes[..n];
     }
