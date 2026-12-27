@@ -47,7 +47,7 @@ public static class KubeFileGuard
         // UNC·장치 경로 · 상대 경로 · 데이터 폴더 · ~/.ssh — MCP 가져오기와 같은 기본 검사 (여는 순간 접속이 일어나지 않게 FinalPath 보다 먼저)
         if (McpK8sRules.BlockedReferencedFile(path, dataDir, rootDir, sshDir) is { } basic) return Localize(basic);
         string full;
-        try { full = Path.GetFullPath(tPath); }
+        try { full = RawPath.Long(tPath); }
         catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { return L.T("잘못된 경로입니다."); }
         var final = McpHelpers.FinalPath(full);
         var isTokenFile = field == "tokenFile";
@@ -72,7 +72,7 @@ public static class KubeFileGuard
         foreach (var root in roots)
         {
             string d;
-            try { d = Path.GetFullPath(root); }
+            try { d = RawPath.Long(root); }
             catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { continue; }
             if (IsBroadContainerDir(d)) continue;
             var dFinal = McpHelpers.FinalPath(d);
@@ -118,7 +118,7 @@ public static class KubeFileGuard
         p = Environment.ExpandEnvironmentVariables(p).Trim();
         if (p.Length == 0 || !Path.IsPathFullyQualified(p)) return null;
         if (McpImport.IsUncLike(p) || McpHelpers.IsDevicePathPrefix(p)) return null;
-        try { return Path.GetFullPath(p); }
+        try { return RawPath.Long(p); }
         catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { return null; }
     }
 
@@ -313,7 +313,7 @@ public static class KubeFileGuard
     /// <summary>화면에 보일 경로: 전체 경로로 정규화한 것 (.. 등을 풀어 실제로 읽을 위치를 보인다). 정규화할 수 없으면 그대로</summary>
     private static string Shown(string p)
     {
-        try { return Path.IsPathFullyQualified(p) ? Path.GetFullPath(p) : p; }
+        try { return Path.IsPathFullyQualified(p) ? RawPath.Long(p) : p; }
         catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { return p; }
     }
 

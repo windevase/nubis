@@ -196,7 +196,7 @@ internal static class SettingsSeal
         var text = TextSanitizer.OneLine(value ?? "");
         try
         {
-            if (value != null && Path.IsPathFullyQualified(value) && Path.GetFullPath(value) is var full && full != value) return $"{text}  →  {TextSanitizer.OneLine(full)}";
+            if (value != null && Path.IsPathFullyQualified(value) && RawPath.Long(value) is var full && full != value) return $"{text}  →  {TextSanitizer.OneLine(full)}";
         }
         catch (Exception ex) when (ex is ArgumentException or NotSupportedException or IOException) { }
         return text;

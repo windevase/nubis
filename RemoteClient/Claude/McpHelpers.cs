@@ -530,7 +530,7 @@ public static partial class McpHelpers
     {
         if (string.IsNullOrWhiteSpace(dir)) return false;
         string d;
-        try { d = Path.GetFullPath(dir); }
+        try { d = RawPath.Long(dir); }
         catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { return false; }
         var dFinal = FinalPath(d);
         return PathIsUnder(full, d) || PathIsUnder(final, d) || PathIsUnder(full, dFinal) || PathIsUnder(final, dFinal);
@@ -629,11 +629,11 @@ public static partial class McpHelpers
         // 드라이브 문자 뒤의 ':' 는 대체 데이터 스트림(file.txt:stream) — 이름 검사를 돌아갈 수 있어 거부
         if (trimmed.Length > 2 && trimmed.IndexOf(':', 2) >= 0) return "잘못된 경로입니다.";
         string full;
-        try { full = Path.GetFullPath(trimmed); }
+        try { full = RawPath.Long(trimmed); }
         catch { return "잘못된 경로입니다."; }
         if (IsLocalOrAdminUnc(full))
             return "이 PC 를 가리키는 네트워크 경로나 관리 공유($)는 업로드할 수 없습니다. 드라이브 경로(C:\\...)를 쓰세요.";
-        // 실제 경로: 8.3 짧은 이름(ABCDEF~1)·심볼릭 링크·정션을 풀어 최종 경로로 비교한다. 파일이 없으면 GetFullPath 값
+        // 실제 경로: 8.3 짧은 이름(ABCDEF~1)·심볼릭 링크·정션을 풀어 최종 경로로 비교한다. 파일이 없으면 full 그대로
         var final = FinalPath(full);
         if (IsLocalOrAdminUnc(final))
             return "이 PC 를 가리키는 네트워크 경로나 관리 공유($)로 이어지는 링크는 업로드할 수 없습니다.";

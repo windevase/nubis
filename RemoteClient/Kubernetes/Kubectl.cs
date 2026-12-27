@@ -502,7 +502,7 @@ public static class KubectlArgs
             p = Environment.ExpandEnvironmentVariables(p).Trim();
             if (p.Length == 0 || !Path.IsPathFullyQualified(p) || McpImport.IsUncLike(p) || McpHelpers.IsDevicePathPrefix(p)) return;
             string full;
-            try { full = Path.GetFullPath(p); } catch { return; }
+            try { full = RawPath.Long(p); } catch { return; }
             if (Path.GetPathRoot(full) is { } pr && string.Equals(pr.TrimEnd('\\', '/'), full.TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase)) return;
             dirs.Add(full);
             if (isAws)
@@ -544,7 +544,7 @@ public static class KubectlArgs
         if (t.Length >= 2 && t[1] == ':' && (t.Length == 2 || !Sep(t[2]))) return true;             // C: · C:상대
         if (t.IndexOf(':', Math.Min(2, t.Length)) >= 0) return true;                                // file:stream
         string full;
-        try { full = Path.GetFullPath(t, Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)); }
+        try { full = RawPath.Long(t, Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)); }
         catch { return true; }
         if (McpImport.IsUncLike(full) || McpHelpers.IsDevicePathPrefix(full)) return true;
         var final = McpHelpers.FinalPath(full);
@@ -562,7 +562,7 @@ public static class KubectlArgs
             var trimmed = dir?.Trim() ?? "";
             if (trimmed.Length == 0 || !Path.IsPathFullyQualified(trimmed) || McpImport.IsUncLike(trimmed) || McpHelpers.IsDevicePathPrefix(trimmed)) continue;
             string d;
-            try { d = Path.GetFullPath(trimmed); } catch { continue; }
+            try { d = RawPath.Long(trimmed); } catch { continue; }
             if (Path.GetPathRoot(d) is { } pr && string.Equals(pr.TrimEnd('\\', '/'), d.TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase)) continue;
             var dFinal = McpHelpers.FinalPath(d);
             foreach (var p in new[] { full, final })
@@ -732,7 +732,8 @@ public static class Kubectl
         // 절대 경로: 그대로 있거나, 확장자가 없으면(C:\tools\kubelogin — 실제 파일은 kubelogin.exe) 같은 확장자로도 찾는다
         if (Path.IsPathRooted(command))
         {
-            try { return File.Exists(command) || (!Path.HasExtension(command) && CommandExts.Any(ext => File.Exists(command + ext))); }
+            // 네트워크로 가는 링크도 확인하지 않는다 (위와 같은 이유)
+            try { return NetworkLinkGuard.NetworkTarget(RawPath.Full(command)) == null && (File.Exists(command) || (!Path.HasExtension(command) && CommandExts.Any(ext => File.Exists(command + ext)))); }
             catch { return false; }
         }
         foreach (var dir in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(';', StringSplitOptions.RemoveEmptyEntries))

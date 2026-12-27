@@ -387,7 +387,7 @@ internal static partial class McpImport
         // "/\srv\share" · "\/srv" 처럼 / 와 \ 를 섞어도 Windows 는 UNC 로 해석하므로 두 글자 모두 구분자인지로 본다
         if (IsUncLike(trimmed)) return "네트워크 경로(UNC)의 파일은 읽을 수 없습니다. 이 PC 로 복사한 뒤 드라이브 경로(C:\\...)를 쓰세요.";
         string full;
-        try { full = System.IO.Path.GetFullPath(trimmed); }
+        try { full = RawPath.Long(trimmed); }
         catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { return "잘못된 경로입니다."; }
         // 정규화 결과로 한 번 더 (파일을 여는 FinalPath 보다 먼저 — 여는 순간 접속이 일어남)
         if (IsUncLike(full)) return "네트워크 경로(UNC)의 파일은 읽을 수 없습니다. 이 PC 로 복사한 뒤 드라이브 경로(C:\\...)를 쓰세요.";
@@ -404,7 +404,7 @@ internal static partial class McpImport
         static bool UnderAny(string full, string final, string dir)
         {
             string d;
-            try { d = System.IO.Path.GetFullPath(dir); }
+            try { d = RawPath.Long(dir); }
             catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { return false; }
             var dFinal = McpHelpers.FinalPath(d);
             return Under(full, d) || Under(final, d) || Under(full, dFinal) || Under(final, dFinal);
@@ -433,7 +433,7 @@ internal static partial class McpImport
     {
         if (args.Path == null) return false;
         if (defaultPath == null) return true;
-        try { return !System.IO.Path.GetFullPath(args.Path).Equals(System.IO.Path.GetFullPath(defaultPath), StringComparison.OrdinalIgnoreCase); }
+        try { return !RawPath.Long(args.Path).Equals(RawPath.Long(defaultPath), StringComparison.OrdinalIgnoreCase); }
         catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { return true; }
     }
 

@@ -71,13 +71,14 @@ internal static class DataDirGuard
         sid.IsWellKnown(WellKnownSidType.WorldSid) || sid.IsWellKnown(WellKnownSidType.AuthenticatedUserSid) || sid.IsWellKnown(WellKnownSidType.BuiltinUsersSid) ||
         sid.IsWellKnown(WellKnownSidType.InteractiveSid) || sid.IsWellKnown(WellKnownSidType.AccountDomainUsersSid);
 
-    /// <summary>경로의 드라이브. UNC 와 드라이브를 알 수 없는 장치 경로(\\?\GLOBALROOT\… — 네트워크로 나갈 수 있다)면 null. 볼륨 경로(\\?\Volume{…})는 예외</summary>
+    /// <summary>경로의 드라이브. UNC 와 드라이브를 알 수 없는 장치 경로(\\?\GLOBALROOT\… — 네트워크로 나갈 수 있다)면 null. 볼륨 경로(\\?\Volume{…})는 연결된 드라이브로 본다</summary>
     private static DriveInfo? DriveOf(string full)
     {
+        full = NetworkLinkGuard.OnDrive(full);
         if (NetworkLinkGuard.IsDevice(full))
         {
             full = full[4..];
-            if (!full.StartsWith("Volume{", StringComparison.OrdinalIgnoreCase) && !(full.Length > 1 && char.IsAsciiLetter(full[0]) && full[1] == ':')) return null;
+            if (!(full.Length > 1 && char.IsAsciiLetter(full[0]) && full[1] == ':')) return null;
         }
         return full.StartsWith(@"\\", StringComparison.Ordinal) ? null : new DriveInfo(Path.GetPathRoot(full)!);
     }
@@ -138,7 +139,6 @@ internal static class DataDirGuard
             if (!real.Equals(full, StringComparison.OrdinalIgnoreCase) && Exists(real)) return Grants(real, WriteMask);
             // 열지 못했다: 끊긴 링크이거나, 실제 경로를 얻을 수 없는 볼륨에 있다 (드라이브 문자가 없는 프로필 디스크 등 — 링크만 푼 경로로는 보인다)
             if (Exists(end)) return links.Contains(end, StringComparer.OrdinalIgnoreCase) || Grants(end, WriteMask);
-            if (end.Contains(@"\Volume{", StringComparison.OrdinalIgnoreCase)) return true;
             var parent = ClaudeGuard.ExistingParent(end, out _);
             return Directory.Exists(parent) ? Grants(parent, WriteMask) : DriveOf(parent) == null;
         }
@@ -202,7 +202,7 @@ internal static class DataDirGuard
     {
         try
         {
-            var full = Path.GetFullPath(path);
+            var full = RawPath.Full(path);
             var drive = DriveOf(full);
             var network = IsNetwork(drive);
             if (!network && drive!.DriveFormat is not ("NTFS" or "ReFS")) return true;
@@ -278,7 +278,7 @@ internal static class DataDirGuard
             var profile = profileDir ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
             var real = ClaudeWorkFolder.RealPath(path);
             if (profile.Length == 0 || (real + "\\").StartsWith(profile.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase)) return false;
-            return DriveOf(real) is { DriveType: not DriveType.Network };
+            return DriveOf(real) is { } drive ? drive.DriveType != DriveType.Network : NetworkLinkGuard.Unc(real) == null;   // 드라이브를 알 수 없는 장치 경로는 폴더 리디렉션이 아니다
         }
         catch { return true; }
     }

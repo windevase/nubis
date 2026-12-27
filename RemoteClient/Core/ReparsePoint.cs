@@ -51,6 +51,28 @@ internal static class ReparsePoint
         return target.StartsWith(@"\??\", StringComparison.Ordinal) ? target : @"\??\GLOBALROOT\" + target.TrimStart('\\');
     }
 
+    internal static bool IsSymlink(string path) => TagOf(RawPath.Native(path)) == SymbolicLink;
+
+    /// <summary>볼륨 이름(\\?\Volume{…}\)이 연결된 곳: 드라이브 문자가 있으면 그것, 없으면 마운트 지점 폴더. 없으면 null. 이 PC 의 마운트 관리자에만 묻는다</summary>
+    internal static string? VolumeRoot(string volume)
+    {
+        var names = new char[1024];
+        if (!GetVolumePathNamesForVolumeNameW(volume, names, names.Length, out var size))
+        {
+            if (size <= names.Length) return null;
+            names = new char[size];
+            if (!GetVolumePathNamesForVolumeNameW(volume, names, names.Length, out _)) return null;
+        }
+        string? best = null;
+        foreach (var name in new string(names).Split('\0', StringSplitOptions.RemoveEmptyEntries))
+            if (best == null || name.Length < best.Length) best = name;
+        return best;
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetVolumePathNamesForVolumeNameW(string volume, [Out] char[] names, int length, out int needed);
+
     private static uint? TagOf(string path)
     {
         using var h = FindFirstFileW(path, out var found);

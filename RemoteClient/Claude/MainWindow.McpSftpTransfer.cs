@@ -182,7 +182,7 @@ public partial class MainWindow
             if (!Path.IsPathFullyQualified(raw)) throw new McpToolException($"local_path 는 절대 경로여야 합니다: {raw}");
             // 정리한 경로로 다룬다 — "C:\a\.." 의 이름이 ".." 가 되어 원격 지정 폴더 밖(상위)에 쓰이지 않게.
             // 원격 최상위 이름도 이 값에서 구하므로 승인 창에도 정리된 경로가 보인다
-            var local = Path.TrimEndingDirectorySeparator(Path.GetFullPath(raw));
+            var local = Path.TrimEndingDirectorySeparator(RawPath.Long(raw));
             if (McpSftpRules.UploadTopName(local) is null)
                 throw new McpToolException($"이 경로는 올릴 수 없습니다 (드라이브 루트이거나 이름이 없음): {raw}");
             if (McpHelpers.BlockedUploadReason(local, AppPaths.DataDir, AppPaths.RootDir) is { } why) throw new McpToolException(why);
@@ -211,7 +211,7 @@ public partial class MainWindow
             }
             tops.Add(new UploadTop(local, isDir, files, dirs, skipped));
         }
-        if (McpSftpRules.LocalPathListProblem(tops.Select(t => Path.GetFullPath(t.Local)).ToList()) is { } overlap) throw new McpToolException(overlap);
+        if (McpSftpRules.LocalPathListProblem(tops.Select(t => RawPath.Long(t.Local)).ToList()) is { } overlap) throw new McpToolException(overlap);
         foreach (var t in tops)
             for (var i = 0; i < t.Files.Count; i++)
             {

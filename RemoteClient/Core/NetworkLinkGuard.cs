@@ -12,8 +12,8 @@ namespace Nubis;
 /// </summary>
 internal static class NetworkLinkGuard
 {
-    /// <summary>링크를 따라가는 최대 횟수 (Windows 의 재분석 지점 한도와 같음). 넘으면 순환으로 보고 멈춘다</summary>
-    private const int MaxHops = 63;
+    /// <summary>링크를 따라가는 최대 횟수. 넘으면 순환으로 보고 멈춘다. Windows 의 한도(63)보다 크다 — 상대 링크를 풀면 정션을 다시 지나며 세므로, 같으면 Windows 는 여는 경로를 여기서만 포기한다</summary>
+    private const int MaxHops = 256;
 
     /// <summary>
     /// fullPath(드라이브 절대 경로, \\?\ 가 붙어도 됨)가 링크를 거쳐 네트워크로 이어지면 그 네트워크 경로, 아니면 null.
@@ -25,12 +25,13 @@ internal static class NetworkLinkGuard
     public static string? NetworkTarget(string fullPath, Func<string, string?>? linkTarget = null, ICollection<string>? links = null, Func<string, bool>? enter = null)
     {
         linkTarget ??= p => CheckMemo.Link(p, ReadLink);
-        var path = fullPath;
+        var path = OnDrive(fullPath);
+        var crossed = new List<Crossed>();
         for (var hop = 0; hop <= MaxHops; hop++)
         {
             if (enter?.Invoke(path) == false) return path;
             var root = RootLength(path);
-            if (root == 0) return null;
+            if (root == 0) return IsVolume(path) ? path : null;
             string? next = null;
             for (var end = path.IndexOf('\\', root); ; end = path.IndexOf('\\', end + 1))
             {
@@ -38,20 +39,24 @@ internal static class NetworkLinkGuard
                 if (part.Length > root && linkTarget(part) is { Length: > 0 } raw)
                 {
                     links?.Add(part);
-                    // 볼륨 이름으로 가는 링크 · 마운트 지점(Normalize 가 null)은 이 PC 의 디스크라 그대로 지나간다
-                    if (Normalize(raw, part) is not { } target)
+                    var rest = end < 0 ? "" : path[end..];
+                    var relative = IsRelative(raw);
+                    // 정션 아래의 상대 링크는 정션이 가리키는 곳이 아니라 정션을 거쳐 적은 경로를 기준으로 푼다
+                    var link = relative ? Typed(crossed, part, rest) : part;
+                    // 볼륨의 맨 위로 가는 마운트 지점(Normalize 가 null)은 이 PC 의 디스크라 그대로 지나간다
+                    if (Normalize(raw, link) is not { } target)
                     {
                         if (end < 0) break;
                         continue;
                     }
-                    var rest = end < 0 ? "" : path[end..];
+                    if (!relative) crossed.Add(new(part, rest));
                     if (RootLength(target) == 0)
                     {
                         var network = target.TrimEnd('\\') + rest;
                         enter?.Invoke(network);
                         return network;
                     }
-                    next = Path.GetFullPath(RawPath.Exact(target.TrimEnd('\\') + "\\" + rest.TrimStart('\\')));
+                    next = RawPath.Full(RawPath.Exact(rest.Length == 0 ? target : target.TrimEnd('\\') + rest));
                     break;
                 }
                 if (end < 0) break;
@@ -62,24 +67,66 @@ internal static class NetworkLinkGuard
         return null;
     }
 
+    /// <summary>절대 대상으로 간 링크. Rest 는 그때 링크 뒤에 남아 있던 경로 — 그 뒤에 푼 경로도 이것으로 끝난다</summary>
+    private readonly record struct Crossed(string Link, string Rest);
+
+    /// <summary>
+    /// 상대 링크의 기준이 되는 경로 (Windows 11 에서 확인): 정션은 지나온 표기를 그대로 두고, 심볼릭 링크는 가리키는 곳으로 바꾼다. 정션이 가리키는 경로 자체에 있는 링크는 그 경로가 기준이다.
+    /// crossed 에는 풀고 난 경로에서도 살아 있는 정션만 남긴다
+    /// </summary>
+    /// <param name="link">링크의 경로 (정션을 푼 것)</param>
+    /// <param name="rest">경로에서 링크 뒤의 나머지</param>
+    private static string Typed(List<Crossed> crossed, string link, string rest)
+    {
+        crossed.RemoveRange(0, crossed.FindLastIndex(c => IsSymlink(c.Link)) + 1);
+        while (crossed.Count > 0 && crossed[^1] is var c && c.Rest.Length > rest.Length)
+        {
+            link = c.Link + c.Rest[..^rest.Length];
+            crossed.RemoveAt(crossed.Count - 1);
+        }
+        return link;
+    }
+
     private static bool IsDrivePath(string p) => p.Length >= 3 && char.IsAsciiLetter(p[0]) && p[1] == ':' && p[2] == '\\';
 
-    /// <summary>드라이브 경로의 루트 길이 (C:\ = 3, 이름을 그대로 여는 \\?\C:\ = 7 — RawPath). 드라이브 경로가 아니면 0</summary>
-    private static int RootLength(string p) => IsDrivePath(p) ? 3 : p.StartsWith(@"\\?\", StringComparison.Ordinal) && IsDrivePath(p[4..]) ? 7 : 0;
+    /// <summary>드라이브 경로의 루트 길이 (C:\ = 3, 이름을 그대로 여는 \\?\C:\ = 7 — RawPath, \\.\C:\ 도). 드라이브 경로가 아니면 0</summary>
+    private static int RootLength(string p) => IsDrivePath(p) ? 3 : IsDevice(p) && IsDrivePath(p[4..]) ? 7 : 0;
 
-    /// <summary>링크 대상 → 절대 경로 (장치 접두어를 떼고, 상대 대상은 링크가 있는 폴더 기준). 볼륨 마운트 지점이면 null. 알 수 없는 장치 경로는 네트워크로 본다</summary>
+    /// <summary>링크 대상의 표기를 맞춘다: 구분자는 \, NT 접두어(\??\)는 \\?\</summary>
+    private static string Slashed(string raw) => raw.Replace('/', '\\') is var t && t.StartsWith(@"\??\", StringComparison.Ordinal) ? @"\\?\" + t[4..] : t;
+
+    private static bool IsRelative(string raw) => Slashed(raw) is var t && !IsDrivePath(t) && !t.StartsWith(@"\\", StringComparison.Ordinal);
+
+    private static bool IsVolume(string path) => path.StartsWith(@"\\?\Volume{", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>볼륨 이름으로 적은 경로(\\?\Volume{…}\a) → 그 볼륨이 연결된 드라이브 · 폴더의 경로(D:\a). 볼륨 경로가 아니거나 연결된 곳이 없으면 그대로</summary>
+    internal static string OnDrive(string path)
+    {
+        if (!IsVolume(path)) return path;
+        var end = path.IndexOf('\\', 4);
+        return VolumeRoot(end < 0 ? path + "\\" : path[..(end + 1)]) is { Length: > 0 } root ? root.TrimEnd('\\') + "\\" + (end < 0 ? "" : path[(end + 1)..].TrimStart('\\')) : path;
+    }
+
+    /// <summary>
+    /// 링크 대상 → 절대 경로 (장치 접두어를 떼고, 상대 대상은 링크가 있는 폴더 기준). 볼륨의 맨 위로 가는 마운트 지점이면 null.
+    /// 볼륨 안쪽으로 가는 링크는 드라이브 경로로 바꿔 그 안의 링크도 보게 한다. 알 수 없는 장치 경로 · 연결된 곳이 없는 볼륨은 네트워크로 본다
+    /// </summary>
     private static string? Normalize(string raw, string link)
     {
-        var t = raw.Replace('/', '\\');
-        if (t.StartsWith(@"\??\", StringComparison.Ordinal)) t = @"\\?\" + t[4..];
-        if (t.StartsWith(@"\\?\Volume{", StringComparison.OrdinalIgnoreCase)) return null;
+        var t = Slashed(raw);
+        if (IsVolume(t))
+        {
+            var top = t.IndexOf('\\', 4) is var i && (i < 0 || t[i..].Trim('\\').Length == 0);
+            if (top && !IsSymlink(link)) return null;
+            t = OnDrive(t);
+        }
         if (t.StartsWith(@"\\?\", StringComparison.Ordinal) && IsDrivePath(t[4..])) return RawPath.Exact(t[4..]);
         if (t.StartsWith(@"\\", StringComparison.Ordinal)) return Unc(t) ?? t;   // UNC · 그 밖의 장치 경로
-        if (IsDrivePath(t)) return Path.GetFullPath(RawPath.Exact(t));
+        if (IsDrivePath(t)) return RawPath.Full(RawPath.Exact(t));
         var dir = Path.GetDirectoryName(link) ?? link;
         // 이름을 그대로 여는 경로를 기준으로 하면 끝의 점 · 공백을 떼지 않고 .. 만 푼다
-        if (!t.Split('\\').Any(RawPath.IsOddName)) return Path.GetFullPath(t, dir);
-        return RawPath.Exact(Path.GetFullPath(t, IsDrivePath(dir) ? @"\\?\" + dir : dir) is var full && full.StartsWith(@"\\?\", StringComparison.Ordinal) ? full[4..] : full);
+        if (!t.Split('\\').Any(RawPath.IsOddName)) return RawPath.Full(t, dir);
+        return RawPath.Exact(RawPath.Full(t, IsDrivePath(dir) ? @"\\?\" + dir : dir) is var full && full.StartsWith(@"\\?\", StringComparison.Ordinal) ? full[4..] : full);
     }
 
     /// <summary>장치 경로에서 같은 곳을 다르게 적는 앞부분 — \??\ 아래의 Global · GLOBALROOT 는 다시 전체 이름 공간으로 간다</summary>
@@ -102,6 +149,19 @@ internal static class NetworkLinkGuard
 
     /// <summary>\\?\ · \\.\ 로 시작하는지</summary>
     internal static bool IsDevice(string path) => path.StartsWith(@"\\?\", StringComparison.Ordinal) || path.StartsWith(@"\\.\", StringComparison.Ordinal);
+
+    /// <summary>드라이브 절대 경로(fullPath)가 링크를 모두 풀어도 이 PC 의 디스크에 머무는지. 열지 않는다</summary>
+    internal static bool StaysLocal(string fullPath)
+    {
+        var local = true;
+        return NetworkTarget(fullPath, enter: p => local = !DataDirGuard.OnNetwork(p)) == null && local;
+    }
+
+    /// <summary>절대 대상의 링크가 정션이 아니라 심볼릭 링크인지 (테스트에서 바꿔 끼움)</summary>
+    internal static Func<string, bool> IsSymlink = ReparsePoint.IsSymlink;
+
+    /// <summary>볼륨(\\?\Volume{…}\)이 연결된 드라이브 문자나 폴더. 없으면 null (테스트에서 바꿔 끼움)</summary>
+    internal static Func<string, string?> VolumeRoot = ReparsePoint.VolumeRoot;
 
     /// <summary>디스크에서 링크의 대상을 읽는 동작 (테스트에서 바꿔 끼움)</summary>
     internal static Func<string, string?> ReadLink = ReparsePoint.TargetOf;
