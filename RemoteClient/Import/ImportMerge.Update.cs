@@ -23,7 +23,8 @@ public static partial class ImportMerge
         if (!unproven) return note;
         // 갱신을 막은 것이 점프 서버 칸이면 무엇을 고치면 되는지 알린다 (찾지 못한 SSH 줄에는 이미 그 안내가 있다)
         var spec = TruncateSpec(CleanText(line.Source.JumpHost).Trim());
-        return line.Picked != null || line.OtherSites ? note + " " + L.F("표에 적은 점프 서버 '{0}' 가 이 서버와 같은 지점의 것인지 확인할 수 없습니다.", spec)
+        var how = line.JumpTwins && !line.OtherSites ? " " + L.T("점프 서버와 사설 IP 가 같은 서버가 또 있습니다. 점프 서버를 이름으로 적거나 포트까지 적으면 어느 것인지 가릴 수 있습니다.") : "";
+        return line.Picked != null || line.OtherSites ? note + " " + L.F("표에 적은 점프 서버 '{0}' 가 이 서버와 같은 지점의 것인지 확인할 수 없습니다.", spec) + how
             : line.Host.Protocol == Protocol.Ssh ? note
             : note + " " + L.F("표에 적은 점프 서버 '{0}' 를 찾지 못했습니다 (RDP 연결에는 쓰지 않고 어느 지점의 서버인지 볼 때만 씁니다).", spec);
     }

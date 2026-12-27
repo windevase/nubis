@@ -104,7 +104,8 @@ public static partial class ImportMerge
 
     /// <summary>
     /// 가져온 줄들을 목록의 같은 호스트와 짝짓는다 (미리보기와 Apply 가 같이 쓴다). 사이트마다 사설 IP 가 겹칠 수 있으므로
-    /// 점프 서버와 이름이 모두 같은 것 → 점프 서버가 같은 것 → 이름이 같은 것 → 둘 중 한쪽에 점프 서버가 없는 것 순으로 고르고,
+    /// 점프 서버와 이름이 모두 같은 것 → 점프 서버가 같은 것 → 이름이 같은 것 → 둘 중 한쪽에 점프 서버가 없는 것 → 이름은 같지만 점프 서버가 서로 다른 것 순으로 고르고,
+    /// (맨 뒤의 것은 점프 서버를 바꾼 같은 서버일 수도, 이름이 같은 다른 지점의 서버일 수도 있다 — 점프 서버를 모르는 줄이 먼저 차지하지 않으면 줄 순서에 따라 다른 지점의 호스트가 갱신된다.)
     /// 공인 IP 까지 같은 호스트를 먼저 보고, 다른 곳의 서버(IsOtherSite)는 맞추지 않는다.
     /// 맞는 호스트가 하나인데 줄이 여럿이면 이름 없는 호스트는 이름 없는 줄이 먼저 차지한다 (단계 3 — IP 는 이름이 아니므로 여러 호스트 가운데 고르는 데는 쓰지 않는다).
     /// 같은 단계에 맞는 호스트가 여럿이면 어느 것인지 모르므로 짝짓지 않는다(Unclear) — 목록의 첫 호스트를 고르면 다른 지점의 호스트가 갱신된다.
@@ -116,10 +117,12 @@ public static partial class ImportMerge
         var result = new ExistingMatch[rows.Count];
         var claimed = new Dictionary<HostEntry, string>(ReferenceEqualityComparer.Instance);   // 호스트 → 차지한 줄의 키
         foreach (var samePublic in new[] { true, false })
-        for (var tier = 0; tier < 5; tier++)
+        {
+        var late = new bool[rows.Count];   // 이름이 같은 호스트의 점프 서버가 줄의 것과 달라 맨 뒤로 미룬 줄 — 단계 5 에서 그 호스트를, 다른 줄이 차지했으면 단계 6 에서 점프 서버 없는 호스트를 본다
+        for (var tier = 0; tier < 7; tier++)
             for (var i = 0; i < rows.Count; i++)
             {
-                if (result[i].Match != null || result[i].Unclear != null) continue;
+                if (result[i].Match != null || result[i].Unclear != null || (tier > 2 && late[i] != (tier > 4))) continue;
                 var (host, jumpId) = rows[i];
                 var site = SiteOf(host);
                 if (samePublic && site.Ip.Length == 0) continue;
@@ -132,6 +135,11 @@ public static partial class ImportMerge
                     continue;
                 }
                 var c = fits[0];
+                if (tier == 2 && jumpId != null && c.JumpHostId is { } other && other.ToString("N") != jumpId)
+                {
+                    late[i] = true;
+                    continue;
+                }
                 // 클라우드 호스트는 바꾸지 않으므로 여러 줄(사설 · 공인 주소)에 맞아도 된다
                 if (claimed.TryGetValue(c, out var by) && !c.IsCloud)
                 {
@@ -146,9 +154,10 @@ public static partial class ImportMerge
                     if (!samePublic && IsOtherSite(site, host.Label, host.Address, e)) return false;
                     var jump = e.JumpHostId?.ToString("N");
                     var sameJump = jumpId != null && jump == jumpId;
-                    return tier switch { 0 => sameJump && IsNamed(e, host.Label), 1 => sameJump, 2 => IsNamed(e, host.Label), _ => jumpId == null || jump == null };
+                    return tier switch { 0 => sameJump && IsNamed(e, host.Label), 1 => sameJump, 2 or 5 => IsNamed(e, host.Label), _ => jumpId == null || jump == null };
                 }
             }
+        }
         return result;
     }
 
@@ -157,8 +166,8 @@ public static partial class ImportMerge
     {
         var (host, port) = ParseJumpSpec(spec);
         var address = ssh.Addresses.Find(host, port, site);
-        if (!(IsIpLiteral(host) && address != null) && (ssh.ByLabel(spec, site, out var found, out var here) || (host.Length > 0 && ssh.ByLabel(host, site, out found, out here))))
-            return new JumpPick(OnlyOne(found, address), here, IsPrivateIp(host));
+        if (!(IsIpLiteral(host) && address != null) && FindByName(ssh.Names, spec, site, out var found, out var here, out var wrongPort))
+            return new JumpPick(OnlyOne(found, address), here, IsPrivateIp(host)) { OtherPort = wrongPort ? PortDoubt.Written : PortDoubt.None };
         return address is { } a ? new JumpPick(a.Value, a.SameSite, IsPrivateIp(host)) { Standard = a.Standard, Twins = a.Twins } : default;
     }
 
@@ -317,7 +326,8 @@ public static partial class ImportMerge
     /// </summary>
     private sealed class SshLookup
     {
-        private readonly SiteMap<HostEntry> _label = new();
+        /// <summary>이름(·포트) → 호스트</summary>
+        public SiteMap<HostEntry> Names { get; } = new();
 
         public AddressMap<HostEntry> Addresses { get; }
 
@@ -328,13 +338,11 @@ public static partial class ImportMerge
             foreach (var e in ssh)
             {
                 var site = KnownSite(e);
-                if (NamedPrivateIp(e) == null && !IsOwnAddress(e, sharedIps)) _label.Add(e.Label.Trim(), site, e, ServerId.Of(e));
+                if (NamedPrivateIp(e) == null && !IsOwnAddress(e, sharedIps)) AddNamed(Names, e.Label.Trim(), site, e, ServerId.Of(e), new[] { e.Port });
                 foreach (var a in ImportMerge.Addresses(e, sharedIps).Select(IpKey).Distinct()) Addresses.Add(a, e.Port, site, e, e.Label);
             }
             foreach (var e in ssh)
                 if (NamedPrivateIp(e) is { } ip) Addresses.AddHidden(ip, new[] { d.SshPort, e.Port }.Distinct(), KnownSite(e), e, IpKey(e.EffectiveAddress));
         }
-
-        public bool ByLabel(string label, string site, out HostEntry? host, out bool sameSite) => _label.TryFind(label.Trim(), site, out host, out sameSite);
     }
 }

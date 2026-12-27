@@ -124,7 +124,7 @@ public static partial class ImportMerge
             // 주소가 잘못돼 등록되지 않을 줄도 점프 서버가 될 수 없다
             if (InferProtocol(h) != Protocol.Ssh || AddressError(h) != null) continue;
             var cleanName = CleanText(h.Name).Trim();
-            if (cleanName.Length > 0 && !IsOwnAddress(h)) { names.Add(cleanName); jumpNames.Add(cleanName, KnownSite(h), h, ServerId.Of(h, origins[i], d)); }
+            if (cleanName.Length > 0 && !IsOwnAddress(h)) { names.Add(cleanName); AddNamed(jumpNames, cleanName, KnownSite(h), h, ServerId.Of(h, origins[i], d), JumpPortsOf(h, d)); }
             if (!string.IsNullOrWhiteSpace(h.Address))
             {
                 var (ha, hp) = SplitHostPort(h.Address);
@@ -174,12 +174,13 @@ public static partial class ImportMerge
         // RDP 줄은 점프 서버에 연결하지 않지만, 적은 점프 서버는 어느 지점의 서버인지 알려 주는 근거다 — SSH 줄과 같은 방법으로 따로 판정해 갱신을 막는 데만 쓴다 (SSH 줄의 연결 판정은 바꾸지 않게)
         var picks = new JumpPick[list.Count];
         var rdpPicks = new Dictionary<int, JumpPick>();
+        var ownJump = new bool[list.Count];   // 점프 서버 칸에 자기 자신(주소 · 이름)을 적음 — 주소가 같은 다른 줄로 대신하지 않는다
         for (var i = 0; i < list.Count; i++)
         {
             var spec = CleanText(list[i].JumpHost).Trim();
             if (spec.Length == 0 || AddressError(list[i]) != null || !CanResolveJump(spec, names, addrs)) continue;
-            var pick = ResolveJumpTarget(spec, KnownSite(list[i]).Ip, jumpNames, jumpAddrs, existingSsh);
-            if (InferProtocol(list[i]) == Protocol.Ssh) picks[i] = pick;
+            var pick = IsOwnJump(list[i], spec, d) ? new JumpPick(list[i], false, IsPrivateIp(ParseJumpSpec(spec).Host)) : ResolveJumpTarget(spec, KnownSite(list[i]).Ip, list[i].JumpAliasFirst, jumpNames, jumpAddrs, existingSsh);
+            if (InferProtocol(list[i]) == Protocol.Ssh) (picks[i], ownJump[i]) = (pick, ReferenceEquals(pick.Target, list[i]));
             else rdpPicks[i] = pick;
         }
         var listedOf = new Dictionary<ImportedHost, HostEntry?>(ReferenceEqualityComparer.Instance);   // 두 JumpSites 가 함께 쓴다
@@ -204,7 +205,7 @@ public static partial class ImportMerge
             var (ssh, jumpCandidate) = (host.Protocol == Protocol.Ssh, false);
             if (McpHelpers.HasInvisibleChars(CapMetadata(h.Name)) || McpHelpers.HasInvisibleChars(CapMetadata(h.Group)) || McpHelpers.HasInvisibleChars(CapMetadata(h.Username)))
                 notes.Add(L.T("이름·그룹·사용자명의 제어 문자·보이지 않는 문자를 지웠습니다."));
-            var jumpSpec = CleanText(h.JumpHost).Trim();
+            var jumpSpec = ownJump[i] ? "" : CleanText(h.JumpHost).Trim();
             if (jumpSpec.Length > 0)
             {
                 jumpCandidate = CanResolveJump(jumpSpec, names, addrs);
@@ -227,8 +228,8 @@ public static partial class ImportMerge
                 if (target is ImportedHost stand && !ReferenceEquals(stand, t) && !HasSameName(t, CleanText(stand.Name)) && FindNamed(t, index, d) is { } named) target = named;
             }
             var twins = jumpCandidate && allPicks[i].Twins;
-            // 자기 자신을 적은 줄은 점프 서버를 적지 않은 줄이다. 목록의 배스천 가운데 어느 것인지 모르면(twins) 앞 줄과도 견주지 않는다 (표의 줄이면 앞 줄도 같은 줄을 고른다)
-            var jumpId = ssh && !ReferenceEquals(target, h) && !(twins && target is HostEntry) ? JumpId(target, index, d) : null;
+            if (ownJump[i]) notes.Add(L.T("점프 서버 칸에 이 서버 자신이 적혀 있어 무시합니다."));
+            var (jumpId, matchId) = ssh ? JumpIdsOf(target, twins, ownJump[i], index, d) : default;
 
             // 다른 점프 서버를 거치거나 공인 IP 가 다르면 주소가 같아도 다른 서버
             var duplicate = !seen.TryAdd(Key(host), SiteOf(h).Ip, jumpId);
@@ -238,9 +239,9 @@ public static partial class ImportMerge
             // 체크를 끈 "같은 서버일 수 있는" 줄을 사용자가 고르면 다른 서버라는 뜻이다 — 점프 서버도 다른 지점의 것일 수 있다
             var sameTrust = jumpCandidate ? sites.Judge(i, maybeSame: true) : JumpTrust.Exact;
             if (sameName) (trust, otherSites) = (sameTrust, otherSites || sameTrust == JumpTrust.Other);
-            lines.Add(new PlanLine(h, host, null, notes, target, twins ? null : jumpId, duplicate, sameName, sameName || maybeSame, otherSites, sharedNotes[i], trust, sameTrust)
+            lines.Add(new PlanLine(h, host, null, notes, target, matchId, duplicate, sameName, sameName || maybeSame, otherSites, sharedNotes[i], trust, sameTrust)
             {
-                Picked = jumpCandidate ? allPicks[i].Target : null, JumpWritten = jumpSpec.Length > 0, JumpTwins = twins, JumpOtherPort = jumpCandidate && allPicks[i].OtherPort,
+                Picked = jumpCandidate ? allPicks[i].Target : null, JumpWritten = jumpSpec.Length > 0, JumpTwins = twins, OwnJump = ownJump[i], OtherPort = jumpCandidate ? allPicks[i].OtherPort : PortDoubt.None,
             });
         }
 
@@ -287,7 +288,7 @@ public static partial class ImportMerge
                 else if (rdpJump) notes.Add(L.T("RDP 는 점프 서버를 쓰지 않아 무시합니다."));   // 갱신을 막은 줄에서는 무시한 것이 아니다
                 rows.Add(new ImportRow(h, ImportStatus.Existing, host, match, string.Join(" ", notes))
                 {
-                    JumpTarget = target, JumpTwins = line.JumpTwins,
+                    JumpTarget = target, JumpTwins = line.JumpTwins, OwnJump = line.OwnJump,
                     Update = match.IsCloud ? null : keep != null ? KeepAsIs(match) : PlanUpdate(match, h, d),
                 });
                 continue;
@@ -302,7 +303,7 @@ public static partial class ImportMerge
             var jumpSpec = TruncateSpec(CapMetadata(h.JumpHost).Trim());
             if (jump.OtherSites) notes.Insert(0, L.F("점프 서버 '{0}' 에 맞는 서버가 여러 곳에 있어 비워 둡니다.", jumpSpec));
             else if (jump.Dropped) notes.Add(L.F("점프 서버는 한 단계만 지원합니다. 이미 점프 서버를 거치거나 다른 호스트의 점프 서버로 쓰이는 호스트가 있어 {0} 의 점프 설정은 비웁니다.", host.DisplayName));
-            else if (jump.Via == null && target != null) notes.Add(L.F("점프 서버 '{0}' 를 찾지 못해 비워 둡니다.", jumpSpec));   // 자기 자신을 적음
+            else if (jump.Via == null && target != null) notes.Add(L.F("점프 서버 '{0}' 를 찾지 못해 비워 둡니다.", jumpSpec));   // 이 줄과 중복인 줄을 적음
             else if (jump.Unsure)
             {
                 if (jump.Reason != null) notes.Insert(0, jump.Reason);
@@ -311,7 +312,7 @@ public static partial class ImportMerge
             var linked = jump.Via != null && !jump.OtherSites && !jump.Dropped;
             rows.Add(new ImportRow(h, ImportStatus.New, host, null, string.Join(" ", notes))
             {
-                JumpTarget = target, JumpTwins = line.JumpTwins, JumpLabel = linked ? JumpLabel(jump.Listed ?? jump.Via!, d) : "",
+                JumpTarget = target, JumpTwins = line.JumpTwins, OwnJump = line.OwnJump, JumpLabel = linked ? JumpLabel(jump.Listed ?? jump.Via!, d) : "",
                 JumpAmbiguous = jump.OtherSites, JumpDropped = jump.Dropped, JumpUnsure = linked && jump.Unsure, MatchUnclear = unclear != null,
             });
             if (line.SameName || jump.SameAsList || unclear != null) likelySame.Add(rows[^1]);
@@ -343,8 +344,10 @@ public static partial class ImportMerge
         public bool JumpWritten { get; init; }
         /// <summary>점프 서버가 사설 IP 가 같은 배스천 가운데 하나라, 어느 것을 거치는 서버인지 견주는 데 쓰지 않음 (JumpPick.Twins)</summary>
         public bool JumpTwins { get; init; }
-        /// <summary>목록에 같은 주소 · 다른 포트의 서버가 또 있음 (JumpPick.OtherPort)</summary>
-        public bool JumpOtherPort { get; init; }
+        /// <summary>점프 서버 칸에 이 줄 자신을 적음</summary>
+        public bool OwnJump { get; init; }
+        /// <summary>점프 서버의 포트가 의심스러운 까닭 (JumpPick.OtherPort)</summary>
+        public PortDoubt OtherPort { get; init; }
         /// <summary>실제로 연결할 수 있는 점프 서버. RDP 줄의 Target 은 어느 지점의 서버인지 보는 근거일 뿐이라 null</summary>
         public object? LinkTarget => Host is { Protocol: Protocol.Ssh } ? Target : null;
     }
@@ -367,7 +370,7 @@ public static partial class ImportMerge
         // 목록의 같은 호스트는 목록을 바꾸기 전에 미리보기와 같은 방법 · 같은 줄로 모두 짝짓는다 —
         // 추가하는 동안 "새 서버" 가 "있는 서버" 로 바뀌거나, 다른 점프 서버 뒤의 이름까지 같은 서버가 방금 추가한 호스트와 맞지 않게
         var active = plan.Rows.Where(r => r is { Host: not null, Status: ImportStatus.New or ImportStatus.Existing }).ToList();
-        var pairs = MatchExisting(active.Select(r => (r.Host!, r.JumpTwins || ReferenceEquals(r.JumpTarget, r.Source) ? null : JumpId(r.JumpTarget, index, plan.Defaults))).ToList(), index);
+        var pairs = MatchExisting(active.Select(r => (r.Host!, JumpIdsOf(r.JumpTarget, r.JumpTwins, r.OwnJump, index, plan.Defaults).Match)).ToList(), index);
         // 가져온 줄 → 목록의 호스트 (이미 있던 것 · 방금 추가한 것). 점프 서버는 미리보기에서 보인 바로 그 줄로 연결한다
         var registered = new Dictionary<object, HostEntry>(ReferenceEqualityComparer.Instance);
 
@@ -411,7 +414,7 @@ public static partial class ImportMerge
         foreach (var (row, host) in added)
         {
             var spec = CleanText(row.Source.JumpHost).Trim();
-            if (spec.Length == 0 || host.Protocol != Protocol.Ssh) continue;
+            if (spec.Length == 0 || row.OwnJump || host.Protocol != Protocol.Ssh) continue;
             // 미리보기 · 승인 창에서 비운다고 한 줄은 앞 줄을 고르지 않아 연결할 수 있게 됐어도 비운다 (보인 것과 결과가 언제나 같게)
             if (row.JumpDropped)
             {
