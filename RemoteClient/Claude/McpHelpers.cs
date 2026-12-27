@@ -110,9 +110,9 @@ public static partial class McpHelpers
     }
 
     // 프롬프트 뒤에 명령이 입력된 줄: "user@host:~/app$ make", "[root@db ~]# yum install", "[u@web:~]$ ls", "PS C:\work> npm ci"
-    // SSH 의 모양은 TerminalCwd.PosixPrompt 가 알아보는 것만 — 아니면 끝난 명령을 알아보지 못하고 제한 시간까지 기다린다
+    // SSH 의 모양은 TerminalCwd.PosixPrompt(PowerShell 은 PowerShellPath)가 알아보는 것만 — 아니면 끝난 명령을 알아보지 못하고 제한 시간까지 기다린다
     private static readonly Regex PromptCommandLine = new(
-        @"^(?:\([^)]*\)\s*)?(?:[^@\s\[]+@[^:\s]+:(?:~\S*|/\S*)\s*[$#]|\[[^@\s\]]+@(?:[^\s\]]+ [^\]]+|[^:\s\[\]]+:[~/][^\]]*)\][$#]|PS (?:[A-Za-z]:\\[^>]*|\\\\[^>]+|[A-Za-z]+::[^>]*)>) +\S",
+        @"^(?:\([^)]*\)\s*)?(?:[^@\s\[]+@[^:\s]+:(?:~\S*|/\S*)\s*[$#]|\[[^@\s\]]+@(?:[^\s\]]+ [^\]]+|[^:\s\[\]]+:[~/][^\]]*)\][$#]|PS " + TerminalCwd.PowerShellPath + @">) +\S",
         RegexOptions.Compiled);
 
     /// <summary>

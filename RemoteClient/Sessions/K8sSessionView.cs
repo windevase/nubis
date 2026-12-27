@@ -223,6 +223,7 @@ public sealed class K8sSessionView : UserControl, ISessionView
     public bool SendText(string text) => _term.SendText(text);
     public void Reconnect() => _term.Reconnect();
     public Task<bool> IsAtPromptAsync() => _term.IsAtPromptAsync();
+    public Task<bool> IsAtIdentifiedPromptAsync() => _term.IsAtIdentifiedPromptAsync();
     public Task<bool> IsAtSecretPromptAsync() => _term.IsAtSecretPromptAsync();
     public int SessionGeneration => _term.SessionGeneration;
 

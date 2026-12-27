@@ -108,8 +108,12 @@ public sealed class LocalTerminalView : UserControl, ISessionView
             : "현재 폴더: 알 수 없음\n상태: 프롬프트가 보이지 않음 — 명령 실행 중일 수 있음");
     }
 
-    /// <summary>화면에 PowerShell 프롬프트가 보이는가 (send_to_terminal 의 읽기 전용 자동 승인 조건)</summary>
+    /// <summary>화면에 PowerShell 프롬프트가 보이는가 (명령이 끝났는지 — HKLM:\ 같은 위치도 포함)</summary>
     public async Task<bool> IsAtPromptAsync() =>
+        _description == null && _status == SessionStatus.Connected && TerminalCwd.IsPowerShellPromptLine(await _term.ReadPromptScreenAsync(4));
+
+    /// <summary>send_to_terminal 의 자동 승인 조건에 넘기는 값 — 끝남 판정을 넓혀도 이것은 넓히지 않는다 (로컬 탭은 어차피 늘 승인 창)</summary>
+    public async Task<bool> IsAtIdentifiedPromptAsync() =>
         _description == null && _status == SessionStatus.Connected && TerminalCwd.PowerShellCwdAtCursor(await _term.ReadPromptScreenAsync(4)) != null;
 
     public bool SendText(string text)

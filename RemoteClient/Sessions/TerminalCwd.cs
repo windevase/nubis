@@ -87,10 +87,11 @@ public static class TerminalCwd
     /// 여기서 알아보는 모양은 McpHelpers.PromptCommandLine(명령을 친 줄)과 맞춘다 — 어긋나면 wait_for_output 이 끝난 명령을 제한 시간까지 기다린다.
     /// ShellPrompt 가 알아보는 zsh·fish 등의 프롬프트로 넓히지 않는다: 자동 승인 판정(ReadOnlyCommands)은 sh 문법 기준이다.
     /// 경로에 공백 두 개나 프롬프트 끝 글자 + 공백("$ " · "> " · "% " …, ShellPrompt.Text 와 같은 규칙)이 끼면 명령을 입력 중인 줄
-    /// ("u@web:~> grep foo$")이나 표 같은 출력으로 본다
+    /// ("u@web:~> grep foo$")이나 표 같은 출력으로 본다. 짝이 맞는 괄호 안의 끝 글자는 git 꼬리다 (옛 git 의 "(main % u=)$") —
+    /// 원자 그룹이라 괄호가 많아도 되짚지 않는다. ShellPrompt 는 이 모양의 호스트를 읽지 않으므로 자동 승인은 넓어지지 않는다
     /// </summary>
     private static readonly Regex PosixPrompt =
-        new(@"^(?:\([^)]*\)\s*)?(?:[^@\s\[]+@[^:\s]+:[~/](?:(?![$#>%❯➜λ»]\s|\s\s).)*?\s*[$#]|\[[^@\s\]]+@(?:[^\s\]]+ [^\]]+|[^:\s\[\]]+:[~/][^\]]*)\][$#])$", RegexOptions.Compiled);
+        new(@"^(?:\([^)]*\)\s*)?(?:[^@\s\[]+@[^:\s]+:[~/](?>\((?:(?!\s\s)[^()])*\)|\[(?:(?!\s\s)[^\[\]])*\]|(?![$#>%❯➜λ»]\s|\s\s).)*?\s*[$#]|\[[^@\s\]]+@(?:[^\s\]]+ [^\]]+|[^:\s\[\]]+:[~/][^\]]*)\][$#])$", RegexOptions.Compiled);
 
     /// <summary>
     /// 커서 줄의 새 프롬프트에 보이는 사용자 ("root@db:~#", "[root@db ~]#") — sudo su - 같은 사용자 전환 감지용.
@@ -158,9 +159,20 @@ public static class TerminalCwd
     /// 기다리기 시작 판정(McpHelpers.PromptCommandLine)이 "PS C:\…>" 도 알아보므로 끝난 것도 알아봐야 한다.
     /// 끝남 판정에만 쓴다 — 자동 승인은 sh 문법 기준이라 IsRemoteShellPrompt 그대로다
     /// </summary>
-    internal static bool IsCommandDone(string screen) => IsPromptLine(screen) || PowerShellCwdAtCursor(screen) != null;
+    internal static bool IsCommandDone(string screen) => IsPromptLine(screen) || IsPowerShellPromptLine(screen);
 
-    /// <summary>앞의 "(venv) " · "(base) " 까지 McpHelpers.PromptCommandLine 의 PS 모양과 맞춘다</summary>
+    /// <summary>
+    /// PowerShell 프롬프트의 경로: "C:\x" · "HKLM:\SOFTWARE" · "\\srv\share" · "Microsoft.PowerShell.Core\FileSystem::\\srv\share".
+    /// 명령을 친 줄(McpHelpers.PromptCommandLine)과 돌아온 프롬프트가 같은 모양을 쓰게 한 곳에 둔다
+    /// </summary>
+    internal const string PowerShellPath = @"(?:[\w-]+:\\[^>]*|\\\\[^>]+|[\w.-]+(?:\\[\w.-]+)?::[^>]*)";
+    private static readonly Regex PowerShellLine = new(@"^(?:\([^)]*\)\s*)?PS " + PowerShellPath + ">$", RegexOptions.Compiled);
+
+    /// <summary>커서 줄이 PowerShell 프롬프트인가 — 레지스트리처럼 폴더가 아닌 위치도 포함 (끝남 판정용, 폴더는 PowerShellCwd)</summary>
+    internal static bool IsPowerShellPromptLine(string screen) =>
+        PowerShellLine.IsMatch(screen.Replace("\r", "").Split('\n')[^1].TrimEnd());
+
+    /// <summary>폴더를 읽는 모양 (앞에 "(venv) " · "(base) " 가 와도 된다) — 레지스트리 드라이브 등은 폴더가 아니라서 뺀다</summary>
     private static readonly Regex PowerShellPrompt = new(@"^(?:\([^)]*\)\s*)?PS (?<p>[A-Za-z]:\\[^>]*|\\\\[^>]+|[A-Za-z]+::[^>]*)>\s*$", RegexOptions.Compiled);
 
     /// <summary>PowerShell 프롬프트("PS C:\Users\me>")의 현재 폴더. 프롬프트가 아니면 null</summary>
