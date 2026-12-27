@@ -160,7 +160,9 @@ internal static class DataDirGuard
         catch { return false; }
     }
 
-    private static bool Grants(string path, int mask)
+    private static bool Grants(string path, int mask) => CheckMemo.Grants(path, mask, ReadGrants);
+
+    private static bool ReadGrants(string path, int mask)
     {
         try
         {

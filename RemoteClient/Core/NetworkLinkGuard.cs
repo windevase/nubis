@@ -24,7 +24,7 @@ internal static class NetworkLinkGuard
     /// <param name="enter">적힌 경로와 링크를 하나 푼 경로마다, 그 안을 보기 전에 부른다. false 면 멈추고 그 경로를 돌려준다. 마지막으로 받은 것이 링크를 모두 푼 경로다</param>
     public static string? NetworkTarget(string fullPath, Func<string, string?>? linkTarget = null, ICollection<string>? links = null, Func<string, bool>? enter = null)
     {
-        linkTarget ??= LinkTargetOf;
+        linkTarget ??= p => CheckMemo.Link(p, ReadLink);
         var path = fullPath;
         for (var hop = 0; hop <= MaxHops; hop++)
         {
@@ -77,6 +77,9 @@ internal static class NetworkLinkGuard
         if (!t.Split('\\').Any(RawPath.IsOddName)) return Path.GetFullPath(t, dir);
         return RawPath.Exact(Path.GetFullPath(t, IsDrivePath(dir) ? @"\\?\" + dir : dir) is var full && full.StartsWith(@"\\?\", StringComparison.Ordinal) ? full[4..] : full);
     }
+
+    /// <summary>디스크에서 링크의 대상을 읽는 동작 (테스트에서 바꿔 끼움)</summary>
+    internal static Func<string, string?> ReadLink = LinkTargetOf;
 
     /// <summary>경로 자체가 링크(심볼릭 링크·정션)면 대상. 특성은 링크를 따라가지 않고 읽는다</summary>
     private static string? LinkTargetOf(string path)

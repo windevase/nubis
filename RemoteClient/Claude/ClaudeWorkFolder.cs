@@ -63,6 +63,7 @@ internal static partial class ClaudeWorkFolder
     /// <param name="userConfigDir">함께 볼 사용자 전체 Claude 설정 폴더 (null 이면 보지 않음)</param>
     internal static Result Check(string dataDir, string workDir, bool? overridden = null, string? userConfigDir = null, string? profileDir = null)
     {
+        using var memo = CheckMemo.Begin();
         DataDirGuard.StartProbes(WorkFiles.Append(".claude").Select(n => Path.Combine(workDir, n))
             .Concat(userConfigDir == null ? Array.Empty<string>() : UserFiles.Concat(UserDirs).Select(n => Path.Combine(userConfigDir, n))));
         var open = new List<string>();
@@ -228,7 +229,7 @@ internal static partial class ClaudeWorkFolder
     /// <param name="incomplete">다 보지 못했는지 (너무 많음 · 읽을 수 없음)</param>
     private static List<string> AutoLoaded(string workDir, out bool incomplete)
     {
-        var w = Walk(new[] { Path.Combine(workDir, ".claude") });
+        var w = Walk(new[] { Path.Combine(workDir, ".claude") }, skillDepth: 2);
         incomplete = w.TooMany || w.Unreadable.Count > 0;
         return WorkFiles.Select(n => Path.Combine(workDir, n)).Where(Exists).Concat(w.Found).ToList();
     }
