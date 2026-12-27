@@ -94,7 +94,7 @@ public class Loop6K8sTests
     [Fact]
     public void kubectl_을_실행하는_두_곳이_모두_가린_출력을_쓴다()
     {
-        Assert.Contains("(mask.Output(outText), mask.Error(errText, error.Truncated))", Source("Kubernetes", "Kubectl.cs"));
+        Assert.Contains("(mask.Output(outText, output.Truncated), mask.Error(errText, error.Truncated))", Source("Kubernetes", "Kubectl.cs"));
         Assert.Contains("K8sPortForward.CleanError(mask.Error(line))", Source("Kubernetes", "K8sForwardProcess.cs"));
     }
 

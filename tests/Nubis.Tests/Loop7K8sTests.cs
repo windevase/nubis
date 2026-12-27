@@ -71,7 +71,7 @@ public class Loop7K8sTests
     [InlineData("Pa%24s*(w)", "Pa$s")]
     public async Task 실제_kubectl_cluster_info_에_비밀번호가_나오지_않는다(string password, string secret)
     {
-        if (Kubectl.Locate(SettingsStore.Current.KubectlPath) == null) return;
+        if (Kubectl.Locate(SettingsStore.Current.KubectlPath) == null) { TestEnvironment.CannotRun("kubectl 없음"); return; }
         var cache = Path.Combine(Path.GetTempPath(), "kubecache-" + Guid.NewGuid().ToString("N"));
         var before = Environment.GetEnvironmentVariable("KUBECACHEDIR");
         Environment.SetEnvironmentVariable("KUBECACHEDIR", cache);   // 사용자의 ~/.kube/cache 를 건드리지 않게

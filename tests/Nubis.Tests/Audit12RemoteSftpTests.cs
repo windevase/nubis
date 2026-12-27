@@ -353,12 +353,10 @@ public class Audit12RemoteSftpTests : IDisposable
         });
         Assert.NotNull(p);
         p!.WaitForExit(5000);
-        if (Directory.Exists(junction) && (File.GetAttributes(junction) & FileAttributes.ReparsePoint) != 0)
-        {
-            var leafThroughJunction = Path.Combine(junction, "host", "12345678");
-            Assert.Throws<IOException>(() => SftpPanel.EnsureProtectedTempRoot(root2, leafThroughJunction));
-            Directory.Delete(junction);
-        }
+        if (!Directory.Exists(junction) || (File.GetAttributes(junction) & FileAttributes.ReparsePoint) == 0) { TestEnvironment.CannotRun("정션을 만들 수 없음"); return; }
+        var leafThroughJunction = Path.Combine(junction, "host", "12345678");
+        Assert.Throws<IOException>(() => SftpPanel.EnsureProtectedTempRoot(root2, leafThroughJunction));
+        Directory.Delete(junction);
     }
 
     // ------------------------------------------------------------------

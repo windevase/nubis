@@ -164,6 +164,7 @@ public class Audit17CloudK8sImportTests
             Environment.CurrentDirectory = temp;
             Environment.SetEnvironmentVariable("PATH", "\"\" ;");
 
+            // null 도 제대로 된 결과다 (환경과 무관): 현재 폴더에 심은 kubectl.exe 를 고르면 null 이 아니어서 실패한다
             var found = Kubectl.Locate();
             Assert.True(found == null || !string.Equals(Path.GetFullPath(found), Path.GetFullPath(Path.Combine(temp, "kubectl.exe")), StringComparison.OrdinalIgnoreCase));
 

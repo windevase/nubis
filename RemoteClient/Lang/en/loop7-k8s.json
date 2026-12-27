@@ -1,3 +1,3 @@
 {
-  "kubeconfig 에 계정이 든 주소가 너무 많아 비밀번호를 모두 가릴 수 없습니다. kubectl 출력을 표시하지 않습니다.": "The kubeconfig has too many addresses with credentials to mask every password, so the kubectl output is not shown."
+  "kubeconfig 가 너무 크거나 계정이 든 주소가 너무 많아 비밀번호를 모두 가릴 수 없습니다. kubectl 출력을 표시하지 않습니다.": "The kubeconfig is too large or has too many addresses with credentials to mask every password, so the kubectl output is not shown."
 }
