@@ -117,7 +117,7 @@ public class Loop11DialogsTests
         WithDialog<AuthPromptDialog, string[]?>(() => AuthPromptDialog.Ask(owner, "root@db-01", Otp), otp =>
         {
             clock.Sync();
-            ApprovalDialog.ForegroundWindow = () => OtherApp;
+            ApprovalFocus.ForegroundWindow = () => OtherApp;
             Assert.True(otp.IsActive);
             Approve(owner, d => { Assert.False(d.ShowActivated); Assert.False(d.IsActive); d.Close(); });
             // 돌아왔을 때 이어서 칠 수 있게 포커스는 입력 창에 남아 있다
@@ -132,14 +132,14 @@ public class Loop11DialogsTests
     {
         // 앱 안에서는 활성이지만 Windows 가 전면으로 올리지 않은 상태
         Assert.True(d.IsActive);
-        ApprovalDialog.ForegroundWindow = () => OtherApp;
+        ApprovalFocus.ForegroundWindow = () => OtherApp;
         Wait(2500);
         Assert.True(d.IsActive);
         Assert.False(Ok(d).IsEnabled, "보고 있지 않은 동안 잠금이 풀렸습니다");
 
         // 창을 앞으로 가져온 그 클릭 — Activated 가 다시 오지 않아도 아직 잠겨 있다가, 기다리면 풀린다
         var front = Environment.TickCount64;
-        ApprovalDialog.ForegroundWindow = GetActiveWindow;
+        ApprovalFocus.ForegroundWindow = GetActiveWindow;
         Pump();
         Assert.False(Ok(d).IsEnabled);
         Wait(30_000, () => Ok(d).IsEnabled);
