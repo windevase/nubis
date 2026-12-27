@@ -120,6 +120,13 @@ public class Loop14ImportTests
         Assert.False(McpImport.AnyJumpHost(one));
         Assert.Null(ApplyAsShown(plan, hosts, "web")["web"]);
 
+        // 이름이 다르고 한쪽의 공인 IP 만 알면 다른 지점의 배스천일 수 있어 체크를 끈다 (루프15 e-02) — 골라 등록하면 보인 줄을 거친다
+        Assert.True(plan.Rows[2].JumpUnsure && !plan.Rows[2].IsSelected);
+        hosts = new List<HostEntry>();
+        Assert.Equal("bastion", ApplyAsShown(Plan(hosts, table), hosts, "bastion", "web")["web"]);
+
+        // 둘 다 공인 IP 가 없으면 한 서버를 별칭으로 한 번 더 적은 것으로 본다
+        table[1] = "bastion|10.0.0.5||";
         hosts = new List<HostEntry>();
         Assert.Equal("bastion", ApplyAsShown(Plan(hosts, table), hosts)["web"]);
     }

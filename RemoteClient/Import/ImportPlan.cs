@@ -85,6 +85,8 @@ public sealed class ImportRow : INotifyPropertyChanged
     internal object? JumpTarget { get; init; }
     /// <summary>점프 서버가 될 표의 줄 (목록에서 찾았거나 없으면 null). 표기가 가리키는 줄이 중복 줄이면 그 대신 등록되는 줄</summary>
     internal ImportRow? JumpRow { get; set; }
+    /// <summary>점프 서버가 될 목록의 호스트 (표의 줄을 거치면 null — JumpRow). 표기가 중복 줄을 가리켜도 그 줄과 이름 · 주소가 같은 호스트가 목록에 있으면 그 호스트</summary>
+    internal HostEntry? JumpHost { get; set; }
     /// <summary>점프 서버가 될 줄이 아직 목록에 없는 새 호스트인데 함께 고르지 않아, 등록하면 점프 서버가 비게 되는가 (ImportMerge.Apply 와 같은 규칙)</summary>
     internal bool LosesJump(IReadOnlySet<ImportRow> picked) => JumpLabel is { Length: > 0 } && JumpRow is { Status: ImportStatus.New } jump && !picked.Contains(jump);
     /// <summary>등록하면 거치게 될 점프 서버 "bastion (2.2.2.2)". "" = 거치지 않음 (찾지 못함 · 한 단계 제한), null = 계산하지 않은 줄</summary>
