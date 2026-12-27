@@ -129,10 +129,19 @@ public sealed class PortForwardForm : StackPanel
     private readonly TextBox _name = Box(L.T("이름 (선택)"));
     private readonly TextBlock _error = new() { FontSize = 11, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(2, 6, 0, 0), Visibility = Visibility.Collapsed };
 
+    private readonly Button _add;
+    private readonly string _addText;
+    private (string Local, string Host, string Port, string Name) _loaded;
+
     public Func<PortForwardRule, string?>? Submit { get; set; }
+
+    /// <summary>칸에서 고치는 중인 규칙 (새로 적는 중이면 null). 목록에서 빼지 않고 Submit 이 그 자리에서 바꾼다. 칸을 모두 비우면 고치기를 그만둔 것</summary>
+    public PortForwardRule? Editing { get; private set; }
+    public event Action? EditingChanged;
 
     public PortForwardForm(string addText)
     {
+        _addText = addText;
         var res = Application.Current.Resources;
         _error.Foreground = (Brush)res["Danger"];
         AutomationProperties.SetName(_local, L.T("로컬 포트"));
@@ -159,7 +168,7 @@ public sealed class PortForwardForm : StackPanel
         var row2 = new Grid { Margin = new Thickness(0, 6, 0, 0) };
         row2.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         row2.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        var add = new Button
+        _add = new Button
         {
             Style = (Style)res["GhostButton"],
             Content = addText,
@@ -167,37 +176,58 @@ public sealed class PortForwardForm : StackPanel
             Padding = new Thickness(14, 0, 14, 0),
             Margin = new Thickness(6, 0, 0, 0),
         };
-        add.Click += (_, _) => OnAdd();
+        _add.Click += (_, _) => OnAdd();
         Add(row2, _name, 0, 0);
-        Add(row2, add, 0, 1);
+        Add(row2, _add, 0, 1);
 
         Children.Add(row1);
         Children.Add(row2);
         Children.Add(_error);
         // 칸에서 Enter = 추가
         foreach (var b in new[] { _local, _host, _port, _name })
+        {
             b.KeyDown += (_, e) => { if (e.Key == Key.Enter) { e.Handled = true; OnAdd(); } };
+            b.TextChanged += (_, _) => { if (Editing != null && !HasInput) Clear(); };
+        }
     }
 
-    /// <summary>칸에 규칙 값 채우기 (편집하려고 목록에서 꺼낸 규칙)</summary>
+    /// <summary>목록의 규칙을 칸에서 고치기 시작</summary>
     public void Load(PortForwardRule r)
     {
+        Editing = null;   // 채우는 동안은 "칸을 비웠다" 로 보지 않게
         _local.Text = r.LocalPort.ToString(System.Globalization.CultureInfo.InvariantCulture);
         _host.Text = r.TargetHost == PortForwards.DefaultTargetHost ? "" : r.TargetHost;
         _port.Text = r.TargetPort.ToString(System.Globalization.CultureInfo.InvariantCulture);
         _name.Text = r.Name ?? "";
+        _loaded = Values();
         ShowError(null);
+        SetEditing(r);
         _local.Focus();
     }
 
-    public void Clear()
+    private void SetEditing(PortForwardRule? rule)
     {
-        _local.Text = _host.Text = _port.Text = _name.Text = "";
-        ShowError(null);
+        Editing = rule;
+        _add.Content = rule == null ? _addText : L.T("적용");
+        EditingChanged?.Invoke();
     }
 
-    /// <summary>칸에 적다 만 값이 있는지 (편집 패널이 저장 전에 알려 주려고)</summary>
-    public bool HasInput => _local.Text.Trim().Length > 0 || _host.Text.Trim().Length > 0 || _port.Text.Trim().Length > 0 || _name.Text.Trim().Length > 0;
+    /// <summary>칸을 비운다 (고치는 중이었으면 취소)</summary>
+    public void Clear()
+    {
+        var was = Editing;
+        Editing = null;
+        _local.Text = _host.Text = _port.Text = _name.Text = "";
+        ShowError(null);
+        if (was != null) SetEditing(null);
+    }
+
+    private (string Local, string Host, string Port, string Name) Values() => (_local.Text.Trim(), _host.Text.Trim(), _port.Text.Trim(), _name.Text.Trim());
+
+    private bool HasInput => Values() != ("", "", "", "");
+
+    /// <summary>칸에 적다 만 값이 있는지 — 고치는 중이면 규칙과 달라진 값 (편집 패널이 저장 · 다른 규칙 고치기 전에 알려 주려고)</summary>
+    public bool HasPending => Editing != null ? Values() != _loaded : HasInput;
 
     public void FocusFirst() => _local.Focus();
 

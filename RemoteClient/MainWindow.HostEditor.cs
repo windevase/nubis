@@ -105,7 +105,7 @@ public partial class MainWindow
         (ProtoRdp.IsChecked == true).ToString(), EdAddress.Text, EdPort.Text, EdPublicIp.Text, (EdUsePublic.IsChecked == true).ToString(),
         EdLabel.Text, EdGroup.Text, EdUser.Text, EdPassword.Password, EdKey.Text, EdGateway.Text,
         _edVaultId?.ToString() ?? "", _edClearAnswers.ToString(), _edJumpId?.ToString() ?? "", EdTags.Text, (EdNoNla.IsChecked == true).ToString(),
-        PortForwards.Snapshot(_edForwards), _edForwardForm?.HasInput == true ? "dirty" : "",
+        PortForwards.Snapshot(_edForwards), _edForwardForm?.HasPending == true ? "dirty" : "",
     };
 
     /// <summary>편집 칸 값 전체 (닫을 때 바뀐 게 있는지 비교)</summary>
