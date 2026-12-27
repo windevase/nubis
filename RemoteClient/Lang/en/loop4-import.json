@@ -1,4 +1,6 @@
 {
+  "점프 서버 '{0}' 가 다른 지점의 것일 수 있습니다. 같은 지점의 점프 서버가 맞을 때만 등록하세요.": "Jump host '{0}' may belong to another site. Add this row only if it is the right jump host for the same site.",
+  "다른 지점의 것일 수 있음": "may belong to another site",
   "점프 서버 '{0}' 에 맞는 서버가 여러 곳에 있어 비워 둡니다.": "Several sites have a server matching jump host '{0}', so it is left empty.",
   "{0}: 점프 서버 '{1}' 에 맞는 서버가 여러 곳에 있어 비워 두었습니다.": "{0}: several sites have a server matching jump host '{1}'; left empty.",
   "목록의 '{0}' 와 사설 IP 는 같지만 공인 IP 가 달라 다른 서버로 봅니다. 같은 서버면 선택을 해제하세요.": "It has the same private IP as '{0}' in the list but a different public IP, so it is treated as another server. Uncheck it if it is the same server.",

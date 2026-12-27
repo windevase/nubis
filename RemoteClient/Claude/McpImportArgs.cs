@@ -225,7 +225,7 @@ internal static partial class McpImport
         r.Status == ImportStatus.New || (updateExisting && r.Status == ImportStatus.Existing && r.IsSelectable);
 
     /// <summary>
-    /// select 로 줄 고르기. select 가 비어 있으면 같은 서버일 수 있는 줄(LikelySame)을 뺀 후보 전체.
+    /// select 로 줄 고르기. select 가 비어 있으면 같은 서버일 수 있는 줄(LikelySame) · 점프 서버가 다른 지점의 것일 수 있는 줄(JumpUnsure)을 뺀 후보 전체.
     /// 항목이 그런 줄과 다른 줄에 함께 맞으면 다른 줄만, 그런 줄끼리 이름 · 주소 · 포트가 같으면 첫 줄만 고른다 (이름 · 주소가 같은 호스트를 두 번 등록하지 않게).
     /// 각 항목은 이름(표시 이름 · 원본 이름) · 주소 · "주소:포트" 와 대소문자 무시로 정확히 비교한다.
     /// 후보 중 어느 줄과도 맞지 않는 항목은 unmatched 로 돌려준다 (호출한 쪽이 오류로 알림).
@@ -234,7 +234,7 @@ internal static partial class McpImport
     public static (List<ImportRow> Selected, List<string> Unmatched) SelectRows(IReadOnlyList<ImportRow> rows, IReadOnlyList<string> select, bool updateExisting)
     {
         var candidates = rows.Where(r => IsCandidate(r, updateExisting)).ToList();
-        if (select.Count == 0) return (candidates.Where(r => !r.LikelySame && ChangesAnything(r)).ToList(), new List<string>());
+        if (select.Count == 0) return (candidates.Where(r => !r.LikelySame && !r.JumpUnsure && ChangesAnything(r)).ToList(), new List<string>());
 
         // 줄 키(이름·주소·주소:포트, 대소문자 무시) → 줄 색인. 항목마다 후보 전체를 훑지 않는다 (5000줄 × 5000 항목 ≈ 3초였음)
         var index = new Dictionary<string, List<ImportRow>>(StringComparer.OrdinalIgnoreCase);
@@ -253,6 +253,7 @@ internal static partial class McpImport
         {
             if (!index.TryGetValue(spec, out var hits)) { unmatched.Add(spec); continue; }
             var sure = hits.Exists(h => !h.LikelySame);
+            if (hits.Exists(h => !h.LikelySame && !h.JumpUnsure)) hits = hits.Where(h => !h.JumpUnsure).ToList();   // 확실한 줄이 있으면 점프 서버가 의심스러운 줄은 함께 고르지 않는다
             if (!sure && registered.Contains(spec)) { unmatched.Add(spec); continue; }
             // 공인 IP 만 다른 줄끼리면 첫 줄만 (같은 이름 · 주소의 호스트를 여러 개 등록하지 않게)
             foreach (var h in sure ? hits.Where(h => !h.LikelySame) : hits.DistinctBy(h => (h.NameText, h.AddressText, h.PortText))) picked.Add(h);
@@ -320,6 +321,9 @@ internal static partial class McpImport
         if (rows.Count(r => r.LikelySame && !picked.Contains(r)) is > 0 and var likely)
             sb.AppendLine($"같은 서버일 수 있어 뺀 New {likely}개 (이름·주소·포트가 같고 공인 IP 만 다름, 메모 참고) — 다른 서버인지 사용자에게 확인하세요. " +
                           "목록의 호스트와만 같으면 select 로 지정하고, 이 표의 앞 줄과 같으면 select 로 구별할 수 없어 가져오기 창에서 골라야 합니다.");
+        if (rows.Count(r => r.JumpUnsure && !r.LikelySame && !picked.Contains(r)) is > 0 and var unsure)
+            sb.AppendLine($"점프 서버가 다른 지점의 것일 수 있어 뺀 New {unsure}개 (메모 참고) — 잘못된 점프 서버로 접속하면 다른 지점의 서버에 로그인하게 됩니다. " +
+                          "그 점프 서버가 맞는지 사용자에게 확인하고, 맞으면 select 로 지정하세요.");
         AppendWarnings(sb, warnings);
         if (rows.Count > 0)
         {

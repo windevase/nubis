@@ -101,7 +101,15 @@ public sealed class ImportRow : INotifyPropertyChanged
     internal bool LikelySame
     {
         get => _likelySame;
-        set => (_likelySame, _isSelected) = (value, IsSelectable && !value);
+        set => (_likelySame, _isSelected) = (value, IsSelectable && !value && !_jumpUnsure);
+    }
+
+    private bool _jumpUnsure;
+    /// <summary>점프 서버가 다른 지점의 것일 수 있는 새 호스트 — 연결은 하지만 기본으로 고르지 않는다 (미리보기를 만들 때만 정함)</summary>
+    internal bool JumpUnsure
+    {
+        get => _jumpUnsure;
+        init => (_jumpUnsure, _isSelected) = (value, _isSelected && !value);
     }
 
     private bool _isSelected;
