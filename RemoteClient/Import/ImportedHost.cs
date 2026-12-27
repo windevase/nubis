@@ -82,6 +82,8 @@ public sealed record ImportedHost
     public string? PublicIp { get; init; }
     /// <summary>여러 서버가 함께 써서 접속에는 쓰지 않는 공인 IP (ImportMerge 가 채움) — 사설 IP 가 겹치는 다른 곳의 서버와 구별할 때만 쓴다</summary>
     public string? SharedPublicIp { get; init; }
+    /// <summary>공인 IP · 외부 포트로만 등록하는 줄(NAT)의 사설 IP (ImportMerge 가 채움) — 접속에는 쓰지 않고, 사설 IP 로 적은 점프 서버를 찾을 때만 쓴다</summary>
+    public string? PrivateAddress { get; init; }
     /// <summary>포트 (없으면 프로토콜 기본 포트)</summary>
     public int? Port { get; init; }
     /// <summary>Port 가 어느 쪽 포트인지 (표의 열 이름으로 안 것): true = 공인 IP 에 연 외부 포트, false = 서버 자신의 포트(내부 포트), null = 모름</summary>

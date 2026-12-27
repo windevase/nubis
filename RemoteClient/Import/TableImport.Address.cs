@@ -33,10 +33,20 @@ public static partial class TableImport
 
         private bool?[]? _portSides;
         /// <summary>포트 열마다: true = 외부 포트, false = 내부 포트, null = 이름만으로 모름 (Map[Field.Port] 와 같은 순서)</summary>
-        public bool?[] PortSides => _portSides ??= Map[Field.Port].Select(i => PortSide(Narrow(Header[i]))).ToArray();
+        public bool?[] PortSides => _portSides ??= Map.TryGetValue(Field.Port, out var ports) ? ports.Select(i => PortSide(Narrow(Header[i]))).ToArray() : Array.Empty<bool?>();
+        public bool HasOuterPort => PortSides.Contains(true);
+        /// <summary>공인 IP 열 (없으면 -1). ResolveNat 이 채운다</summary>
+        public int PublicColumn = -1;
+        /// <summary>병합된 공인 IP 칸 — 줄 번호 → 위 줄에서 가져올 공인 IP</summary>
+        public readonly Dictionary<int, string> MergedPublicIps = new();
+        /// <summary>사설 IP 지만 여러 외부 포트로 나눠 쓰는 주소 ("IP" 열에 내부망 공유기 주소를 적은 표) — "주소|내부 포트"</summary>
+        public readonly HashSet<string> Gateways = new(StringComparer.Ordinal);
 
         private readonly AddrKind?[] _kinds = new AddrKind?[MaxColumns];   // 줄마다 열 이름을 다시 해석하지 않게
-        public AddrKind KindOf(int column) => _kinds[column] ??= AddressKind(NormHeader(Narrow(Header[column])));
+        public AddrKind KindOf(int column) => _kinds[column] ??= NameKind(column) is var k && k == AddrKind.Other && IsNatAddress(column) ? AddrKind.Public : k;
+        private AddrKind NameKind(int column) => AddressKind(NormHeader(Narrow(Header[column])));
+        /// <summary>"NAT IP" 는 외부 포트 열이 함께 있고 공인 IP 열이 따로 없을 때만 공인 IP 다 (L4 · VIP 표의 뜻을 바꾸지 않게)</summary>
+        private bool IsNatAddress(int column) => HasOuterPort && NatWordRx.IsMatch(Narrow(Header[column])) && !Map[Field.Address].Any(i => NameKind(i) == AddrKind.Public);
     }
 
     private static AddrKind AddressKind(string n)
@@ -49,7 +59,7 @@ public static partial class TableImport
     }
 
     // "Alternate Port" · "Native Port" 의 nat 는 NAT 이 아니다
-    private static readonly Regex NatWordRx = new(@"(?<![a-z])nat(?=port|[^a-z]|$)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    private static readonly Regex NatWordRx = new(@"(?<![a-z])(?:[ds]?nat|wan)(?=port|ip|[^a-z]|$)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     /// <summary>포트 열이 어느 쪽 포트인가: true = 공인 IP 에 연 외부 포트("외부 포트" · "NAT 포트" · "External Port"), false = 내부 포트, null = 모름("포트" · "SSH 포트")</summary>
     private static bool? PortSide(string header)
@@ -58,36 +68,6 @@ public static partial class TableImport
         bool outer = n.Contains("외부") || n.Contains("공인") || n.Contains("external") || n.Contains("public") || n.Contains("포워딩") || n.Contains("forward") || NatWordRx.IsMatch(header);
         bool inner = n.Contains("내부") || n.Contains("사설") || n.Contains("internal") || n.Contains("private");
         return outer == inner ? null : outer;
-    }
-
-    /// <summary>
-    /// 포트 칸 고르기: 외부 포트는 공인 IP 와, 나머지 포트는 사설 IP 와 짝이다. 공인 IP 로 접속하는 줄이면 외부 포트를 먼저 쓴다.
-    /// 사설 IP 열이 앞이어도 그 줄에 외부 포트만 적혀 있으면 공인 IP 로 접속하게 바꾼다 (그 포트는 사설 IP 에 열려 있지 않다)
-    /// </summary>
-    private static (string? Port, bool? IsPublic, string? PrivatePort) PickPort(List<string> cells, Section s, ref Picked picked)
-    {
-        if (!s.Map.TryGetValue(Field.Port, out var idx)) return default;
-        string? outer = null, own = null, any = null;
-        bool? ownSide = s.PortSides.Contains(true) ? false : null;   // 외부 포트 열이 따로 있으면 나머지는 서버 자신의 포트다
-        for (int i = 0; i < idx.Count; i++)
-        {
-            if (Value(cells, idx[i]) is not { } v) continue;
-            any ??= v;
-            if (s.PortSides[i] == true) outer ??= v;
-            else if (own == null) { own = v; ownSide ??= s.PortSides[i]; }
-        }
-        if (outer == null) return (own, own == null ? null : ownSide, null);
-        if (picked.Kind == AddrKind.Public) return (outer, true, own);
-        if (picked.PublicIp != null)
-        {
-            if (own != null) return (own, false, null);
-            if (ParsePort(outer) != null && picked.Address is { } a && IpOf(a) is { } ip && !a.Contains('@') && !a.Contains("://", StringComparison.Ordinal))
-            {
-                picked = picked with { Address = picked.PublicIp, PrivateIp = ip, PublicIp = null, Kind = AddrKind.Public };
-                return (outer, true, null);
-            }
-        }
-        return (picked.Kind == AddrKind.Private ? own ?? outer : any, null, null);
     }
 
     /// <summary>게이트웨이 · 서브넷 · 대역 — 서버의 주소가 아니다 ("Gateway IP"). 이런 열밖에 없으면 주소 열이 없는 표로 본다</summary>

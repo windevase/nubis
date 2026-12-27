@@ -226,6 +226,7 @@ public static partial class TableImport
             var s = new Section { FirstRow = starts[i].First, HeaderRow = starts[i].Row, End = i + 1 < starts.Count ? starts[i + 1].First : rows.Count, Header = starts[i].Header, Map = starts[i].Map };
             s.NoAddressColumn = !s.Map.ContainsKey(Field.Address);
             ResolveHostUse(rows, s);
+            ResolveNat(rows, s);
             sections.Add(s);
         }
         return sections;
