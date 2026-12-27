@@ -82,6 +82,14 @@ public class Loop8ImportTests
         Assert.Equal(new[] { "web01=1.1.1.1:10122", "db01=10.0.0.5:22", "db02=10.0.0.6:22" }, Show(hosts));
     }
 
+    [Fact]
+    public void 한_서버를_SSH_줄과_포트가_빈_줄로_나눠_적어도_NAT_표다()
+    {
+        var hosts = new List<HostEntry>();
+        Import(hosts, "서버명 | 공인 IP | 사설 IP | 포트", "app01 | 1.1.1.1 | 10.0.0.1 | 2201", "app01 | 1.1.1.1 | 10.0.0.1 | ", "app02 | 1.1.1.1 | 10.0.0.2 | 2202", "app02 | 1.1.1.1 | 10.0.0.2 | ");
+        Assert.Equal(new[] { "app01=1.1.1.1:2201", "app01=10.0.0.1:22", "app02=1.1.1.1:2202", "app02=10.0.0.2:22" }, Show(hosts));
+    }
+
     // ───────── e-02 ─────────
 
     [Theory]

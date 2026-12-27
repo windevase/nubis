@@ -160,8 +160,11 @@ public static partial class ImportMerge
     /// </summary>
     private static bool LooksLikeNatPorts(PortUse use, bool dropped)
     {
-        var custom = use.Written.Select(x => x.Port).Where(x => x is not (22 or 3389)).Distinct().Count();
-        return use.Unclear || dropped ? custom >= 2 && custom * 2 > use.Written.Count + use.Blank.Count : custom > 0;
+        var custom = use.Written.Where(x => x.Port is not (22 or 3389)).ToList();
+        if (!use.Unclear && !dropped) return custom.Count > 0;
+        // 한 서버를 여러 줄(SSH 줄 · 포트가 빈 서비스 줄)에 적었을 수 있어 줄이 아니라 서버를 센다
+        var servers = use.Written.Select(x => x.Server).Concat(use.Blank).Distinct().Count();
+        return custom.Select(x => x.Port).Distinct().Count() >= 2 && custom.Select(x => x.Server).Distinct().Count() * 2 > servers;
     }
 
     /// <summary>
