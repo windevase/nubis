@@ -261,7 +261,7 @@ public static class ClaudeGuard
             try
             {
                 foreach (var e in new DirectoryInfo(typed).EnumerateFileSystemInfos().Where(e => (e.Attributes & FileAttributes.ReparsePoint) != 0).Take(MaxLinks))
-                    Add(Path.Combine(typed, e.Name), (e.Attributes & FileAttributes.Directory) != 0);
+                    Add(RawPath.Child(typed, e.Name), (e.Attributes & FileAttributes.Directory) != 0);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }   // 폴더가 없음 · 읽을 수 없음
         }

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 
 namespace Nubis;
 
@@ -15,7 +16,7 @@ internal static class NetworkLinkGuard
     private const int MaxHops = 63;
 
     /// <summary>
-    /// fullPath(드라이브 절대 경로)가 링크를 거쳐 네트워크로 이어지면 그 네트워크 경로, 아니면 null.
+    /// fullPath(드라이브 절대 경로, \\?\ 가 붙어도 됨)가 링크를 거쳐 네트워크로 이어지면 그 네트워크 경로, 아니면 null.
     /// 루트부터 한 조각씩 보므로 앞 조각이 로컬로 확인된 뒤에만 다음 조각을 본다.
     /// linkTarget = 그 경로 자체가 링크면 대상, 아니면 null (테스트에서 바꿔 끼움)
     /// </summary>
@@ -28,23 +29,24 @@ internal static class NetworkLinkGuard
         for (var hop = 0; hop <= MaxHops; hop++)
         {
             if (enter?.Invoke(path) == false) return path;
-            if (!IsDrivePath(path)) return null;
+            var root = RootLength(path);
+            if (root == 0) return null;
             string? next = null;
-            for (var end = path.IndexOf('\\', 3); ; end = path.IndexOf('\\', end + 1))
+            for (var end = path.IndexOf('\\', root); ; end = path.IndexOf('\\', end + 1))
             {
                 var part = end < 0 ? path : path[..end];
                 // 볼륨 마운트 지점(Normalize 가 null)은 이 PC 의 디스크라 그대로 지나간다
-                if (part.Length > 3 && linkTarget(part) is { Length: > 0 } raw && Normalize(raw, part) is { } target)
+                if (part.Length > root && linkTarget(part) is { Length: > 0 } raw && Normalize(raw, part) is { } target)
                 {
                     links?.Add(part);
                     var rest = end < 0 ? "" : path[end..];
-                    if (!IsDrivePath(target))
+                    if (RootLength(target) == 0)
                     {
                         var network = target.TrimEnd('\\') + rest;
                         enter?.Invoke(network);
                         return network;
                     }
-                    next = Path.GetFullPath(target.TrimEnd('\\') + "\\" + rest.TrimStart('\\'));
+                    next = Path.GetFullPath(RawPath.Exact(target.TrimEnd('\\') + "\\" + rest.TrimStart('\\')));
                     break;
                 }
                 if (end < 0) break;
@@ -57,6 +59,9 @@ internal static class NetworkLinkGuard
 
     private static bool IsDrivePath(string p) => p.Length >= 3 && char.IsAsciiLetter(p[0]) && p[1] == ':' && p[2] == '\\';
 
+    /// <summary>드라이브 경로의 루트 길이 (C:\ = 3, 이름을 그대로 여는 \\?\C:\ = 7 — RawPath). 드라이브 경로가 아니면 0</summary>
+    private static int RootLength(string p) => IsDrivePath(p) ? 3 : p.StartsWith(@"\\?\", StringComparison.Ordinal) && IsDrivePath(p[4..]) ? 7 : 0;
+
     /// <summary>링크 대상 → 절대 경로 (장치 접두어를 떼고, 상대 대상은 링크가 있는 폴더 기준). 볼륨 마운트 지점이면 null. 알 수 없는 장치 경로는 네트워크로 본다</summary>
     private static string? Normalize(string raw, string link)
     {
@@ -64,9 +69,13 @@ internal static class NetworkLinkGuard
         if (t.StartsWith(@"\??\", StringComparison.Ordinal)) t = @"\\?\" + t[4..];
         if (t.StartsWith(@"\\?\Volume{", StringComparison.OrdinalIgnoreCase)) return null;
         if (t.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase)) return @"\\" + t[8..];
-        if (t.StartsWith(@"\\?\", StringComparison.Ordinal) && IsDrivePath(t[4..])) return t[4..];
+        if (t.StartsWith(@"\\?\", StringComparison.Ordinal) && IsDrivePath(t[4..])) return RawPath.Exact(t[4..]);
         if (t.StartsWith(@"\\", StringComparison.Ordinal)) return t;            // UNC · 그 밖의 장치 경로
-        return Path.GetFullPath(t, Path.GetDirectoryName(link) ?? link);
+        if (IsDrivePath(t)) return Path.GetFullPath(RawPath.Exact(t));
+        var dir = Path.GetDirectoryName(link) ?? link;
+        // 이름을 그대로 여는 경로를 기준으로 하면 끝의 점 · 공백을 떼지 않고 .. 만 푼다
+        if (!t.Split('\\').Any(RawPath.IsOddName)) return Path.GetFullPath(t, dir);
+        return RawPath.Exact(Path.GetFullPath(t, IsDrivePath(dir) ? @"\\?\" + dir : dir) is var full && full.StartsWith(@"\\?\", StringComparison.Ordinal) ? full[4..] : full);
     }
 
     /// <summary>경로 자체가 링크(심볼릭 링크·정션)면 대상. 특성은 링크를 따라가지 않고 읽는다</summary>
