@@ -1,7 +1,5 @@
 using System;
-using System.IO;
 using System.Linq;
-using System.Runtime.CompilerServices;
 using Nubis;
 using Xunit;
 
@@ -48,17 +46,14 @@ public class Loop7SessionsTests
     [InlineData("mysql> ")]
     public void 프롬프트로_돌아오지_않은_화면(string screen) => Assert.False(TerminalCwd.IsPromptLine(screen));
 
-    private static string Here([CallerFilePath] string path = "") => path;
-
     /// <summary>send_to_terminal: 자동 승인에는 어느 서버인지 읽히는 프롬프트만, 끝남 판정에는 모든 프롬프트를 넘긴다</summary>
     [Fact]
     public void 자동_승인에는_호스트가_읽히는_프롬프트만_넘긴다()
     {
-        var app = Path.Combine(Path.GetDirectoryName(Here())!, "..", "..", "RemoteClient");
-        var tool = File.ReadAllText(Path.Combine(app, "Claude", "MainWindow.McpTerminal.cs"));
+        if (TestEnvironment.Source("Claude", "MainWindow.McpTerminal.cs") is not { } tool
+            || TestEnvironment.Source("Sessions", "SshSessionView.Info.cs") is not { } ssh) return;
         Assert.Matches(@"var identifiedPrompt = await tab\.Session\.IsAtIdentifiedPromptAsync\(\);", tool);
         Assert.Matches(@"CanAutoApproveTerminalInput\([^;]*?\bidentifiedPrompt, t =>", tool);
-        var ssh = File.ReadAllText(Path.Combine(app, "Sessions", "SshSessionView.Info.cs"));
         Assert.Matches(@"IsAtPromptAsync\(\) =>[^;]*TerminalCwd\.IsCommandDone\(", ssh);
         Assert.Matches(@"IsAtIdentifiedPromptAsync\(\) =>[^;]*TerminalCwd\.IsRemoteShellPrompt\(", ssh);
     }

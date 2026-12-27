@@ -93,7 +93,8 @@ public partial class SftpPanel
         var original = await readOriginal();
         if (trace != null) trace.Original = original;
         ct.ThrowIfCancellationRequested();
-        using var writing = (guard ?? ServerWriteGuard.App).Begin(connection, remote);
+        guard ??= ServerWriteGuard.App;
+        using var writing = guard.Begin(connection, remote);
         if (original == null) trace?.EnterNoReturn();
         var truncated = false;
         try
@@ -111,6 +112,8 @@ public partial class SftpPanel
             try
             {
                 onRestoring?.Invoke();
+                // 멈춘 시간을 여기서부터 다시 잰다 — '잘라 열기'가 시간 초과로 끝난 길에서는 그 60초에 다시 여는 시간이 더해져 되돌리는 도중에 연결이 끊긴다
+                if (connection != null) guard.Moved(connection);
                 await restore(original);
                 if (trace != null) trace.Restored = true;
             }

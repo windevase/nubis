@@ -13,7 +13,7 @@ namespace Nubis.Tests;
 /// 전수 검수 16 (UI · 세션 · RDP) —
 /// UI-01: 호스트 대상 변경 판별 및 OS/배포판 캐시 초기화
 /// UI-02: XtermView Post/ExecuteScript 예외 안전 래퍼 및 fallback
-/// UI-03: KubeconfigImportDialog OkButton 이름 정합성
+/// UI-03: KubeconfigImportDialog 의 가져오기 버튼은 Loop12LowTests 가 실제 창으로 본다
 /// UI-04: ReconnectBatchAsync 순차 재연결 · 취소 시 즉시 중단 · 조건부 건너뛰기
 /// </summary>
 public class Audit16UiSessionsTests
@@ -201,20 +201,6 @@ public class Audit16UiSessionsTests
             () => Task.FromException<string>(new InvalidOperationException("err")),
             () => false);
         Assert.Equal("", noFallback);
-    }
-
-    // ----- UI-03 -----
-
-    [Fact]
-    public void KubeconfigImportDialog_ReferencesExistingOkButton()
-    {
-        var repoRoot = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", ".."));
-        var xaml = File.ReadAllText(Path.Combine(repoRoot, "RemoteClient", "Dialogs", "KubeconfigImportDialog.xaml"));
-        var cs = File.ReadAllText(Path.Combine(repoRoot, "RemoteClient", "Dialogs", "KubeconfigImportDialog.xaml.cs"));
-
-        Assert.Contains("x:Name=\"OkButton\"", xaml);
-        Assert.Contains("OkButton.IsEnabled = !loading;", cs);
-        Assert.DoesNotContain("FindName(\"OkBtn\")", cs);
     }
 
     // ----- UI-04 -----
