@@ -1,29 +1,38 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text;
 using System.Text.RegularExpressions;
 using YamlDotNet.RepresentationModel;
 
 namespace Nubis;
 
 /// <summary>
-/// kubectl 출력에서 kubeconfig 주소(server · proxy-url · exec 의 프록시)에 든 계정 · 비밀번호를 가린다 (UI 와 무관, Loop6K8sTests).
+/// kubectl 출력에서 kubeconfig 주소(server · proxy-url · exec 의 프록시)에 든 계정 · 비밀번호를 가린다 (UI 와 무관, Loop6K8sTests · Loop7K8sTests).
 /// 비밀번호의 <c>% / #</c> 를 인코딩하지 않았거나 scheme 을 빠뜨린 주소는 kubectl 이 오류에 원문 그대로 찍고, 그 오류는 MCP 결과 · 감사 로그로 간다.
-/// 출력에서 주소 모양을 찾는 것만으로는 그런 주소를 가릴 수 없어, 저장된 kubeconfig 의 값을 그대로 찾아 바꾼다
+/// 출력에서 주소 모양을 찾는 것만으로는 그런 주소를 가릴 수 없어, 저장된 kubeconfig 의 값을 그대로 찾아 바꾼다.
+/// 정상 주소도 경로가 있으면 kubectl(Go)이 풀었다가 다시 써서 표기가 달라진다 (<c>!</c> → <c>%21</c>, <c>%24</c> → <c>$</c>) — 다시 쓴 모양도 찾고, 주소 안의 계정은 푼 값끼리 비교한다
 /// </summary>
 internal sealed class KubeOutputMask
 {
     private const string Hidden = "***";
     // 짧은 조각까지 바꾸면 오류 문구가 깨진다. 이보다 짧은 조각은 GoParts 가 맡는다
     private const int MinPiece = 4, MinPassword = 6;
+    // 찾을 글자의 수. 정상 kubeconfig 는 주소가 한두 개다 — 일부러 많이 넣어 출력 한 줄마다 (시작은 UI 스레드에서) 오래 걸리게 하지 못하게
+    private const int MaxForms = 5000;
 
     private static readonly Regex UrlUser = new(@"://[^\s""'/?#]*@", RegexOptions.CultureInvariant);
+    private static readonly Regex UrlAccount = new(@"://([^\s""'/?#]*)@([A-Za-z0-9.\-_:\[\]%]*)", RegexOptions.CultureInvariant);
     // Go 의 주소 해석 오류는 비밀번호의 일부만 따로 찍기도 한다: invalid port ":S3r" after host · invalid URL escape "%xy"
     private static readonly Regex GoParts = new(@"(invalid port|invalid URL escape) (?:""(?:[^""\\]|\\.)*""|\S+)", RegexOptions.CultureInvariant);
     private static readonly Regex Clip = new(@"[^\n]*(\n\.\.\. \(출력이 길어 가운데 \d+자 생략\) \.\.\.\n)[^\n]*", RegexOptions.CultureInvariant);
 
     // 주소 전체 (표준 출력에도 적용) 와, 오류에만 적용하는 비밀번호 조각. 긴 것부터
     private readonly List<(string Text, string Shown)> _urls = new(), _pieces = new();
+    private readonly HashSet<string> _seenUrls = new(StringComparer.Ordinal), _seenPieces = new(StringComparer.Ordinal);
+    // 주소에 든 계정 (Go 가 쓰는 모양으로 맞춘 것). 비밀번호가 없는 계정은 흔한 이름(git 등)과 겹칠 수 있어 "계정@호스트" 로 둔다
+    private readonly HashSet<string> _accounts = new(StringComparer.Ordinal);
+    private bool _tooMany;
 
     private KubeOutputMask() { }
 
@@ -40,12 +49,26 @@ internal sealed class KubeOutputMask
     }
 
     /// <summary>표준 출력: 주소에 든 것만 바꾼다 — JSON 으로 해석하는 값이라 비밀번호와 같은 낱말까지 바꾸지 않는다</summary>
-    public string Output(string text) => Replace(text, _urls);
+    public string Output(string text)
+    {
+        if (_tooMany) return text.Contains('@') ? TooManyText : text;
+        text = Replace(text, _urls);
+        return _accounts.Count == 0 ? text : UrlAccount.Replace(text, m =>
+        {
+            var account = Account(m.Groups[1].Value);
+            return _accounts.Contains(account) || _accounts.Contains(account + "@" + m.Groups[2].Value.ToLowerInvariant())
+                ? $"://{Hidden}@{m.Groups[2].Value}" : m.Value;
+        });
+    }
+
+    /// <summary>다 가릴 수 없으면 조용히 덜 가리지 않고 출력을 보이지 않는다</summary>
+    private static string TooManyText => L.T("kubeconfig 에 계정이 든 주소가 너무 많아 비밀번호를 모두 가릴 수 없습니다. kubectl 출력을 표시하지 않습니다.");
 
     /// <summary>오류 출력. truncated: 가운데를 잘랐다 — 잘린 자리에 걸친 줄에는 비밀번호의 일부만 남을 수 있어 그 줄을 버린다</summary>
     public string Error(string text, bool truncated = false)
     {
         if (text.Length == 0) return text;
+        if (_tooMany) return TooManyText;
         if (_urls.Count > 0)
         {
             if (truncated) text = Clip.Replace(text, "$1");
@@ -62,6 +85,7 @@ internal sealed class KubeOutputMask
 
     private void Collect(YamlNode node, string? key)
     {
+        if (_tooMany) return;
         switch (node)
         {
             case YamlMappingNode map:
@@ -89,6 +113,7 @@ internal sealed class KubeOutputMask
     {
         var at = rest.LastIndexOf('@');
         if (at < 0) return;
+        AddAccount(rest);
         var user = rest[..at];
         var clean = user.IndexOfAny(['/', '?', '#']) < 0;
         // 비밀번호에 / ? # 가 든 것인지 경로에 @ 가 든 것인지 알 수 없으면 호스트를 짐작해 보이지 않는다
@@ -97,30 +122,100 @@ internal sealed class KubeOutputMask
         if (colon < 0)
         {
             // 비밀번호가 없는 주소의 이름@호스트 는 다른 출력(메일 주소 등)과 겹칠 수 있어 scheme 까지 맞을 때만
-            Add(_urls, scheme + rest, scheme + shown);
+            AddTo(_urls, _seenUrls, scheme + rest, scheme + shown);
             return;
         }
-        Add(_urls, rest, shown);
-        Add(_urls, user + "@", Hidden + "@");
+        AddTo(_urls, _seenUrls, rest, shown);
+        AddTo(_urls, _seenUrls, user + "@", Hidden + "@");
         var password = user[(colon + 1)..];
-        if (password.Length >= (clean ? MinPassword : MinPiece)) Add(_pieces, password, Hidden);
-        string decoded;
-        try { decoded = Uri.UnescapeDataString(password); } catch (UriFormatException) { decoded = password; }
-        if (decoded != password && decoded.Length >= MinPassword) Add(_pieces, decoded, Hidden);
+        AddPiece(password, clean ? MinPassword : MinPiece);
         if (clean) return;
         // kubectl 은 첫 / ? # 앞을 호스트:포트로 읽는다 — "svc:비밀번호앞부분" 이 접속 오류에 나온다
-        Add(_pieces, user[..user.IndexOfAny(['/', '?', '#'])], Hidden, colonOnly: true);
-        foreach (var piece in password.Split(['/', '?', '#']).Where(x => x.Length >= MinPiece)) Add(_pieces, piece, Hidden);
+        var hostPort = user[..user.IndexOfAny(['/', '?', '#'])];
+        if (hostPort.Contains(':')) AddTo(_pieces, _seenPieces, hostPort, Hidden);
+        foreach (var piece in password.Split(['/', '?', '#'])) AddPiece(piece, MinPiece);
+    }
+
+    /// <summary>비밀번호(의 조각)와, 그것을 풀거나 다시 인코딩한 모양</summary>
+    private void AddPiece(string piece, int min)
+    {
+        if (piece.Length >= min) AddTo(_pieces, _seenPieces, piece, Hidden);
+        var raw = Decode(piece);
+        foreach (var form in new[] { Encoding.UTF8.GetString(raw), Encode(raw, GoUser), Encode(raw, GoPath), Encode(raw, "") })
+            if (form != piece && form.Length >= MinPassword) AddTo(_pieces, _seenPieces, form, Hidden);
+    }
+
+    /// <summary>kubectl 이 읽는 대로 (첫 / ? # 앞의 마지막 @ 까지) 계정을 기억하고, 다시 쓴 모양을 찾을 글자에 넣는다</summary>
+    private void AddAccount(string rest)
+    {
+        var end = rest.IndexOfAny(['/', '?', '#']);
+        var authority = end < 0 ? rest : rest[..end];
+        var at = authority.LastIndexOf('@');
+        if (at < 0) return;
+        var user = authority[..at];
+        var colon = user.IndexOf(':');
+        if (colon < 0 || colon == user.Length - 1)
+        {
+            _accounts.Add(Account(user) + "@" + authority[(at + 1)..].ToLowerInvariant());
+            return;
+        }
+        _accounts.Add(Account(user));
+        // 주소 모양(://)이 아닌 곳에 나올 때
+        var (name, password) = (Decode(user[..colon]), Decode(user[(colon + 1)..]));
+        foreach (var form in new[]
+        {
+            user, Account(user), Encode(name, "") + ":" + Encode(password, ""), Encoding.UTF8.GetString(name) + ":" + Encoding.UTF8.GetString(password),
+        }) AddTo(_urls, _seenUrls, form + "@", Hidden + "@");
+    }
+
+    // Go net/url 이 계정 · 경로에서 인코딩하지 않는 글자 (영문 숫자와 -_.~ 는 언제나 그대로)
+    private const string GoUser = "$&+,;=", GoPath = "$&+,/:;=@";
+
+    /// <summary>계정:비밀번호를 Go 의 url.String() 이 쓰는 모양으로 — 같은 값은 어떻게 인코딩했든 같은 글자가 된다</summary>
+    private static string Account(string user)
+    {
+        var colon = user.IndexOf(':');
+        return colon < 0 ? Encode(Decode(user), GoUser) : Encode(Decode(user[..colon]), GoUser) + ":" + Encode(Decode(user[(colon + 1)..]), GoUser);
+    }
+
+    // 글자가 아니라 바이트로 푼다 — UTF-8 이 아닌 %FF 도 Go 와 같게
+    private static byte[] Decode(string text)
+    {
+        var bytes = Encoding.UTF8.GetBytes(text);
+        var n = 0;
+        for (var i = 0; i < bytes.Length; i++)
+        {
+            if (bytes[i] == '%' && i + 2 < bytes.Length && char.IsAsciiHexDigit((char)bytes[i + 1]) && char.IsAsciiHexDigit((char)bytes[i + 2]))
+            {
+                bytes[n++] = (byte)(Convert.ToInt32(((char)bytes[i + 1]).ToString(), 16) * 16 + Convert.ToInt32(((char)bytes[i + 2]).ToString(), 16));
+                i += 2;
+            }
+            else bytes[n++] = bytes[i];
+        }
+        return bytes[..n];
+    }
+
+    private static string Encode(byte[] bytes, string keep)
+    {
+        var sb = new StringBuilder(bytes.Length + 16);
+        foreach (var b in bytes)
+        {
+            var c = (char)b;
+            if (char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.' or '~' || keep.Contains(c)) sb.Append(c);
+            else sb.Append('%').Append(b.ToString("X2"));
+        }
+        return sb.ToString();
     }
 
     /// <summary>원문과, 출력에서 이스케이프된 모양 (Go 의 %q · 그것을 한 번 더 감싼 로그 · JSON · YAML 작은따옴표)</summary>
-    private static void Add(List<(string Text, string Shown)> to, string text, string shown, bool colonOnly = false)
+    private void AddTo(List<(string Text, string Shown)> to, HashSet<string> seen, string text, string shown)
     {
-        if (text.Length == 0 || (colonOnly && !text.Contains(':'))) return;
+        if (text.Length == 0 || _tooMany) return;
         static string Quoted(string v) => v.Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("\t", "\\t");
         var q = Quoted(text);
         var json = q.Replace("&", "\\u0026").Replace("<", "\\u003c").Replace(">", "\\u003e");
-        foreach (var form in new[] { text, q, Quoted(q), json, text.Replace("'", "''") }.Distinct(StringComparer.Ordinal))
-            if (!to.Any(x => x.Text == form)) to.Add((form, shown));
+        foreach (var form in new[] { text, q, Quoted(q), json, text.Replace("'", "''") })
+            if (seen.Add(form)) to.Add((form, shown));
+        _tooMany = _urls.Count + _pieces.Count > MaxForms;
     }
 }

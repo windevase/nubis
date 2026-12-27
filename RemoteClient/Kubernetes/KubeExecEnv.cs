@@ -99,16 +99,22 @@ internal static class KubeExecEnv
 
     /// <summary>
     /// 확인 창에 보일 값: 프록시 · URL 에 든 계정 · 비밀번호만 <c>***@</c> 로 가린다 (호스트는 남긴다).
-    /// 이름이 …_PROXY 가 아니면 가려지는 것이 사용자 정보뿐인 분명한 URL 만 — 그 밖의 값을 가리면 확인해야 할 내용이 숨는다
+    /// 이름이 …_PROXY 가 아니면 가려지는 것이 사용자 정보뿐인 분명한 URL 만 — 그 밖의 값을 가리면 확인해야 할 내용이 숨는다.
+    /// 가릴 부분에 <c>\</c> · 공백 · 셸 문자가 있으면 계정 정보인지 알 수 없다 — 프록시는 통째로 <c>***</c>, 그 밖은 원문 (뒤쪽 호스트만 보이면 속는다).
+    /// NO_PROXY 는 주소가 아니라 예외 목록이라 프록시로 보지 않는다
     /// </summary>
     public static string ShownValue(string name, string value)
     {
-        if (name.Trim().EndsWith("_PROXY", StringComparison.OrdinalIgnoreCase)) return KubeUrl.MaskUserInfo(value);
+        var n = name.Trim().ToUpperInvariant();
+        if (n.EndsWith("_PROXY", StringComparison.Ordinal) && n != "NO_PROXY" && !n.EndsWith("_NO_PROXY", StringComparison.Ordinal)) return KubeUrl.MaskUserInfo(value, ShellChars);
         if (!UrlStart.IsMatch(value)) return value;
         var at = value.IndexOf('@');
-        var end = value.IndexOfAny(['/', '?', '#'], value.IndexOf("://", StringComparison.Ordinal) + 3);
-        return at >= 0 && at == value.LastIndexOf('@') && (end < 0 || at < end) ? KubeUrl.MaskUserInfo(value) : value;
+        var start = value.IndexOf("://", StringComparison.Ordinal) + 3;
+        var end = value.IndexOfAny(['/', '?', '#'], start);
+        return at >= 0 && at == value.LastIndexOf('@') && (end < 0 || at < end) && !KubeUrl.HasUnsafe(value[start..at], ShellChars) ? KubeUrl.MaskUserInfo(value) : value;
     }
+
+    private const string ShellChars = "&|<>^\"";
 
     private static readonly string[] SecretParts = { "TOKEN", "SECRET", "PASSWORD", "PASSWD", "PASSPHRASE", "CREDENTIAL", "KEY", "COOKIE" };
     private static readonly HashSet<string> SecretWords = new(StringComparer.Ordinal) { "PASS", "PWD", "PAT", "JWT", "OTP", "PIN", "PSK", "SAS", "BEARER", "CRED", "CREDS" };
