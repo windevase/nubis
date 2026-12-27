@@ -227,7 +227,7 @@ public static partial class ImportMerge
             // 체크를 끈 "같은 서버일 수 있는" 줄을 사용자가 고르면 다른 서버라는 뜻이다 — 점프 서버도 다른 지점의 것일 수 있다
             var sameTrust = jumpCandidate ? jumpSites.Judge(i, maybeSame: true) : JumpTrust.Exact;
             if (sameName) (trust, otherSites) = (sameTrust, otherSites || sameTrust == JumpTrust.Other);
-            lines.Add(new PlanLine(h, host, null, notes, target, jumpId, duplicate, sameName, sameName || maybeSame, otherSites, sharedNotes[i], trust, sameTrust));
+            lines.Add(new PlanLine(h, host, null, notes, target, jumpId, duplicate, sameName, sameName || maybeSame, otherSites, sharedNotes[i], trust, sameTrust) { Picked = jumpCandidate ? picks[i].Target : null });
         }
 
         // 2) 새로 넣거나 갱신할 줄만 목록의 호스트와 짝지은 뒤 (한 호스트는 한 줄에만)
@@ -281,12 +281,12 @@ public static partial class ImportMerge
             var jumpSpec = TruncateSpec(CapMetadata(h.JumpHost).Trim());
             if (jump.OtherSites) notes.Insert(0, L.F("점프 서버 '{0}' 에 맞는 서버가 여러 곳에 있어 비워 둡니다.", jumpSpec));
             else if (jump.Dropped) notes.Add(L.F("점프 서버는 한 단계만 지원합니다. 이미 점프 서버를 거치거나 다른 호스트의 점프 서버로 쓰이는 호스트가 있어 {0} 의 점프 설정은 비웁니다.", host.DisplayName));
+            else if (jump.Via == null && target != null) notes.Add(L.F("점프 서버 '{0}' 를 찾지 못해 비워 둡니다.", jumpSpec));   // 자기 자신을 적음
             else if (jump.Unsure)
             {
                 if (jump.Reason != null) notes.Insert(0, jump.Reason);
                 notes.Insert(0, L.F("점프 서버 '{0}' 가 다른 지점의 것일 수 있습니다. 같은 지점의 점프 서버가 맞을 때만 등록하세요.", jumpSpec));
             }
-            else if (jump.Via == null && target != null) notes.Add(L.F("점프 서버 '{0}' 를 찾지 못해 비워 둡니다.", jumpSpec));   // 자기 자신을 적음
             var linked = jump.Via != null && !jump.OtherSites && !jump.Dropped;
             rows.Add(new ImportRow(h, ImportStatus.New, host, null, string.Join(" ", notes))
             {
@@ -300,7 +300,9 @@ public static partial class ImportMerge
         for (var i = 0; i < rows.Count; i++)
         {
             rows[i].Origin = origins[i];
-            if ((jumpPlans.GetValueOrDefault(lines[i])?.Via ?? rows[i].JumpTarget) is { } via) rows[i].JumpRow = rowOf.GetValueOrDefault(via);
+            var via = jumpPlans.GetValueOrDefault(lines[i])?.Via ?? rows[i].JumpTarget;
+            rows[i].JumpHost = via as HostEntry;
+            if (via is ImportedHost) rows[i].JumpRow = rowOf.GetValueOrDefault(via);
         }
         // 고른 줄의 점프 서버가 되는 줄은 고른 채로 둔다 (빼면 그 줄의 점프 설정이 비게 된다). 점프 서버가 의심스러워 고르지 않은 줄(JumpUnsure)은 세지 않는다
         foreach (var r in likelySame) r.LikelySame = true;
@@ -311,7 +313,11 @@ public static partial class ImportMerge
     }
 
     /// <summary>미리보기를 만드는 동안의 한 줄 (Host 가 null 이면 오류 줄)</summary>
-    private sealed record PlanLine(ImportedHost Source, HostEntry? Host, string? Error, List<string> Notes, object? Target, string? JumpId, bool Duplicate, bool SameName, bool MaybeSame, bool OtherSites, string? SharedIpNote, JumpTrust Trust = JumpTrust.Exact, JumpTrust SameTrust = JumpTrust.Exact);
+    private sealed record PlanLine(ImportedHost Source, HostEntry? Host, string? Error, List<string> Notes, object? Target, string? JumpId, bool Duplicate, bool SameName, bool MaybeSame, bool OtherSites, string? SharedIpNote, JumpTrust Trust = JumpTrust.Exact, JumpTrust SameTrust = JumpTrust.Exact)
+    {
+        /// <summary>점프 서버 표기가 가리킨 바로 그 줄 · 호스트 (Target 은 그 줄과 중복인 줄 가운데 먼저 나온 줄)</summary>
+        public object? Picked { get; init; }
+    }
 
     /// <summary>
     /// 고른 줄을 호스트 목록에 반영한다 (목록을 바꾼다 — 저장은 호출한 쪽에서).
@@ -370,6 +376,7 @@ public static partial class ImportMerge
         // 점프 서버는 한 단계만 지원 (McpHostRules.JumpError) — 점프 서버가 또 점프 서버를 거치거나(체인),
         // 이미 다른 호스트의 점프 서버인 호스트에 점프를 달거나, A↔B 순환이 되면 그 호스트의 점프를 비운다. 먼저 연결한 쪽이 남는다
         var usedAsJump = new HashSet<Guid>();
+        var fresh = added.Select(x => x.Host.Id).ToHashSet();
         foreach (var (row, host) in added)
         {
             var spec = CapMetadata(row.Source.JumpHost).Trim();
@@ -382,19 +389,25 @@ public static partial class ImportMerge
             }
             HostEntry? jump = null;
             var otherSites = row.JumpAmbiguous;
-            if (!otherSites && row.JumpTarget is ImportedHost)
+            if (!otherSites && row.JumpRow is { } jumpRow)
             {
                 // 중복 줄이면 JumpRow 는 그 대신 등록되는 줄이다
-                var t = row.JumpRow!.Source;
+                var t = jumpRow.Source;
                 registered.TryGetValue(t, out jump);
                 if (jump == null)
                 {
                     warnings.Add(L.F("{0}: 점프 서버 '{1}' 를 함께 등록하지 않아 비워 두었습니다.", host.DisplayName, TruncateSpec(spec)));
                     continue;
                 }
-                otherSites = IsOtherJumpSite(t, jump);   // 미리보기 뒤 목록이 바뀐 경우
+                // 미리보기 뒤 목록이 바뀐 경우: 승인 창에 보인 것과 이름이 다른 호스트로 연결하지 않는다
+                if (!fresh.Contains(jump.Id) && jump.Id != jumpRow.Existing?.Id && !jump.Label.Trim().Equals((jumpRow.Existing ?? jumpRow.Host)?.Label.Trim(), StringComparison.OrdinalIgnoreCase))
+                {
+                    warnings.Add(L.F("{0}: 미리보기 뒤에 호스트 목록이 바뀌어 점프 서버 '{1}' 를 비워 두었습니다.", host.DisplayName, TruncateSpec(spec)));
+                    continue;
+                }
+                otherSites = IsOtherJumpSite(t, jump);
             }
-            else if (row.JumpTarget is HostEntry e) byId.TryGetValue(e.Id, out jump);
+            else if (row.JumpHost is { } e) byId.TryGetValue(e.Id, out jump);
             if (otherSites)
                 warnings.Add(L.F("{0}: 점프 서버 '{1}' 에 맞는 서버가 여러 곳에 있어 비워 두었습니다.", host.DisplayName, TruncateSpec(spec)));
             else if (jump == null || jump.Id == host.Id || jump.Protocol != Protocol.Ssh)

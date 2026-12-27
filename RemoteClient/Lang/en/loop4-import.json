@@ -1,6 +1,8 @@
 {
   "점프 서버 '{0}' 가 다른 지점의 것일 수 있습니다. 같은 지점의 점프 서버가 맞을 때만 등록하세요.": "Jump host '{0}' may belong to another site. Add this row only if it is the right jump host for the same site.",
   "표의 점프 서버가 목록의 '{0}' 와 이름이 다르고 주소만 같습니다.": "The table's jump host matches '{0}' in your list by address only; the names differ.",
+  "표의 '{0}' 줄과 '{1}' 줄은 이름이 다르고 주소만 같습니다.": "The table rows '{0}' and '{1}' match by address only; the names differ.",
+  "{0}: 미리보기 뒤에 호스트 목록이 바뀌어 점프 서버 '{1}' 를 비워 두었습니다.": "{0}: the host list changed after the preview, so jump host '{1}' was left empty.",
   "이 표에 점프 서버 줄이 없어 목록의 '{0}' 로 연결합니다.": "This table has no row for the jump host, so '{0}' from your list is used.",
   "{0} ← {1}개: {2}": "{0} ← {1} host(s): {2}",
   "다른 지점의 것일 수 있음": "may belong to another site",
