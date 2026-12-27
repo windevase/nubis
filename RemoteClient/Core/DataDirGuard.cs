@@ -183,14 +183,19 @@ internal static class DataDirGuard
     {
         var key = DataDirTrust.KeyOf(path);
         if ((File.Exists(key) || Directory.Exists(key)) && CanOthersWrite(key)) yield return key;
-        string[] roots;
-        lock (Prepared) roots = Prepared.Where(r => key.StartsWith(r + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)).ToArray();
-        var top = roots.Length == 0 ? 0 : roots.Min(r => r.Length);
+        var top = PreparedAbove(key).Select(r => r.Length).DefaultIfEmpty().Min();
         for (var d = Path.GetDirectoryName(key); !string.IsNullOrEmpty(d) && d.Length >= top; d = Path.GetDirectoryName(d))
         {
             if (Directory.Exists(d) && CanOthersWrite(d)) yield return d;
             if (top == 0) break;   // 준비한 데이터 폴더 밖 — 바로 위 폴더만
         }
+    }
+
+    /// <summary>이 경로의 상위 폴더 중 이번 실행에서 준비한 데이터 폴더 (공통 폴더 · 프로필 폴더)</summary>
+    internal static string[] PreparedAbove(string path)
+    {
+        var key = DataDirTrust.KeyOf(path);
+        lock (Prepared) return Prepared.Where(r => key.StartsWith(r.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase)).ToArray();
     }
 
     /// <summary>이 settings.json 을 다른 사용자가 고쳤을 수 있는지: 지금 열려 있거나, 열려 있던 폴더(상위 포함)에 있고 아직 확인하지 않음</summary>
