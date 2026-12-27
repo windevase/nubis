@@ -23,6 +23,7 @@ public sealed partial class SshSessionView
         var screen = await _term.ReadPromptScreenAsync(8);
         var onCursor = TerminalCwd.CursorLineHasText(screen);
         var promptUser = onCursor ? TerminalCwd.PromptUser(screen) : null;
+        var atPrompt = TerminalCwd.IsShellWaiting(screen);
         lines.Add($"로그인 계정: {_authUser ?? _host.Username}");
         // 터미널에서 ssh 로 다른 서버에(docker exec 로 컨테이너에) 들어간 상태 — 보이는 폴더·사용자는 이 탭의 서버 것이 아니다
         if (CheckOtherHost(screen))
@@ -37,7 +38,7 @@ public sealed partial class SshSessionView
             var there = onCursor ? TerminalCwd.Resolve(screen, "~", null) : null;
             lines.Add(there != null ? $"현재 폴더: {there} ({where} 의 폴더, 프롬프트에서 읽은 값)" : MaybeBack ? "현재 폴더: 알 수 없음" : "현재 폴더: 알 수 없음 (다른 서버·컨테이너)");
             if (promptUser != null) lines.Add($"현재 셸 사용자: {promptUser}");
-            lines.Add(promptUser != null ? "상태: 셸 프롬프트 (명령 입력 대기)" : "상태: 프롬프트가 보이지 않음 — 명령 실행 중이거나 프로그램·질문 화면일 수 있음");
+            lines.Add(atPrompt ? "상태: 셸 프롬프트 (명령 입력 대기)" : "상태: 프롬프트가 보이지 않음 — 명령 실행 중이거나 프로그램·질문 화면일 수 있음");
             return Finish();
         }
         var otherUser = OtherShellUser(screen);   // 셸의 사용자가 SFTP 패널의 사용자와 다름 (SshSessionView.User.cs)
@@ -63,11 +64,12 @@ public sealed partial class SshSessionView
         else
         {
             cwd = onCursor ? CwdFromPrompt(screen, home ?? "~", _promptCwd ?? home, _promptCwd) : _promptCwd;
-            how = promptUser != null ? "프롬프트에서 읽은 값" : "마지막으로 본 프롬프트의 값 — 지금은 새 프롬프트가 보이지 않아 바뀌었을 수 있음";
+            how = promptUser != null ? "프롬프트에서 읽은 값"
+                : atPrompt ? "마지막으로 읽은 값 — 지금 프롬프트에서는 폴더를 읽지 못해 바뀌었을 수 있음"
+                : "마지막으로 본 프롬프트의 값 — 지금은 새 프롬프트가 보이지 않아 바뀌었을 수 있음";
         }
         lines.Add(cwd != null ? $"현재 폴더: {cwd} ({how})" : "현재 폴더: 알 수 없음 (프롬프트에 경로가 없고 셸이 알려주지 않음 — read_terminal 로 화면을 보거나 사용자 승인 후 pwd)");
 
-        var atPrompt = onCursor && (promptUser != null || TerminalCwd.PowerShellCwd(screen) != null);
         lines.Add(atPrompt ? "상태: 셸 프롬프트 (명령 입력 대기)" : "상태: 프롬프트가 보이지 않음 — 명령 실행 중이거나 프로그램(vim·mysql 등)·질문(비밀번호 등) 화면일 수 있음");
         if (_sftp is { IsOpen: true } panel)
             lines.Add($"SFTP 패널: {(panel.RunAs != null ? $"{panel.RunAs} 권한 (sudo)" : "로그인 계정")} · 홈 {panel.Home}");

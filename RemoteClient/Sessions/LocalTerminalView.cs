@@ -102,11 +102,17 @@ public sealed class LocalTerminalView : UserControl, ISessionView
         if (_description != null)
             return $"{_description} · 연결: {MainWindow.StatusText(_status)}";
         if (_status != SessionStatus.Connected) return $"로컬 PowerShell · 연결: {MainWindow.StatusText(_status)}";
-        var cwd = TerminalCwd.PowerShellCwdAtCursor(await _term.ReadPromptScreenAsync(4));
-        return "로컬 PowerShell (이 PC)\n" + (cwd != null
-            ? $"현재 폴더: {cwd} (프롬프트에서 읽은 값)\n상태: 셸 프롬프트 (명령 입력 대기)"
-            : "현재 폴더: 알 수 없음\n상태: 프롬프트가 보이지 않음 — 명령 실행 중일 수 있음");
+        return PromptInfo(await _term.ReadPromptScreenAsync(4));
     }
+
+    /// <summary>
+    /// 화면에서 읽은 폴더와 상태. 상태는 IsAtPromptAsync 와 같은 끝남 판정이다 — HKLM:\ 처럼 폴더가 아닌 위치에서도
+    /// wait_for_output 은 끝났다고 하는데 여기서 실행 중이라고 답하지 않게
+    /// </summary>
+    internal static string PromptInfo(string screen) =>
+        "로컬 PowerShell (이 PC)\n" +
+        (TerminalCwd.PowerShellCwdAtCursor(screen) is { } cwd ? $"현재 폴더: {cwd} (프롬프트에서 읽은 값)\n" : "현재 폴더: 알 수 없음\n") +
+        (TerminalCwd.IsPowerShellPromptLine(screen) ? "상태: 셸 프롬프트 (명령 입력 대기)" : "상태: 프롬프트가 보이지 않음 — 명령 실행 중일 수 있음");
 
     /// <summary>화면에 PowerShell 프롬프트가 보이는가 (명령이 끝났는지 — HKLM:\ 같은 위치도 포함)</summary>
     public async Task<bool> IsAtPromptAsync() =>
