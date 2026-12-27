@@ -288,12 +288,14 @@ internal sealed class KubeOutputMask
         var colon = user.IndexOf(':');
         if (colon < 0 || colon == user.Length - 1)
         {
-            var token = Remember(Key(user));
-            if (!_tokens.TryGetValue(token, out var hosts)) _tokens[token] = hosts = new();
-            foreach (var host in WithDefaultPort(scheme, Host(authority[(at + 1)..]))) hosts.Add(host);
+            foreach (var token in Remember(Key(user)))
+            {
+                if (!_tokens.TryGetValue(token, out var hosts)) _tokens[token] = hosts = new();
+                foreach (var host in WithDefaultPort(scheme, Host(authority[(at + 1)..]))) hosts.Add(host);
+            }
             return;
         }
-        _accounts.Add(Remember(Key(user)));
+        _accounts.UnionWith(Remember(Key(user)));
         // 주소 모양(://)이 아닌 곳에 나올 때
         var (name, password) = (Decode(user[..colon]), Decode(user[(colon + 1)..]));
         foreach (var form in new[]
@@ -316,12 +318,18 @@ internal sealed class KubeOutputMask
             else if (host.EndsWith(port, StringComparison.Ordinal)) yield return host[..^port.Length];
     }
 
-    private string Remember(string account)
+    /// <summary>출력의 계정과 비교할 모양들 — ' 가 있으면 YAML 작은따옴표 문자열에 적힌 모양('')도</summary>
+    private string[] Remember(string account)
     {
-        _accountLengths.Add(account.Length);
-        _quoteInAccount |= account.Contains("%27");   // Encode 가 ' 를 쓰는 모양
-        _longestAccount = Math.Max(_longestAccount, account.Length);
-        return account;
+        var quoted = account.Contains("%27");   // Encode 가 ' 를 쓰는 모양
+        _quoteInAccount |= quoted;
+        string[] forms = quoted ? [account, account.Replace("%27", "%27%27")] : [account];
+        foreach (var form in forms)
+        {
+            _accountLengths.Add(form.Length);
+            _longestAccount = Math.Max(_longestAccount, form.Length);
+        }
+        return forms;
     }
 
     // Go net/url 이 계정 · 경로에서 인코딩하지 않는 글자 (영문 숫자와 -_.~ 는 언제나 그대로)
@@ -361,7 +369,7 @@ internal sealed class KubeOutputMask
         return bytes[..n];
     }
 
-    /// <summary>Decode 뒤에 Go 의 JSON 이 바꿔 쓰는 &amp; &lt; &gt; (<c>\u0026 \u003c \u003e</c>)도 푼다</summary>
+    /// <summary>Decode 뒤에 Go 의 JSON 이 바꿔 쓰는 &amp; &lt; &gt; (<c>\u0026 \u003c \u003e</c>)와, 다른 프로그램의 JSON 이 쓰는 ' (<c>\u0027</c>)도 푼다</summary>
     private static byte[] DecodeJson(string text)
     {
         var bytes = Decode(text);
@@ -371,6 +379,7 @@ internal sealed class KubeOutputMask
         {
             var rest = bytes.AsSpan(i);
             var c = rest.StartsWith("\\u0026"u8) ? '&'
+                  : rest.StartsWith("\\u0027"u8) ? '\''
                   : rest.StartsWith("\\u003c"u8) || rest.StartsWith("\\u003C"u8) ? '<'
                   : rest.StartsWith("\\u003e"u8) || rest.StartsWith("\\u003E"u8) ? '>' : '\0';
             bytes[n++] = c == '\0' ? bytes[i] : (byte)c;

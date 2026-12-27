@@ -91,13 +91,18 @@ public static partial class SftpRaw
     /// 되돌릴 쓰기(beforeRestore 가 있음)면 답을 <see cref="CloseWaitMax"/> 까지 기다린다: 서버는 요청을 차례로 처리하므로 답이 오기 전에 되돌리려고 다시 열면
     /// 그 '잘라 열기'가 줄만 서 있다가 시간 초과로 끝난 뒤 처리돼, 되돌리지도 못한 파일을 비운다. 끝내 답이 없으면 되돌리지 말라고 <see cref="SftpStoppedCloseUnansweredException"/>
     /// </summary>
-    private static async Task CloseStoppedAsync(SftpClient client, Func<Task> requestClose, string path, Exception cause, Action? beforeRestore)
+    internal static async Task CloseStoppedAsync(SftpClient client, Func<Task> requestClose, string path, Exception cause, Action? beforeRestore, ServerWriteGuard? guard = null)
     {
-        beforeRestore?.Invoke();
+        guard ??= ServerWriteGuard.App;
+        if (beforeRestore != null)
+        {
+            beforeRestore();
+            guard.Moved(client);   // 쓰기의 답을 기다린 시간에 닫기를 기다리는 시간이 더해져, 닫는 탭이 되돌리기 전에 연결을 끊지 않게
+        }
         try { await (beforeRestore != null ? RequestWithTimeout(client, CloseWaitMax, requestClose) : requestClose()).ConfigureAwait(false); }
         catch (SshOperationTimeoutException) when (beforeRestore != null) { throw new SftpStoppedCloseUnansweredException(path, cause); }
         catch { }
-        ServerWriteGuard.App.Moved(client);   // 이어질 되돌리기 · 지우기가 닫기를 기다린 시간 때문에 끊기지 않게
+        guard.Moved(client);   // 이어질 되돌리기 · 지우기가 닫기를 기다린 시간 때문에 끊기지 않게
     }
 
     /// <summary>
