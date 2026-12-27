@@ -18,13 +18,13 @@ internal sealed class KubeOutputMask
     private const string Hidden = "***";
     // 짧은 조각까지 바꾸면 오류 문구가 깨진다. 이보다 짧은 조각은 GoParts 가 맡는다
     private const int MinPiece = 4, MinPassword = 6;
-    // 찾을 글자의 수. 정상 kubeconfig 는 주소가 한두 개다 — 일부러 많이 넣어 출력 한 줄마다 (시작은 UI 스레드에서) 오래 걸리게 하지 못하게
-    private const int MaxForms = 5000;
+    // 찾을 글자의 수. 정상 kubeconfig 는 주소가 한두 개다 (주소 하나에 많아야 열 개 남짓) — 하나마다 출력 전체를 훑으므로 일부러 많이 넣어 오래 걸리게 하지 못하게
+    private const int MaxForms = 500;
     // 훑는 노드의 수 (별칭으로 다시 만난 것도 센다). 정상 kubeconfig 는 context 가 수백 개여도 수만 안쪽이다
     private const int MaxVisits = 200_000;
 
     private static readonly Regex UrlUser = new(@"://[^\s""'/?#]*@", RegexOptions.CultureInvariant);
-    private static readonly Regex UrlAccount = new(@"://([^\s""'/?#]*)@([A-Za-z0-9.\-_:\[\]%\u0080-\uFFFF]*)", RegexOptions.CultureInvariant);
+    private static readonly Regex UrlAccount = new(@"://([^\s""'/?#]*)@[A-Za-z0-9.\-_:\[\]%\u0080-\uFFFF]*", RegexOptions.CultureInvariant);
     // Go 의 주소 해석 오류는 비밀번호의 일부만 따로 찍기도 한다: invalid port ":S3r" after host · invalid URL escape "%xy"
     private static readonly Regex GoParts = new(@"(invalid port|invalid URL escape) (?:""(?:[^""\\]|\\.)*""|\S+)", RegexOptions.CultureInvariant);
     // 잘린 자리에 걸친 줄이 이보다 짧으면 줄째 버린다. 길면(한 줄짜리 출력) 비밀번호 조각이 있을 수 있는 만큼만
@@ -36,7 +36,10 @@ internal sealed class KubeOutputMask
     // 주소에 든 계정:비밀번호 (Go 가 쓰는 모양으로 맞춘 것)
     private readonly HashSet<string> _accounts = new(StringComparer.Ordinal);
     // 비밀번호가 없는 계정 → 그 호스트들. 흔한 이름(git 등)과 겹칠 수 있어 호스트까지 맞을 때만 가린다
-    private readonly Dictionary<string, HashSet<string>> _tokens = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, HostSet> _tokens = new(StringComparer.Ordinal);
+    // 위 두 곳에 든 계정의 길이 — 출력의 계정을 그 길이까지만 풀어 본다
+    private readonly HashSet<int> _accountLengths = new();
+    private int _longestAccount;
     // 이미 본 노드 (참조 기준 — YamlNode 의 Equals 는 값을 재귀로 비교한다). 별칭을 겹쳐 쓰면 같은 노드를 지수로 다시 만난다.
     // 스칼라는 어느 키의 값인지에 따라 주소로 볼지가 달라져 (x: &u "a:pw@h" … server: *u) 두 경우를 따로 센다
     private readonly HashSet<YamlNode> _seenNodes = new(ReferenceEqualityComparer.Instance), _seenServers = new(ReferenceEqualityComparer.Instance);
@@ -64,26 +67,88 @@ internal sealed class KubeOutputMask
     {
         if (_tooMany) return text.Contains('@') ? TooManyText : text;
         text = Replace(text, _urls);
-        return _accounts.Count + _tokens.Count == 0 ? text : UrlAccount.Replace(text, m =>
+        return _accountLengths.Count == 0 ? text : UrlAccount.Replace(text, m =>
+            AccountEnd(m.Value, 3, 3 + m.Groups[1].Length) is var end and > 0 ? $"://{Hidden}{m.Value[end..]}" : m.Value);
+    }
+
+    /// <summary>
+    /// 저장된 계정이 끝나는 @ 의 자리 (없으면 -1). 주소 뒤에 @ 가 든 글자가 공백 없이 이어지면(<c>http://토큰@호스트,admin@corp.com</c>) 마지막 @ 가
+    /// 계정의 끝이 아니므로 모든 @ 를 본다 — 여럿 맞으면 가장 많이 가리는 것. @ 마다 처음부터 다시 풀지 않고, 저장된 가장 긴 계정까지만 푼다
+    /// </summary>
+    /// <param name="start">계정이 시작하는 자리</param>
+    /// <param name="last">마지막 @ 의 자리</param>
+    private int AccountEnd(string url, int start, int last)
+    {
+        var account = new StringBuilder();
+        var (found, password) = (-1, false);
+        while (true)
         {
-            var account = Account(m.Groups[1].Value);
-            return _accounts.Contains(account) || (_tokens.TryGetValue(account, out var hosts) && IsHost(m.Groups[2].Value, hosts))
-                ? $"://{Hidden}@{m.Groups[2].Value}" : m.Value;
-        });
+            var at = url.IndexOf('@', start);
+            var part = url[start..at];
+            var colon = password ? -1 : part.IndexOf(':');
+            if (colon >= 0)
+            {
+                account.Append(Encode(Decode(part[..colon]), GoUser)).Append(':');
+                (password, part) = (true, part[(colon + 1)..]);
+            }
+            account.Append(Encode(Decode(part), GoUser));
+            if (_accountLengths.Contains(account.Length) && IsSaved(account.ToString(), url, at + 1)) found = at;
+            if (at >= last || account.Length > _longestAccount) return found;
+            account.Append("%40");
+            start = at + 1;
+        }
+    }
+
+    private bool IsSaved(string account, string url, int host)
+    {
+        if (_accounts.Contains(account)) return true;
+        if (!_tokens.TryGetValue(account, out var hosts)) return false;
+        var end = host;
+        while (end < url.Length && (char.IsAsciiLetterOrDigit(url[end]) || url[end] >= '\u0080' || HostMarks.Contains(url[end]))) end++;
+        return hosts.Matches(Host(url[host..end]));
     }
 
     /// <summary>잘린 표준 출력도 Error 와 같이 잘린 자리를 버린다 (잘린 JSON 은 이미 해석할 수 없다)</summary>
     public string Output(Kubectl.Capped read) => _tooMany && read.Truncated ? TooManyText : Masked(read, Output);
 
-    /// <summary>호스트가 저장된 것인가. 바로 뒤에 붙은 문장부호 · 한글 조사 · 굽은따옴표는 호스트가 아닐 수 있어 떼고도 본다</summary>
-    private static bool IsHost(string printed, HashSet<string> hosts)
+    // 호스트:포트에 올 수 있는 글자 (영문 숫자 · 한글 등 밖에)
+    private const string HostMarks = ".:-_[]%";
+
+    private sealed class HostSet
     {
-        var host = Host(printed);
-        if (hosts.Contains(host)) return true;
-        foreach (var saved in hosts)
-            if (host.StartsWith(saved, StringComparison.Ordinal) && host.AsSpan(saved.Length).TrimStart(".:-_[]%") is var rest && (rest.IsEmpty || !char.IsAscii(rest[0])))
-                return true;
-        return false;
+        private readonly HashSet<string> _hosts = new(StringComparer.Ordinal);
+        private readonly HashSet<int> _lengths = new();
+
+        public void Add(string host)
+        {
+            if (_hosts.Add(host)) _lengths.Add(host.Length);
+        }
+
+        /// <summary>
+        /// 저장된 호스트인가. 바로 뒤에 붙은 문장부호 · 한글 조사 · 굽은따옴표는 호스트가 아닐 수 있어 떼고도 본다.
+        /// 저장된 호스트를 하나씩 대보지 않고, 끊을 수 있는 자리에서 잘라 집합에서 찾는다 (호스트 수천 개 × 출력의 주소 수백만 개)
+        /// </summary>
+        public bool Matches(string host)
+        {
+            var hosts = _hosts.GetAlternateLookup<ReadOnlySpan<char>>();
+            var loose = true;   // end 뒤가 문장부호뿐이거나, 문장부호 다음에 ASCII 가 아닌 글자가 온다
+            for (var end = host.Length; end >= 0; end--)
+            {
+                if (end < host.Length && !HostMarks.Contains(host[end])) loose = !char.IsAscii(host[end]);
+                if (_lengths.Contains(end) && (loose || Ends(host, end)) && hosts.Contains(host.AsSpan(0, end))) return true;
+            }
+            return false;
+        }
+
+        /// <summary>뒤에 영문 숫자가 이어져도 end 에서 호스트가 끝났는가: 문장부호가 겹쳤거나(<c>h...and</c>) 포트 뒤에 숫자가 아닌 글자가 왔다(<c>h:6443.and</c>)</summary>
+        private static bool Ends(string host, int end)
+        {
+            if (HostMarks.Contains(host[end]) && end + 1 < host.Length && HostMarks.Contains(host[end + 1])) return true;
+            if (char.IsAsciiDigit(host[end])) return false;
+            var port = end;
+            while (port > 0 && char.IsAsciiDigit(host[port - 1])) port--;
+            return port < end && port > 0 && host[port - 1] == ':';
+        }
     }
 
     /// <summary>
@@ -213,17 +278,25 @@ internal sealed class KubeOutputMask
         var colon = user.IndexOf(':');
         if (colon < 0 || colon == user.Length - 1)
         {
-            if (!_tokens.TryGetValue(Account(user), out var hosts)) _tokens[Account(user)] = hosts = new(StringComparer.Ordinal);
+            var token = Remember(Account(user));
+            if (!_tokens.TryGetValue(token, out var hosts)) _tokens[token] = hosts = new();
             hosts.Add(Host(authority[(at + 1)..]));
             return;
         }
-        _accounts.Add(Account(user));
+        _accounts.Add(Remember(Account(user)));
         // 주소 모양(://)이 아닌 곳에 나올 때
         var (name, password) = (Decode(user[..colon]), Decode(user[(colon + 1)..]));
         foreach (var form in new[]
         {
             user, Account(user), Encode(name, "") + ":" + Encode(password, ""), Encoding.UTF8.GetString(name) + ":" + Encoding.UTF8.GetString(password),
         }) AddTo(_urls, _seenUrls, form + "@", Hidden + "@");
+    }
+
+    private string Remember(string account)
+    {
+        _accountLengths.Add(account.Length);
+        _longestAccount = Math.Max(_longestAccount, account.Length);
+        return account;
     }
 
     // Go net/url 이 계정 · 경로에서 인코딩하지 않는 글자 (영문 숫자와 -_.~ 는 언제나 그대로)
