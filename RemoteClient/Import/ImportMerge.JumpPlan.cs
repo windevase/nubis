@@ -6,7 +6,16 @@ namespace Nubis;
 
 /// <summary>
 /// ImportMerge: 줄마다 점프 서버를 실제로 연결할지(새 호스트) · 짝지은 호스트를 갱신해도 되는지(이미 있음)를 미리보기에서 한 번만, 같은 판정(JumpPlan)으로 정한다. 미리보기 · 가져오기 창 · MCP 승인 · Apply 가 모두 이 결과(ImportRow)를 쓴다 —
-/// 고른 줄만으로 다시 계산하면 비운다고 보인 줄이 연결된다
+/// 고른 줄만으로 다시 계산하면 비운다고 보인 줄이 연결된다.
+/// <para>지키는 규칙 (Loop18ImportTests 가 무작위 표로 확인한다. 새 갈래가 나오면 예외를 더하지 말고 이 규칙 가운데 무엇이 깨졌는지 본다):</para>
+/// <list type="number">
+/// <item>신원: 목록의 호스트를 갱신하려면 이름이 같거나, 이름이 달라도 다른 지점이라는 의심이 없어야 한다. 점프 서버를 적은 줄은 그 점프 서버를 확실히 알 때(JumpProof.Sure)만 의심이 없다 — 찾지 못함 · 여러 곳 · 확인 필요는 모두 "모름" 이다</item>
+/// <item>근거의 단조성: 표에서 배스천 줄을 빼거나 그 주소가 틀려 점프 서버를 찾지 못하게 됐다고 이름이 다른 호스트의 갱신이 풀리지 않는다 (이름으로 적은 점프 서버가 목록에 그 이름으로 있으면 그것을 적은 것으로 본다)</item>
+/// <item>종류 무관: 점프 서버를 쓰지 않는 RDP 줄도 적은 점프 서버를 SSH 줄과 같은 방법으로 판정한다 (근거로만 쓰고 연결 · 중복 판정에는 쓰지 않는다)</item>
+/// <item>다른 지점일 수 있는 배스천(IsMaybeOtherBastion): 이름이 다른 줄은 그 배스천을 갱신하지 않고, 그 배스천을 거친다고 적은 줄은 이름이 같아도 갱신하지 않는다. 연결할 때는 체크를 끈다</item>
+/// <item>키(JumpSites.KeyOf): 사설 · 공인 IP 가 같은 배스천 줄들은 등록 여부와 관계없이 한 키를 쓰되, 4 의 배스천끼리는 키를 나눠 쓰지 않는다 — 나눠 쓰면 주소로 적은 점프 서버가 하나로 가려진 것처럼 보인다</item>
+/// <item>한 판정: 갱신은 KeepNote, 연결은 PlanJumps 한 곳에서만 정한다</item>
+/// </list>
 /// </summary>
 public static partial class ImportMerge
 {
@@ -17,46 +26,43 @@ public static partial class ImportMerge
     private sealed record JumpPlan(object? Via, HostEntry? Listed, string? SiteNote, bool SameAsList, bool OtherSites, bool Unsure, string? Reason)
     {
         public bool Dropped { get; set; }
-        /// <summary>점프 서버 줄이 이름은 다르고 주소만 같은 목록의 호스트(Listed)와 맞음 — 다른 지점의 배스천일 수 있어 그 호스트의 이름 · 사용자도 바꾸지 않는다</summary>
-        public bool OnlyAddress { get; init; }
+        /// <summary>적은 점프 서버로 이 줄이 어느 지점의 서버인지 알 수 있는가 (KeepNote 가 쓴다)</summary>
+        public JumpProof Proof { get; init; }
     }
 
+    /// <summary>
+    /// 줄에 적은 점프 서버가 그 줄의 지점을 얼마나 밝혀 주는가: None = 적지 않음(자기 자신을 적은 것 포함), Sure = 어느 서버인지 확실함,
+    /// Unknown = 찾지 못함 · 여러 곳에 있음 · 다른 지점의 것일 수 있음, OtherBastion = 이름이 다르고 주소만 같은 목록의 호스트와 맞음 (다른 지점의 배스천일 수 있음)
+    /// </summary>
+    private enum JumpProof { None, Sure, Unknown, OtherBastion }
+
+    /// <summary>적은 점프 서버를 따라간 결과 (PlanJumps 의 JumpPlan 이 되기 전). OtherBastion = 다른 지점의 배스천일 수 있는 Listed 와 맞음</summary>
+    private readonly record struct JumpRoute(object? Via, HostEntry? Listed, bool OtherSites, bool Unsure, string? Reason, bool OtherBastion, bool Self);
+
     /// <summary>등록하거나 갱신할 줄(중복 · 오류가 아닌 줄)의 점프 서버 판정. "이미 있음" 줄도 같은 판정을 써서 KeepNote 가 갱신을 막는다 — 새 줄만 보면 표의 서버가 모두 이미 있을 때 다른 지점의 호스트가 바뀐다</summary>
-    private static Dictionary<PlanLine, JumpPlan> PlanJumps(List<PlanLine> lines, Dictionary<PlanLine, ExistingMatch> pairOf, Dictionary<object, HostEntry> existingOf, ExistingIndex index, ImportDefaults d)
+    private static Dictionary<PlanLine, JumpPlan> PlanJumps(List<PlanLine> lines, Dictionary<PlanLine, ExistingMatch> pairOf, Dictionary<object, HostEntry> existingOf, ExistingIndex index, ImportDefaults d, out IReadOnlySet<HostEntry> otherBastions)
     {
         var stands = new StandIns(lines, pairOf);
         var inTable = existingOf.Values.ToHashSet<HostEntry>(ReferenceEqualityComparer.Instance);
         var plans = new Dictionary<PlanLine, JumpPlan>(ReferenceEqualityComparer.Instance);
+        var suspects = new HashSet<HostEntry>(ReferenceEqualityComparer.Instance);
+        otherBastions = suspects;
         foreach (var line in lines)
         {
-            if (line.Host is not { } host || line.Duplicate || pairOf[line].TakenBy != null) continue;
-            var via = stands.Find(line.Target);
-            var reason = via is HostEntry e && line.Picked is not ImportedHost && !inTable.Contains(e) ? L.F("이 표에 점프 서버 줄이 없어 목록의 '{0}' 로 연결합니다.", e.DisplayName) : null;
-            // 점프 서버로 적은 줄과 실제로 거칠 줄의 이름이 다르면, 주소만 같은 다른 지점의 배스천일 수 있다 — 적은 줄과 이름까지 같은 호스트가 목록에 있으면 그것이 맞다
-            var written = line.Picked as ImportedHost;
-            var renamed = via is ImportedHost stand && written != null && !ReferenceEquals(stand, written) && HasOtherName(written, CleanText(stand.Name), stand);
-            if (renamed && FindNamed(written!, index, d) is { } named) (via, renamed) = (named, false);
-            var listed = via is ImportedHost row ? existingOf.GetValueOrDefault(row) : null;   // 점프 서버가 이미 목록에 있으면 실제로 연결될 호스트
-            var otherSites = line.OtherSites || (via == null && line.Target != null) || (via is ImportedHost own && IsOtherJumpSite(own, listed));
-            if (ReferenceEquals(via, line.Source)) (via, listed) = (null, null);   // 자기 자신은 거칠 수 없다
-            var note = OtherSiteNote(host, index, otherSites, out var sameAsList);
-            otherSites |= sameAsList && line.SameTrust == JumpTrust.Other;
-            bool onlyIp = false, onlyAddress = false;
-            if (via is ImportedHost jump)
-            {
-                if (IsMaybeOtherBastion(jump, listed) || (written != null && IsMaybeOtherBastion(written, listed)))
-                    (onlyIp, onlyAddress, reason) = (true, true, L.F("표의 점프 서버가 목록의 '{0}' 와 이름이 다르고 주소만 같습니다.", listed!.DisplayName));
-                else if (renamed && (KnownSite(jump).Ip.Length == 0) != (KnownSite(written!).Ip.Length == 0))
-                    (onlyIp, reason) = (true, L.F("표의 '{0}' 줄과 '{1}' 줄은 이름이 다르고 주소만 같습니다.", NameOf(written!), NameOf(jump)));
-                else if (renamed && stands.HostOf(written!) is { } dup && index.Candidates(dup, samePublic: false).Count > 1)   // 이름이 다른 배스천이 목록에 따로 있는 주소라 별칭으로 볼 수 없다
-                    (onlyIp, reason) = (true, ManyListed(written!));
-                else if (stands.IsUnclear(jump))   // 기본으로 고르면 가져올 때마다 같은 배스천이 하나씩 늘어난다
-                    (onlyIp, reason) = (true, ManyListed(jump));
-            }
-            plans[line] = new JumpPlan(via, listed, note, sameAsList, otherSites, onlyIp || line.Trust == JumpTrust.Unsure, reason) { OnlyAddress = onlyAddress };
+            if (line.Host is not { } host) continue;
+            var r = Follow(line);
+            if (r.OtherBastion) suspects.Add(r.Listed!);   // 등록되지 않는 중복 줄이 적은 점프 서버도 근거다
+            if (line.Duplicate || pairOf[line].TakenBy != null) continue;
+            var linked = host.Protocol == Protocol.Ssh ? r : default;   // RDP 줄은 연결하지 않는다
+            var note = OtherSiteNote(host, index, linked.OtherSites, out var sameAsList);
+            var otherSites = linked.OtherSites || (host.Protocol == Protocol.Ssh && sameAsList && line.SameTrust == JumpTrust.Other);
+            var proof = !line.JumpWritten || r.Self ? JumpProof.None : r.OtherBastion ? JumpProof.OtherBastion
+                : line.Target == null || r.OtherSites || otherSites || r.Unsure ? JumpProof.Unknown : JumpProof.Sure;
+            plans[line] = new JumpPlan(linked.Via, linked.Listed, note, sameAsList, otherSites, linked.Unsure, linked.Reason) { Proof = proof };
         }
 
-        // 점프는 한 단계만: 먼저 연결한 쪽이 남는다. 기본으로 체크하지 않는 줄은 나중에 본다 — 등록되지 않을 줄 때문에 등록할 줄의 점프 서버가 비지 않게
+        // 점프는 한 단계만: 먼저 연결한 쪽이 남는다. 기본으로 체크하지 않는 줄은 나중에 본다 — 등록되지 않을 줄 때문에 등록할 줄의 점프 서버가 비지 않게.
+        // "이미 있음" 줄은 점프 서버를 바꾸지 않으므로 세지 않는다
         var kept = new HashSet<object>(ReferenceEqualityComparer.Instance);    // 점프가 남는 줄
         var used = new HashSet<object>(ReferenceEqualityComparer.Instance);    // 다른 줄의 점프 서버가 된 줄 · 호스트
         foreach (var line in lines.Where(l => plans.ContainsKey(l) && pairOf[l].Match == null).OrderBy(l => plans[l].Unsure || plans[l].SameAsList || l.SameName || pairOf[l].Unclear != null))
@@ -72,17 +78,35 @@ public static partial class ImportMerge
         }
         return plans;
 
+        JumpRoute Follow(PlanLine line)
+        {
+            var via = stands.Find(line.Target);
+            var reason = via is HostEntry e && line.Picked is not ImportedHost && !inTable.Contains(e) ? L.F("이 표에 점프 서버 줄이 없어 목록의 '{0}' 로 연결합니다.", e.DisplayName) : null;
+            // 점프 서버로 적은 줄과 실제로 거칠 줄의 이름이 다르면, 주소만 같은 다른 지점의 배스천일 수 있다 — 적은 줄과 이름까지 같은 호스트가 목록에 있으면 그것이 맞다
+            var written = line.Picked as ImportedHost;
+            var renamed = via is ImportedHost stand && written != null && !ReferenceEquals(stand, written) && HasOtherName(written, CleanText(stand.Name), stand);
+            if (renamed && FindNamed(written!, index, d) is { } named) (via, renamed) = (named, false);
+            var listed = via is ImportedHost row ? existingOf.GetValueOrDefault(row) : null;   // 점프 서버가 이미 목록에 있으면 실제로 연결될 호스트
+            var otherSites = line.OtherSites || (via == null && line.Target != null) || (via is ImportedHost own && IsOtherJumpSite(own, listed));
+            var self = ReferenceEquals(via, line.Source);
+            if (self) (via, listed) = (null, null);   // 자기 자신은 거칠 수 없다
+            bool onlyIp = false, onlyAddress = false;
+            if (via is ImportedHost jump)
+            {
+                if (IsMaybeOtherBastion(jump, listed) || (written != null && IsMaybeOtherBastion(written, listed)))
+                    (onlyIp, onlyAddress, reason) = (true, true, L.F("표의 점프 서버가 목록의 '{0}' 와 이름이 다르고 주소만 같습니다.", listed!.DisplayName));
+                else if (renamed && (KnownSite(jump).Ip.Length == 0) != (KnownSite(written!).Ip.Length == 0))
+                    (onlyIp, reason) = (true, L.F("표의 '{0}' 줄과 '{1}' 줄은 이름이 다르고 주소만 같습니다.", NameOf(written!), NameOf(jump)));
+                else if (renamed && stands.HostOf(written!) is { } dup && index.Candidates(dup, samePublic: false).Count > 1)   // 이름이 다른 배스천이 목록에 따로 있는 주소라 별칭으로 볼 수 없다
+                    (onlyIp, reason) = (true, ManyListed(written!));
+                else if (stands.IsUnclear(jump))   // 기본으로 고르면 가져올 때마다 같은 배스천이 하나씩 늘어난다
+                    (onlyIp, reason) = (true, ManyListed(jump));
+            }
+            return new JumpRoute(via, listed, otherSites, onlyIp || line.Trust == JumpTrust.Unsure, reason, onlyAddress, self);
+        }
+
         static string ManyListed(ImportedHost h) => L.F("표의 '{0}' 줄과 주소가 같은 호스트가 목록에 여럿이라 어느 것인지 알 수 없습니다.", NameOf(h));
     }
-
-    /// <summary>
-    /// "이미 있음" 으로 짝지은 호스트(match)를 갱신하지 않을 이유 (갱신해도 되면 null). 다른 지점의 호스트일 수 있으면 이름 · 그룹 · 사용자를 바꾸지 않는다:
-    /// 다른 지점의 배스천일 수 있는 호스트(onlyAddress), 그 배스천을 거친다고 적은 줄(이름이 같아도), 점프 서버가 어느 지점의 것인지 확실하지 않은데(비움 · 확인 필요) 이름도 다른 줄
-    /// </summary>
-    private static string? KeepNote(PlanLine line, HostEntry match, JumpPlan jump, IReadOnlySet<HostEntry> onlyAddress) =>
-        match.IsCloud ? null
-        : onlyAddress.Contains(match) || ((jump.OtherSites || jump.Unsure) && !IsNamed(match, line.Host!.Label)) ? L.T("이름이 다르고 주소만 같아 다른 지점의 서버일 수 있으므로 갱신하지 않습니다.")
-        : jump.OnlyAddress ? L.T("점프 서버가 다른 지점의 것일 수 있으므로 갱신하지 않습니다.") : null;
 
     /// <summary>
     /// 점프 서버가 될 표의 줄(jump)이 목록의 호스트와 "이미 있음" 으로 맞았지만 이름이 다르고, 공인 IP 를 한쪽만 아는가 —

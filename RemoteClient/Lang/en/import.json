@@ -87,6 +87,7 @@
   "경고 {0}개": "{0} warnings",
   "새 호스트 {0}개 추가": "Add {0} new hosts",
   "이미 있는 호스트 {0}개 갱신": "Update {0} existing hosts",
+  "이미 있는 호스트 {0}개 바뀌는 값 없음": "{0} existing hosts unchanged",
   "이미 있는 호스트 {0}개 건너뜀": "Skip {0} existing hosts",
   "AD 검색에 실패했습니다: {0}": "AD search failed: {0}",
   "AD 로그인에 실패했습니다. 사용자 이름과 비밀번호를 확인하세요. (계정 잠금을 막기 위해 다시 시도하지 않았습니다)": "AD sign-in failed. Check the username and password. (Not retried, to avoid account lockout)",

@@ -368,20 +368,8 @@ public partial class ImportHostsDialog : Window
             ImportButton.IsEnabled = false;
             return;
         }
-        // 한 번만 훑는다 (체크 하나 바꿀 때마다 불림)
-        int newSel = 0, existSel = 0, problems = 0;
-        foreach (var r in _plan.Rows)
-        {
-            if (r.Status is ImportStatus.Duplicate or ImportStatus.Invalid) problems++;
-            else if (r.IsSelected) { if (r.Status == ImportStatus.New) newSel++; else existSel++; }
-        }
-        var update = ExistingUpdate.IsChecked == true;
-        var text = L.F("새 호스트 {0}개 추가", newSel);
-        if (existSel > 0) text += " · " + (update ? L.F("이미 있는 호스트 {0}개 갱신", existSel) : L.F("이미 있는 호스트 {0}개 건너뜀", existSel));
-        if (problems > 0) text += " · " + L.F("중복·오류 {0}개 제외", problems);
-        SummaryText.Text = text;
+        (SummaryText.Text, ImportButton.IsEnabled) = SummaryFor(_plan.Rows, ExistingUpdate.IsChecked == true);
         ShowAttention(_plan.Rows);
-        ImportButton.IsEnabled = newSel > 0 || (update && existSel > 0);
     }
 
     // ===================== 옵션 =====================

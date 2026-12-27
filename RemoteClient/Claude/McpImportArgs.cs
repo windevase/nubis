@@ -234,7 +234,7 @@ internal static partial class McpImport
     public static (List<ImportRow> Selected, List<string> Unmatched) SelectRows(IReadOnlyList<ImportRow> rows, IReadOnlyList<string> select, bool updateExisting)
     {
         var candidates = rows.Where(r => IsCandidate(r, updateExisting)).ToList();
-        if (select.Count == 0) return (candidates.Where(r => !r.LikelySame && !r.JumpUnsure && ChangesAnything(r)).ToList(), new List<string>());
+        if (select.Count == 0) return (candidates.Where(r => !r.LikelySame && !r.JumpUnsure && r.ChangesAnything).ToList(), new List<string>());
 
         // 줄 키(이름·주소·주소:포트, 대소문자 무시) → 줄 색인. 항목마다 후보 전체를 훑지 않는다 (5000줄 × 5000 항목 ≈ 3초였음)
         var index = new Dictionary<string, List<ImportRow>>(StringComparer.OrdinalIgnoreCase);
@@ -259,10 +259,8 @@ internal static partial class McpImport
             foreach (var h in sure ? hits.Where(h => !h.LikelySame) : hits.DistinctBy(h => (h.NameText, h.AddressText, h.PortText))) picked.Add(h);
         }
         // 원래 순서 유지
-        return (candidates.Where(r => picked.Contains(r) && ChangesAnything(r)).ToList(), unmatched);
+        return (candidates.Where(r => picked.Contains(r) && r.ChangesAnything).ToList(), unmatched);
     }
-
-    private static bool ChangesAnything(ImportRow r) => r.Status != ImportStatus.Existing || r.Update is not { HasChange: false };
 
     private static IEnumerable<string> RowKeys(ImportRow r)
     {

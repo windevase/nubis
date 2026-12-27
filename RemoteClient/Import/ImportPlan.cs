@@ -104,6 +104,9 @@ public sealed class ImportRow : INotifyPropertyChanged
     /// <summary>체크할 수 있는 줄 — 새 호스트, 또는 클라우드가 아닌 기존 호스트 (갱신 옵션용)</summary>
     public bool IsSelectable => Status == ImportStatus.New || (Status == ImportStatus.Existing && Existing is { IsCloud: false });
 
+    /// <summary>고르면 목록이 바뀌는 줄인가 — 새 호스트이거나, 갱신하면 실제로 바뀌는 값이 있는 기존 호스트 (가져오기 창의 합계와 MCP 의 선택이 같이 쓴다)</summary>
+    internal bool ChangesAnything => Status != ImportStatus.Existing || Update is not { HasChange: false };
+
     /// <summary>목록에 주소가 같은 호스트가 여럿인데 이름으로도 가릴 수 없어 새 호스트로 둔 줄 (LikelySame 으로 기본 선택에서 뺀다)</summary>
     internal bool MatchUnclear { get; init; }
 
