@@ -138,9 +138,12 @@ public static class TerminalCwd
         return lines[^1].TrimEnd().Length > 0;
     }
 
-    /// <summary>커서 줄에 원격 셸 프롬프트(user@host:경로$ 또는 [user@host 폴더]$)가 있는가 (빈 커서 줄은 false)</summary>
+    /// <summary>
+    /// 커서 줄에 원격 셸 프롬프트(user@host:경로$ 또는 [user@host 폴더]$)가 있는가 (빈 커서 줄은 false).
+    /// 호스트를 읽지 못하는 모양은 어느 서버인지 확인할 수 없으므로 아니다 — 다른 서버로 ssh 한 것을 모르고 자동 승인하지 않게
+    /// </summary>
     public static bool IsRemoteShellPrompt(string screen) =>
-        CursorLineHasText(screen) && PosixPrompt.IsMatch(screen.Replace("\r", "").Split('\n')[^1].TrimEnd());
+        CursorLineHasText(screen) && PosixPrompt.IsMatch(screen.Replace("\r", "").Split('\n')[^1].TrimEnd()) && PromptHost(screen) != null;
 
     private static readonly Regex PowerShellPrompt = new(@"^PS (?<p>[A-Za-z]:\\[^>]*|\\\\[^>]+|[A-Za-z]+::[^>]*)>\s*$", RegexOptions.Compiled);
 

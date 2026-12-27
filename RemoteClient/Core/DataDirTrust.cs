@@ -94,11 +94,24 @@ internal static class DataDirTrust
     private static int LastEpoch(IEnumerable<Record> records) => records.Select(r => r.Exposed ? Math.Max(1, r.Epoch) : 0).DefaultIfEmpty().Max();
 
     /// <summary>이 폴더와 상위·하위 폴더가 아닌 곳이 마지막으로 열린 번호 (없으면 0). 상위 폴더의 기록은 항목마다 따로 본다</summary>
-    private static int ExposedElsewhere(string key)
+    /// <param name="except">이 폴더 아래의 기록은 세지 않는다</param>
+    private static int ExposedElsewhere(string key, string? except = null)
     {
         var mine = SelfAndAncestors(key).Select(FileOf).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var below = key.TrimEnd('\\') + "\\";
-        return LastEpoch(All().Where(x => !mine.Contains(x.File) && !x.Record.Dir.StartsWith(below, StringComparison.OrdinalIgnoreCase)).Select(x => x.Record));
+        return LastEpoch(All().Where(x => !mine.Contains(x.File) && !x.Record.Dir.StartsWith(below, StringComparison.OrdinalIgnoreCase)
+            && (except == null || !x.Record.Dir.StartsWith(except + "\\", StringComparison.OrdinalIgnoreCase))).Select(x => x.Record));
+    }
+
+    /// <summary>
+    /// 로그인 프로필(공통 폴더\users\계정)이고 공통 폴더도 열려 있었으면 그 users 폴더: 다른 계정의 프로필은 같은 데이터 폴더의 일부라 함께 열려 있었을 뿐
+    /// 거기서 옮겨 온 것이 아니다. 이 프로필의 내용은 공통 폴더의 기록으로 확인한다 — 그 확인이 하나라도 끝났거나 공통 폴더가 열린 적이 없으면 null (다른 프로필도 센다)
+    /// </summary>
+    private static string? SharedUsersDir(string key)
+    {
+        if (Path.GetDirectoryName(key) is not { } users || !Path.GetFileName(users).Equals("users", StringComparison.OrdinalIgnoreCase)
+            || Path.GetDirectoryName(users) is not { } root || Read(root) is not { Exposed: true } r) return null;
+        return r.Reviewed.Any(x => x.StartsWith(key + "\\", StringComparison.OrdinalIgnoreCase)) ? null : users;
     }
 
     private static bool Write(string key, Record r)
@@ -134,7 +147,7 @@ internal static class DataDirTrust
 
     /// <summary>
     /// 데이터 폴더를 쓰기 전에 (NUBIS_DATA_DIR 폴더 · 기본 위치 · 로그인 프로필): 내용이 다른 사용자가 고칠 수 있었던 폴더에서 옮겨 온 것일 수 있으면 그렇게 남긴다.
-    /// - 다른 폴더가 열려 있었다는 기록이, 이 폴더를 마지막으로 본 뒤에 생겼다
+    /// - 다른 폴더가 열려 있었다는 기록이, 이 폴더를 마지막으로 본 뒤에 생겼다 (함께 열려 있던 같은 공통 폴더의 다른 계정 프로필은 다른 폴더가 아니다 — SharedUsersDir)
     /// - NUBIS_DATA_DIR 폴더인데 내용이 있는 채로 처음 본다 (기록을 남기지 않던 예전 버전이 쓰던 폴더에서 옮겼을 수 있다). 이미 아는 폴더 아래의 프로필은 새로 온 것이 아니다
     /// 비어 있는 채로 켠 것은 확인한 것이 아니다 — 빈 목록을 보고 예전 파일을 복사해 넣는 순서가 흔하므로, 내용이 생긴 다음 실행에서 확인한다.
     /// 기본 위치만 쓰는 사용자에게는 아무것도 남기지 않는다. 예외를 던지지 않는다
@@ -148,7 +161,9 @@ internal static class DataDirTrust
             var elsewhere = ExposedElsewhere(key);
             var empty = !HasContent(key);
             if (r == null ? !overridden && elsewhere == 0 : empty ? r.Seen == 0 : elsewhere <= r.Seen) return;
-            var fromElsewhere = elsewhere > 0 || !SelfAndAncestors(key).Any(k => Read(k) != null);
+            // 본 번호(Seen)에는 다른 계정의 프로필도 넣는다 — 공통 폴더의 확인이 끝난 뒤에 그 번호가 새로 열린 것으로 보이지 않게
+            var arrivedFrom = SharedUsersDir(key) is { } users ? ExposedElsewhere(key, except: users) : elsewhere;
+            var fromElsewhere = arrivedFrom > (r?.Seen ?? 0) || !SelfAndAncestors(key).Any(k => Read(k) != null);
             r ??= new Record();
             if (fromElsewhere && !empty)
             {

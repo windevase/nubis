@@ -23,6 +23,8 @@ internal sealed record ShellPrompt(string User, string Host, string? Folder, boo
     private const string User_ = @"(?<u>[^@\s\[\]()㉿\uE0A0-\uE0D4]+(?:@[^@:/~\s\[\]()㉿\uE0A0-\uE0D4]+)*)";
     /// <summary>호스트 — 경로(/srv · ~/x)는 아니다</summary>
     private const string Host_ = @"(?<h>[^@:/~\s\[\]()\uE0A0-\uE0D4]+)";
+    /// <summary>뒤에 공백이 오는 호스트 — 끝 글자가 붙어 있으면("root@web# dmesg &gt; x" · "SYS@ORCL&gt; ") 폴더 없는 프롬프트에 친 명령이다</summary>
+    private const string HostThenSpace = Host_ + @"(?<![$#%>❯➜λ»])";
     /// <summary>
     /// 꼬리들: (main) · git:(main) · [main *] · {x} · ‹main› · &lt;main&gt; · 시각 · 가지 아이콘+이름 · 기호(✗ * ±), 끝으로 "on main …".
     /// 한 번 읽은 꼬리는 되짚지 않는다(원자 그룹) — 그래서 글자가 정해지지 않은 조각은 끝 글자(stop)를 삼키지 않게 하고,
@@ -85,23 +87,31 @@ internal sealed record ShellPrompt(string User, string Host, string? Folder, boo
     private const string Name = @"[^\s~/:$#%>()\[\]{}<‹][^\s/:]*?";
     private const string NameEnd = @"(?<![=*^!'""?-])";
     private static readonly Regex ColonName = Make($@"(?!.*\s\d{{1,3}}%$){Pre}{User_}@{Host_}:(?<n>{Name}{NameEnd}{LineTails})\s*[$#%]$");
-    /// <summary>"[user@host:값 폴더]$" 의 값 — PS1 의 $ORACLE_SID · \l(터미널 번호). 경로(BracketColon)가 아니다</summary>
-    private const string HostValue = @":[^\s\]~/][^\s\]]*";
     /// <summary>
-    /// "[user@host 폴더]$" (RHEL) · "[user@host:값 폴더]$" (Oracle 서버) — 닫는 괄호 뒤에 꼬리가 와도 된다.
+    /// "[user@host:값 폴더]$" 의 값 — PS1 의 $ORACLE_SID · \l(터미널 번호). 비어 있을 수도 있다("[user@host: 폴더]$"). 경로(BracketColon)가 아니다
+    /// </summary>
+    private const string HostValue = @":(?:[^\s\]~/][^\s\]]*)?";
+    /// <summary>
+    /// 대괄호로 두른 DB 프롬프트: MySQL 의 "[root@localhost mydb]&gt;", psql 의 "[postgres@db:5432 mydb]#"(값이 세 자리 이상 숫자 = 포트이고 뒤가 경로가 아님)
+    /// </summary>
+    private const string NotDbBracket = @"(?!\[[^\s\]]*@(?:(?:localhost|127\.0\.0\.1) [^~/\]][^\]]*\]\s*>|[^\s:\]]+:\d{3,5} [^~/\]]))";
+    /// <summary>
+    /// "[user@host 폴더]$" (RHEL) · "[user@host:값 폴더]$" (Oracle 서버) · "[user@host: 폴더]$" — 닫는 괄호 뒤에 꼬리가 와도 된다.
     /// 값이 붙은 모양은 끝 글자가 $ # % 일 때만 (MySQL 의 "[root@db:3306 mydb]&gt;" 와 헷갈리지 않게)
     /// </summary>
     private static readonly Regex Bracket =
-        Make($@"{Pre}\[{User_}@{Host_}(?:{HostValue}(?=.*[$#%]$))? (?<n>[^\]]+)\]{LineTails}\s*{End}$");
+        Make($@"{Pre}{NotDbBracket}\[{User_}@{Host_}(?:{HostValue}(?=.*[$#%]$))? (?<n>[^\]]+)\]{LineTails}\s*{End}$");
     /// <summary>"[user@host:경로]$"</summary>
     private static readonly Regex BracketColon = Make($@"{Pre}\[{User_}@{Host_}:(?<p>[~/][^\]]*)\]{LineTails}\s*{End}$");
     /// <summary>공백 뒤의 폴더 이름. 괄호로 시작하면 폴더가 아니다 (MySQL 의 "root@localhost [(none)]&gt;")</summary>
-    private const string Word = @"[^\s~/()\[\]{}<‹]\S*?";
+    private const string Word = @"[^\s~/()\[\]{}<‹]\S*?" + WordEnd;
+    /// <summary>끝 글자가 = 같은 기호에 바로 붙어 있으면 폴더가 아니다 (psql 의 "postgres@localhost mydb=#"). zsh 는 끝 글자 앞에 공백을 둔다("old- %")</summary>
+    private const string WordEnd = @"(?<![=*^!'""?-][$#>])(?:" + NameEnd + @"|(?=\s))";
     /// <summary>MySQL 의 "root@localhost mydb&gt;" (프롬프트를 \u@\h \d&gt; 로 정한 것) — 끝이 &gt; 인 셸(fish)은 폴더를 ~ · / 부터 그린다</summary>
-    private const string NotDb = @"(?!\S*@localhost\s(?>(?:in\s)?)[^~/\s<][^$#%<>❯➜λ»]*>(?:\s|$))";
+    private const string NotDb = @"(?!\S*@(?:localhost|127\.0\.0\.1)\s(?>(?:in\s)?)[^~/\s<][^$#%<>❯➜λ»]*>(?:\s|$))";
     /// <summary>"user@host 폴더 %" (macOS zsh) · "user@host ~/x (main)>" (fish). 폴더는 줄여 그린 것일 수 있어 ~ 와 / 만 믿는다</summary>
     private static readonly Regex Spaced =
-        Make($@"(?!.*\s\d{{1,3}}%$){Pre}{NotDb}{User_}@{Host_}\s(?:in\s)?(?:(?<p>[~/])|[~/]{Text}|{Word}{LineTails})\s*{End}$");
+        Make($@"(?!.*\s\d{{1,3}}%$){Pre}{NotDb}{User_}@{HostThenSpace}\s(?:in\s)?(?:(?<p>[~/])|[~/]{Text}|{Word}{LineTails})\s*{End}$");
     /// <summary>powerline (agnoster 등) — 칸 사이와 끝이 화살 글자</summary>
     private static readonly Regex Powerline = Make($@"^[\s\uE0B0-\uE0D4]*{User_}@{Host_}\s*[\uE0B0-\uE0D4].*[\uE0B0-\uE0D4]$");
 
@@ -114,7 +124,7 @@ internal sealed record ShellPrompt(string User, string Host, string? Folder, boo
         Make(@"^[┌╭][─\-]*(?:[(\[][^()\[\]]*[)\]][─\-]*)*?[(\[](?<u>[^@㉿\s()\[\]]+?(?:@[^@㉿\s()\[\]]+)*?)(?:@|㉿|💀)(?<h>[^@㉿\uDC80:/~\s()\[\]]+)[)\]][─\-]*\[(?<p>[^\[\]]+)\]");
     private static readonly Regex Corner = Make(@"^[┌╭][─\-]*\s*");
     private static readonly Regex ColonHead = Make($"{Pre}{User_}@{Host_}:(?<p>[~/]{Text})$");
-    private static readonly Regex SpacedHead = Make($@"{Pre}{User_}@{Host_}\s(?:in\s)?(?:(?<p>[~/])|[~/]{Text})$");
+    private static readonly Regex SpacedHead = Make($@"{Pre}{User_}@{HostThenSpace}\s(?:in\s)?(?:(?<p>[~/])|[~/]{Text})$");
     /// <summary>
     /// starship: "user in 🌐 host in ~/x on main". 호스트를 감춘 "root in app on main" 의 app 은 폴더다 — 🌐 가 없으면 뒤에 in 이 와야 호스트로 본다
     /// </summary>
@@ -173,8 +183,8 @@ internal sealed record ShellPrompt(string User, string Host, string? Folder, boo
     private const string EndThenText = End + @"(?:\s|$)";
     private static readonly Regex Leading = Make(
         $@"{Pre}(?:{User_}@{Host_}:(?:[~/].*?{EndThenText}|{Name}{NameEnd}{Tails(EndThenText)}\s*[$#%](?:\s|$))" +
-        $@"|\[{User_}@{Host_}(?:(?: [^\]]+|:[~/][^\]]*)\]{Tails(End)}\s*{End}|:[^\]~/][^\]]*\]{Tails(End)}\s*[$#%])" +
-        $@"|{NotDb}{User_}@{Host_}\s(?:in\s)?(?:[~/]{Text}|{Word}{Tails(EndThenText)})\s*{EndThenText})");
+        $@"|{NotDbBracket}\[{User_}@{Host_}(?:(?: [^\]]+|:[~/][^\]]*)\]{Tails(End)}\s*{End}|:[^\]~/][^\]]*\]{Tails(End)}\s*[$#%])" +
+        $@"|{NotDb}{User_}@{HostThenSpace}\s(?:in\s)?(?:[~/]{Text}|{Word}{Tails(EndThenText)})\s*{EndThenText})");
 
     /// <summary>줄 맨 앞의 프롬프트 — 뒤에 명령이 있어도 된다 ("ubuntu@web:~$ ssh db"). 프롬프트가 없으면 null</summary>
     internal static (string User, string Host)? AtLineStart(string line)

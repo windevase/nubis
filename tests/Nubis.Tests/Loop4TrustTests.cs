@@ -172,6 +172,66 @@ public sealed class Loop4TrustTests : IDisposable
         Assert.Empty(_asked);
     }
 
+    /// <summary>이 버전이 저장한 것처럼 설정 표시를 남긴다</summary>
+    private static void Save(string dir, AppSettings s)
+    {
+        s.TrustSeal = SettingsSeal.Create(s);
+        SettingsSeal.Remember(Put(dir, "settings.json", JsonSerializer.Serialize(s)), s);
+    }
+
+    [Fact]
+    public void 루프6_b01_계속_열려_있는_폴더의_다른_계정_프로필은_옮겨_온_것이_아니다()
+    {
+        var data = OpenDir("l6");
+        Put(data, "report.docx", "x");
+        Put(data, "settings.json", "{}");
+        var vault = Guid.NewGuid();
+        var old = JsonSerializer.Serialize(new { DefaultSshVaultId = vault });
+        var first = Path.Combine(data, "users", "github_1");
+        var second = Path.Combine(data, "users", "github_2");
+        Put(first, "settings.json", old);
+        Put(second, "settings.json", old);
+        Answer(false);
+        Assert.Equal(vault, Run(data, first).DefaultSshVaultId);
+        Save(first, new AppSettings { DefaultSshVaultId = vault });
+        for (var i = 0; i < 2; i++)
+        {
+            Assert.Equal(vault, Run(data, second).DefaultSshVaultId);
+            Assert.Empty(_asked);
+            Assert.Equal(vault, Run(data, first).DefaultSshVaultId);
+            Assert.Empty(_asked);
+        }
+        // 실행 경로 설정의 의심은 공통 폴더의 기록으로 계속 남는다
+        Assert.True(DataDirTrust.NeedsReview(Path.Combine(second, "settings.json")));
+        Put(second, "settings.json", EvilSettings);
+        Assert.Equal("", Run(data, second).SftpEditor);
+        Assert.Equal(2, _asked.Count);
+    }
+
+    [Theory]
+    [InlineData(false)]   // 공통 폴더 밖의 열린 폴더에서 프로필로 복사
+    [InlineData(true)]    // 공통 폴더는 닫혀 있고 다른 계정의 프로필만 열려 있었다
+    public void 루프6_b01_다른_열린_폴더에서_온_프로필은_계속_확인한다(bool fromSibling)
+    {
+        var data = Path.Combine(_dir, "l6b");
+        Put(data, "settings.json", "{}");
+        var first = Path.Combine(data, "users", "github_1");
+        var second = Path.Combine(data, "users", "github_2");
+        Put(first, "settings.json", "{}");
+        Run(data, first);
+        Save(first, new AppSettings());
+        if (fromSibling)
+        {
+            OpenDir(Path.Combine("l6b", "users", "github_1"));
+            Run(data, first);
+        }
+        else Planted();
+        Put(second, "settings.json", JsonSerializer.Serialize(new { DefaultSshVaultId = Guid.NewGuid() }));
+        Answer(false);
+        Assert.Null(Run(data, second).DefaultSshVaultId);
+        Assert.Single(_asked);
+    }
+
     [Fact]
     public void b02_기본_Vault_는_계정_이름과_함께_묻는다()
     {

@@ -281,4 +281,103 @@ public class Loop4SessionsTests
         Assert.Equal(host, TerminalCwd.PromptHost(screen));
         Assert.Equal(host, TerminalCwd.LeadingPrompt(screen + "ls")?.Host);
     }
+
+    // ---------- 루프6 f-01: "[user@host: 폴더]$" ----------
+
+    [Theory]
+    [InlineData("[u@web: ~]$ ", "u", "web", Home)]
+    [InlineData("[root@web: /etc/nginx]# ", "root", "web", "/etc/nginx")]
+    [InlineData("(venv) [me@corp.local@web: ~/x]$ ", "me@corp.local", "web", "/home/u/x")]
+    [InlineData("[u@web: ~]$ cd /srv/app\n[u@web: app]$ ", "u", "web", "/srv/app")]
+    [InlineData("[u@web: ~]$ cd repo\n[u@web: repo (main)]$ ", "u", "web", "/home/u/repo")]
+    public void 호스트_뒤가_콜론과_공백인_대괄호_프롬프트(string screen, string user, string host, string folder)
+    {
+        Assert.Equal(user, TerminalCwd.PromptUser(screen));
+        Assert.Equal(host, TerminalCwd.PromptHost(screen));
+        Assert.Equal(folder, TerminalCwd.Resolve(screen, Home, Home));
+        Assert.True(TerminalCwd.IsRemoteShellPrompt(screen));
+    }
+
+    [Fact]
+    public void 콜론과_공백_프롬프트의_다른_서버도_안다()
+    {
+        var t = new Tab();
+        t.Type("[u@web: ~]$ ", "ssh db");
+        Assert.True(t.Elsewhere("[u@db: ~]$ "));   // 사용자가 거기서 Enter 를 치기 전에도 — 자동 승인하지 않는다
+        Assert.Equal("db", t.Other);
+        Assert.False(t.Elsewhere("[u@web: ~]$ "));
+    }
+
+    [Theory]
+    [InlineData("[root@db: mydb]> ")]
+    [InlineData("[root@db: (none)]> ")]
+    [InlineData("[u@web: ~]$ ls")]
+    public void 콜론과_공백이_있어도_셸_프롬프트가_아니다(string screen) => Assert.Null(TerminalCwd.PromptUser(screen));
+
+    [Theory]
+    [InlineData("[u@~web ~]$ ")]
+    [InlineData("[postgres@db1:5432 mydb]# ")]
+    public void 어느_서버인지_읽지_못하는_프롬프트는_자동_승인하지_않는다(string screen)
+    {
+        Assert.Null(TerminalCwd.PromptHost(screen));
+        Assert.False(TerminalCwd.IsRemoteShellPrompt(screen));
+    }
+
+    // ---------- 루프6 f-02: 끝 글자가 호스트에 붙은 프롬프트 ----------
+
+    [Theory]
+    [InlineData("root@web# dmesg > x")]
+    [InlineData("root@web# env >")]
+    [InlineData("SYS@ORCL> spool > x")]
+    [InlineData("postgres@mydb=# table > x")]
+    [InlineData("u@web$ ls > x")]
+    [InlineData("u@web% ~/run > x")]
+    public void 끝_글자를_호스트_이름에_넣지_않는다(string line)
+    {
+        Assert.Null(TerminalCwd.LeadingPrompt(line));
+        Assert.Null(TerminalCwd.PromptHost(line[..(line.LastIndexOf('>') + 1)]));
+    }
+
+    [Fact]
+    public void 폴더_없는_root_프롬프트에서_리다이렉트해도_같은_서버다()
+    {
+        var t = new Tab();
+        t.Type("u@web:~$ ", "sudo -s");
+        t.Type("root@web# ", "dmesg > x");
+        Assert.Null(t.Other);
+        Assert.False(t.Elsewhere("root@web# "));
+    }
+
+    // ---------- 루프6 f-03: DB 프롬프트 ----------
+
+    [Theory]
+    [InlineData("postgres@localhost mydb=# ")]        // psql 의 %n@%m %/%R%#
+    [InlineData("postgres@db1 mydb=> ")]
+    [InlineData("postgres@db1 mydb-# ")]
+    [InlineData("postgres@db1 mydb=*# ")]
+    [InlineData("root@127.0.0.1 mydb> ")]
+    [InlineData("[root@localhost mydb]> ")]
+    [InlineData("[root@127.0.0.1 (none)]> ")]
+    [InlineData("[postgres@localhost:5432 mydb]# ")]
+    public void DB_프롬프트를_셸로_읽지_않는다(string screen)
+    {
+        Assert.Null(TerminalCwd.PromptHost(screen));
+        Assert.Null(TerminalCwd.LeadingPrompt(screen + "select 1;"));
+        Assert.Null(TerminalCwd.LeadingPrompt(screen + "(select 1) > "));
+    }
+
+    [Theory]
+    [InlineData("[root@localhost app]# ", "localhost")]
+    [InlineData("[root@localhost ~]> ", "localhost")]
+    [InlineData("[root@localhost /etc]> ", "localhost")]
+    [InlineData("[root@web app]> ", "web")]
+    [InlineData("[u@web:12 app]$ ", "web")]           // PS1 의 \l (터미널 번호)
+    [InlineData("[u@web:2222 ~]$ ", "web")]
+    [InlineData("u@web old- % ", "web")]              // macOS zsh — 끝 글자 앞에 공백이 있다
+    [InlineData("root@127.0.0.1 ~> ", "127.0.0.1")]
+    public void DB_와_비슷한_셸_프롬프트는_그대로_읽는다(string screen, string host)
+    {
+        Assert.Equal(host, TerminalCwd.PromptHost(screen));
+        Assert.Equal(host, TerminalCwd.LeadingPrompt(screen + "ls")?.Host);
+    }
 }

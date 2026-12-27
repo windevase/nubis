@@ -56,7 +56,7 @@ reviews:
         터미널 화면의 글자(프롬프트·OSC 7)는 서버가 마음대로 만들 수 있고, 읽는 코드는 UI 스레드에서 돈다.
         - `ShellPrompt` 의 정규식은 되풀이되는 조각을 원자 그룹으로 묶고 `matchTimeout` 을 둔다(지수 시간 방지).
         - SFTP 패널의 자동 이동은 모두 `AutoFollowAsync`(`MayAutoFollow`: autofs `/net/…`·네트워크 경로 제외 — 패널 홈이 있는 `/net/이름` 아래만 예외)를 거쳐야 하고, 다른 서버·컨테이너의 프롬프트는 따라가면 안 된다.
-        - `IsRemoteShellPrompt`(자동 승인 조건)를 sh 가 아닌 프롬프트로 넓히면 안 된다.
+        - `IsRemoteShellPrompt`(자동 승인 조건)를 sh 가 아닌 프롬프트로 넓히면 안 된다. 프롬프트에서 호스트를 읽지 못하면(`PromptHost` 가 null) false 여야 한다.
     - path: "RemoteClient/Sftp/**"
       instructions: |
         SFTP 패널·업로드 코드다.
