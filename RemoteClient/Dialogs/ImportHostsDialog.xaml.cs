@@ -363,6 +363,7 @@ public partial class ImportHostsDialog : Window
         if (_plan == null)
         {
             SummaryText.Text = "";
+            ShowAttention(Array.Empty<ImportRow>());
             ImportButton.IsEnabled = false;
             return;
         }
@@ -378,6 +379,7 @@ public partial class ImportHostsDialog : Window
         if (existSel > 0) text += " · " + (update ? L.F("이미 있는 호스트 {0}개 갱신", existSel) : L.F("이미 있는 호스트 {0}개 건너뜀", existSel));
         if (problems > 0) text += " · " + L.F("중복·오류 {0}개 제외", problems);
         SummaryText.Text = text;
+        ShowAttention(_plan.Rows);
         ImportButton.IsEnabled = newSel > 0 || (update && existSel > 0);
     }
 
@@ -462,7 +464,7 @@ public partial class ImportHostsDialog : Window
         if (_replanTimer.IsEnabled) { _replanTimer.Stop(); Replan(); }
         var selected = _plan.Rows.Where(r => r.IsSelected).ToList();
         if (selected.Count == 0) return;
-        if (!ConfirmRdpRisks(selected)) return;
+        if (!ConfirmRdpRisks(selected) || !ConfirmJumpRisks(selected)) return;
         _final = new ImportPlanResult(_plan, selected, ExistingUpdate.IsChecked == true);
         DialogResult = true;
     }

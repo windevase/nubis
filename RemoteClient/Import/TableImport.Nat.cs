@@ -31,10 +31,12 @@ public static partial class TableImport
 
         // 병합한 칸은 복사하면 첫 줄에만 값이 있다. 외부 포트가 적힌 줄만, 그 포트를 그 공인 IP 의 다른 줄이 쓰지 않을 때만 채운다.
         // 22 · 3389 는 서버의 포트를 그대로 적은 것일 수 있어 채우지 않는다.
-        // 그룹이 바뀌거나 같은 공인 IP 를 줄마다 적은 표의 빈칸이면 공인 IP 를 모르는 다른 곳의 서버일 수 있다 — 그 묶음(다음 그룹 · 공인 IP · 빈 줄까지)의
+        // 고객사 · 지점 열의 값이 바뀌면 다른 곳의 서버라 채우지 않는다. 그룹이 바뀌거나 같은 공인 IP 를 줄마다 적은 표의 빈칸이면 공인 IP 를 모르는 다른 곳의 서버일 수 있다 — 그 묶음(다음 그룹 · 공인 IP · 빈 줄까지)의
         // 사설 IP 가 모두 위 줄들과 같은 대역이고 겹치지 않을 때만 이어서 채우고, 아니면 다음 공인 IP 까지 채우지 않는다
         string? last = null, group = null, above = null;   // above = 바로 윗줄에 직접 적힌 공인 IP
         bool repeated = false;
+        string? place = null;
+        var placeAbove = new Dictionary<int, string>();
         var behind = new Dictionary<string, List<string>>(StringComparer.Ordinal);   // 공인 IP → 그 뒤의 사설 IP (위 줄까지)
         string? PrivateOf(List<string> row) => addr.Where(i => i != s.PublicColumn).Select(i => NarrowValue(row, i) is { } a && IpOf(a) is { } ip && !ImportMerge.IsPublicIp(ip) ? ip : null).FirstOrDefault(x => x != null);
         string? GroupOf(List<string> row) => s.Map.TryGetValue(Field.Group, out var groups) ? groups.Select(i => NarrowValue(row, i)).FirstOrDefault(v => v != null) : null;
@@ -61,6 +63,8 @@ public static partial class TableImport
             if (IsBlank(row)) { last = above = null; continue; }
             var before = group;
             group = GroupOf(row) ?? group;
+            var placeBefore = place;
+            place = PlaceOf(row, s, placeAbove) ?? place;
             if (HasPublicCell(row))
             {
                 var ip = IpOf(Narrow(row[s.PublicColumn]).Trim());
@@ -71,6 +75,7 @@ public static partial class TableImport
             }
             var check = group != before || (repeated && above != null);
             above = null;
+            if (placeBefore != null && !placeBefore.Equals(place, StringComparison.OrdinalIgnoreCase)) last = null;
             if (check && last != null && !SamePlace(r, last, before, group)) last = null;
             if (last == null) continue;
             if (PortCells(row, s, NarrowValue).Outer is { } v && ParsePort(v) is { } port && port is not (22 or 3389)

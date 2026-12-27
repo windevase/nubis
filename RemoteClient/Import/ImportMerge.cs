@@ -312,12 +312,18 @@ public static partial class ImportMerge
             rows.Add(new ImportRow(h, ImportStatus.New, host, null, string.Join(" ", notes)) { JumpTarget = target, JumpLabel = jumpLabel, JumpAmbiguous = otherSites, JumpUnsure = jumpUnsure });
             if (line.SameName || sameAsList) likelySame.Add(rows[^1]);
         }
-        // 고른 줄의 점프 서버가 되는 줄은 고른 채로 둔다 (빼면 그 줄의 점프 설정이 비게 된다)
+        // 고른 줄의 점프 서버가 되는 줄은 고른 채로 둔다 (빼면 그 줄의 점프 설정이 비게 된다). 점프 서버가 의심스러워 고르지 않은 줄(JumpUnsure)은 세지 않는다
         foreach (var r in likelySame) r.LikelySame = true;
-        var jumps = rows.Where(r => r is { Status: ImportStatus.New, LikelySame: false, JumpLabel.Length: > 0, JumpTarget: not null })
+        var jumps = rows.Where(r => r is { Status: ImportStatus.New, LikelySame: false, JumpUnsure: false, JumpLabel.Length: > 0, JumpTarget: not null })
             .Select(r => r.JumpTarget!).ToHashSet(ReferenceEqualityComparer.Instance);
         foreach (var r in likelySame.Where(r => jumps.Contains(r.Source))) r.LikelySame = false;
-        for (var i = 0; i < rows.Count; i++) rows[i].Origin = origins[i];
+        var rowOf = new Dictionary<object, ImportRow>(ReferenceEqualityComparer.Instance);
+        foreach (var r in rows) rowOf.TryAdd(r.Source, r);
+        for (var i = 0; i < rows.Count; i++)
+        {
+            rows[i].Origin = origins[i];
+            if (rows[i].JumpTarget is { } jump) rows[i].JumpRow = rowOf.GetValueOrDefault(jump);
+        }
         return new ImportPlan(rows, d) { SharedIps = sharedIps };
     }
 

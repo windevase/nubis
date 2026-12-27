@@ -83,6 +83,10 @@ public sealed class ImportRow : INotifyPropertyChanged
     public string Message { get; }
     /// <summary>점프 서버로 연결될 호스트 (ImportedHost · HostEntry, 찾지 못했으면 null)</summary>
     internal object? JumpTarget { get; init; }
+    /// <summary>점프 서버가 될 표의 줄 (목록에서 찾았거나 없으면 null)</summary>
+    internal ImportRow? JumpRow { get; set; }
+    /// <summary>점프 서버가 될 줄이 아직 목록에 없는 새 호스트인데 함께 고르지 않아, 등록하면 점프 서버가 비게 되는가 (ImportMerge.Apply 와 같은 규칙)</summary>
+    internal bool LosesJump(IReadOnlySet<ImportRow> picked) => JumpLabel is { Length: > 0 } && JumpRow is { Status: ImportStatus.New } jump && !picked.Contains(jump);
     /// <summary>등록하면 거치게 될 점프 서버 "bastion (2.2.2.2)". "" = 거치지 않음 (찾지 못함 · 한 단계 제한), null = 계산하지 않은 줄</summary>
     internal string? JumpLabel { get; init; }
     /// <summary>점프 서버로 볼 서버가 여러 곳에 있어 비운 줄 (등록 결과의 경고가 "찾지 못해" 로 나오지 않게)</summary>
@@ -111,6 +115,9 @@ public sealed class ImportRow : INotifyPropertyChanged
         get => _jumpUnsure;
         init => (_jumpUnsure, _isSelected) = (value, _isSelected && !value);
     }
+
+    /// <summary>사용자가 확인하고 골라야 하는 새 호스트 (LikelySame · JumpUnsure) — 상태 칸에 "확인 필요" 로 보인다</summary>
+    public bool NeedsCheck => LikelySame || JumpUnsure;
 
     private bool _isSelected;
     public bool IsSelected
@@ -147,6 +154,7 @@ public sealed class ImportRow : INotifyPropertyChanged
         : (Host?.Username is { Length: > 0 } u ? u : ImportMerge.CleanText(Source.Username));
     public string StatusText => Status switch
     {
+        ImportStatus.New when NeedsCheck => L.T("확인 필요"),
         ImportStatus.New => L.T("새 호스트"),
         ImportStatus.Existing => L.T("이미 있음"),
         ImportStatus.Duplicate => L.T("중복"),

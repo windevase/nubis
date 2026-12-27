@@ -34,7 +34,7 @@ public partial class MainWindow
             "기본은 현재 Windows 로그인으로 조회, 다른 계정이면 ad_vault 에 Vault 계정 — 조회 전에 앱이 사용자 승인을 받음) / " +
             "rdp = 원격 데스크톱 연결(mstsc)의 .rdp 파일 하나 (path 에 .rdp 파일 — 이름은 파일 이름, 또는 text 에 내용 — 이름은 주소). 주소·포트·사용자명·RD 게이트웨이·NLA 끄기(enablecredsspsupport:i:0)를 RDP 호스트로 옮기고 저장된 비밀번호는 무시. " +
             "흐름: 먼저 apply=false(기본)로 불러 미리보기(상태별 개수 New/Existing/Duplicate/Invalid, 줄 목록, 경고)를 사용자에게 보여 주고, " +
-            "확인받으면 같은 인자에 apply=true 를 더해 다시 부른다 — 앱이 다시 읽고 사용자 승인을 받아 등록한다. 기본은 New 줄 전체(이름·주소가 같고 공인 IP 만 달라 같은 서버일 수 있는 줄과 점프 서버가 다른 지점의 것일 수 있는 줄은 뺌), select 에 이름·주소(또는 주소:포트) 목록을 주면 그 줄만. " +
+            "확인받으면 같은 인자에 apply=true 를 더해 다시 부른다 — 앱이 다시 읽고 사용자 승인을 받아 등록한다. 기본은 New 줄 전체(이름·주소가 같고 공인 IP 만 달라 같은 서버일 수 있는 줄과 점프 서버가 다른 지점의 것일 수 있는 줄은 뺌), select 에 이름·주소(또는 주소:포트) 목록을 주면 기본 선택 대신 그 줄만 — 점프 서버가 될 줄이 아직 목록에 없으면 함께 지정해야 연결된다. " +
             "update_existing=true 면 이미 있는 호스트(주소·포트·종류가 같음)의 이름·그룹·사용자명을 갱신한다 (클라우드 동기화 호스트는 바꾸지 않음). " +
             "group_prefix 는 가져온 그룹 앞에 붙일 이름, group 은 모든 호스트를 이 그룹으로(\"\" = 그룹 없음). " +
             "비밀번호·키는 어떤 출처에서도 가져오지 않으며 비밀번호 인자도 없다 — 계정은 ssh_vault / rdp_vault 에 Vault 계정(list_vault)을 지정한다.",
@@ -57,7 +57,7 @@ public partial class MainWindow
                 ssh_vault = new { type = "string", description = "가져온 SSH 호스트에 연결할 Vault 계정 이름 또는 id" },
                 rdp_vault = new { type = "string", description = "가져온 RDP 호스트에 연결할 Vault 계정 이름 또는 id" },
                 update_existing = new { type = "boolean", description = "이미 있는 호스트의 이름·그룹·사용자명 갱신 (기본 false)" },
-                select = new { type = "array", items = new { type = "string" }, description = "등록할 줄의 이름·주소·'주소:포트' 목록 (생략 시 등록 가능한 줄 전체)" },
+                select = new { type = "array", items = new { type = "string" }, description = "등록할 줄의 이름·주소·'주소:포트' 목록 (생략 시 확인이 필요한 줄을 뺀 등록 가능한 줄 전체). 기본 선택에 더하는 것이 아니라 이 줄만 등록하므로, 거칠 점프 서버 줄이 New 면 함께 넣는다" },
                 apply = new { type = "boolean", description = "false(기본) = 미리보기만, true = 사용자 승인 후 등록" },
             }, "source"),
             ImportHostsFromClaude);
@@ -450,7 +450,8 @@ public partial class MainWindow
                           "\n" + L.F("출처: {0}", label) +
                           "\n" + L.F("새 호스트 {0}개 추가 · 기존 호스트 {1}개 갱신 (이름·그룹·사용자명)", adds, updates) +
                           // .rdp 의 RD 게이트웨이 · ssh_config 의 점프 서버 — 로그인이 그 서버를 지나간다 (add_host rdp_gateway 승인과 같은 안내)
-                          (McpImport.AnyRoutingHost(selected) ? L.T("\n점프 서버·RD 게이트웨이를 거쳐 접속하면 로그인이 그 서버를 지나갑니다. 믿을 수 있는 서버인지 확인하세요.") : "");
+                          (McpImport.AnyRoutingHost(selected) ? L.T("\n점프 서버·RD 게이트웨이를 거쳐 접속하면 로그인이 그 서버를 지나갑니다. 믿을 수 있는 서버인지 확인하세요.") : "") +
+                          McpImport.JumpWarnings(selected);
         if (!await AskApprovalAsync("import_hosts", L.F("Claude 가 호스트 {0}개 가져오기를 요청합니다", selected.Count),
                 description, McpImport.ApprovalTargets(selected), command, auditTargets: auditTargets))
         {
