@@ -309,7 +309,7 @@ public partial class MainWindow
         {
             result = await WithSftp(t, (c, ct) =>
             {
-                var d = path.Length > 0 ? path : c.WorkingDirectory;
+                var d = path.Length > 0 ? path : SharedSftpClient.HomeOf(c);
                 var r = c.Get(d).FullName;
                 if (McpSftpRules.NeedsRealPathApproval(d, r))
                     return (d, r, (string?)null);
@@ -335,7 +335,7 @@ public partial class MainWindow
         await ApproveRemoteRead("sftp_list", t, $"{what}\n실제 경로: {McpHelpers.OneLine(real)}", sensitive: true);
         return await WithSftp(t, (c, ct) =>
         {
-            var d2 = path.Length > 0 ? path : c.WorkingDirectory;
+            var d2 = path.Length > 0 ? path : SharedSftpClient.HomeOf(c);
             var r2 = c.Get(d2).FullName;
             if (r2 != real && McpSftpRules.NeedsRealPathApproval(d2, r2))
                 throw new McpToolException("승인을 기다리는 동안 원격 폴더의 실제 경로가 바뀌어 목록을 읽지 않았습니다.");

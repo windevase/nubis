@@ -175,9 +175,8 @@ public partial class MainWindow
         var check = ClaudeWorkFolder.Check(AppPaths.DataDir, ClaudeWorkDir, userConfigDir: ClaudeWorkFolder.UserConfigDir);
         // 앱이 만든 것과 안전한 설정뿐 — 확인이 끝났다고 남겨, 앞으로 사용자가 쓰는 메모·허용 규칙에 경고하지 않는다
         if (check is { Clean: true, NeedsReview: true }) ClaudeWorkFolder.Accept(ClaudeWorkDir);
-        if (check.UserConfig.Count > 0 && Dialog.Show(this,
-                L.T("이 PC 의 다른 사용자가 내 계정의 Claude 설정 폴더를 고칠 수 있습니다. 거기에 심어 둔 명령이 내 권한으로 실행될 수 있고, Nubis 밖에서 쓰는 Claude 에도 적용됩니다. 폴더 권한을 먼저 고치는 것이 안전합니다.\n\n그래도 시작할까요?"),
-                "Nubis", MessageBoxButton.YesNo, MessageBoxImage.Warning, string.Join("\n", check.UserConfig)) != MessageBoxResult.Yes)
+        if (check.UserConfigWarning() is { } warning && Dialog.Show(this, warning.Text,
+                "Nubis", MessageBoxButton.YesNo, MessageBoxImage.Warning, warning.Detail) != MessageBoxResult.Yes)
             return false;
         if (check.Clean)
         {

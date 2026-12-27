@@ -2,8 +2,10 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Principal;
+using System.Text;
 
 namespace Nubis;
 
@@ -69,12 +71,43 @@ internal static class DataDirGuard
         sid.IsWellKnown(WellKnownSidType.WorldSid) || sid.IsWellKnown(WellKnownSidType.AuthenticatedUserSid) || sid.IsWellKnown(WellKnownSidType.BuiltinUsersSid) ||
         sid.IsWellKnown(WellKnownSidType.InteractiveSid) || sid.IsWellKnown(WellKnownSidType.AccountDomainUsersSid);
 
-    /// <summary>경로의 드라이브. UNC 경로면 null</summary>
+    /// <summary>경로의 드라이브. UNC 와 드라이브를 알 수 없는 장치 경로(\\?\GLOBALROOT\… — 네트워크로 나갈 수 있다)면 null. 볼륨 경로(\\?\Volume{…})는 예외</summary>
     private static DriveInfo? DriveOf(string full)
     {
-        if (full.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase)) return null;
-        if (full.StartsWith(@"\\?\", StringComparison.Ordinal) || full.StartsWith(@"\\.\", StringComparison.Ordinal)) full = full[4..];
+        if (NetworkLinkGuard.IsDevice(full))
+        {
+            full = full[4..];
+            if (!full.StartsWith("Volume{", StringComparison.OrdinalIgnoreCase) && !(full.Length > 1 && char.IsAsciiLetter(full[0]) && full[1] == ':')) return null;
+        }
         return full.StartsWith(@"\\", StringComparison.Ordinal) ? null : new DriveInfo(Path.GetPathRoot(full)!);
+    }
+
+    /// <summary>드라이브(C:\)의 종류 (테스트에서 바꿔 끼움)</summary>
+    internal static Func<string, DriveType> TypeOf = root => new DriveInfo(root).DriveType;
+
+    /// <summary>UNC(null) · 네트워크 드라이브인지</summary>
+    private static bool IsNetwork(DriveInfo? drive) => drive == null || TypeOf(drive.Name) == DriveType.Network;
+
+    /// <summary>드라이브 문자(Z:)가 연결된 공유. 연결되어 있지 않으면 null. 서버에 묻지 않는다 (테스트에서 바꿔 끼움)</summary>
+    internal static Func<string, string?> ConnectionOf = drive =>
+    {
+        var name = new StringBuilder(1024);
+        var size = name.Capacity;
+        return WNetGetConnectionW(drive, name, ref size) == 0 ? name.ToString() : null;
+    };
+
+    [DllImport("mpr.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern int WNetGetConnectionW(string local, StringBuilder remote, ref int size);
+
+    /// <summary>네트워크 드라이브로 적은 경로(Z:\a)의 UNC 표기(\\서버\공유\a). 열지 않고 글자로만 바꾼다. 네트워크 드라이브가 아니면 null</summary>
+    internal static string? ShareOf(string path)
+    {
+        try
+        {
+            return DriveOf(path) is { } drive && IsNetwork(drive) && ConnectionOf(drive.Name[..2]) is { } share && share.StartsWith(@"\\", StringComparison.Ordinal)
+                ? share.TrimEnd('\\') + (NetworkLinkGuard.IsDevice(path) ? path[6..] : path[2..]) : null;
+        }
+        catch (ArgumentException) { return null; }
     }
 
     /// <summary>
@@ -126,10 +159,13 @@ internal static class DataDirGuard
         NetworkLinkGuard.NetworkTarget(full, links: links, enter: p =>
         {
             last = DataDirTrust.KeyOf(p);   // 링크를 푼 경로는 \ 로 끝날 수 있다
-            if (DriveOf(p) is { DriveType: not DriveType.Network }) return reachable = true;
+            var drive = DriveOf(p);
+            if (!IsNetwork(drive)) return reachable = true;
             if (links.Any(l => Grants(l, WriteMask))) return reachable = false;
-            if (wait) return reachable = ShareProbe.Responds(p);
-            ShareProbe.Start(p);
+            var share = drive != null ? p : NetworkLinkGuard.Unc(p);
+            if (share == null) return reachable = false;   // 어디로 가는지 모르는 장치 경로 — 응답을 물을 서버도 모르므로 열지 않는다
+            if (wait) return reachable = ShareProbe.Responds(share);
+            ShareProbe.Start(share);
             return reachable = false;
         });
         end = last;
@@ -153,10 +189,10 @@ internal static class DataDirGuard
 
     private const int MaxProbes = 64;
 
-    /// <summary>네트워크 경로인지 (UNC · 드라이브 문자로 연결한 네트워크 폴더)</summary>
+    /// <summary>네트워크 경로인지 (UNC · 드라이브 문자로 연결한 네트워크 폴더 · 드라이브를 알 수 없는 장치 경로)</summary>
     internal static bool OnNetwork(string path)
     {
-        try { return DriveOf(path) is null or { DriveType: DriveType.Network }; }
+        try { return IsNetwork(DriveOf(path)); }
         catch { return false; }
     }
 
@@ -168,7 +204,7 @@ internal static class DataDirGuard
         {
             var full = Path.GetFullPath(path);
             var drive = DriveOf(full);
-            var network = drive is null or { DriveType: DriveType.Network };
+            var network = IsNetwork(drive);
             if (!network && drive!.DriveFormat is not ("NTFS" or "ReFS")) return true;
             var native = RawPath.Native(full);
             FileSystemSecurity acl = Directory.Exists(full)

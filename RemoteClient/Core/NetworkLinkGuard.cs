@@ -20,7 +20,7 @@ internal static class NetworkLinkGuard
     /// 루트부터 한 조각씩 보므로 앞 조각이 로컬로 확인된 뒤에만 다음 조각을 본다.
     /// linkTarget = 그 경로 자체가 링크면 대상, 아니면 null (테스트에서 바꿔 끼움)
     /// </summary>
-    /// <param name="links">지나온 링크의 경로를 넣을 목록 (볼륨 마운트 지점은 빼고)</param>
+    /// <param name="links">지나온 링크의 경로를 넣을 목록 (볼륨 마운트 지점 포함)</param>
     /// <param name="enter">적힌 경로와 링크를 하나 푼 경로마다, 그 안을 보기 전에 부른다. false 면 멈추고 그 경로를 돌려준다. 마지막으로 받은 것이 링크를 모두 푼 경로다</param>
     public static string? NetworkTarget(string fullPath, Func<string, string?>? linkTarget = null, ICollection<string>? links = null, Func<string, bool>? enter = null)
     {
@@ -35,10 +35,15 @@ internal static class NetworkLinkGuard
             for (var end = path.IndexOf('\\', root); ; end = path.IndexOf('\\', end + 1))
             {
                 var part = end < 0 ? path : path[..end];
-                // 볼륨 마운트 지점(Normalize 가 null)은 이 PC 의 디스크라 그대로 지나간다
-                if (part.Length > root && linkTarget(part) is { Length: > 0 } raw && Normalize(raw, part) is { } target)
+                if (part.Length > root && linkTarget(part) is { Length: > 0 } raw)
                 {
                     links?.Add(part);
+                    // 볼륨 이름으로 가는 링크 · 마운트 지점(Normalize 가 null)은 이 PC 의 디스크라 그대로 지나간다
+                    if (Normalize(raw, part) is not { } target)
+                    {
+                        if (end < 0) break;
+                        continue;
+                    }
                     var rest = end < 0 ? "" : path[end..];
                     if (RootLength(target) == 0)
                     {
@@ -68,9 +73,8 @@ internal static class NetworkLinkGuard
         var t = raw.Replace('/', '\\');
         if (t.StartsWith(@"\??\", StringComparison.Ordinal)) t = @"\\?\" + t[4..];
         if (t.StartsWith(@"\\?\Volume{", StringComparison.OrdinalIgnoreCase)) return null;
-        if (t.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase)) return @"\\" + t[8..];
         if (t.StartsWith(@"\\?\", StringComparison.Ordinal) && IsDrivePath(t[4..])) return RawPath.Exact(t[4..]);
-        if (t.StartsWith(@"\\", StringComparison.Ordinal)) return t;            // UNC · 그 밖의 장치 경로
+        if (t.StartsWith(@"\\", StringComparison.Ordinal)) return Unc(t) ?? t;   // UNC · 그 밖의 장치 경로
         if (IsDrivePath(t)) return Path.GetFullPath(RawPath.Exact(t));
         var dir = Path.GetDirectoryName(link) ?? link;
         // 이름을 그대로 여는 경로를 기준으로 하면 끝의 점 · 공백을 떼지 않고 .. 만 푼다
@@ -78,19 +82,27 @@ internal static class NetworkLinkGuard
         return RawPath.Exact(Path.GetFullPath(t, IsDrivePath(dir) ? @"\\?\" + dir : dir) is var full && full.StartsWith(@"\\?\", StringComparison.Ordinal) ? full[4..] : full);
     }
 
-    /// <summary>디스크에서 링크의 대상을 읽는 동작 (테스트에서 바꿔 끼움)</summary>
-    internal static Func<string, string?> ReadLink = LinkTargetOf;
+    /// <summary>장치 경로에서 같은 곳을 다르게 적는 앞부분 — \??\ 아래의 Global · GLOBALROOT 는 다시 전체 이름 공간으로 간다</summary>
+    private static readonly string[] Detours = { @"GLOBALROOT\", @"Global\", @"GLOBAL??\", @"??\", @"DosDevices\" };
 
-    /// <summary>경로 자체가 링크(심볼릭 링크·정션)면 대상. 특성은 링크를 따라가지 않고 읽는다</summary>
-    private static string? LinkTargetOf(string path)
+    /// <summary>
+    /// 네트워크 공유를 가리키는 경로면 \\서버\공유\… 표기로: \\?\UNC\ · \\.\UNC\ · \\?\Global\UNC\ · \\?\GLOBALROOT\Device\Mup\ 는 모두 같은 곳을 연다.
+    /// 공유인지 알 수 없는 장치 경로와 로컬 경로는 null
+    /// </summary>
+    internal static string? Unc(string path)
     {
-        try
-        {
-            var attr = File.GetAttributes(path);
-            if ((attr & FileAttributes.ReparsePoint) == 0) return null;
-            FileSystemInfo info = (attr & FileAttributes.Directory) != 0 ? new DirectoryInfo(path) : new FileInfo(path);
-            return info.LinkTarget;
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { return null; }
+        if (!path.StartsWith(@"\\", StringComparison.Ordinal)) return null;
+        if (!IsDevice(path)) return path;
+        var rest = path[4..];
+        while (Detours.FirstOrDefault(d => rest.StartsWith(d, StringComparison.OrdinalIgnoreCase)) is { } detour) rest = rest[detour.Length..];
+        foreach (var share in new[] { @"UNC\", @"Device\Mup\" })
+            if (rest.StartsWith(share, StringComparison.OrdinalIgnoreCase) && rest.Length > share.Length && rest[share.Length] is not ('\\' or ';' or '?' or '.')) return @"\\" + rest[share.Length..];
+        return null;
     }
+
+    /// <summary>\\?\ · \\.\ 로 시작하는지</summary>
+    internal static bool IsDevice(string path) => path.StartsWith(@"\\?\", StringComparison.Ordinal) || path.StartsWith(@"\\.\", StringComparison.Ordinal);
+
+    /// <summary>디스크에서 링크의 대상을 읽는 동작 (테스트에서 바꿔 끼움)</summary>
+    internal static Func<string, string?> ReadLink = ReparsePoint.TargetOf;
 }
