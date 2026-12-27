@@ -33,6 +33,8 @@ internal static class TestDataDir
         Environment.SetEnvironmentVariable("TMP", temp);
         // 데이터 폴더 밖(%LOCALAPPDATA%\Nubis)에 두는 기록 — 사용자 폴더를 건드리지 않게 (AppPaths 를 처음 쓰기 전에)
         DataDirTrust.StoreDir = Path.Combine(temp, "Nubis.Tests", "trust");
+        // 정규식의 매칭 코드를 만드는 시간도 한도(500ms)에 들어간다 — 부하가 걸린 PC 에서 처음 맞춰 보는 테스트가 "프롬프트 아님" 을 받지 않게 미리 만든다
+        ShellPrompt.Warm();
         // 이 실행의 폴더는 끝날 때 지운다. 아직 열린 파일이 있거나 강제로 끝나 남은 것은 하루 뒤 PruneOldDirs 가 치운다
         AppDomain.CurrentDomain.ProcessExit += (_, _) => DeleteDir(new DirectoryInfo(temp));
     }

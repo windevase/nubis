@@ -372,7 +372,7 @@ public static class SshExec
         // 사용자 취소는 토큰을 SSH.NET 에 넘기지 않고 직접 CancelAsync 를 스레드 풀에서 부른다 — 토큰을 넘기면 cts.Cancel() 을 부른 스레드
         // (실행 중 표시줄의 취소 버튼 = UI 스레드)에서 명령마다 CancelAsync 가 신호 응답을 최대 0.5초씩 기다려 서버 수만큼 화면이 멈춘다.
         // CancelAsync 는 이 명령 채널에만 신호를 보내고 닫는다 — 공유한 터미널 탭의 SSH 연결(세션)은 끊지 않는다
-        var exec = cmd.ExecuteAsync();
+        var exec = SshCommandStart.Run(cmd);
         using var cancelReg = ct.Register(() => Task.Run(() => { try { cmd.CancelAsync(); } catch { } }));
         Task Pump(System.IO.Stream s, OutputCollector c) => Task.Factory.StartNew(() =>
         {

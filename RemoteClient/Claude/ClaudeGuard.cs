@@ -203,8 +203,8 @@ public static class ClaudeGuard
                 rules.Add($"Edit({cfgDir}/{f})");
             AddLinkTargets(rules, ClaudeWorkFolder.UserConfigDir, UserConfigRules.Append(".claude.json"));
         }
-        // 환경 변수로 옮긴 플러그인 폴더 — 훅을 고치면 다음에 시작할 때 실행된다. 드라이브 전체(D:\)는 막지 않는다 (점검이 알린다)
-        foreach (var dir in ClaudeWorkFolder.EnvPluginDirs(Path.Combine(Path.GetFullPath(dataDir), "claude")))
+        // 환경 변수(사용자 설정의 env 포함)로 옮긴 플러그인 폴더 — 훅을 고치면 다음에 시작할 때 실행된다. 드라이브 전체(D:\)는 막지 않는다 (점검이 알린다)
+        foreach (var dir in ClaudeWorkFolder.EnvPluginDirs(Path.Combine(Path.GetFullPath(dataDir), "claude"), ClaudeWorkFolder.UserConfigDirIn(home)))
         {
             if (Path.GetDirectoryName(dir) is not { Length: > 0 } parent || ToRulePath(dir) is not { } plugins) continue;
             if ($"Edit({plugins}/**)" is var rule && !rules.Contains(rule)) rules.Add(rule);

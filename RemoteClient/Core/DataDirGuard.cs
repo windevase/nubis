@@ -153,10 +153,10 @@ internal static class DataDirGuard
 
     private const int MaxProbes = 64;
 
-    /// <summary>드라이브 문자로 연결한 네트워크 폴더인지 (UNC 는 아님)</summary>
-    internal static bool OnNetworkDrive(string path)
+    /// <summary>네트워크 경로인지 (UNC · 드라이브 문자로 연결한 네트워크 폴더)</summary>
+    internal static bool OnNetwork(string path)
     {
-        try { return DriveOf(path) is { DriveType: DriveType.Network }; }
+        try { return DriveOf(path) is null or { DriveType: DriveType.Network }; }
         catch { return false; }
     }
 

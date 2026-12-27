@@ -229,7 +229,7 @@ public static class SudoSftp
     {
         using var cmd = shell.CreateCommand(command);
         cmd.CommandTimeout = TimeSpan.FromSeconds(15);
-        var exec = cmd.ExecuteAsync();
+        var exec = SshCommandStart.Run(cmd);
         return ExecCapped(cmd, exec);
     }
 
@@ -239,7 +239,7 @@ public static class SudoSftp
         if (HasNewline(password)) throw new SudoException(L.T("sudo 비밀번호에 줄바꿈 문자를 사용할 수 없습니다."));
         using var cmd = shell.CreateCommand(WithNeutralLocale(CheckPasswordCommand(user, server)));
         cmd.CommandTimeout = TimeSpan.FromSeconds(30);
-        var exec = cmd.ExecuteAsync();
+        var exec = SshCommandStart.Run(cmd);
         var bytes = Encoding.UTF8.GetBytes(password + "\n");
         try
         {
