@@ -327,6 +327,9 @@ public static partial class ReadOnlyCommands
         "diff", "cmp",
     };
 
+    /// <summary>표준 입력을 읽지 않는 것이 분명한 셸 내장 · 출력 명령 — 파이프 뒤에 와도 된다</summary>
+    private static readonly HashSet<string> ShIgnoresStdin = new(StringComparer.Ordinal) { "echo", "printf", "true", "false", "test", "[", "sleep", "clear" };
+
     /// <summary>awk 프로그램이 BEGIN { … } 하나뿐이다 (입력을 읽지 않고 끝난다)</summary>
     private static bool AwkBeginOnly(List<string> a)
     {

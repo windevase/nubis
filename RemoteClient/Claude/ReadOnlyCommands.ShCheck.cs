@@ -93,6 +93,10 @@ public static partial class ReadOnlyCommands
                 // 끝나지 않는 입력 (/dev/zero · /dev/urandom · /dev/random · 커널 로그 스트림 …) 은 어떤 명령이 읽어도 멈추지 않는다
                 if (args.Any(x => EndlessSourceRx.IsMatch(x))) { reason = $"끝나지 않는 입력 장치: {seg}"; return false; }
                 if (!ShSimple.Contains(cmd) && !ShSubcommands.Contains(cmd)) { reason = $"허용 목록에 없는 명령: {cmd}"; return false; }
+                // 파이프 뒤에는 표준 입력을 자료로 읽는 필터만. 다른 도구는 앞 구간의 출력을 확인 질문의 답(echo y | dnf check-update 의 키 가져오기)이나 명령(ntpq)으로 읽을 수 있다
+                if (sep == "|" && !ShStdinFilters.Contains(cmd) && !ShIgnoresStdin.Contains(cmd)) { reason = $"파이프 뒤에는 필터 명령만 (표준 입력을 답 · 명령으로 읽을 수 있음): {seg}"; return false; }
+                // 맨 앞이 와일드카드인 낱말은 --files=… 같은 이름의 파일로 펼쳐져 옵션이 될 수 있다
+                if (cmd == "xzcat" && ShBareGlobWords(seg).Any(x => x[0] is '*' or '?' or '[')) { reason = $"와일드카드로 시작하는 낱말 (펼쳐진 파일명이 옵션이 될 수 있음): {seg}"; return false; }
                 // 따옴표 밖 와일드카드는 현재 폴더 파일명으로 펼쳐진다 → 파일명(-delete, -ofile 등)이 옵션·하위 명령·추가 인자가 될 수 있어
                 // ShArgsOk 의 검사(펼치기 전 토큰 기준)가 무의미해진다. 쓰기 옵션이 없는 명령(ShGlobOk)만 허용
                 if (!ShGlobOk.Contains(cmd) && StripQuoted(seg).IndexOfAny(new[] { '*', '?', '[' }) >= 0)

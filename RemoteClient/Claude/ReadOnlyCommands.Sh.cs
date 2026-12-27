@@ -59,6 +59,8 @@ public static partial class ReadOnlyCommands
 
     private static bool ShArgsOk(string cmd, List<string> a)
     {
+        // 첫 관문은 도구별 옵션 허용 목록(ShOptions)이다. 아래 갈래의 거부 목록은 두 번째 방어선이고, 하위 명령과 값의 뜻을 본다
+        if (!ShOptionsOk(cmd, a)) return false;
         if (cmd is "systemctl" or "hostnamectl" or "timedatectl" or "localectl" or "loginctl" && SystemdRemote(a)) return false;
         // timedatectl timesync-status --monitor 등: 변경을 끝없이 지켜본다
         if (cmd is "timedatectl" or "hostnamectl" or "localectl" or "loginctl" && a.Any(x => LongPrefix(x, "monitor"))) return false;
@@ -74,7 +76,7 @@ public static partial class ReadOnlyCommands
                 // 유닛 이름은 경로·.. 없는 이름만 (systemctl 은 /경로/유닛 파일도 받는다 · service 는 /etc/init.d/<이름> 을 실행한다)
                 return At(a, i) is "" or "status" or "is-active" or "is-enabled" or "is-failed" or "list-units" or "list-unit-files"
                     or "list-timers" or "list-sockets" or "list-jobs" or "list-dependencies" or "get-default"
-                    && NoMutating(a, i + 1) && a.Skip(i + 1).Where(x => !x.StartsWith('-')).All(UnitPatternOk);
+                    && SystemctlOutputOk(a, At(a, i)) && NoMutating(a, i + 1) && a.Skip(i + 1).Where(x => !x.StartsWith('-')).All(UnitPatternOk);
             }
             case "service":
                 // 서비스 이름은 /etc/init.d/<이름> 으로 실행된다 → ../../usr/sbin/useradd · nginx/../../../bin/sh 같은 경로 이름은 거부
@@ -89,7 +91,7 @@ public static partial class ReadOnlyCommands
                 // --identity 키 파일 지정, --root·--runroot·--tmpdir 등은 그 경로에 저장소를 만든다)
                 if (a.Any(x => LongPrefix(x, "url", "identity", "remote", "root", "runroot", "tmpdir", "storage-driver", "storage-opt",
                                    "hooks-dir", "module", "config", "conmon", "network-cmd-path", "volumepath", "imagestore",
-                                   "out", "runtime", "cpu-profile", "events-backend", "static-dir"))) return false;   // --out 은 출력을 파일로, --runtime 은 실행 파일 지정
+                                   "out", "runtime", "cpu-profile", "events-backend", "static-dir", "memory-profile", "network-config-dir", "registries-conf", "default-mounts-file", "db-backend"))) return false;   // --out 은 출력을 파일로, --runtime 은 실행 파일 지정
                 if (a.Count == 1 && a[0] is "--version" or "-v") return true;
                 if (!SubStart(a, out var i, new[] { "-D", "--debug" }, new[] { "--context", "-c", "--connection" })) return false;
                 var sub = At(a, i);
@@ -226,7 +228,7 @@ public static partial class ReadOnlyCommands
             {
                 // 긴 옵션은 접두어 약어(--seto=)도, 짧은 옵션은 묶음(-qc)도 막는다 (-c 설정 파일, --setopt=pluginpath=… 로 플러그인 경로)
                 // --repofrompath 는 임의 저장소 주소를 붙이고, --setopt 은 repo 설정(baseurl · 플러그인 경로)을 바꾼다
-                if (a.Any(x => LongPrefix(x, "setopt", "config", "installroot", "downloaddir", "destdir", "debugsolver", "repofrompath") || ShortHas(x, "c"))) return false;
+                if (a.Any(x => LongPrefix(x, "setopt", "config", "installroot", "downloaddir", "destdir", "debugsolver", "repofrompath", "assumeyes", "randomwait") || ShortHas(x, "cyR"))) return false;
                 if (!SubStart(a, out var i, new[] { "-q", "--quiet", "-C", "--cacheonly", "-v", "--verbose" })) return false;
                 var sub = At(a, i);
                 if (sub == "history") return At(a, i + 1) is "" or "list" or "info" or "summary" && NoMutating(a, i + 1);
@@ -235,10 +237,10 @@ public static partial class ReadOnlyCommands
             case "pip":
             case "pip3":
             {
-                if (a.Any(x => LongPrefix(x, "log", "log-file"))) return false;   // --log 파일 쓰기
+                if (a.Any(x => LongPrefix(x, "log", "log-file") || LongPrefix(x, "local-log") && x != "--local")) return false;   // --log · --log-file · --local-log 은 같은 옵션 (파일 쓰기)
                 // 저장소 주소·프록시·인증서 지정은 임의 서버로 접속한다 (list -o · --outdated 가 색인을 조회한다)
                 // -r/--requirement · -c/--constraint 는 지정한 파일을 읽는다 (freeze -r 파일 — 내용이 출력에 섞인다)
-                if (a.Any(x => LongPrefix(x, "index-url", "extra-index-url", "find-links", "proxy", "trusted-host", "cert", "client-cert", "requirement", "constraint") || ShortHas(x, "ifrc"))) return false;
+                if (a.Any(x => LongPrefix(x, "index-url", "pypi-url", "extra-index-url", "find-links", "proxy", "trusted-host", "cert", "client-cert", "requirement", "constraint") || ShortHas(x, "ifrc"))) return false;
                 if (!SubStart(a, out var i, Array.Empty<string>())) return false;
                 return At(a, i) is "list" or "show" or "freeze" && NoMutating(a, i + 1);
             }
@@ -320,7 +322,7 @@ public static partial class ReadOnlyCommands
             case "netstat":
                 return !a.Any(x => ShortHas(x, "c") || LongPrefix(x, "continuous"));   // -c 는 1초마다 계속 출력
             case "lsof":
-                return !a.Any(x => ShortHas(x, "r") || (x.Length > 1 && x[0] == '+' && x[1] != '+' && x.Contains('r')) || LongPrefix(x, "repeat") || LsofDeviceCache(x)) && ShLsofTargetsOk(a);   // -r · +r 은 반복 (끝나지 않음)
+                return !a.Any(x => x.StartsWith("--", StringComparison.Ordinal) || ShortHas(x, "r") || (x.Length > 1 && x[0] == '+' && x[1] != '+' && x.Contains('r')) || LsofDeviceCache(x)) && ShLsofTargetsOk(a);   // -r · +r 은 반복 (끝나지 않음)
             case "jq":
                 return ShJqOk(a);
             case "arch":
@@ -350,9 +352,11 @@ public static partial class ReadOnlyCommands
             case "ifconfig":
                 return a.Count <= 1 || (a.Count == 2 && a[0] == "-a");
             case "find":
-                return !a.Any(x => x is "-delete" or "-exec" or "-execdir" or "-ok" or "-okdir" or "-fprint" or "-fprint0" or "-fprintf" or "-fls");
+                return ShFindOk(a) && !a.Any(x => x is "-delete" or "-exec" or "-execdir" or "-ok" or "-okdir" or "-fprint" or "-fprint0" or "-fprintf" or "-fls");
             case "sort":
-                return !a.Any(x => ShortHas(x, "o") || LongPrefix(x, "output", "compress-program"));
+                // -T 는 그 폴더에 임시 파일을 쓴다 → 원래 쓰는 임시 폴더만
+                return !a.Any(x => ShortHas(x, "o") || LongPrefix(x, "output", "compress-program"))
+                       && OptionValues(a, "T", "ktS", "temporary-directory").All(x => x is "/tmp" or "/var/tmp");
             case "awk":
             case "gawk":
             case "mawk":
@@ -404,7 +408,7 @@ public static partial class ReadOnlyCommands
             case "lspci":
                 return ShLspciOk(a);
             case "lastlog":
-                return !a.Any(x => ShortHas(x, "CS") || LongPrefix(x, "clear", "set"));
+                return !a.Any(x => ShortHas(x, "CSRird") || LongPrefix(x, "clear", "set", "root", "import", "rename", "database"));
             case "blkid":
                 // -g 캐시 정리, -c <파일> 캐시 파일 지정 · -w <파일> 캐시 쓰기 (sudo blkid -c /etc/fstab 은 fstab 을 캐시로 덮어씀)
                 return !a.Any(x => ShortHas(x, "gcw") || LongPrefix(x, "garbage-collect", "cache-file", "write-cache"));
