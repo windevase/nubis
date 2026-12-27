@@ -72,11 +72,11 @@ public static partial class ReadOnlyCommands
 
     // ================================================================ printf
 
-    /// <summary>글자로만 쓰는 변환(%s %b %c %q %%)</summary>
-    private static readonly Regex PrintfTextRx = new(@"%(?:%|[-+ #0]*[0-9]*(?:\.[0-9]+)?[sbcq])", RegexOptions.CultureInvariant | RegexOptions.Compiled);
+    /// <summary>글자로만 쓰는 변환(%s %b %c %q %%). 너비 · 정밀도는 세 자리까지 — %999999999d 는 한 번에 1GB 를 만든다</summary>
+    private static readonly Regex PrintfTextRx = new(@"%(?:%|[-+ #0]*[0-9]{0,3}(?:\.[0-9]{1,3})?[sbcq])", RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
     /// <summary>수로 쓰는 변환(%d %i %u %o %x %X %f %e %g …)</summary>
-    private static readonly Regex PrintfNumberRx = new(@"%[-+ #0']*[0-9]*(?:\.[0-9]+)?[diouxXfFeEgG]", RegexOptions.CultureInvariant | RegexOptions.Compiled);
+    private static readonly Regex PrintfNumberRx = new(@"%[-+ #0']*[0-9]{0,3}(?:\.[0-9]{1,3})?[diouxXfFeEgG]", RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
     /// <summary>형식 안에서 이스케이프로 만든 %(\x25 · \45 · \045 · \u0025). bash · dash 는 글자로 찍지만, 이스케이프를 먼저 푸는 셸에서는 뒤의 n 과 만나 %n 이 된다</summary>
     private static readonly Regex PrintfEscapedPercentRx = new(@"\\(?:0*45|[xuU]\{?0*25)", RegexOptions.CultureInvariant | RegexOptions.Compiled);
@@ -99,6 +99,42 @@ public static partial class ReadOnlyCommands
         var args = a.Skip(1).ToList();
         if (text != rest && !args.All(x => PrintfNumberArgRx.IsMatch(x))) return false;
         return !args.Any(x => HomeUserVarRx.Replace(x, "").IndexOfAny(new[] { '$', '`' }) >= 0);
+    }
+
+    // ================================================================ 출력 너비
+
+    /// <summary>% 형식의 네 자리 이상 너비 · 정밀도 (date +%999999999Y · stat -c '%999999999n' · find -printf · rpm --qf)</summary>
+    private static readonly Regex WideFormatRx = new(@"%[^A-Za-z%]*[0-9]{4}", RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
+    /// <summary>칸 이름 뒤에 적는 너비: ps -o comm:9999 · dpkg-query -f '${Package;-9999}'</summary>
+    private static readonly Regex WideColumnRx = new(@"[:;]-?[0-9]{4}", RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
+    private static readonly Regex SmallWidthRx = new(@"^[-+]?[0-9]{1,3}\z", RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
+    /// <summary>출력 형식 · 너비 옵션이 세 자리까지다. 그보다 크면 한 줄이 몇 GB 가 될 수 있다. printf · awk 는 각자의 형식 검사가 본다</summary>
+    private static bool ShWidthOk(string cmd, List<string> a) => cmd switch
+    {
+        "date" or "stat" or "find" or "rpm" or "ls" or "ll" or "du" or "docker" or "podman" or "jq" => !a.Any(x => WideFormatRx.IsMatch(x)),
+        "ps" or "dpkg-query" => !a.Any(x => WideColumnRx.IsMatch(x)),
+        "numfmt" => !a.Any(x => WideFormatRx.IsMatch(x)) && SmallValues(a, "", "padding"),
+        "nl" => SmallValues(a, "w", "number-width"),
+        "diff" => SmallValues(a, "W", "width", "tabsize"),
+        _ => true,
+    };
+
+    /// <summary>적은 옵션의 값이 모두 세 자리 이하의 수다 (붙여 쓴 값 · = · 다음 낱말). 묶음 안의 글자는 값인지 몰라도 옵션으로 본다 (안전한 쪽)</summary>
+    private static bool SmallValues(List<string> a, string letters, params string[] names)
+    {
+        for (var i = 0; i < a.Count; i++)
+        {
+            var x = a[i];
+            string value;
+            if (LongPrefix(x, names)) value = x.IndexOf('=') is var eq and >= 0 ? x[(eq + 1)..] : At(a, i + 1);
+            else if (letters.Length > 0 && IsShortOpt(x) && x.IndexOfAny(letters.ToCharArray(), 1) is var k and > 0) value = k + 1 < x.Length ? x[(k + 1)..] : At(a, i + 1);
+            else continue;
+            if (!SmallWidthRx.IsMatch(value)) return false;
+        }
+        return true;
     }
 
     // ================================================================ ulimit · lspci

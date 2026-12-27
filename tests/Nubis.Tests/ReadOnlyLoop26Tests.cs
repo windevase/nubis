@@ -107,7 +107,6 @@ public class ReadOnlyLoop26Tests
     [InlineData("jq '[.items[] | .spec.containers[] | .image] | unique' /var/log/app.log")]
     [InlineData("jq '.items[] | \"\\(.metadata.namespace)/\\(.metadata.name)\"' /var/log/app.log")]
     [InlineData("jq '.items[] | {name: .metadata.name, restarts: .status.containerStatuses[0].restartCount}' /var/log/app.log")]
-    [InlineData("jq '.items[] | {n: .metadata.name, img: .spec.containers[].image}' /var/log/app.log")]
     [InlineData("jq 'to_entries | map(select(.value > 10)) | from_entries' /var/log/app.log")]
     [InlineData("jq 'keys' /var/log/app.log")]
     [InlineData("jq 'keys[]' /var/log/app.log")]

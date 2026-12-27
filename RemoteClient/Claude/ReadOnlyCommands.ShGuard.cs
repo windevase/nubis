@@ -344,13 +344,13 @@ public static partial class ReadOnlyCommands
 
     /// <summary>
     /// 파이프의 첫 구간(앞이 | 가 아닌 구간)에서 파일 인자가 없는 필터 명령은 표준 입력(터미널)을 기다리며 끝나지 않는다 (cat · grep x · wc -l · tail -n 5 …).
-    /// awk 는 BEGIN 만 있으면 · jq 는 -n 이면 입력을 읽지 않는다. 파일 인자 '-' 는 표준 입력이다
+    /// awk 는 BEGIN 만 있으면 · jq 는 -n 이면 (input · inputs 가 없을 때) 입력을 읽지 않는다. 파일 인자 '-' 는 표준 입력이다
     /// </summary>
     private static bool ShWaitsStdin(string cmd, List<string> a)
     {
         if (!ShStdinFilters.Contains(cmd)) return false;
         if (cmd == "tr") return true;   // tr 은 파일을 받지 않는다
-        if (cmd == "jq" && a.Any(x => ShortHas(x, "n") || LongPrefix(x, "null-input"))) return false;
+        if (cmd == "jq" && a.Any(x => ShortHas(x, "n") || LongPrefix(x, "null-input")) && !a.Any(x => JqInputRx.IsMatch(x))) return false;
         var stdinOnlySpecs = new Dictionary<string, ReadSpec>(StringComparer.Ordinal)
         {
             ["wc"] = new() { LongPath = S("files0-from"), LongFlag = S("bytes chars lines max-line-length words") },
