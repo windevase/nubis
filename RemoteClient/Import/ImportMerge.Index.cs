@@ -34,16 +34,19 @@ public static partial class ImportMerge
     {
         private readonly Dictionary<string, List<HostEntry>> _map = new(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, List<HostEntry>> _bySite = new(StringComparer.OrdinalIgnoreCase);   // 위 키|공인 IP
+        private readonly List<HostEntry> _hosts;
+        private ILookup<string, HostEntry>? _sshAt;   // 사설 IP · 호스트명 → SSH 호스트 (필요할 때 한 번 만든다)
         private readonly IReadOnlySet<string> _sharedIps;
 
         public ExistingIndex(IEnumerable<HostEntry> hosts, IReadOnlySet<string> sharedIps)
         {
             _sharedIps = sharedIps;
-            foreach (var h in hosts) Add(h);
+            _hosts = hosts.ToList();
+            foreach (var h in _hosts) Add(h);
         }
 
         /// <summary>뒤에 추가한 호스트는 앞의 호스트를 가리지 않는다 (FirstOrDefault 와 같은 우선순위)</summary>
-        public void Add(HostEntry h)
+        private void Add(HostEntry h)
         {
             foreach (var a in Addresses(h, _sharedIps))
             {
@@ -70,6 +73,13 @@ public static partial class ImportMerge
             if (site.Ip.Length > 0) list = _bySite.TryGetValue(SiteKey(key, site), out var same) ? same : list.FindAll(e => !IsOtherSite(site, name, address, e));
             if (list.Count > 1) list = list.FindAll(e => IsNamed(e, name));
             return list.Count == 1 ? list[0] : null;
+        }
+
+        /// <summary>사설 IP 가 같은 SSH 호스트 모두 — 포트는 보지 않는다 (외부 포트로 등록한 배스천도 사설 IP 가 같으면 한 서버이거나 다른 지점의 서버다)</summary>
+        public IEnumerable<HostEntry> SshAt(string address)
+        {
+            _sshAt ??= _hosts.Where(h => h.Protocol == Protocol.Ssh).SelectMany(h => Addresses(h, _sharedIps).Select(IpKey).Distinct().Where(a => !IsPublicIp(a)).Select(a => (Ip: a, Host: h))).ToLookup(x => x.Ip, x => x.Host, StringComparer.Ordinal);
+            return _sshAt[IpKey(address)];
         }
 
         /// <summary>종류 · 포트 · 주소가 같은 호스트 모두 (목록 순서). samePublic 이면 공인 IP 까지 같은 호스트만</summary>
@@ -139,14 +149,14 @@ public static partial class ImportMerge
         return result;
     }
 
-    /// <summary>점프 서버 찾기: 목록의 이름 → 주소(·포트). SSH 호스트만. site = 이 점프 서버를 거칠 줄의 공인 IP ("" = 모름)</summary>
+    /// <summary>점프 서버 찾기: 목록의 이름 → 주소(·포트), IP 로 적었으면 주소 → 이름. SSH 호스트만. site = 이 점프 서버를 거칠 줄의 공인 IP ("" = 모름)</summary>
     private static JumpPick ResolveJump(string spec, string site, SshLookup ssh)
     {
-        if (ssh.ByLabel(spec, site, out var found, out var here)) return new JumpPick(found, here, false);
         var (host, port) = ParseJumpSpec(spec);
-        if (host.Length == 0) return default;
-        return ssh.ByLabel(host, site, out found, out here) ? new JumpPick(found, here, false)
-            : ssh.ByAddress(host, port, site, out found, out here) ? new JumpPick(found, here, IsPrivateIp(host)) : default;
+        // IP 로 적은 점프 서버는 주소로 먼저 찾는다 (ResolveJumpTarget 과 같은 규칙)
+        if (IsIpLiteral(host) && ssh.ByAddress(host, port, site, out var found, out var here)) return new JumpPick(found, here, IsPrivateIp(host));
+        return ssh.ByLabel(spec, site, out found, out here) || (host.Length > 0 && (ssh.ByLabel(host, site, out found, out here) || ssh.ByAddress(host, port, site, out found, out here)))
+            ? new JumpPick(found, here, IsPrivateIp(host)) : default;
     }
 
     /// <summary>
@@ -227,7 +237,7 @@ public static partial class ImportMerge
             {
                 if (e.Protocol != Protocol.Ssh) continue;
                 var site = KnownSite(e);
-                _label.Add(e.Label.Trim(), site, e, ServerId.Of(e));
+                if (!IsOwnIp(e.Label, e.Address, e.PrivateIp, e.PublicIp, e.SharedPublicIp)) _label.Add(e.Label.Trim(), site, e, ServerId.Of(e));
                 foreach (var a in Addresses(e, sharedIps))
                 {
                     _addr.Add(a, site, e);

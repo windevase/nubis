@@ -12,7 +12,7 @@ namespace Nubis;
 /// </summary>
 public static partial class ImportMerge
 {
-    /// <summary>찾은 점프 서버 (가져온 ImportedHost · 목록의 HostEntry). null = 없거나 어느 것인지 모름. SameSite = 거칠 줄과 공인 IP 까지 같음, ByPrivateIp = 이름 · 공인 주소가 아니라 사설 IP 로 찾음</summary>
+    /// <summary>찾은 점프 서버 (가져온 ImportedHost · 목록의 HostEntry). null = 없거나 어느 것인지 모름. SameSite = 거칠 줄과 공인 IP 까지 같음, ByPrivateIp = 이름 · 공인 주소가 아니라 사설 IP 로 적음 (이름이 그 IP 인 서버를 찾았어도)</summary>
     private readonly record struct JumpPick(object? Target, bool SameSite, bool ByPrivateIp);
 
     /// <summary>
@@ -23,18 +23,25 @@ public static partial class ImportMerge
     {
         spec = spec.Trim();
         var (host, port) = ParseJumpSpec(spec);
-        var byName = imported.TryFind("n:" + spec, site, out var t, out var here) || (host.Length > 0 && imported.TryFind("n:" + host, site, out t, out here));
-        var found = byName || (host.Length > 0 && imported.TryFind("a:" + (port is { } p ? PortKey(host, p) : host), site, out t, out here));
-        var byPrivateIp = !byName && IsPrivateIp(host);
+        // IP 로 적은 점프 서버는 주소로 먼저 찾는다. 이름이 그 IP 인 다른 서버(사설 IP 를 모르는 NAT 줄 등)로 찾아도 사설 IP 로 적은 것이다
+        var found = IsIpLiteral(host) ? ByAddress(out var t, out var here) || ByName(out t, out here) : ByName(out t, out here) || ByAddress(out t, out here);
+        var byPrivateIp = IsPrivateIp(host);
         if (found && here) return new JumpPick(t, true, byPrivateIp);
         var listed = ResolveJump(spec, site, existingSsh);
         return !found || listed is { SameSite: true, Target: not null } ? listed : new JumpPick(t, false, byPrivateIp);
+
+        bool ByName(out ImportedHost? x, out bool same) => imported.TryFind("n:" + spec, site, out x, out same) || (host.Length > 0 && imported.TryFind("n:" + host, site, out x, out same));
+        bool ByAddress(out ImportedHost? x, out bool same)
+        {
+            (x, same) = (null, false);
+            return host.Length > 0 && imported.TryFind("a:" + (port is { } p ? PortKey(host, p) : host), site, out x, out same);
+        }
     }
 
     /// <summary>고른 점프 서버를 얼마나 믿을 수 있는가: Exact = 같은 지점임이 확실함, Sure = 다른 지점이라는 근거가 없음, Unsure = 연결하되 체크를 끄고 알림, Other = 비움</summary>
     private enum JumpTrust { Exact, Sure, Unsure, Other }
 
-    private static bool IsPrivateIp(string address) => System.Net.IPAddress.TryParse(address, out _) && !IsPublicIp(address);
+    private static bool IsPrivateIp(string address) => IsIpLiteral(address) && !IsPublicIp(address);
 
     /// <summary>
     /// 표의 줄마다 고른 점프 서버를 모아 보고, 다른 지점의 것일 수 있는 연결을 가려낸다. 표의 줄과 목록의 호스트를 똑같이 본다
@@ -192,11 +199,11 @@ public static partial class ImportMerge
             return "R" + IpKey(h.PrivateAddress ?? p.Private ?? p.Public) + "|" + KnownSite(h).Ip;
         }
 
-        /// <summary>이 배스천 줄과 같은 목록의 호스트. 주소만 같고 이름이 다른 호스트는 다른 지점의 것일 수 있어, 이름이나 공인 IP 까지 같을 때만 같은 배스천으로 본다</summary>
+        /// <summary>이 배스천 줄과 같은 목록의 호스트. 주소만 같고 이름이 다른 호스트는 다른 지점의 것일 수 있어, 이름이나 공인 IP 까지 같을 때만 같은 배스천으로 본다. 이름이 없는 줄은 공인 IP 를 한쪽만 알 때(IsMaybeOtherBastion)만 빼고 같다고 본다</summary>
         private HostEntry? OwnListed(ImportedHost h)
         {
             var name = CleanText(h.Name).Trim();
-            return _findListed(h) is { } listed && (listed.Label.Trim().Equals(name, StringComparison.OrdinalIgnoreCase) || IsAddressName(name, h.Address)
+            return _findListed(h) is { } listed && ((!IsMaybeOtherBastion(h, listed) && (IsNamed(listed, name) || IsUnnamed(h)))
                 || (KnownSite(listed).Ip is { Length: > 0 } ip && ip == KnownSite(h).Ip)) ? listed : null;
         }
 
@@ -316,7 +323,7 @@ public static partial class ImportMerge
         {
             var self = new Server(t.Ip, t.Site, t.Name, t.Key, t.Row, null, Place: t.Place);
             foreach (var s in _byIp.GetValueOrDefault(t.Ip) ?? new List<Server>())
-                if (s.Listed == null && (s.Via == null || s.Via == t.Key) && AreDifferent(self, s) && KeyOf(_rows[s.Row], out _) != t.Key) { t.Overlap = true; return; }
+                if (s.Listed == null && (s.Via == null || s.Via == t.Key) && (AreDifferent(self, s) || (s.Site != t.Site && IsUnnamed(_rows[s.Row]))) && KeyOf(_rows[s.Row], out _) != t.Key) { t.Overlap = true; return; }
         }
 
         /// <summary>

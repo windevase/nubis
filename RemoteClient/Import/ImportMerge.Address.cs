@@ -56,6 +56,23 @@ public static partial class ImportMerge
             || SplitHostPort(name).Host.Equals(SplitHostPort(a).Host, StringComparison.OrdinalIgnoreCase);
     }
 
+    /// <summary>IP 를 그대로 적은 값인가 ("10.0.0.10" · "fe80::1"). "7" 처럼 숫자뿐인 이름은 아니다</summary>
+    private static bool IsIpLiteral(string s) => System.Net.IPAddress.TryParse(s, out _) && (s.Contains(':') || s.Count(c => c == '.') == 3);
+
+    /// <summary>
+    /// 이름을 모르는 줄인가 — 이름 칸이 비어 파서가 주소로 채웠거나, 이름 칸에 자기 주소를 적었다. 사설 IP 는 지점마다 겹치므로
+    /// 이런 이름은 서버를 구별하는 근거가 아니다 (주소로 채운 이름끼리 같아도 이름이 같은 것이 아니다)
+    /// </summary>
+    private static bool IsUnnamed(ImportedHost h) => CleanText(h.Name).Trim() is var name
+        && (name.Length == 0 || new[] { h.Address, h.PrivateAddress, h.PrivateIp, h.PublicIp, h.SharedPublicIp }.Any(a => IsAddressName(name, a ?? "")));
+
+    /// <summary>표의 줄과 목록의 호스트 · 다른 줄의 이름(name)이 같은가. 이름을 모르는 줄(IsUnnamed)은 어느 이름과도 같다고 보지 않는다</summary>
+    private static bool HasSameName(ImportedHost row, string name) => CleanText(row.Name).Trim().Equals(name.Trim(), StringComparison.OrdinalIgnoreCase) && !IsUnnamed(row);
+
+    /// <summary>이름이 자기 IP 일 뿐인가 — 점프 서버를 이름으로 찾을 때 쓰지 않는다. 이름으로 찾으면 사설 IP 로 적은 점프 서버가 다른 지점의 것인지 보지 않게 된다 (주소로는 찾는다)</summary>
+    private static bool IsOwnIp(string name, params string?[] addresses) =>
+        IpKey(SplitHostPort(name).Host) is var ip && IsIpLiteral(ip) && addresses.Any(a => a != null && IpKey(SplitHostPort(a).Host) == ip);
+
     /// <summary>
     /// IP · 호스트명에 쓸 수 있는 글자만 (공백·@·/ 등이 있으면 잘못 읽은 값). "-" 처럼 글자가 없거나 '-' 로 시작하면 주소가 아니다.
     /// 숫자와 점만 있으면 0~255 네 묶음이어야 한다 ("10.6.0.999" · "10.0.0" 은 오타)
