@@ -108,7 +108,13 @@ public partial class MainWindow
     /// </summary>
     private static void GuardHomeAndProtected(SftpClient c, string path, SftpFileAttributes attr, string verb)
     {
-        var home = c.WorkingDirectory;
+        var homes = new List<string> { c.WorkingDirectory };
+        if (c is SharedSftpClient { RunAsHome: { } runAsHome })   // sudo 탭: 로그인 계정과 바꾼 사용자의 홈을 모두. 서버의 계정 정보에서 온 경로라 링크일 수 있다
+        {
+            homes.Add(runAsHome);
+            try { homes.Add(c.Get(runAsHome).FullName); }
+            catch (Exception ex) when (ex is Renci.SshNet.Common.SftpPathNotFoundException or Renci.SshNet.Common.SftpPermissionDeniedException) { }
+        }
         var paths = new List<string> { path };
         if (!attr.IsSymbolicLink)
         {
@@ -121,7 +127,7 @@ public partial class MainWindow
             }
         }
         foreach (var p in paths)
-            if (McpSftpRules.ContainsHome(p, home))
+            if (homes.FirstOrDefault(h => McpSftpRules.ContainsHome(p, h)) is { } home)
                 throw new McpToolException($"홈 폴더나 홈 폴더를 품은 폴더는 {verb} 수 없습니다: {p} (홈 {home})");
     }
 

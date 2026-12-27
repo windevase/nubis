@@ -183,13 +183,13 @@ public partial class SftpPanel : UserControl
             throw new InvalidOperationException(L.T("터미널 연결을 기다리는 중입니다. 터미널이 다시 연결된 뒤 새로고침을 누르세요."));
         var old = _client;   // 터미널이 재연결돼 이미 끊긴 채널일 수 있다
         _client = null;
-        DisposeLater(old);
+        _ = DisposeLater(old);
 
         var client = await OpenClientAsync(auth);
         if (_closed)
         {
             // 연결하는 동안 패널이 닫힘 — Close 가 놓친 연결이므로 여기서 닫는다
-            DisposeLater(client);
+            _ = DisposeLater(client);
             throw new OperationCanceledException();
         }
         _client = client;
@@ -285,10 +285,10 @@ public partial class SftpPanel : UserControl
     }
 
     /// <summary>연결 닫기는 UI 스레드를 막지 않게 백그라운드에서 — 그 연결로 서버의 원본에 쓰는 중이면 끝난 뒤에</summary>
-    private static void DisposeLater(SftpClient? c)
+    private static Task DisposeLater(SftpClient? c)
     {
-        if (c == null) return;
-        Task.Run(async () =>
+        if (c == null) return Task.CompletedTask;
+        return Task.Run(async () =>
         {
             await ServerWriteGuard.App.FinishAsync(c);
             SshAuth.DisposeClient(c);

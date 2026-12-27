@@ -29,6 +29,7 @@ public sealed partial class SshSessionView
         var login = SudoLoginPassword;   // 키 암호로 쓴 비밀번호는 sudo 비밀번호가 아니다 — 빈 값 (MCP 경로는 입력 창이 없어 NOPASSWD·확인된 비밀번호만)
         var cached = _sftp!.CachedSudoPassword;
         // 비밀번호 입력 창은 띄우지 않는다 (MCP 경로) — 패널이 이미 확인한 비밀번호(또는 NOPASSWD)로만 연다
-        return (conn.User, runAs, () => SudoSftp.Open(shell, runAs, login, cached, _ => null).Client);
+        return (conn.User, runAs, () => SudoSftp.Open(shell, runAs, login, cached, _ =>
+            throw new InvalidOperationException("확인된 sudo 비밀번호가 없습니다. 앱의 SFTP 패널이 sudo 비밀번호를 묻고 있으면 사용자가 입력한 뒤 다시 시도하세요.")).Client);
     }
 }

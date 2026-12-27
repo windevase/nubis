@@ -25,6 +25,12 @@ public sealed class SharedSftpClient : SftpClient, ISharedConnection
     /// <summary>세션 공유가 가능한 SSH.NET 버전인가 (업데이트로 내부 구조가 바뀌었는지 테스트가 확인)</summary>
     public static bool Supported => SessionProperty is { GetMethod: not null, SetMethod: not null };
 
+    /// <summary>sudo 로 바꾼 사용자의 홈 (로그인 계정이면 null). sudo 는 작업 폴더를 바꾸지 않아 WorkingDirectory 는 로그인 계정의 홈이다</summary>
+    internal string? RunAsHome { get; set; }
+
+    /// <summary>이 클라이언트를 쓰는 사용자의 홈</summary>
+    internal static string HomeOf(SftpClient c) => (c as SharedSftpClient)?.RunAsHome ?? c.WorkingDirectory;
+
     private readonly object _borrowedSession;
     object ISharedConnection.SharedSession => _borrowedSession;
 

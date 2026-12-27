@@ -1,9 +1,12 @@
 using System;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using Renci.SshNet;
+using Renci.SshNet.Common;
 
 namespace Nubis;
 
@@ -12,7 +15,8 @@ namespace Nubis;
 /// 터미널의 SSH 연결 위에서 sudo 로 sftp-server 를 실행해 SFTP 를 연다 (SSH.NET 포크의 SftpServerCommand, 다시 인증하지 않음).
 ///  1) sudo -n 으로 비밀번호 없이 되는지 본다 (NOPASSWD).
 ///  2) 비밀번호가 필요하면 로그인 비밀번호 → (틀리면·없으면) 사용자 입력으로 sudo -k -S 를 확인한다.
-///     확인은 입력을 닫은 채로 해서, 틀려도 1번만 실패한다 (계정 잠금·sudo 실패 누적 방지). 틀리면 다시 보내지 않는다.
+///     확인은 입력을 닫은 채로 해서, 틀려도 1번만 실패한다 (계정 잠금·sudo 실패 누적 방지). 틀리면 같은 연결에서는 누가 부르든
+///     (패널 · MCP · 닫을 때의 업로드) 다시 보내지 않는다 (<see cref="Refused"/>).
 ///  3) 확인한 비밀번호를 sftp-server 앞에 한 줄 보내 연다. -k 로 sudo 캐시를 무시해 항상 비밀번호를 읽게 한다
 ///     (캐시가 있으면 sudo 가 묻지 않아 비밀번호 줄이 SFTP 데이터로 들어가 깨진다).
 /// sudo 권한 없이 su - (root 비밀번호)로 전환한 경우는 지원하지 않는다 — su 는 비밀번호에 tty 가 필요해 SFTP 데이터가 깨진다.
@@ -47,7 +51,7 @@ public static class SudoSftp
     public static string HomeCommand(string user) => HomeCommand(user, HomeTag);
 
     internal static string HomeCommand(string user, string tag) =>
-        $"h=$(getent passwd {Quote(user)} | cut -d: -f6) && printf '\\n{tag}%s\\n' \"$h\"";
+        "/bin/sh -c " + Quote($"h=$(getent passwd {Quote(user)} | cut -d: -f6) && printf '\\n{tag}%s\\n' \"$h\"");   // fish · csh 는 h=$(…) 를 모른다
 
     public static string ServerCommand(string server, string user, bool withPassword) =>
         withPassword ? $"sudo -k -S -p '' -u {Quote(user)} {Quote(server)}" : $"sudo -n -u {Quote(user)} {Quote(server)}";
@@ -112,18 +116,97 @@ public static class SudoSftp
         if (!SharedSftpClient.Supported || shell is not { IsConnected: true })
             throw new SudoException(L.T("터미널 연결을 공유할 수 없어 다른 사용자 권한으로 열 수 없습니다."));
 
+        return OpenOn(new Server(shell, c => Run(shell, c), (server, pw) => CheckPassword(shell, user, server, pw), (c, preamble) => OpenServer(shell, c, preamble)),
+            user, loginPassword, cachedPassword, askPassword);
+    }
+
+    /// <summary>서버와 주고받는 동작 (테스트에서 바꿔 끼움)</summary>
+    /// <param name="Connection">SSH 연결 — 틀린 비밀번호를 연결마다 기억한다</param>
+    /// <param name="Run">명령 실행</param>
+    /// <param name="Check">(sftp-server 경로, 비밀번호) 확인</param>
+    /// <param name="Start">(명령, 먼저 보낼 바이트) 로 SFTP 열기</param>
+    internal sealed record Server(object Connection, Func<string, (int Exit, string Output, string Error)> Run,
+        Func<string, string, (int Exit, string Output, string Error)> Check, Func<string, byte[]?, SftpClient> Start);
+
+    /// <summary>한 연결에서 sudo 가 거절한 (사용자, 비밀번호). 비밀번호는 연결마다 다른 키의 해시로만 남긴다</summary>
+    private sealed class Refused
+    {
+        private readonly byte[] _key = RandomNumberGenerator.GetBytes(32);
+        private readonly System.Collections.Generic.HashSet<string> _seen = [];
+        private string Of(string user, string password) => user + ":" + Convert.ToHexString(HMACSHA256.HashData(_key, Encoding.UTF8.GetBytes(password)));
+        public bool Has(string user, string password) => _seen.Contains(Of(user, password));
+        public void Add(string user, string password) => _seen.Add(Of(user, password));
+    }
+
+    private static readonly ConditionalWeakTable<object, Refused> RefusedOn = new();
+
+    /// <summary>비밀번호를 한 번 확인한다. 이 연결에서 이미 거절된 것이면 보내지 않고 null. 동시에 부르면 차례로 — 같은 비밀번호를 겹쳐 보내지 않게</summary>
+    private static (int Exit, string Output, string Error)? CheckOnce(Server on, string user, string server, string password)
+    {
+        var refused = RefusedOn.GetOrCreateValue(on.Connection);
+        lock (refused)
+        {
+            if (refused.Has(user, password)) return null;
+            try
+            {
+                var r = on.Check(server, password);
+                if (r.Exit != 0 && IsWrongPassword(r.Error)) refused.Add(user, password);
+                return r;
+            }
+            catch (SshOperationTimeoutException) { refused.Add(user, password); throw; }   // 보냈지만 답이 없다 — 틀렸을 수 있어 다시 보내지 않는다
+        }
+    }
+
+    /// <summary>채널을 열지 못했을 때 다시 해 보기까지의 시간 (테스트에서 줄임)</summary>
+    internal static TimeSpan ChannelRetryDelay = TimeSpan.FromSeconds(1);
+
+    /// <summary>첫 명령: 패널이 방금 닫은 SFTP 채널의 자리를 서버가 아직 비우지 않았으면(MaxSessions 2) 한 번 더. 아직 sudo 를 부르기 전이라 실패가 쌓이지 않는다</summary>
+    private static (int Exit, string Output, string Error) RunFirst(Server on, string command)
+    {
+        try { return on.Run(command); }
+        catch (SshException ex) when (ex is not (SshConnectionException or SshOperationTimeoutException))
+        {
+            Thread.Sleep(ChannelRetryDelay);
+            return on.Run(command);
+        }
+    }
+
+    /// <summary>sftp-server 는 입력이 바로 끝나면 아무것도 쓰지 않는다. 다른 글이 섞이면 SFTP 응답으로 읽혀 한참 기다리다 실패하므로 열지 않는다 (글은 보이지 않는다 — 무엇이 들었는지 모른다)</summary>
+    private static void RequireQuiet(string output)
+    {
+        if (output.Length > 0)
+            throw new SudoException(L.T("서버가 명령을 실행할 때 안내문을 함께 출력해 sudo 로 SFTP 를 열 수 없습니다. 서버의 PAM 안내문이나 셸 시작 파일(.bashrc 등)의 출력을 확인하세요."));
+    }
+
+    private static SudoException NoAnswer() => new(L.T("서버가 제때 응답하지 않아 sudo 로 SFTP 를 열지 못했습니다."));
+
+    internal static (SftpClient Client, string Home, string? Password) OpenOn(
+        Server on, string user, string loginPassword, string? cachedPassword, Func<string, string?> askPassword)
+    {
+        // SSH.NET 의 시간 초과 문구에는 실행한 명령 전체가 들어 있다
+        try { return OpenCore(on, user, loginPassword, cachedPassword, askPassword); }
+        catch (SshOperationTimeoutException) { throw NoAnswer(); }
+    }
+
+    private static (SftpClient Client, string Home, string? Password) OpenCore(
+        Server on, string user, string loginPassword, string? cachedPassword, Func<string, string?> askPassword)
+    {
         var nonce = Convert.ToHexString(RandomNumberGenerator.GetBytes(8));
         var serverTag = $"NUBIS_SFTP_{nonce}=";
         var homeTag = $"NUBIS_HOME_{nonce}=";
-        var serverRun = Run(shell, FindServerCommand(serverTag));
+        var serverRun = RunFirst(on, FindServerCommand(serverTag));
         var server = ParseServerPath(serverRun.Exit, serverRun.Output, serverTag)
             ?? throw new SudoException(L.T("서버에서 sftp-server 를 찾지 못했습니다."));
-        var homeRun = Run(shell, HomeCommand(user, homeTag));
+        var homeRun = on.Run(HomeCommand(user, homeTag));
         var home = ParseHomePath(homeRun.Exit, homeRun.Output, user, homeTag);
 
         // 1) 비밀번호 없이
-        var probe = Run(shell, WithNeutralLocale(ProbeCommand(user, server)));
-        if (probe.Exit == 0) return (OpenServer(shell, WithNeutralLocale(ServerCommand(server, user, false)), null), home, null);
+        var probe = on.Run(WithNeutralLocale(ProbeCommand(user, server)));
+        if (probe.Exit == 0)
+        {
+            RequireQuiet(probe.Output);
+            return (Start(ServerCommand(server, user, false), null), home, null);
+        }
         if (!NeedsPassword(probe.Error)) throw new SudoException(Explain(probe.Error));
 
         // 2) 비밀번호 확인: 저장해 둔 것 → 로그인 비밀번호 → 사용자 입력 (각각 한 번씩만)
@@ -132,8 +215,8 @@ public static class SudoSftp
         foreach (var candidate in new[] { cachedPassword, loginPassword }.Distinct())
         {
             if (string.IsNullOrEmpty(candidate) || HasNewline(candidate)) continue;
-            var r = CheckPassword(shell, user, server, candidate);
-            if (r.Exit == 0) { password = candidate; break; }
+            if (CheckOnce(on, user, server, candidate) is not { } r) { lastError = ""; continue; }
+            if (r.Exit == 0) { RequireQuiet(r.Output); password = candidate; break; }
             lastError = r.Error;
             if (!IsWrongPassword(r.Error)) throw new SudoException(Explain(r.Error));
         }
@@ -142,15 +225,23 @@ public static class SudoSftp
             var typed = askPassword(lastError == null ? "" : L.T("sudo 비밀번호가 틀렸습니다."))
                 ?? throw new SudoException(L.T("sudo 비밀번호 입력이 취소되었습니다."));
             if (HasNewline(typed)) throw new SudoException(L.T("sudo 비밀번호에 줄바꿈 문자를 사용할 수 없습니다."));
-            var r = CheckPassword(shell, user, server, typed);
+            if (CheckOnce(on, user, server, typed) is not { } r) throw new SudoException(L.T("sudo 비밀번호가 틀렸습니다."));
             if (r.Exit != 0) throw new SudoException(Explain(r.Error));
+            RequireQuiet(r.Output);
             password = typed;
         }
 
         // 3) 확인한 비밀번호를 앞에 보내고 sftp-server 실행
         var preamble = Encoding.UTF8.GetBytes(password + "\n");
-        try { return (OpenServer(shell, WithNeutralLocale(ServerCommand(server, user, true)), preamble), home, password); }
+        try { return (Start(ServerCommand(server, user, true), preamble), home, password); }
         finally { CryptographicOperations.ZeroMemory(preamble); }
+
+        SftpClient Start(string command, byte[]? first)
+        {
+            var client = on.Start(WithNeutralLocale(command), first);
+            if (client is SharedSftpClient shared) shared.RunAsHome = home;
+            return client;
+        }
     }
 
     private static SftpClient OpenServer(SshClient shell, string command, byte[]? preamble)
@@ -162,7 +253,8 @@ public static class SudoSftp
         }
         catch (SharedSftpClient.ServerCommandException ex)
         {
-            throw new SudoException(ex.ServerError is { Length: > 0 } err ? Explain(err) : L.F("sudo 실패: {0}", ex.Message));
+            throw ex.ServerError is not { Length: > 0 } && ex.InnerException is SshOperationTimeoutException ? NoAnswer()
+                : new SudoException(ex.ServerError is { Length: > 0 } err ? Explain(err) : L.F("sudo 실패: {0}", ex.Message));
         }
     }
 

@@ -214,6 +214,8 @@ public static class ClaudeGuard
             if (Path.GetDirectoryName(dir) is not { Length: > 0 } parent || ToRulePath(dir) is not { } plugins) continue;
             if ($"Edit({plugins}/**)" is var rule && !rules.Contains(rule)) rules.Add(rule);
             if (mayOpen) AddLinkTargets(rules, parent, new[] { Path.GetFileName(dir) + "/**" });
+            // 열지 않는 네트워크 드라이브(Z:\)는 연결된 공유의 이름으로도 — 이름은 이 PC 가 안다
+            else if (DataDirGuard.ShareOf(dir) is { } share && ToRulePath(share) is { } unc && $"Edit({unc}/**)" is var shareRule && !rules.Contains(shareRule)) rules.Add(shareRule);
         }
         // 셸로 앱 settings.json 을 고치는 것도 막는다 — Nubis 경로가 들어간 명령 · 작업 폴더(<data>\claude)에서 본 상위 폴더만 (2차 안전장치)
         foreach (var pat in new[] { "*Nubis*settings.json*", "*../settings.json*", @"*..\settings.json*" })

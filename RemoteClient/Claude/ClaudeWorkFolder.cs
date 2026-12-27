@@ -25,8 +25,21 @@ internal static partial class ClaudeWorkFolder
     /// <param name="Unverified">지금은 아니지만 예전에 심어 뒀을 수 있어 사용자가 확인해야 하는 파일</param>
     /// <param name="UserConfig">지금 다른 사용자가 고칠 수 있는 사용자 전체 Claude 설정 (~/.claude) — 작업 폴더 설정을 읽지 않고 띄워도 읽힌다</param>
     /// <param name="NeedsReview">내용 확인이 아직 끝나지 않았는지</param>
-    internal sealed record Result(List<string> Open, List<string> Unverified, List<string> UserConfig, bool NeedsReview)
+    /// <param name="Unchecked"><paramref name="UserConfig"/> 중 다른 사용자가 고칠 수 있어서가 아니라 보지 않아서 알리는 것 (<see cref="PluginFolders.Unopened"/> · <see cref="PluginFolders.TooMany"/>)</param>
+    internal sealed record Result(List<string> Open, List<string> Unverified, List<string> UserConfig, bool NeedsReview, List<string> Unchecked)
     {
+        /// <summary>사용자 전체 설정(<see cref="UserConfig"/>) 경고의 문구와 목록. 알릴 것이 없으면 null</summary>
+        public (string Text, string Detail)? UserConfigWarning()
+        {
+            if (UserConfig.Count == 0) return null;
+            var open = UserConfig.Except(Unchecked, StringComparer.OrdinalIgnoreCase).ToList();
+            if (open.Count == 0)
+                return (L.T("Claude 사용자 설정(settings.json 의 env)에 적힌 플러그인 폴더 중 아래의 것은 안전한지 확인하지 않았습니다. 네트워크에 있는 폴더는 여는 것만으로 그 서버에 내 Windows 자격 증명이 나갈 수 있어, 누가 적었든 열지 않고 늘 알립니다. settings.json 이 보이면 폴더를 너무 많이 적어 일부만 본 것입니다. 다른 사용자가 고칠 수 있다고 확인된 것은 아닙니다.\n\n시작하면 Claude 가 이 폴더의 플러그인을 내 권한으로 실행할 수 있습니다. 직접 적은 폴더일 때만 계속하세요. 직접 쓰는 공유라면 설정 파일 대신 Windows 환경 변수로 정하면 Nubis 가 권한을 확인합니다.\n\n시작할까요?"),
+                    string.Join("\n", Unchecked));
+            return (L.T("이 PC 의 다른 사용자가 내 계정의 Claude 설정 폴더를 고칠 수 있습니다. 거기에 심어 둔 명령이 내 권한으로 실행될 수 있고, Nubis 밖에서 쓰는 Claude 에도 적용됩니다. 폴더 권한을 먼저 고치는 것이 안전합니다.\n\n그래도 시작할까요?"),
+                string.Join("\n", Unchecked.Count == 0 ? open : open.Append("").Append(L.T("열지 않아 확인하지 못한 플러그인 폴더 (settings.json 의 env):")).Concat(Unchecked)));
+        }
+
         /// <summary>작업 폴더의 설정·지침을 읽어도 되는가</summary>
         public bool Clean => Open.Count == 0 && Unverified.Count == 0;
     }
@@ -188,7 +201,9 @@ internal static partial class ClaudeWorkFolder
         }
         else if (unknown)
             unverified.AddRange(files.Where(f => IsProjectSettings(workDir, f) && RunsCode(f)));   // 폴더 리디렉션된 기본 위치
-        return new Result(Unique(open), Unique(unverified.Except(open, StringComparer.OrdinalIgnoreCase)), Unique(UserConfigConcerns(userConfigDir).Concat(PluginDirConcerns(pluginDirs))), strict || unknown);
+        var exposed = Unique(UserConfigConcerns(userConfigDir).Concat(PluginDirConcerns(pluginDirs)));
+        var notSeen = Unique((pluginDirs.TooMany is { } file ? pluginDirs.Unopened.Append(file) : pluginDirs.Unopened).Except(exposed, StringComparer.OrdinalIgnoreCase));
+        return new Result(Unique(open), Unique(unverified.Except(open, StringComparer.OrdinalIgnoreCase)), exposed.Concat(notSeen).ToList(), strict || unknown, notSeen);
     }
 
     /// <summary>
@@ -309,13 +324,12 @@ internal static partial class ClaudeWorkFolder
         return Unique(open);
     }
 
-    /// <summary>환경 변수로 정한 플러그인 폴더에서 지금 다른 사용자가 고칠 수 있는 것 (<see cref="UserConfigConcerns"/> 와 같은 규칙. 기본 플러그인 폴더의 몫을 쓰지 않게 따로 훑는다)</summary>
+    /// <summary>환경 변수로 정한 플러그인 폴더에서 지금 다른 사용자가 고칠 수 있는 것 (<see cref="UserConfigConcerns"/> 와 같은 규칙. 열지 않는 것은 부르는 쪽이 따로 알린다. 기본 플러그인 폴더의 몫을 쓰지 않게 따로 훑는다)</summary>
     private static List<string> PluginDirConcerns(PluginFolders plugins)
     {
         var closed = plugins.Dirs.Where(d => !DataDirGuard.CanEnter(d)).ToList();
         var roots = plugins.Dirs.Except(closed).Where(Directory.Exists).ToList();
-        var open = plugins.Unopened.Concat(closed).ToList();
-        if (plugins.TooMany != null) open.Add(plugins.TooMany);
+        var open = closed.ToList();
         if (roots.Count == 0) return open;
         // 시작할 때 실행되는 것은 폴더가 아무리 많아도 빠지지 않게 먼저 본다
         open.AddRange(roots.SelectMany(r => PluginFiles.Select(f => Path.Combine(r, f))).Where(p => DataDirGuard.CanEnter(p) && Exists(p) && OthersCanChange(p)));
