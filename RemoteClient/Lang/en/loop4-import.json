@@ -1,5 +1,6 @@
 {
   "점프 서버 '{0}' 에 맞는 서버가 여러 곳에 있어 비워 둡니다.": "Several sites have a server matching jump host '{0}', so it is left empty.",
+  "{0}: 점프 서버 '{1}' 에 맞는 서버가 여러 곳에 있어 비워 두었습니다.": "{0}: several sites have a server matching jump host '{1}'; left empty.",
   "목록의 '{0}' 와 사설 IP 는 같지만 공인 IP 가 달라 다른 서버로 봅니다. 같은 서버면 선택을 해제하세요.": "It has the same private IP as '{0}' in the list but a different public IP, so it is treated as another server. Uncheck it if it is the same server.",
   "목록의 '{0}' 와 사설 IP 는 같지만 같은 서버인지 알 수 없어 새 호스트로 봅니다. 같은 서버면 선택을 해제하세요.": "It has the same private IP as '{0}' in the list, but it can't be told whether it is the same server, so it is treated as a new host. Uncheck it if it is the same server.",
   "목록의 '{0}' 와 이름·사설 IP 가 같고 공인 IP 만 다릅니다. 같은 서버일 수 있으니 다른 서버일 때만 등록하세요.": "It has the same name and private IP as '{0}' in the list and only the public IP differs. It may be the same server, so add it only if it is a different one.",

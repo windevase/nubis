@@ -128,16 +128,19 @@ public static partial class ImportMerge
 
     /// <summary>
     /// 이름 · 주소 → 처음 넣은 값 (대소문자 무시). 같은 이름 · 주소가 공인 IP 가 다른 여러 곳에 있으면 찾는 쪽과 같은 곳의 값을 고르고,
-    /// 같은 곳의 값이 없으면 고르지 않는다 (사설 IP 가 겹치는 다른 곳의 점프 서버로 연결해 그곳의 서버에 로그인하지 않게)
+    /// 같은 곳의 값이 없으면 고르지 않는다 (사설 IP 가 겹치는 다른 곳의 점프 서버로 연결해 그곳의 서버에 로그인하지 않게).
+    /// 이름으로 찾을 때(address 를 넣음)는 접속 주소가 다르면 공인 IP 를 몰라도 여러 곳으로 본다 — 한 서버를 사설 주소와 그 공인 주소로 두 번 적은 것이 분명하면 한 곳
     /// </summary>
     private sealed class SiteMap<T> where T : class
     {
-        private readonly Dictionary<string, (T Value, Site Site, bool Ambiguous)> _first = new(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, (T Value, Site Site, string? Address, bool Ambiguous)> _first = new(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, T> _bySite = new(StringComparer.OrdinalIgnoreCase);
 
-        public void Add(string key, Site site, T value)
+        public void Add(string key, Site site, T value, string? address = null)
         {
-            if (!_first.TryGetValue(key, out var f)) _first[key] = (value, site, false);
+            if (!_first.TryGetValue(key, out var f)) _first[key] = (value, site, address, false);
+            else if (!f.Ambiguous && address != f.Address && !(site.Ip.Length > 0 && site.Ip == f.Site.Ip && (address == site.Ip || f.Address == site.Ip)))
+                _first[key] = f with { Ambiguous = true };
             else if (!f.Ambiguous && site.Ip.Length > 0)
             {
                 // 처음 값의 공인 IP 를 모르면 다음에 나온 공인 IP 를 기억해 뒤의 값과 비교한다
@@ -170,7 +173,7 @@ public static partial class ImportMerge
             {
                 if (e.Protocol != Protocol.Ssh) continue;
                 var site = KnownSite(e);
-                _label.Add(e.Label.Trim(), site, e);
+                _label.Add(e.Label.Trim(), site, e, IpKey(e.EffectiveAddress));
                 foreach (var a in Addresses(e, sharedIps))
                 {
                     _addr.Add(a, site, e);

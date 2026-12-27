@@ -66,6 +66,7 @@ public static partial class ImportMerge
         var rowPorts = new IpOwners();
         var ports = rowPorts;
         var written = new Dictionary<string, HashSet<(int Port, string Server)>>(StringComparer.Ordinal);   // 공인 IP → 표에 적힌 포트들
+        var blank = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);   // 공인 IP → 포트를 적지 않은 서버(사설 IP)들
         var notNat = new HashSet<string>(StringComparer.Ordinal);       // 포트로 나눠 쓰지 않는 공인 IP
         var customPort = new HashSet<string>(StringComparer.Ordinal);   // 22 · 3389 가 아닌 포트가 있는 공인 IP
         int? WrittenPort(ImportedHost h) => h.Port ?? SplitHostPort(h.Address).Port;
@@ -85,10 +86,15 @@ public static partial class ImportMerge
                 set.Add((port, p.Private ?? ""));
                 AddPort(p.Public, port, p.Private ?? "");
             }
-            else if (p.Private != null && p.Private != p.Public) notNat.Add(p.Public);   // 외부 포트를 모르는 서버
+            else if (p.Private != null && p.Private != p.Public)   // 외부 포트를 모르는 서버
+            {
+                notNat.Add(p.Public);
+                if (!blank.TryGetValue(p.Public, out var servers)) blank[p.Public] = servers = new HashSet<string>(StringComparer.Ordinal);
+                servers.Add(p.Private);
+            }
             else AddPort(p.Public, InferProtocol(h) == Protocol.Rdp ? d.RdpPort : d.SshPort, p.Private ?? "");
         }
-        var natTables = written.Where(x => LooksLikeNatPorts(x.Value)).Select(x => x.Key).ToHashSet(StringComparer.Ordinal);
+        var natTables = written.Where(x => LooksLikeNatPorts(x.Value, blank.GetValueOrDefault(x.Key)?.Count ?? 0)).Select(x => x.Key).ToHashSet(StringComparer.Ordinal);
 
         var listIps = new IpOwners();
         ports = new IpOwners();   // 목록의 호스트끼리만 — 표의 줄과는 아래에서 IsOtherServer 로 비교한다
@@ -119,11 +125,17 @@ public static partial class ImportMerge
         foreach (var h in list)
         {
             var p = PairOf(h);
-            if (p is { Private: not null, PublicFirst: true } && PortTaken(h, p)) notNat.Add(p.Public);
+            if (p is not { Private: not null, PublicFirst: true }) continue;
+            if (PortTaken(h, p)) notNat.Add(p.Public);
+            // 바꾼 포트가 서버 자신의 포트로 이미 등록돼 있으면 표의 포트 열은 외부 포트가 아니다
+            if (WrittenPort(h) is not (null or 22 or 3389) && ListedByPrivate(h, p)) { notNat.Add(p.Public); natTables.Remove(p.Public); }
         }
+        // 목록에 이 줄의 사설 IP · 포트로 접속하는 호스트가 있는가
+        bool ListedByPrivate(ImportedHost h, IpPair p) => WrittenPort(h) is { } port && p.Private is { } own
+            && portUsers.GetValueOrDefault(PortKey(own, port))?.Exists(e => IpKey(e.EffectiveAddress) == own) == true;
         // 외부 포트로 접속하는 줄인가: NAT 표의 줄이거나, 목록에 이미 이 공인 IP · 포트로만 등록된 서버 (NAT 표의 한 줄만 다시 가져옴)
         bool IsNatRow(ImportedHost h, IpPair p) => WrittenPort(h) is { } port
-            && !rowPorts.IsShared(PortKey(p.Public, port)) && !PortTaken(h, p)
+            && !rowPorts.IsShared(PortKey(p.Public, port)) && !PortTaken(h, p) && !ListedByPrivate(h, p)
             && (natTables.Contains(p.Public) || (customPort.Contains(p.Public) && !notNat.Contains(p.Public))
                 || (port is not (22 or 3389) && portUsers.GetValueOrDefault(PortKey(p.Public, port))?.Exists(e => Addresses(e).All(a => IpKey(a) == p.Public)) == true));
         for (var i = 0; i < list.Count; i++)
@@ -162,13 +174,13 @@ public static partial class ImportMerge
     }
 
     /// <summary>
-    /// 한 공인 IP 에 적힌 포트들만으로 NAT 포트 표라고 볼 수 있는가: 22 · 3389 가 아닌 서로 다른 포트가 둘 이상이고, 그 수가 포트를 적은 줄의 절반을 넘을 때.
-    /// (서버마다 같은 포트를 쓰는데 몇 대만 바꾼 표는 아니다)
+    /// 한 공인 IP 에 적힌 포트들만으로 NAT 포트 표라고 볼 수 있는가: 22 · 3389 가 아닌 서로 다른 포트가 둘 이상이고, 그 수가 그 공인 IP 를 쓰는 줄 전체의 절반을 넘을 때.
+    /// (서버마다 같은 포트를 쓰는데 몇 대만 바꾼 표는 아니다 — 기본 포트는 22 로 적든 비워 두든 마찬가지). blank = 포트를 적지 않은 서버 수
     /// </summary>
-    private static bool LooksLikeNatPorts(HashSet<(int Port, string Server)> written)
+    private static bool LooksLikeNatPorts(HashSet<(int Port, string Server)> written, int blank)
     {
         var custom = written.Select(x => x.Port).Where(x => x is not (22 or 3389)).Distinct().Count();
-        return custom >= 2 && custom * 2 > written.Count;
+        return custom >= 2 && custom * 2 > written.Count + blank;
     }
 
     /// <summary>
