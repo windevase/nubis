@@ -348,7 +348,8 @@ public class KubectlArgsTests
             var link = System.IO.Path.Combine(root, "link");
             var psi = new System.Diagnostics.ProcessStartInfo("cmd.exe", $"/c mklink /J \"{link}\" \"{secret}\"") { CreateNoWindow = true, UseShellExecute = false };
             using (var p = System.Diagnostics.Process.Start(psi)!) p.WaitForExit();
-            if (System.IO.Directory.Exists(link)) Assert.NotNull(KubectlArgs.FileArgReason(link, dirs));
+            if (!System.IO.Directory.Exists(link)) { TestEnvironment.CannotRun("정션을 만들 수 없음"); return; }
+            Assert.NotNull(KubectlArgs.FileArgReason(link, dirs));
         }
         finally
         {

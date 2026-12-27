@@ -20,11 +20,14 @@ internal sealed class KubeOutputMask
     private const int MinPiece = 4, MinPassword = 6;
     // 찾을 글자의 수. 정상 kubeconfig 는 주소가 한두 개다 — 일부러 많이 넣어 출력 한 줄마다 (시작은 UI 스레드에서) 오래 걸리게 하지 못하게
     private const int MaxForms = 5000;
+    // 훑는 노드의 수 (별칭으로 다시 만난 것도 센다). 정상 kubeconfig 는 context 가 수백 개여도 수만 안쪽이다
+    private const int MaxVisits = 200_000;
 
     private static readonly Regex UrlUser = new(@"://[^\s""'/?#]*@", RegexOptions.CultureInvariant);
-    private static readonly Regex UrlAccount = new(@"://([^\s""'/?#]*)@([A-Za-z0-9.\-_:\[\]%]*)", RegexOptions.CultureInvariant);
+    private static readonly Regex UrlAccount = new(@"://([^\s""'/?#]*)@([A-Za-z0-9.\-_:\[\]%\u0080-\uFFFF]*)", RegexOptions.CultureInvariant);
     // Go 의 주소 해석 오류는 비밀번호의 일부만 따로 찍기도 한다: invalid port ":S3r" after host · invalid URL escape "%xy"
     private static readonly Regex GoParts = new(@"(invalid port|invalid URL escape) (?:""(?:[^""\\]|\\.)*""|\S+)", RegexOptions.CultureInvariant);
+    // Kubectl.ReadCappedAsync 가 자른 자리와 그 앞뒤 줄
     private static readonly Regex Clip = new(@"[^\n]*(\n\.\.\. \(출력이 길어 가운데 \d+자 생략\) \.\.\.\n)[^\n]*", RegexOptions.CultureInvariant);
 
     // 주소 전체 (표준 출력에도 적용) 와, 오류에만 적용하는 비밀번호 조각. 긴 것부터
@@ -32,6 +35,10 @@ internal sealed class KubeOutputMask
     private readonly HashSet<string> _seenUrls = new(StringComparer.Ordinal), _seenPieces = new(StringComparer.Ordinal);
     // 주소에 든 계정 (Go 가 쓰는 모양으로 맞춘 것). 비밀번호가 없는 계정은 흔한 이름(git 등)과 겹칠 수 있어 "계정@호스트" 로 둔다
     private readonly HashSet<string> _accounts = new(StringComparer.Ordinal);
+    // 이미 본 노드 (참조 기준 — YamlNode 의 Equals 는 값을 재귀로 비교한다). 별칭을 겹쳐 쓰면 같은 노드를 지수로 다시 만난다.
+    // 스칼라는 어느 키의 값인지에 따라 주소로 볼지가 달라져 (x: &u "a:pw@h" … server: *u) 두 경우를 따로 센다
+    private readonly HashSet<YamlNode> _seenNodes = new(ReferenceEqualityComparer.Instance), _seenServers = new(ReferenceEqualityComparer.Instance);
+    private int _visits;
     private bool _tooMany;
 
     private KubeOutputMask() { }
@@ -48,21 +55,25 @@ internal sealed class KubeOutputMask
         return mask;
     }
 
-    /// <summary>표준 출력: 주소에 든 것만 바꾼다 — JSON 으로 해석하는 값이라 비밀번호와 같은 낱말까지 바꾸지 않는다</summary>
-    public string Output(string text)
+    /// <summary>
+    /// 표준 출력: 주소에 든 것만 바꾼다 — JSON 으로 해석하는 값이라 비밀번호와 같은 낱말까지 바꾸지 않는다.
+    /// truncated: Error 와 같다 (잘린 JSON 은 이미 해석할 수 없다)
+    /// </summary>
+    public string Output(string text, bool truncated = false)
     {
-        if (_tooMany) return text.Contains('@') ? TooManyText : text;
+        if (_tooMany) return truncated || text.Contains('@') ? TooManyText : text;
+        if (truncated && _urls.Count > 0) text = Clip.Replace(text, "$1");
         text = Replace(text, _urls);
         return _accounts.Count == 0 ? text : UrlAccount.Replace(text, m =>
         {
             var account = Account(m.Groups[1].Value);
-            return _accounts.Contains(account) || _accounts.Contains(account + "@" + m.Groups[2].Value.ToLowerInvariant())
+            return _accounts.Contains(account) || _accounts.Contains(account + "@" + Host(m.Groups[2].Value))
                 ? $"://{Hidden}@{m.Groups[2].Value}" : m.Value;
         });
     }
 
     /// <summary>다 가릴 수 없으면 조용히 덜 가리지 않고 출력을 보이지 않는다</summary>
-    private static string TooManyText => L.T("kubeconfig 에 계정이 든 주소가 너무 많아 비밀번호를 모두 가릴 수 없습니다. kubectl 출력을 표시하지 않습니다.");
+    private static string TooManyText => L.T("kubeconfig 가 너무 크거나 계정이 든 주소가 너무 많아 비밀번호를 모두 가릴 수 없습니다. kubectl 출력을 표시하지 않습니다.");
 
     /// <summary>오류 출력. truncated: 가운데를 잘랐다 — 잘린 자리에 걸친 줄에는 비밀번호의 일부만 남을 수 있어 그 줄을 버린다</summary>
     public string Error(string text, bool truncated = false)
@@ -85,7 +96,9 @@ internal sealed class KubeOutputMask
 
     private void Collect(YamlNode node, string? key)
     {
-        if (_tooMany) return;
+        if (_tooMany || (_tooMany = ++_visits > MaxVisits)) return;
+        var server = key is "server" or "proxy-url";
+        if (!(server && node is YamlScalarNode ? _seenServers : _seenNodes).Add(node)) return;
         switch (node)
         {
             case YamlMappingNode map:
@@ -103,7 +116,7 @@ internal sealed class KubeOutputMask
                     while (start > 0 && (char.IsAsciiLetterOrDigit(value[start - 1]) || value[start - 1] is '+' or '.' or '-')) start--;
                     AddUrl(value[start..(sep + 3)], value[(sep + 3)..].TrimEnd());
                 }
-                else if (key is "server" or "proxy-url") AddUrl("", value.Trim());
+                else if (server) AddUrl("", value.Trim());
                 break;
         }
     }
@@ -156,7 +169,7 @@ internal sealed class KubeOutputMask
         var colon = user.IndexOf(':');
         if (colon < 0 || colon == user.Length - 1)
         {
-            _accounts.Add(Account(user) + "@" + authority[(at + 1)..].ToLowerInvariant());
+            _accounts.Add(Account(user) + "@" + Host(authority[(at + 1)..]));
             return;
         }
         _accounts.Add(Account(user));
@@ -177,6 +190,9 @@ internal sealed class KubeOutputMask
         var colon = user.IndexOf(':');
         return colon < 0 ? Encode(Decode(user), GoUser) : Encode(Decode(user[..colon]), GoUser) + ":" + Encode(Decode(user[(colon + 1)..]), GoUser);
     }
+
+    /// <summary>비교할 호스트 — 경로가 있으면 Go 는 한글 도메인도 %ED… 로 다시 쓴다</summary>
+    private static string Host(string host) => Encoding.UTF8.GetString(Decode(host)).ToLowerInvariant();
 
     // 글자가 아니라 바이트로 푼다 — UTF-8 이 아닌 %FF 도 Go 와 같게
     private static byte[] Decode(string text)

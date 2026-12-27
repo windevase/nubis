@@ -853,10 +853,10 @@ public static class Kubectl
         var error = await errTask.ConfigureAwait(false);
         var (outText, errText) = (output.Text, error.Text);
         // kubectl 은 잘못된 proxy-url · server 를 오류에 원문 그대로 찍는다 — 결과는 화면 · Claude · 로그로 가므로 비밀번호를 여기서 가린다
-        if (errText.Length > 0 || outText.Contains('@'))
+        if (errText.Length > 0 || output.Truncated || outText.Contains('@'))   // 잘렸으면 @ 없이 비밀번호의 앞부분만 남았을 수 있다
         {
             var mask = KubeOutputMask.For(cluster.Kubeconfig);
-            (outText, errText) = (mask.Output(outText), mask.Error(errText, error.Truncated));
+            (outText, errText) = (mask.Output(outText, output.Truncated), mask.Error(errText, error.Truncated));
         }
         return new Result(timedOut ? -1 : p.ExitCode, outText, errText, timedOut) { Truncated = output.Truncated };
     }
