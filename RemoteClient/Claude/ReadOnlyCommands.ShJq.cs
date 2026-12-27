@@ -69,6 +69,9 @@ public static partial class ReadOnlyCommands
         private static readonly Regex PosixClassRx = new(
             @"\G\[:\^?(?:alnum|alpha|ascii|blank|cntrl|digit|graph|lower|print|punct|space|upper|word|xdigit):\]", RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
+        /// <summary>글자 묶음 안의 \x1f</summary>
+        private static readonly Regex HexEscapeRx = new(@"\G\\x[0-9A-Fa-f]{2}", RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
         private enum Kind { End, Number, Field, Word, Op, Quote, Literal, Open, Close, EndQuote }   // Open · Close 는 "\(…)" 의 괄호
 
         private readonly string _p;
@@ -454,7 +457,10 @@ public static partial class ReadOnlyCommands
                             {
                                 if (PosixClassRx.Match(r, i) is { Success: true } posix) { i += posix.Length - 1; continue; }
                                 if (r[i] is '[' or '&') return false;
-                                if (r[i] == '\\') i++;
+                                if (r[i] != '\\') continue;
+                                // \c] 는 제어 문자 하나라 ] 까지 먹는다 — 한 글자(\x 는 두 자리)로 끝나는 것이 분명한 이스케이프만 받는다
+                                if (HexEscapeRx.Match(r, i) is { Success: true } hex) { i += hex.Length - 1; continue; }
+                                if (++i >= r.Length || !("dDwWsSntrhHfvae".Contains(r[i]) || (char.IsAscii(r[i]) && !char.IsAsciiLetterOrDigit(r[i])))) return false;
                             }
                             if (i >= r.Length) return false;
                             last = true;
