@@ -10,7 +10,8 @@ public static partial class ReadOnlyCommands
 {
     /// <summary>
     /// awk · gawk · mawk 의 인자 전체. 옵션은 -F 구분자 · -v 변수만 (-f 프로그램 파일, -i/-l 확장, -o/-p/-d 파일 쓰기 등 거부).
-    /// 프로그램 뒤의 이름=값 은 파일이 아니라 대입이라 거부한다 (NF=999999999 는 칸을 그만큼 만든다)
+    /// 프로그램 뒤의 이름=값 은 파일이 아니라 대입이라 거부한다 (NF=999999999 는 칸을 그만큼 만든다).
+    /// 프로그램 뒤의 - 로 시작하는 인자도 거부한다: BusyBox 1.27 까지는 거기서도 옵션을 읽어 -f파일 을 프로그램으로 실행한다
     /// </summary>
     private static bool ShAwkOk(List<string> a)
     {
@@ -25,7 +26,7 @@ public static partial class ReadOnlyCommands
             i++;
         }
         if (i >= a.Count) return false;
-        return !a.Any(AwkRawDanger) && !a.Skip(i + 1).Any(x => AwkOperandAssignRx.IsMatch(x)) && new AwkSimpleProgram(a[i]).Ok();
+        return !a.Any(AwkRawDanger) && !a.Skip(i + 1).Any(x => (x.Length > 1 && x[0] == '-') || AwkOperandAssignRx.IsMatch(x)) && new AwkSimpleProgram(a[i]).Ok();
     }
 
     /// <summary>-v 로 넣을 수 있는 변수: 소문자나 _ 로 시작하는 사용자 변수와 구분자 (NF · RS 등 내장 변수는 아니다)</summary>
@@ -72,6 +73,12 @@ public static partial class ReadOnlyCommands
     private static readonly Regex AwkWideFormatRx = new(@"%[-+ #0'.]*(?:[0-9]*\.)?(?:\*|[0-9]{4})", RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
     /// <summary>
+    /// printf 형식에 쓸 수 있는 %: %% 와 [부호 하나][너비 1~3자리][.정밀도 0~3자리]변환. 위치 지정(%1$999999d) · 인자 너비(%1*d) · 길이 글자(%l999999d) ·
+    /// 숫자 뒤의 두 번째 플래그(%5 999999d)는 gawk 가 뒤의 수를 다시 너비로 읽으므로, 막을 꼴을 늘리지 않고 이 꼴만 받는다
+    /// </summary>
+    private static readonly Regex AwkFormatRx = new(@"^(?:[^%]|%%|%[-+ 0]?(?:[1-9][0-9]{0,2})?(?:\.[0-9]{0,3})?[disfFeEgGcxXou])*\z", RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
+    /// <summary>
     /// 자동 승인하는 awk 프로그램의 전부. 여기 없는 것은 모두 승인 창이다 — 토큰만 나눠 아는 낱말인지 보던 방식은 gawk · mawk 가
     /// 같은 / 를 정규식 또는 나눗셈으로 다르게 읽는 자리마다 코드가 문자열로 숨었다 (1 /="/ … · length /"/ … · [[:alpha:]/]).
     /// <code>
@@ -113,7 +120,13 @@ public static partial class ReadOnlyCommands
         private int _i;
         private int _depth;
 
+        private int _rules;
+        private bool _reads;
+
         public AwkSimpleProgram(string program) => _p = program;
+
+        /// <summary>문법에 맞고 규칙이 BEGIN 하나뿐이라 입력을 읽지 않는다</summary>
+        public bool OnlyBegin() => Ok() && _rules == 1 && !_reads;
 
         public bool Ok()
         {
@@ -173,7 +186,10 @@ public static partial class ReadOnlyCommands
         private bool Rule(out bool action)
         {
             action = true;
-            if (Word("BEGIN") || Word("END") || Peek("{")) return Action();
+            _rules++;
+            if (Word("BEGIN")) return Action();
+            _reads = true;
+            if (Word("END") || Peek("{")) return Action();
             if (!Term()) return false;
             while (Sym("&&")) if (!Term()) return false;
             action = Peek("{");
@@ -233,7 +249,9 @@ public static partial class ReadOnlyCommands
             {
                 // 형식은 문자열 하나로만: 자료에서 오거나 이어 붙인 형식은 너비를 알 수 없다
                 var paren = Sym("(");
-                if (!Str()) return false;
+                Space();
+                var at = _i;
+                if (!Str() || !AwkFormatRx.IsMatch(_p[at.._i])) return false;
                 while (Sym(",")) if (!Output()) return false;
                 return !paren || Sym(")");
             }

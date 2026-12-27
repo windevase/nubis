@@ -339,14 +339,7 @@ public static partial class ReadOnlyCommands
             prog = x;
             break;
         }
-        if (prog == null || !Regex.IsMatch(prog, @"^\s*BEGIN\s*\{")) return false;
-        var depth = 0;
-        for (var k = 0; k < prog.Length; k++)
-        {
-            if (prog[k] == '{') depth++;
-            else if (prog[k] == '}' && --depth == 0 && prog[(k + 1)..].Trim(' ', '\t', ';').Length > 0) return false;   // 뒤에 다른 규칙(END · 패턴)이 있다
-        }
-        return depth == 0;
+        return prog != null && new AwkSimpleProgram(prog).OnlyBegin();   // 중괄호를 세면 문자열 안의 { } 에 속는다
     }
 
     /// <summary>
