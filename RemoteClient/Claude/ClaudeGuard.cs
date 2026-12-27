@@ -155,7 +155,7 @@ public static class ClaudeGuard
                 AddWorkFolder(rules, work);
                 AddParentInstructions(rules, work);
             }
-            AddLinkTargets(rules, typedWork, ClaudeWorkFolder.WorkFiles.Append(".claude/**"));
+            AddLinkTargets(rules, typedWork, ClaudeWorkFolder.WorkFiles.Append(".claude/**").Concat(ClaudeWorkFolder.ParentDirs.Select(d => d.Replace('\\', '/') + "/**")));
             return real;
         }).ToList();
         // 작업 폴더의 모든 상위 폴더에서도 지침을 읽는다 (C:\Users\나\CLAUDE.md 등) — 데이터 폴더와 그 위. 링크를 거치면 실제 경로 쪽도 (PathVariants)
@@ -239,19 +239,36 @@ public static class ClaudeGuard
         foreach (var f in ClaudeWorkFolder.WorkFiles) rules.Add($"Edit({work}/{f})");
     }
 
-    /// <summary>dir 아래의 항목(이름 또는 "폴더/**")이 링크를 거치면 실제 경로에도 Edit 거부를 건다</summary>
+    /// <summary>
+    /// dir 아래의 항목(이름 또는 "폴더/**")이 링크를 거치면 실제 경로에도 Edit 거부를 건다. 폴더면 바로 아래의 링크도 본다 —
+    /// 스킬 하나만 링크로 두는 것(skills/x → ~/dev/x)이 흔하다. 더 깊은 곳의 링크는 보지 않는다
+    /// </summary>
     private static void AddLinkTargets(List<string> rules, string dir, IEnumerable<string> items)
     {
         const string all = "/**";
-        foreach (var item in items)
+        void Add(string typed, bool folder)
         {
-            var folder = item.EndsWith(all, StringComparison.Ordinal);
-            var typed = Path.GetFullPath(Path.Combine(dir, folder ? item[..^all.Length] : item));
             var real = ClaudeWorkFolder.RealPath(typed);
             if (!real.Equals(typed, StringComparison.OrdinalIgnoreCase) && ToRulePath(real) is { } path
                 && $"Edit({path}{(folder ? all : "")})" is var rule && !rules.Contains(rule)) rules.Add(rule);
         }
+        foreach (var item in items)
+        {
+            var folder = item.EndsWith(all, StringComparison.Ordinal);
+            var typed = Path.GetFullPath(Path.Combine(dir, folder ? item[..^all.Length] : item));
+            Add(typed, folder);
+            if (!folder || !DataDirGuard.CanEnter(typed)) continue;
+            try
+            {
+                foreach (var e in new DirectoryInfo(typed).EnumerateFileSystemInfos().Where(e => (e.Attributes & FileAttributes.ReparsePoint) != 0).Take(MaxLinks))
+                    Add(Path.Combine(typed, e.Name), (e.Attributes & FileAttributes.Directory) != 0);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }   // 폴더가 없음 · 읽을 수 없음
+        }
     }
+
+    /// <summary>폴더 하나에서 규칙을 만들 링크 수 (클라우드 폴더는 모든 파일이 재분석 지점이다)</summary>
+    private const int MaxLinks = 500;
 
     /// <summary>폴더 하나에서 claude 가 작업 폴더의 상위 폴더로서 스스로 읽는 지침 (ClaudeWorkFolder 가 점검하는 것과 같은 목록)</summary>
     private static void AddParentInstructions(List<string> rules, string folderRule)
