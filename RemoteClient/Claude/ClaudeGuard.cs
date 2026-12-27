@@ -195,6 +195,9 @@ public static class ClaudeGuard
         foreach (var f in GlobalClaudeSettings) rules.Add($"Edit({f})");
         // 전역 설정 폴더나 그 안의 파일·폴더가 링크(dotfiles 저장소 등)면 실제 경로에도
         var home = homeDir ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        // 점검한 뒤 시간이 지났으면 공유의 응답을 다시 묻는다 — 한꺼번에 시작해, 꺼진 공유가 여러 개여도 한 번만 기다린다
+        var claudeWork = Path.Combine(Path.GetFullPath(dataDir), "claude");
+        DataDirGuard.StartProbes(ClaudeWorkFolder.EnvPluginDirs(claudeWork).Dirs.Append(ClaudeWorkFolder.UserConfigDirIn(home)));
         if (home.Length > 0) AddLinkTargets(rules, home, GlobalClaudeSettings.Select(f => f[2..]));
         // CLAUDE_CONFIG_DIR 을 쓰면 전역 설정이 ~/.claude 가 아니라 그 폴더에 있다 (claude 는 이 앱의 환경 변수를 물려받는다)
         if (ClaudeConfigDirRule() is { } cfgDir)
@@ -204,11 +207,13 @@ public static class ClaudeGuard
             AddLinkTargets(rules, ClaudeWorkFolder.UserConfigDir, UserConfigRules.Append(".claude.json"));
         }
         // 환경 변수(사용자 설정의 env 포함)로 옮긴 플러그인 폴더 — 훅을 고치면 다음에 시작할 때 실행된다. 드라이브 전체(D:\)는 막지 않는다 (점검이 알린다)
-        foreach (var dir in ClaudeWorkFolder.EnvPluginDirs(Path.Combine(Path.GetFullPath(dataDir), "claude"), ClaudeWorkFolder.UserConfigDirIn(home)))
+        var pluginDirs = ClaudeWorkFolder.EnvPluginDirs(claudeWork, ClaudeWorkFolder.UserConfigDirIn(home));
+        DataDirGuard.StartProbes(pluginDirs.Dirs);
+        foreach (var (dir, mayOpen) in pluginDirs.Dirs.Select(d => (d, true)).Concat(pluginDirs.Unopened.Select(d => (d, false))))
         {
             if (Path.GetDirectoryName(dir) is not { Length: > 0 } parent || ToRulePath(dir) is not { } plugins) continue;
             if ($"Edit({plugins}/**)" is var rule && !rules.Contains(rule)) rules.Add(rule);
-            AddLinkTargets(rules, parent, new[] { Path.GetFileName(dir) + "/**" });
+            if (mayOpen) AddLinkTargets(rules, parent, new[] { Path.GetFileName(dir) + "/**" });
         }
         // 셸로 앱 settings.json 을 고치는 것도 막는다 — Nubis 경로가 들어간 명령 · 작업 폴더(<data>\claude)에서 본 상위 폴더만 (2차 안전장치)
         foreach (var pat in new[] { "*Nubis*settings.json*", "*../settings.json*", @"*..\settings.json*" })
