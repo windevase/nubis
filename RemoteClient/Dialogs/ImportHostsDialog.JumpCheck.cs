@@ -36,8 +36,11 @@ public partial class ImportHostsDialog
         var parts = new List<string>();
         if (rows.Count(r => r.NeedsCheck && !r.IsSelected) is > 0 and var left)
             parts.Add(L.F("확인이 필요해 선택하지 않은 줄 {0}개 — '확인 필요' 줄에 마우스를 올려 이유를 보고, 맞는 줄만 선택하세요.", left));
-        if (JumpRisks(rows.Where(r => r.IsSelected)).Count is > 0 and var risky)
+        var risks = JumpRisks(rows.Where(r => r.IsSelected));
+        if (risks.Count(r => !r.JumpPortOnly) is > 0 and var risky)
             parts.Add(L.F("선택한 줄 중 점프 서버가 다른 지점의 것일 수 있는 줄 {0}개", risky));
+        if (risks.Count(r => r.JumpPortOnly) is > 0 and var ports)
+            parts.Add(L.F("선택한 줄 중 점프 서버의 포트가 적은 것과 다를 수 있는 줄 {0}개", ports));
         return string.Join("\n", parts);
     }
 
@@ -57,21 +60,32 @@ public partial class ImportHostsDialog
     private const int MaxRiskNames = 10;   // 확인 창에서 점프 서버마다 이름을 적을 줄 수
 
     /// <summary>확인 창에 보일 줄 — 점프 서버마다 하나 (모두 보인다): "점프 서버 (주소) ← 12개: 이름, 이름 … 외 2개"</summary>
-    internal static List<string> JumpRiskLines(IEnumerable<ImportRow> selected) =>
-        JumpRisks(selected).GroupBy(r => r.JumpLabel!, StringComparer.Ordinal).Select(g =>
+    internal static List<string> JumpRiskLines(IEnumerable<ImportRow> selected) => RiskLines(JumpRisks(selected));
+
+    private static List<string> RiskLines(IEnumerable<ImportRow> risks) =>
+        risks.GroupBy(r => r.JumpLabel!, StringComparer.Ordinal).Select(g =>
         {
             var names = g.Take(MaxRiskNames).Select(r => McpHelpers.VisibleControlChars(r.NameText));
             return L.F("{0} ← {1}개: {2}", McpHelpers.VisibleControlChars(g.Key), g.Count(), string.Join(", ", names)) +
                    (g.Count() > MaxRiskNames ? " " + L.F("… 외 {0}개", g.Count() - MaxRiskNames) : "");
         }).ToList();
 
-    /// <summary>다른 지점의 것일 수 있는 점프 서버에 연결될 줄이 있으면 등록 전에 확인 (아니오면 false) — "모두 선택" 으로 이유를 보지 않고 고를 수 있다</summary>
-    private bool ConfirmJumpRisks(IReadOnlyList<ImportRow> selected)
+    /// <summary>등록 전 확인 창의 글 (확인할 줄이 없으면 null) — 다른 지점의 것일 수 있는 줄과 포트만 의심스러운 줄을 나눠 적는다</summary>
+    internal static string? JumpRiskText(IReadOnlyList<ImportRow> selected)
     {
-        var count = JumpRisks(selected).Count;
-        if (count == 0) return true;
-        var text = L.F("선택한 줄 중 {0}개는 점프 서버가 다른 지점의 것일 수 있습니다.", count) + "\n\n" + string.Join("\n", JumpRiskLines(selected)) + "\n\n" +
-                   L.T("점프 서버가 틀리면 다른 지점의 서버에 이 계정으로 로그인하게 됩니다. 모두 맞는 점프 서버입니까?");
-        return Dialog.Show(this, text, L.T("호스트 가져오기"), MessageBoxButton.YesNo, MessageBoxImage.Warning) == MessageBoxResult.Yes;
+        var risks = JumpRisks(selected);
+        if (risks.Count == 0) return null;
+        var (sites, ports) = (risks.Where(r => !r.JumpPortOnly).ToList(), risks.Where(r => r.JumpPortOnly).ToList());
+        var parts = new List<string>();
+        if (sites.Count > 0) parts.Add(L.F("선택한 줄 중 {0}개는 점프 서버가 다른 지점의 것일 수 있습니다.", sites.Count) + "\n\n" + string.Join("\n", RiskLines(sites)));
+        if (ports.Count > 0) parts.Add(L.F("선택한 줄 중 {0}개는 점프 서버의 포트가 적은 것과 다를 수 있습니다.", ports.Count) + "\n\n" + string.Join("\n", RiskLines(ports)));
+        parts.Add(sites.Count > 0 ? L.T("점프 서버가 틀리면 다른 지점의 서버에 이 계정으로 로그인하게 됩니다. 모두 맞는 점프 서버입니까?")
+            : L.T("점프 서버가 틀리면 다른 서버에 이 계정으로 로그인하게 됩니다. 모두 맞는 점프 서버입니까?"));
+        return string.Join("\n\n", parts);
     }
+
+    /// <summary>의심스러운 점프 서버에 연결될 줄이 있으면 등록 전에 확인 (아니오면 false) — "모두 선택" 으로 이유를 보지 않고 고를 수 있다</summary>
+    private bool ConfirmJumpRisks(IReadOnlyList<ImportRow> selected) =>
+        JumpRiskText(selected) is not { } text
+        || Dialog.Show(this, text, L.T("호스트 가져오기"), MessageBoxButton.YesNo, MessageBoxImage.Warning) == MessageBoxResult.Yes;
 }

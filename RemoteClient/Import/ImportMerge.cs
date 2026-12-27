@@ -174,13 +174,14 @@ public static partial class ImportMerge
         // RDP 줄은 점프 서버에 연결하지 않지만, 적은 점프 서버는 어느 지점의 서버인지 알려 주는 근거다 — SSH 줄과 같은 방법으로 따로 판정해 갱신을 막는 데만 쓴다 (SSH 줄의 연결 판정은 바꾸지 않게)
         var picks = new JumpPick[list.Count];
         var rdpPicks = new Dictionary<int, JumpPick>();
-        var ownJump = new bool[list.Count];   // 점프 서버 칸에 자기 자신(주소 · 이름)을 적음 — 주소가 같은 다른 줄로 대신하지 않는다
+        var cells = new JumpCell[list.Count];   // 점프 서버 칸의 뜻 — 여기서 한 번만 정한다 (ImportMerge.JumpIdentity.cs)
         for (var i = 0; i < list.Count; i++)
         {
             var spec = CleanText(list[i].JumpHost).Trim();
             if (spec.Length == 0 || AddressError(list[i]) != null || !CanResolveJump(spec, names, addrs)) continue;
-            var pick = IsOwnJump(list[i], spec, d) ? new JumpPick(list[i], false, IsPrivateIp(ParseJumpSpec(spec).Host)) : ResolveJumpTarget(spec, KnownSite(list[i]).Ip, list[i].JumpAliasFirst, jumpNames, jumpAddrs, existingSsh);
-            if (InferProtocol(list[i]) == Protocol.Ssh) (picks[i], ownJump[i]) = (pick, ReferenceEquals(pick.Target, list[i]));
+            var row = list[i];
+            (var pick, cells[i]) = ReadJumpCell(row, spec, d, () => ResolveJumpTarget(spec, KnownSite(row).Ip, row.JumpAliasFirst, jumpNames, jumpAddrs, existingSsh));
+            if (InferProtocol(row) == Protocol.Ssh) picks[i] = pick;
             else rdpPicks[i] = pick;
         }
         var listedOf = new Dictionary<ImportedHost, HostEntry?>(ReferenceEqualityComparer.Instance);   // 두 JumpSites 가 함께 쓴다
@@ -205,10 +206,11 @@ public static partial class ImportMerge
             var (ssh, jumpCandidate) = (host.Protocol == Protocol.Ssh, false);
             if (McpHelpers.HasInvisibleChars(CapMetadata(h.Name)) || McpHelpers.HasInvisibleChars(CapMetadata(h.Group)) || McpHelpers.HasInvisibleChars(CapMetadata(h.Username)))
                 notes.Add(L.T("이름·그룹·사용자명의 제어 문자·보이지 않는 문자를 지웠습니다."));
-            var jumpSpec = ownJump[i] ? "" : CleanText(h.JumpHost).Trim();
+            var own = cells[i] == JumpCell.Own;
+            var jumpSpec = own ? "" : CleanText(h.JumpHost).Trim();
             if (jumpSpec.Length > 0)
             {
-                jumpCandidate = CanResolveJump(jumpSpec, names, addrs);
+                jumpCandidate = cells[i] != JumpCell.Unknown && CanResolveJump(jumpSpec, names, addrs);
                 if (ssh && !jumpCandidate) notes.Add(L.F("점프 서버 '{0}' 를 찾지 못해 비워 둡니다.", TruncateSpec(jumpSpec)));
             }
 
@@ -228,8 +230,8 @@ public static partial class ImportMerge
                 if (target is ImportedHost stand && !ReferenceEquals(stand, t) && !HasSameName(t, CleanText(stand.Name)) && FindNamed(t, index, d) is { } named) target = named;
             }
             var twins = jumpCandidate && allPicks[i].Twins;
-            if (ownJump[i]) notes.Add(L.T("점프 서버 칸에 이 서버 자신이 적혀 있어 무시합니다."));
-            var (jumpId, matchId) = ssh ? JumpIdsOf(target, twins, ownJump[i], index, d) : default;
+            if (own) notes.Add(L.T("점프 서버 칸에 이 서버 자신이 적혀 있어 무시합니다."));
+            var (jumpId, matchId) = ssh ? JumpIdsOf(target, twins, own, index, d) : default;
 
             // 다른 점프 서버를 거치거나 공인 IP 가 다르면 주소가 같아도 다른 서버
             var duplicate = !seen.TryAdd(Key(host), SiteOf(h).Ip, jumpId);
@@ -241,7 +243,7 @@ public static partial class ImportMerge
             if (sameName) (trust, otherSites) = (sameTrust, otherSites || sameTrust == JumpTrust.Other);
             lines.Add(new PlanLine(h, host, null, notes, target, matchId, duplicate, sameName, sameName || maybeSame, otherSites, sharedNotes[i], trust, sameTrust)
             {
-                Picked = jumpCandidate ? allPicks[i].Target : null, JumpWritten = jumpSpec.Length > 0, JumpTwins = twins, OwnJump = ownJump[i], OtherPort = jumpCandidate ? allPicks[i].OtherPort : PortDoubt.None,
+                Picked = jumpCandidate ? allPicks[i].Target : null, JumpWritten = jumpSpec.Length > 0, JumpTwins = twins, OwnJump = own, OtherPort = jumpCandidate ? allPicks[i].OtherPort : PortDoubt.None,
             });
         }
 
@@ -256,6 +258,7 @@ public static partial class ImportMerge
             if ((pairs[i].Match ?? pairs[i].TakenBy) is { } m) existingOf[active[i].Source] = m;
         }
 
+        var sameButJump = SameButOwnJump(active, pairOf);
         var jumpPlans = PlanJumps(lines, pairOf, existingOf, index, d, out var otherBastions);
 
         // 3) 줄 순서대로 미리보기를 만든다
@@ -300,6 +303,7 @@ public static partial class ImportMerge
             if (unclear != null) notes.Add(L.F("목록에 주소가 같은 호스트가 {0}개('{1}' 등) 있어 어느 것과 같은지 알 수 없습니다. 모두와 다른 서버일 때만 등록하세요.", unclear.Count, unclear[0].DisplayName));
             else if (jump.SiteNote != null) notes.Add(jump.SiteNote);
             if (unclear == null && line.MaybeSame && !jump.SameAsList) notes.Add(L.T("앞 줄과 이름·주소·포트가 같고 공인 IP 만 다릅니다. 같은 서버일 수 있으니 다른 서버일 때만 등록하세요."));
+            else if (unclear == null && sameButJump.Contains(line) && !jump.SameAsList) notes.Add(L.T("다른 줄과 이름·주소·포트가 같고 한 줄의 점프 서버 칸에 이 서버 자신이 적혀 있습니다. 같은 서버일 수 있으니 다른 서버일 때만 등록하세요."));
             var jumpSpec = TruncateSpec(CapMetadata(h.JumpHost).Trim());
             if (jump.OtherSites) notes.Insert(0, L.F("점프 서버 '{0}' 에 맞는 서버가 여러 곳에 있어 비워 둡니다.", jumpSpec));
             else if (jump.Dropped) notes.Add(L.F("점프 서버는 한 단계만 지원합니다. 이미 점프 서버를 거치거나 다른 호스트의 점프 서버로 쓰이는 호스트가 있어 {0} 의 점프 설정은 비웁니다.", host.DisplayName));
@@ -307,15 +311,16 @@ public static partial class ImportMerge
             else if (jump.Unsure)
             {
                 if (jump.Reason != null) notes.Insert(0, jump.Reason);
-                notes.Insert(0, L.F("점프 서버 '{0}' 가 다른 지점의 것일 수 있습니다. 같은 지점의 점프 서버가 맞을 때만 등록하세요.", jumpSpec));
+                notes.Insert(0, jump.PortOnly ? L.F("점프 서버 '{0}' 의 포트가 연결할 서버의 포트와 다를 수 있습니다. 맞는 서버일 때만 등록하세요.", jumpSpec)
+                    : L.F("점프 서버 '{0}' 가 다른 지점의 것일 수 있습니다. 같은 지점의 점프 서버가 맞을 때만 등록하세요.", jumpSpec));
             }
             var linked = jump.Via != null && !jump.OtherSites && !jump.Dropped;
             rows.Add(new ImportRow(h, ImportStatus.New, host, null, string.Join(" ", notes))
             {
-                JumpTarget = target, JumpTwins = line.JumpTwins, OwnJump = line.OwnJump, JumpLabel = linked ? JumpLabel(jump.Listed ?? jump.Via!, d) : "",
-                JumpAmbiguous = jump.OtherSites, JumpDropped = jump.Dropped, JumpUnsure = linked && jump.Unsure, MatchUnclear = unclear != null,
+                JumpTarget = target, JumpTwins = line.JumpTwins, OwnJump = line.OwnJump, JumpLabel = linked ? JumpLabel(jump.Listed ?? jump.Via!, d, jump.PortOnly) : "",
+                JumpAmbiguous = jump.OtherSites, JumpDropped = jump.Dropped, JumpUnsure = linked && jump.Unsure, JumpPortOnly = linked && jump.PortOnly, MatchUnclear = unclear != null,
             });
-            if (line.SameName || jump.SameAsList || unclear != null) likelySame.Add(rows[^1]);
+            if (line.SameName || sameButJump.Contains(line) || jump.SameAsList || unclear != null) likelySame.Add(rows[^1]);
         }
         var rowOf = new Dictionary<object, ImportRow>(ReferenceEqualityComparer.Instance);
         foreach (var r in rows) rowOf.TryAdd(r.Source, r);

@@ -130,6 +130,9 @@ public sealed class ImportRow : INotifyPropertyChanged
         init => (_jumpUnsure, _isSelected) = (value, _isSelected && !value);
     }
 
+    /// <summary>JumpUnsure 의 까닭이 점프 서버의 포트뿐임 — 안내 · 확인 창 · 승인 창이 "다른 지점" 이 아니라 포트를 확인하게 한다</summary>
+    internal bool JumpPortOnly { get; init; }
+
     /// <summary>사용자가 확인하고 골라야 하는 새 호스트 (LikelySame · JumpUnsure) — 상태 칸에 "확인 필요" 로 보인다</summary>
     public bool NeedsCheck => LikelySame || JumpUnsure;
 
