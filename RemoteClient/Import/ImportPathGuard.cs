@@ -38,13 +38,12 @@ internal static class ImportPathGuard
             var t = path.Trim();
             if (t.StartsWith(@"\??\", StringComparison.Ordinal) || t.StartsWith("/??/", StringComparison.Ordinal))
                 return L.T("네트워크·장치 경로는 따라 읽지 않습니다.");
-            string full;
-            try { full = Path.GetFullPath(t); }
-            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { return extra?.Invoke(path); }
-
-            // 여는 것(FinalPath)만으로 접속이 일어나므로 적힌 경로부터 본다
-            if (McpImport.IsUncLike(t) && !(McpImport.IsUncLike(baseDir ?? "") && IsSameOrUnder(full, FullOrNull(baseDir))))
+            // 여는 것(FinalPath)만으로도, ~ 가 있으면 Path.GetFullPath 만으로도 접속이 일어나므로 적힌 글자부터 본다
+            if (McpImport.IsUncLike(t) && !(McpImport.IsUncLike(baseDir ?? "") && FullOrNull(t) is { } unc && IsSameOrUnder(unc, FullOrNull(baseDir))))
                 return L.T("네트워크·장치 경로는 따라 읽지 않습니다.");
+            string full;
+            try { full = RawPath.Long(t); }
+            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { return extra?.Invoke(path); }
             var final = McpHelpers.FinalPath(full);
             if (McpImport.IsUncLike(final) && !(baseFinal.Value is { } b && McpImport.IsUncLike(b) && IsSameOrUnder(final, b)))
                 return L.T("네트워크 경로로 이어지는 링크는 읽지 않습니다.");
@@ -52,10 +51,11 @@ internal static class ImportPathGuard
         }
     }
 
+    /// <summary>글자로만 정리한 전체 경로 (디스크 · 네트워크를 보지 않음)</summary>
     private static string? FullOrNull(string? path)
     {
         if (string.IsNullOrEmpty(path)) return null;
-        try { return Path.GetFullPath(path); }
+        try { return RawPath.Full(path); }
         catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { return null; }
     }
 

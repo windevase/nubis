@@ -35,7 +35,7 @@ public static class ClaudeGuard
     /// </summary>
     public static string? ToRulePath(string windowsPath)
     {
-        var full = Path.GetFullPath(windowsPath).TrimEnd('\\');
+        var full = RawPath.Long(windowsPath).TrimEnd('\\');
         // \\?\C:\a · \\?\UNC\서버\공유 는 접두어를 뗀 보통 표기로
         if (full.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase)) full = @"\\" + full[8..];
         else if (full.StartsWith(@"\\?\", StringComparison.Ordinal)) full = full[4..];
@@ -269,7 +269,7 @@ public static class ClaudeGuard
         foreach (var item in items)
         {
             var folder = item.EndsWith(all, StringComparison.Ordinal);
-            var typed = Path.GetFullPath(Path.Combine(dir, folder ? item[..^all.Length] : item));
+            var typed = RawPath.Long(Path.Combine(dir, folder ? item[..^all.Length] : item));
             Add(typed, folder);
             if (!folder || !DataDirGuard.CanEnter(typed)) continue;
             try
@@ -294,7 +294,7 @@ public static class ClaudeGuard
     /// <summary>path 자신이나 있는 가장 가까운 상위 폴더와, 거기서부터의 나머지 경로</summary>
     internal static string ExistingParent(string path, out string below)
     {
-        var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+        var full = Path.TrimEndingDirectorySeparator(RawPath.Long(path));
         var d = full;
         while (!Directory.Exists(d) && Path.GetDirectoryName(d) is { Length: > 0 } up) d = up;
         below = Path.GetRelativePath(d, full);

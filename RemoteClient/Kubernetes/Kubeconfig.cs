@@ -333,7 +333,7 @@ public static partial class Kubeconfig
         var user = Named(root, "users", userName) is { } ui ? Map(ui, "user") : null;
         var kind = AuthOfUser(user);
         var cmd = user != null && Map(user, "exec") is { } exec ? Str(exec, "command") : null;
-        if (cmd != null && baseDir != null && IsRelativeWithSeparator(cmd)) cmd = Path.GetFullPath(Path.Combine(baseDir, cmd));
+        if (cmd != null && baseDir != null && IsRelativeWithSeparator(cmd)) cmd = RawPath.Long(Path.Combine(baseDir, cmd));
         return (kind, cmd);
     }
 
@@ -544,7 +544,7 @@ public static partial class Kubeconfig
             return;
         }
         var copy = CopyMap(exec);
-        copy.Children[new YamlScalarNode("command")] = Q(Path.GetFullPath(Path.Combine(baseDir, cmd)));
+        copy.Children[new YamlScalarNode("command")] = Q(RawPath.Long(Path.Combine(baseDir, cmd)));
         user.Children[new YamlScalarNode("exec")] = copy;
     }
 

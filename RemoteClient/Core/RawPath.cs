@@ -30,6 +30,29 @@ internal static class RawPath
         return GetFullPathNameW(probe, (uint)full.Length, full, IntPtr.Zero) != probe.Length || !probe.AsSpan().SequenceEqual(full.AsSpan(0, probe.Length));
     }
 
+    /// <summary>
+    /// Path.GetFullPath 와 같되 <b>디스크를 보지 않는다</b>. .NET 은 결과에 ~ 가 하나라도 있으면(a~b 도) 긴 이름을 찾으려고 그 경로를 연다 —
+    /// UNC 나 네트워크로 가는 링크면 정리만 했는데 그 서버에 접속해 자격 증명(NTLM)이 나가고, 꺼진 서버면 수십 초 멈춘다
+    /// </summary>
+    /// <param name="dir">상대 경로의 기준 폴더 (null 이면 현재 폴더)</param>
+    internal static string Full(string path, string? dir = null)
+    {
+        var stand = '\uE000';   // ~ 대신 넣을, 두 경로에 없는 글자
+        while (path.Contains(stand) || dir?.Contains(stand) == true) stand++;
+        path = path.Replace('~', stand);
+        return (dir == null ? Path.GetFullPath(path) : Path.GetFullPath(path, dir.Replace('~', stand))).Replace(stand, '~');
+    }
+
+    /// <summary>
+    /// <see cref="Full"/> 에 더해, 끝까지 이 PC 의 디스크에 있는 경로면 짧은 이름(ABCDEF~1)을 긴 이름으로 푼다 — 같은 곳인지 글자로 비교할 때.
+    /// 네트워크(UNC · 네트워크 드라이브 · 그리로 가는 링크)면 적힌 이름 그대로
+    /// </summary>
+    internal static string Long(string path, string? dir = null)
+    {
+        var full = Full(path, dir);
+        return full.Contains('~') && NetworkLinkGuard.StaysLocal(full) ? Path.GetFullPath(full) : full;
+    }
+
     /// <summary>글자만 정리한다 (디스크를 보지 않음)</summary>
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
     private static extern uint GetFullPathNameW(string path, uint size, [Out] char[] buffer, IntPtr filePart);

@@ -137,7 +137,7 @@ public static class OciConfig
             p = Path.Combine(Home, p[2..].TrimStart('/', '\\'));
         p = Environment.ExpandEnvironmentVariables(p);
         if (!Path.IsPathRooted(p)) p = Path.Combine(baseDir, p);
-        try { return Path.GetFullPath(p); }
+        try { return RawPath.Long(p); }
         catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { return p; }
     }
 }

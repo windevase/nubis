@@ -174,7 +174,7 @@ internal static class McpK8sRules
         if (!Path.IsPathFullyQualified(t)) return "드라이브·루트 기준 상대 경로(C:x · \\x)는 읽지 않습니다. 전체 경로로 적어 주세요.";
         if (t.Length > 2 && t.IndexOf(':', 2) >= 0) return "잘못된 경로입니다.";
         string full;
-        try { full = Path.GetFullPath(t); }
+        try { full = RawPath.Long(t); }
         catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { return "잘못된 경로입니다."; }
         if (McpImport.IsUncLike(full)) return "네트워크 경로(UNC)의 인증 파일은 읽지 않습니다.";
         var final = McpHelpers.FinalPath(full);
@@ -187,7 +187,7 @@ internal static class McpK8sRules
         static bool UnderAny(string full, string final, string dir)
         {
             string d;
-            try { d = Path.GetFullPath(dir); }
+            try { d = RawPath.Long(dir); }
             catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { return false; }
             var dFinal = McpHelpers.FinalPath(d);
             return Under(full, d) || Under(final, d) || Under(full, dFinal) || Under(final, dFinal);

@@ -120,7 +120,7 @@ internal static partial class ClaudeWorkFolder
                 if (dir.Length == 0) continue;
                 if (dir == "~" || dir.StartsWith("~/", StringComparison.Ordinal) || dir.StartsWith(@"~\", StringComparison.Ordinal))
                     dir = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) + dir[1..];
-                try { dirs.Add(Path.TrimEndingDirectorySeparator(Path.GetFullPath(dir, Path.GetFullPath(workDir)))); }
+                try { dirs.Add(Path.TrimEndingDirectorySeparator(RawPath.Long(dir, RawPath.Long(workDir)))); }
                 catch (Exception ex) when (ex is ArgumentException or NotSupportedException or IOException) { }   // 경로가 아닌 값 — claude 도 열지 못한다
             }
         }

@@ -192,7 +192,7 @@ public static class McpSftpRules
     public static string? UploadTopName(string local)
     {
         string full;
-        try { full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(local)); }
+        try { full = Path.TrimEndingDirectorySeparator(RawPath.Long(local)); }
         catch (Exception e) when (e is ArgumentException or NotSupportedException or PathTooLongException) { return null; }
         var name = Path.GetFileName(full);
         return string.IsNullOrEmpty(name) || name is "." or ".." || name.IndexOfAny(new[] { '/', '\\' }) >= 0 ? null : name;

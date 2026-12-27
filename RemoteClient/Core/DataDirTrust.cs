@@ -62,7 +62,7 @@ internal static class DataDirTrust
     // 표시(Seal)를 이번 실행에서 처음 남긴 항목 — 예전 버전에서 올라온 첫 실행이 "표시를 지운 것" 으로 보이지 않게
     private static readonly HashSet<string> SealedThisRun = new(StringComparer.OrdinalIgnoreCase);
 
-    internal static string KeyOf(string path) => Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+    internal static string KeyOf(string path) => Path.TrimEndingDirectorySeparator(RawPath.Long(path));
 
     private static string FileOf(string key) =>
         Path.Combine(StoreDir, Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(key.ToUpperInvariant())), 0, 16) + ".json");
