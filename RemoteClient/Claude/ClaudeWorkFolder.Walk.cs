@@ -34,6 +34,9 @@ internal static partial class ClaudeWorkFolder
     /// <summary>도구가 만든 큰 폴더들 안에서 볼 항목 수 (<see cref="MaxFiles"/> 와 따로 센다 — 스킬 자신의 파일을 볼 몫을 쓰지 않게)</summary>
     private const int MaxBulky = 1000;
 
+    /// <summary>roots 바로 아래의 파일 가운데 하나하나를 묶음으로 세는 수 (링크 · 지침과 실행 파일 · 나머지를 따로 셈)</summary>
+    private const int MaxOwnFiles = 100;
+
     /// <summary>한 폴더에서 · 모두 합쳐 읽는 이름 수</summary>
     private const int MaxNames = 20_000, MaxAllNames = 100_000;
 
@@ -115,6 +118,7 @@ internal static partial class ClaudeWorkFolder
 
             var bulky = item.Bulky > 0 ? item.Bulky + 1 : skimBulky && item.Depth > 1 && BulkyDirs.Contains(Path.GetFileName(path)) ? 1 : 0;
             var links = new List<string>();
+            Group? rest = null;
             int nLinks = 0, nDirs = 0, nRisky = 0, nOther = 0;
             foreach (var e in entries.OrderBy(e => InstructionFirst(e.Name)))
             {
@@ -127,8 +131,10 @@ internal static partial class ClaudeWorkFolder
                 else place = Later + nOther++;
                 var added = new Item(child, item.Depth == 0 ? place / Later * Later : item.Cost + 1 + place, item.Depth + 1, bulky);
                 // roots 바로 아래는 하나하나가 스킬 · 명령이다. 그보다 아래에서는 폴더만 새 묶음이다 — 파일이 많은 rules 가 스킬의 몫을 쓰지 않게
-                var own = item.Depth == 0 || (item.Depth < skillDepth && (e.Attributes & FileAttributes.Directory) != 0);
-                var to = own ? new Group() : bulky > 0 && item.Bulky == 0 ? group.Bulky ??= new Group() : group;
+                // roots 바로 아래에 파일이 아주 많으면(rules · commands) 앞의 것만 따로, 나머지는 한 묶음으로
+                var isDir = (e.Attributes & FileAttributes.Directory) != 0;
+                var own = item.Depth == 0 ? isDir || place % Later < MaxOwnFiles : item.Depth < skillDepth && isDir;
+                var to = own ? new Group() : item.Depth == 0 ? rest ??= new Group() : bulky > 0 && item.Bulky == 0 ? group.Bulky ??= new Group() : group;
                 Add(to, added);
                 if (to != group) Wait(to);
             }

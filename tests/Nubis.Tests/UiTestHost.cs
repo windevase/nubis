@@ -59,6 +59,7 @@ internal static class UiTestHost
                 d.Hooks.OperationPosted -= hook;
                 foreach (var op in startup) op.Abort();
                 app.InitializeComponent();
+                System.Windows.Interop.ComponentDispatcher.ThreadFilterMessage += ReleaseModifiers;
                 TypingActivity.Watch();   // 앱이 시작할 때처럼 이 스레드의 창에 온 키를 본다
             }
             catch (Exception ex) { error = ex; }
@@ -166,6 +167,27 @@ internal static class UiTestHost
             if (!PostMessage(hwnd, 0x100, vk, 0x00010001) || !PostMessage(hwnd, 0x101, vk, unchecked((nint)0xC0010001)))
                 throw new System.ComponentModel.Win32Exception();
         }
+    }
+
+    [DllImport("user32.dll")] private static extern bool GetKeyboardState(byte[] keys);
+    [DllImport("user32.dll")] private static extern bool SetKeyboardState(byte[] keys);
+
+    /// <summary>
+    /// 글자로 바뀌기 직전에 Shift · Ctrl · Alt 를 뗀 상태로 만든다 — 키보드 상태는 데스크톱이 달라도 이어져, 테스트를 돌리는 사람이 Shift 를 누르고 있으면 숫자가 기호로 들어갔다.
+    /// 넣을 때(<see cref="Type"/>)가 아니라 꺼낼 때 한다: 그 사이에 누른 것도 이 스레드의 상태에 반영된다
+    /// </summary>
+    private static void ReleaseModifiers(ref System.Windows.Interop.MSG msg, ref bool handled)
+    {
+        if (msg.message == 0x100 /* WM_KEYDOWN */) SetModifiers(0);
+    }
+
+    /// <summary>이 스레드가 보는 Shift · Ctrl · Alt 의 상태 (0x80 = 눌림)</summary>
+    public static void SetModifiers(byte state)
+    {
+        var keys = new byte[256];
+        if (!GetKeyboardState(keys)) return;
+        foreach (var vk in new[] { 0x10, 0x11, 0x12, 0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5 }) keys[vk] = state;
+        SetKeyboardState(keys);
     }
 
     public static IEnumerable<DependencyObject> Descendants(DependencyObject root)

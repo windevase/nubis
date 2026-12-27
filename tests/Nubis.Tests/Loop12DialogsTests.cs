@@ -21,6 +21,8 @@ public class Loop12DialogsTests
     [DllImport("user32.dll")] private static extern IntPtr GetFocus();
     [DllImport("user32.dll")] private static extern IntPtr SetActiveWindow(IntPtr h);
     [DllImport("user32.dll")] private static extern IntPtr GetActiveWindow();
+    [DllImport("user32.dll")] private static extern IntPtr SetParent(IntPtr h, IntPtr parent);
+    [DllImport("user32.dll")] private static extern int SetWindowLong(IntPtr h, int index, int value);
     [DllImport("user32.dll")] private static extern bool EnableWindow(IntPtr h, bool enable);
 
     private static readonly IntPtr OtherApp = new(0x7FFFFFF1);
@@ -141,6 +143,29 @@ public class Loop12DialogsTests
         });
         Assert.False(other.Active, "뒤에 있던 다른 프로그램이 앞으로 나왔습니다");
         Assert.True(owner.IsActive);
+    }, _ => { }));
+
+    /// <summary>루프14 a-01: 연결을 유지한 채 전체 화면만 끝나면 RDP 컨트롤은 그 창을 없애지 않고 메인 창의 자식으로 넣는다 (보이고 막혀 있지 않지만 활성화할 수 없다)</summary>
+    [Theory]
+    [InlineData("거부")]
+    [InlineData("실행")]
+    public void 전체_화면만_끝나_그_창이_메인_창의_자식이_되어도_메인_창으로_간다(string how) => Run(clock => WithOwner(clock, (owner, other) =>
+    {
+        using var full = new HwndSource(new HwndSourceParameters("전체 화면") { Width = 1200, Height = 800, WindowStyle = unchecked((int)0x90000000) });
+        SetActiveWindow(full.Handle);
+        Pump();
+        Ask(owner, other, d =>
+        {
+            SetActiveWindow(H(d));
+            SetWindowLong(full.Handle, -16 /* GWL_STYLE */, 0x50000000 /* WS_CHILD | WS_VISIBLE */);
+            SetParent(full.Handle, H(owner));
+            Pump();
+            Assert.True(d.IsActive);
+            Click(how == "거부" ? Descendants(d).OfType<Button>().First(b => b.IsCancel) : Field<Button>(d, "OkButton"));
+        });
+        Assert.False(other.Active, "뒤에 있던 다른 프로그램이 앞으로 나왔습니다");
+        Assert.True(owner.IsActive);
+        Assert.NotEqual(IntPtr.Zero, GetFocus());
     }, _ => { }));
 
     [Theory]
