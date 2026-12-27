@@ -111,7 +111,7 @@ public static partial class AnsibleInventoryImport
                 var cap = Math.Max(0, remaining);
                 files.AddRange(Directory.EnumerateFiles(sub)
                     .Where(f => Path.GetExtension(f).ToLowerInvariant() is "" or ".yml" or ".yaml" or ".json")
-                    .Where(f => !Path.GetFileName(f).StartsWith('.'))
+                    .Where(f => !Path.GetFileName(f).StartsWith('.') && !RawPath.IsOddName(Path.GetFileName(f)))   // "a." 를 열면 "a" 를 읽는다
                     .Take(cap)
                     .OrderBy(f => f, StringComparer.Ordinal));
             }

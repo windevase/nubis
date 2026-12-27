@@ -34,6 +34,7 @@ public partial class SftpPanel
         foreach (var p in localPaths)
         {
             ct.ThrowIfCancellationRequested();
+            if (p.Split('\\', '/').Any(RawPath.IsOddName)) { skipped++; continue; }   // 고른 것이 아니라 끝 점을 뗀 이름의 항목이 올라간다
             var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(p));
             var name = Path.GetFileName(full);
             // 드라이브 루트(C:\)는 이름이 비어 대상 폴더에 드라이브 전체가 풀려 올라간다 — 받지 않는다
@@ -135,7 +136,8 @@ public partial class SftpPanel
     /// <summary>
     /// 로컬 폴더를 하위까지 훑는다. Dirs·Files 의 Rel 은 root 기준 "/" 구분 상대 경로 (폴더는 부모가 먼저).
     /// 숨김·시스템 파일도 포함한다. 열 수 없는 하위 폴더(권한 없음)·크기를 못 읽는 파일·링크(정션·심볼릭 링크 폴더·파일 — 순환·밖으로 나감)는
-    /// 건너뛰고 Skipped 로 센다. root 자체를 못 열면 예외 (사용자가 고른 폴더라 조용히 비우지 않는다).
+    /// 건너뛰고 Skipped 로 센다. 보통 경로로 열 수 없는 이름(<see cref="RawPath.IsOddName(string)"/>: 끝 점 · 공백, 장치 이름)도 — "d." 를 열면 Windows 가
+    /// 옆의 "d" 를 열어, 건너뛴 링크 밖의 파일이 올라가거나 승인 없이 네트워크에 접속한다. root 자체를 못 열면 예외 (사용자가 고른 폴더라 조용히 비우지 않는다).
     /// maxFiles 를 넘는 파일·폴더(합계)를 찾으면 더 훑지 않고 <see cref="LocalScanLimitException"/> (MCP 업로드가 수십만 개를 끝까지 세지 않게)
     /// </summary>
     public static (List<string> Dirs, List<(string Local, string Rel, long Size)> Files, int Skipped) ScanLocalFolder(string root, CancellationToken ct = default,
@@ -169,6 +171,7 @@ public partial class SftpPanel
             foreach (var e in entries)
             {
                 ct.ThrowIfCancellationRequested();
+                if (RawPath.IsOddName(e.Name)) { skipped++; continue; }
                 try
                 {
                     if (e is DirectoryInfo d)

@@ -285,7 +285,7 @@ public class Loop2McpClaudeTests
     [Fact]
     public void SFTP_도구는_서버가_준_이름을_원문으로_돌려주지_않는다()
     {
-        foreach (var f in new[] { "MainWindow.McpSftp.cs", "MainWindow.McpSftpTransfer.cs", "MainWindow.McpSftpWrite.cs" })
+        foreach (var f in new[] { "MainWindow.McpSftp.cs", "MainWindow.McpSftpTransfer.cs", "MainWindow.McpSftpUpload.cs", "MainWindow.McpSftpWrite.cs" })
         {
             var src = Source("Claude", f);
             Assert.DoesNotContain("{f.FullName}", src);

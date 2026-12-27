@@ -354,7 +354,7 @@ public static class SshConfigImport
                         if (GlobOver(st)) return new List<string>();
                         var n = Path.GetFileName(e);
                         // glob 과 같이 점으로 시작하는 이름은 패턴도 점으로 시작할 때만
-                        if (n.Length > 0 && (n[0] != '.' || seg[0] == '.') && WildcardMatch(seg, n)) names.Add(n);
+                        if (n.Length > 0 && (n[0] != '.' || seg[0] == '.') && !RawPath.IsOddName(n) && WildcardMatch(seg, n)) names.Add(n);   // "a." 를 열면 "a" 를 읽는다
                     }
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { continue; }

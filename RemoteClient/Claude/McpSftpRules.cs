@@ -206,6 +206,14 @@ public static class McpSftpRules
         UploadNetworkTarget(local) is { } network && !approved.Any(a => ImportPathGuard.IsSameOrUnder(network, a))
             ? $"승인받지 않은 네트워크 경로로 이어져 중단했습니다: {McpHelpers.OneLine(local)} → {McpHelpers.OneLine(network)}" : null;
 
+    /// <summary>승인된 업로드의 로컬 파일을 연다 — 처음이든 다시 열 때든 sftp_upload 는 이것으로만 연다. 승인하지 않은 네트워크로 바뀌었으면 접속하기 전에 거부</summary>
+    internal static System.IO.FileStream OpenApprovedUpload(string localFile, IReadOnlyCollection<string> approvedNetworks)
+    {
+        if (UnapprovedNetworkReason(localFile, approvedNetworks) is { } moved) throw new McpToolException(moved);
+        try { return McpHelpers.OpenUploadFile(localFile, AppPaths.DataDir, AppPaths.RootDir); }
+        catch (InvalidOperationException ex) { throw new McpToolException($"{ex.Message} — {localFile}"); }
+    }
+
     /// <summary>
     /// 올릴 로컬 항목이 원격 폴더 안에서 가질 이름 — 정리하지 않은 "C:\a\.." 는 ".." 가 되어 원격 지정 폴더 밖에 쓰이므로
     /// 전체 경로로 정리한 뒤 마지막 이름을 쓰고, 드라이브 루트·빈 이름·"."·".."·구분자가 남으면 null (올리지 않음)

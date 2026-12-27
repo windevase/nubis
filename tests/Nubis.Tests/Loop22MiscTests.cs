@@ -45,6 +45,8 @@ public sealed class Loop22SudoTests : IDisposable
     [InlineData("Account temporary locked (580 seconds left)\n", Wrong)]   // pam_tally2
     [InlineData("Account locked due to 4 failed logins\n", "sudo: PAM authentication error: Permission denied")]
     [InlineData("", Lock + Wrong)]
+    [InlineData("", "Your account has been locked. Please contact your System administrator\n" + Wrong)]   // Samba pam_winbind (루프23 f-01)
+    [InlineData("", "Your account is currently locked out\n" + Wrong)]
     public void 잠긴_동안에는_한_번만_보내고_풀린_뒤_직접_입력하면_보낸다(string output, string error)
     {
         _locked = (output, error);
@@ -76,7 +78,7 @@ public sealed class Loop22SudoTests : IDisposable
     [Fact]
     public void 잠금과_상관없는_실패와_안내는_전과_같다()
     {
-        _locked = ("Welcome\n", Wrong);
+        _locked = ("Your account will be locked after 3 failed logins\n", Wrong);
         Assert.Contains("틀렸습니다", Fails("bad", typed: "bad"));
         Assert.Single(_sent);
         Assert.Contains("sudo 권한이 없습니다", SudoSftp.Explain("kk is not in the sudoers file.", Lock));
@@ -156,9 +158,9 @@ public sealed class Loop22PathTests : IDisposable
     public void g01_승인_뒤_파일을_열기_직전에도_다시_본다()
     {
         // 승인 창과 실제 서버가 있어야 불리는 코드라 소스로 본다
-        if (TestEnvironment.Source("Claude", "MainWindow.McpSftpTransfer.cs") is not { } source) return;
-        var check = source.IndexOf("UnapprovedNetworkReason(localFile, approvedNetworks)", StringComparison.Ordinal);
-        Assert.InRange(check, 0, source.IndexOf("McpHelpers.OpenUploadFile(localFile", StringComparison.Ordinal));
+        if (TestEnvironment.Source("Claude", "MainWindow.McpSftpUpload.cs") is not { } source) return;
+        Assert.DoesNotContain("OpenUploadFile(", source);   // 두 번 여는 곳 모두 다시 보는 도우미로 (Loop23UploadTests)
+        Assert.Equal(3, source.Split("OpenApprovedUpload(localFile, approvedNetworks)").Length);
         Assert.Contains("UnapprovedNetworkReason(t.Local, approvedNetworks) ??", source);
     }
 
