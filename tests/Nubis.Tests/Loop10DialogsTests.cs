@@ -77,7 +77,9 @@ public class Loop10DialogsTests
     /// <summary>메인 창(글자 칸에 포커스)에 OTP 창을 띄우고, 입력을 받기 시작한 뒤 act 를 부른다</summary>
     private static void WithOtp(Clock clock, Action<Window, TextBox, AuthPromptDialog, PasswordBox> act)
     {
-        clock.Sync();
+        // 창이 뜬 지 오래 — 창이 뜰 때 치던 글자로 보지 않게. 띄운 뒤 시계만 앞으로 돌리면 안 된다: 키 메시지의 시각은 실제 시계라
+        // 창을 띄운 지 실제로 SubmitGuardMs 가 안 지났으면(빠를 때) 글자를 모두 버린다
+        clock.Now = Environment.TickCount64 - 60_000;
         var search = new TextBox();
         var owner = new Window { Width = 1000, Height = 700, Content = search };
         owner.Show();
@@ -88,7 +90,7 @@ public class Loop10DialogsTests
         {
             WithDialog<AuthPromptDialog, string[]?>(() => AuthPromptDialog.Ask(owner, "root@db-01", Otp), otp =>
             {
-                clock.Now += 60_000;   // 창이 뜬 지 오래 — 창이 뜰 때 치던 글자로 보지 않는다
+                clock.Sync();
                 var box = Descendants(otp).OfType<PasswordBox>().Single();
                 Pump();
                 Assert.True(box.IsKeyboardFocused);
@@ -103,9 +105,12 @@ public class Loop10DialogsTests
     {
         Assert.True(otp.IsActive, "입력 창이 활성 창이 아닙니다");
         Assert.True(box.IsKeyboardFocused);
+        var guard = Field<TypingGuard>(otp, "_guard");
+        var locked = guard.Locked;
         TypeToFocus('3', '4', '5');
         Assert.Equal("", search.Text);
-        Assert.Equal(3, box.Password.Length);
+        Assert.True(box.Password.Length == 3, $"입력 창에 {box.Password.Length}글자 (Locked={guard.Locked}, 치기 전 {locked}, Dropped={guard.Dropped}, " +
+            $"마지막 입력 {TypingActivity.Now() - TypingActivity.Last}ms 전)");
         box.Clear();
     }
 

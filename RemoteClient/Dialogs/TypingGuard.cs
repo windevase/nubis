@@ -185,6 +185,12 @@ internal sealed class TypingGuard
         if (now - _last < QuietMs) Locked = true;
     }
 
+    /// <summary>가려져 있던 창이 사용자가 고르지 않았는데 앞으로 나옴 — 새로 뜬 창처럼, 볼 수 있기 전에 누른 키 · 클릭을 받지 않는다</summary>
+    internal void Reappeared(long now)
+    {
+        if (_shownAt != null) _shownAt = now;
+    }
+
     /// <summary>창 안을 마우스로 누름 — 창을 보고 있다는 뜻이므로 바로 받는다</summary>
     internal void OnClick(long clicked, long elsewhere)
     {
@@ -225,6 +231,14 @@ internal sealed class TypingGuard
     /// <summary>첫 확인을 붙잡았을 때의 안내</summary>
     public static string HeldText => L.T("창이 뜰 때 치던 글자 일부를 버렸습니다. 처음부터 다 입력했는지 확인하고 한 번 더 누르세요.");
 
+    private static readonly DependencyProperty GuardProperty = DependencyProperty.RegisterAttached("Guard", typeof(TypingGuard), typeof(TypingGuard));
+
+    /// <summary>
+    /// 사용자가 다른 창(막힌 승인 창)을 골랐는데 이 창이 대신 앞으로 나왔을 때 부른다. 이 창을 쓰다가 잠시 가려졌던 것(승인 창에 답하고 돌아옴)에는 부르지 않는다 —
+    /// 이어 친 글자를 버리게 된다. 보호가 없는 창이면 아무 일도 하지 않는다
+    /// </summary>
+    internal static void CameForward(Window window) => (window.GetValue(GuardProperty) as TypingGuard)?.Reappeared(TypingActivity.Now());
+
     /// <summary>
     /// 창에 단다 (표시하기 전). ready: 창이 그려졌고 입력을 받을 수 있을 때 — 여기서 첫 입력 칸에 포커스를 준다 (여러 번 불릴 수 있다).
     /// dropped: 글자를 버렸을 때 (안내 문구 표시용)
@@ -232,6 +246,7 @@ internal sealed class TypingGuard
     public static TypingGuard Attach(Window window, Action ready, Action? dropped = null)
     {
         var guard = new TypingGuard(TypingActivity.Now(), TypingActivity.Recent());
+        window.SetValue(GuardProperty, guard);
         var timer = new DispatcherTimer(DispatcherPriority.Input, window.Dispatcher) { Interval = TimeSpan.FromMilliseconds(100) };
         var pressed = new HashSet<Key>();
         var earlyTouches = new HashSet<StylusDevice>();

@@ -67,13 +67,17 @@ public partial class ApprovalDialog : Window
         _scroll.Changed += UpdateMoreBar;
         // 창이 뜨자마자 반사적으로/겹친 클릭으로 승인되지 않도록 잠시 실행 버튼을 잠근다.
         // 잠금은 창이 활성화될 때마다 다시 건다 — 다른 프로그램에서 입력 중일 때 활성화 없이(ShowActivated=false) 맨 위에 뜬 창을
-        // 무심코 클릭하면, 그 클릭이 창을 활성화하는 순간 잠금이 시작돼 같은 클릭으로 승인되지 않는다
+        // 무심코 클릭하면, 그 클릭이 창을 활성화하는 순간 잠금이 시작돼 같은 클릭으로 승인되지 않는다.
+        // 활성화만으로는 모자란다: Windows 가 전면으로 올리기를 거부한 창도 앱 안에서는 활성이고, 나중에 정말 앞으로 올 때 Activated 가 다시 오지 않는다 —
+        // 잠금 시간은 이 창이 화면의 맨 앞(전면)일 때만 흐르고, 전면이 아니었으면 처음부터 다시 센다
         var remain = 3;
+        var away = false;
         var timer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
         void Lock()
         {
             timer.Stop();
             remain = 3;
+            away = false;
             _delayDone = false;
             UpdateOk();
             OkButton.Content = L.F("실행 ({0})", remain);
@@ -81,6 +85,13 @@ public partial class ApprovalDialog : Window
         Lock();
         timer.Tick += (_, _) =>
         {
+            if (ForegroundWindow() != new System.Windows.Interop.WindowInteropHelper(this).Handle)
+            {
+                if (remain != 3) OkButton.Content = L.F("실행 ({0})", remain = 3);
+                away = true;
+                return;
+            }
+            if (away) { away = false; return; }   // 앞으로 온 지 0.5초가 안 됐을 수 있다 — 다음부터 센다
             if (--remain > 0) { OkButton.Content = L.F("실행 ({0})", remain); return; }
             timer.Stop();
             OkButton.Content = L.T("실행");
@@ -102,6 +113,7 @@ public partial class ApprovalDialog : Window
                 if (!IsActive || AnswerableOver(hwnd) is not { } modal) return;
                 Give(modal);
                 PlaceBelowModal(hwnd);
+                TypingGuard.CameForward(modal);   // 이 창을 거부하려고 바로 누른 Esc 가 방금 올라온 그 창(호스트 키 확인 등)의 답이 되지 않게
             });
         };
         Deactivated += (_, _) => Lock();
@@ -162,6 +174,33 @@ public partial class ApprovalDialog : Window
     {
         if (!modal.Activate()) SetActiveWindow(new System.Windows.Interop.WindowInteropHelper(modal).Handle);
     }
+
+    /// <summary>화면의 전면 창 (어느 프로그램의 것이든, 없으면 0). 테스트에서 바꾼다 — 따로 만든 데스크톱에는 전면 창이 없다</summary>
+    internal static Func<IntPtr> ForegroundWindow = GetForegroundWindow;
+
+    /// <summary>
+    /// 사용자가 이 앱을 쓰는 중인가. Window.IsActive 는 스레드 안의 활성 상태라, 다른 프로그램을 쓰는 동안 떠서 전면으로 오지 못한 창도 활성으로 보인다.
+    /// 전면 창이 없으면(창이 바뀌는 순간) 다른 프로그램을 쓰는 중으로 보지 않는다 — 실행 버튼의 잠금은 따로 이 창이 전면인지 본다
+    /// </summary>
+    private static bool AppInFront()
+    {
+        var front = ForegroundWindow();
+        if (front == IntPtr.Zero) return true;
+        GetWindowThreadProcessId(front, out var pid);
+        return pid == Environment.ProcessId;
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern IntPtr GetForegroundWindow();
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern IntPtr GetFocus();
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern IntPtr SetFocus(IntPtr hwnd);
 
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     private static extern IntPtr SetActiveWindow(IntPtr hwnd);
@@ -280,7 +319,7 @@ public partial class ApprovalDialog : Window
         }
         if (owner.WindowState == WindowState.Minimized) owner.WindowState = WindowState.Normal;
         var ownerHwnd = new System.Windows.Interop.WindowInteropHelper(owner).Handle;
-        if (owner.IsActive || owner.OwnedWindows.Cast<Window>().Any(w => w.IsActive))
+        if (AppInFront() && (owner.IsActive || owner.OwnedWindows.Cast<Window>().Any(w => w.IsActive)))
         {
             // 계정 · OTP 창 같은 모달 창에 답하던 중이면 그 창을 활성인 채로 둔다 — WPF 는 이 창이 닫힐 때 지금의 활성 창으로 돌려주는데,
             // 막혀 있는 메인 창을 활성화해 두면 이어 친 비밀번호가 메인 창의 칸에 그대로 보였다
@@ -294,12 +333,26 @@ public partial class ApprovalDialog : Window
         }
         opened?.Invoke(dlg);
         var active = false;
-        dlg.Closing += (_, _) => active = dlg.IsActive;
+        dlg.Closing += (_, _) => active = dlg.IsActive && AppInFront();
         var ok = dlg.ShowDialog() == true;
+        if (owner.IsVisible) ReturnFocus(owner, ownerHwnd, active);
+        return ok;
+    }
+
+    /// <summary>승인 창이 닫힌 뒤 키보드를 지금 답할 수 있는 창에 둔다. active: 닫힐 때 사용자가 승인 창을 쓰고 있었다</summary>
+    private static void ReturnFocus(Window owner, IntPtr ownerHwnd, bool active)
+    {
+        var modal = AnswerableOver(ownerHwnd);
         // 다른 프로그램을 쓰는 동안 떴던 창은 닫힐 때 돌려줄 활성 창이 없고 메인 창은 막혀 있어, 답할 창이 남아 있어도 포커스가 사라진다 — 그 창으로 넘긴다.
         // 이 창(또는 메인 창)이 활성이었을 때만: 사용자가 다른 프로그램에 있으면(요청 취소로 닫힘 등) 앞으로 끌어오지 않는다
-        if ((active || owner.IsActive) && owner.IsVisible && AnswerableOver(ownerHwnd) is { } modal) Give(modal);
-        return ok;
+        if (modal != null && (active || owner.IsActive)) { Give(modal); return; }
+        // 이 창이 뜰 때 답하던 입력 창이 그 사이 스스로 닫혔으면(서버가 연결을 끊음 등) WPF 가 돌려줄 창이 없어 다른 프로그램이 앞으로 나온다 — 메인 창으로 돌아간다.
+        // 앱의 다른 창이 활성이면 그대로 둔다. 메인 창이 아직 막혀 있으면(Windows 파일 창 등) 건드리지 않는다
+        if (modal == null && !IsWindowEnabled(ownerHwnd)) return;
+        if (modal == null && active && !Application.Current.Windows.Cast<Window>().Any(w => w.IsActive)) { Give(owner); return; }
+        // 다른 프로그램을 쓰는 동안 앱 안에서만 활성이던 창은 이 창이 막았다 푸는 사이 포커스만 잃고, 돌아와도 활성화가 다시 오지 않는다 — 전면을 빼앗지 않고 포커스만 되돌린다
+        var target = modal ?? owner;
+        if (target.IsActive && GetFocus() == IntPtr.Zero) SetFocus(new System.Windows.Interop.WindowInteropHelper(target).Handle);
     }
 
     /// <summary>
