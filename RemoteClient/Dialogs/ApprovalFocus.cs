@@ -115,11 +115,18 @@ internal sealed class ApprovalFocus
         if (!_owner.IsVisible) return;
         var modal = AnswerableOver(_ownerHwnd);
         var to = Decide(UserHere, _used, modal != null);
+        // 연결된 채 전체 화면만 끝나면 RDP 컨트롤은 그 창을 없애지 않고 메인 창의 자식으로 넣는다 — 보이고 막혀 있지 않아도 돌아갈 창이 아니다
+        var topLevel = _ownWindow != IntPtr.Zero && GetAncestor(_ownWindow, 2 /* GA_ROOT */) == _ownWindow;
+        if (_ownWindow != IntPtr.Zero && modal == null && ForegroundWindow() == _ownWindow && (topLevel || to != Target.Elsewhere))
+        {
+            // 승인 창이 막았다 푸는 사이 포커스만 잃은 채 활성으로 남을 수 있다 (고르지 않은 승인 창이 취소됨)
+            if (GetFocus() == IntPtr.Zero) SetFocus(_ownWindow);
+            return;
+        }
         if (to == Target.Elsewhere && _ownWindow != IntPtr.Zero)
         {
-            if (ForegroundWindow() == _ownWindow) return;
             // 승인 창이 먼저 없어지고 그 위의 입력 창이 나중에 닫히면 WPF 가 돌려줄 창이 없다
-            if (IsWindowVisible(_ownWindow) && IsWindowEnabled(_ownWindow))
+            if (topLevel && IsWindowVisible(_ownWindow) && IsWindowEnabled(_ownWindow))
             {
                 if (!SetForegroundWindow(_ownWindow)) SetActiveWindow(_ownWindow);
                 return;
@@ -219,6 +226,7 @@ internal sealed class ApprovalFocus
     [DllImport("user32.dll")] private static extern IntPtr SetActiveWindow(IntPtr hwnd);
     [DllImport("user32.dll")] private static extern bool IsWindowEnabled(IntPtr hwnd);
     [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll")] private static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
     [DllImport("user32.dll")] private static extern bool EnableWindow(IntPtr hwnd, bool enable);
     [DllImport("user32.dll")] private static extern bool ShowWindow(IntPtr hwnd, int cmd);
 }

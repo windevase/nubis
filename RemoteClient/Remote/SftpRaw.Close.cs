@@ -94,11 +94,8 @@ public static partial class SftpRaw
     internal static async Task CloseStoppedAsync(SftpClient client, Func<Task> requestClose, string path, Exception cause, Action? beforeRestore, ServerWriteGuard? guard = null)
     {
         guard ??= ServerWriteGuard.App;
-        if (beforeRestore != null)
-        {
-            beforeRestore();
-            guard.Moved(client);   // 쓰기의 답을 기다린 시간에 닫기를 기다리는 시간이 더해져, 닫는 탭이 되돌리기 전에 연결을 끊지 않게
-        }
+        beforeRestore?.Invoke();
+        guard.Moved(client);   // 쓰기의 답을 기다린 시간에 닫기를 기다리는 시간이 더해져, 닫는 탭이 되돌리기 · 지우기(새 파일) 전에 연결을 끊지 않게
         try { await (beforeRestore != null ? RequestWithTimeout(client, CloseWaitMax, requestClose) : requestClose()).ConfigureAwait(false); }
         catch (SshOperationTimeoutException) when (beforeRestore != null) { throw new SftpStoppedCloseUnansweredException(path, cause); }
         catch { }

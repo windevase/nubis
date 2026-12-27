@@ -16,8 +16,8 @@ public class Loop13LowTests
     /// <summary>쓰기의 답을 기다린 시간에 닫기의 답을 기다린 시간이 더해지면, 그 사이 닫는 탭이 되돌리기 직전에 연결을 끊어 원본에 새 내용의 앞부분만 남는다</summary>
     [Theory]
     [InlineData(true)]
-    [InlineData(false)]   // 되돌리지 않는 쓰기(새 파일)는 더 기다릴 까닭이 없다
-    public async Task 되돌릴_쓰기의_닫기는_멈춘_시간을_처음부터_다시_잰다(bool restores)
+    [InlineData(false)]   // 되돌리지 않는 쓰기(새 파일)에는 지우기가 남아 있다
+    public async Task 멈춘_쓰기의_닫기는_멈춘_시간을_처음부터_다시_잰다(bool restores)
     {
         long now = 0;
         // 앱의 2분 → 200ms. 쓰기 150 + 닫기 150 은 합치면 한도를 넘고 따로는 넘지 않는다 (시계는 테스트가 옮긴다)
@@ -32,11 +32,11 @@ public class Loop13LowTests
             await SftpRaw.CloseStoppedAsync(client, async () =>
             {
                 Volatile.Write(ref now, 300);
-                cut = await Task.WhenAny(closing, Task.Delay(restores ? 1500 : 30_000)) == closing;
+                cut = await Task.WhenAny(closing, Task.Delay(1500)) == closing;
             }, "/d/a", new SshOperationTimeoutException("write"), restores ? () => { } : null, guard);
         }
-        Assert.Equal(!restores, cut);
-        Assert.Equal(restores, await closing);
+        Assert.False(cut);
+        Assert.True(await closing);
     }
 
     // ---------- f-01 ----------
