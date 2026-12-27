@@ -41,20 +41,21 @@ public partial class SftpPanel
             onTruncated =>
             {
                 trace?.OnStage?.Invoke(fs.CanSeek ? fs.Length : 0);
-                return WriteOverAsync(c, fs, remote, progress, ct, onTruncated);
+                return WriteOverAsync(c, fs, remote, progress, ct, onTruncated, trace?.OnMoved);
             },
             async original =>
             {
                 // 되돌리기는 사용자의 취소와 따로 — 다만 멈춘 채널에서 끝없이 기다리지 않게
                 using var limit = new CancellationTokenSource(RestoreTimeout(original.Length));
                 using var ms = new MemoryStream(original, writable: false);
-                await WriteOverAsync(c, ms, remote, NoProgress<Renci.SshNet.UploadFileProgressReport>.Instance, limit.Token, null);
+                await WriteOverAsync(c, ms, remote, NoProgress<Renci.SshNet.UploadFileProgressReport>.Instance, limit.Token, null,
+                    () => limit.CancelAfter(ServerWriteGuard.App.StallLimit));   // 느려도 나아가면 끊지 않는다
                 var size = await Task.Run(() => c.GetAttributes(remote).Size);
                 if (size != original.Length) throw new IOException($"restored size {size} != {original.Length}");
             },
             remote, onRestoring, ct, trace, c);
 
-    /// <summary>되돌리기의 시간 제한 — 30초 + 64KB/s (올리기와 같은 속도 기준: 느린 회선에서 되돌리다 끊겨 잘린 파일이 남지 않게)</summary>
+    /// <summary>되돌리기의 처음 시간 제한 — 30초 + 64KB/s. 한 조각이라도 나아가면 그때부터는 멈춘 시간으로 잰다 (<see cref="ServerWriteGuard.StallLimit"/>)</summary>
     internal static TimeSpan RestoreTimeout(long bytes) => TimeSpan.FromSeconds(30 + Math.Max(0, bytes) / (64 * 1024));
 
     /// <summary>
@@ -110,25 +111,35 @@ public partial class SftpPanel
         catch { return null; }
     }
 
-    /// <summary>있는 파일(임시 파일·원본)을 잘라 쓴다. onTruncated 는 원래 내용이 사라졌을 수 있는 순간에 부른다</summary>
-    private static async Task WriteOverAsync(SftpClient c, Stream fs, string path, IProgress<Renci.SshNet.UploadFileProgressReport> progress, CancellationToken ct, Action? onTruncated)
+    /// <summary>있는 파일(임시 파일·원본)을 잘라 쓴다. onTruncated 는 원래 내용이 사라졌을 수 있는 순간에, onMoved 는 한 조각을 서버가 받을 때마다 부른다</summary>
+    /// <returns>올린 바이트 수 (알 수 없으면 -1)</returns>
+    private static async Task<long> WriteOverAsync(SftpClient c, Stream fs, string path, IProgress<Renci.SshNet.UploadFileProgressReport> progress, CancellationToken ct, Action? onTruncated, Action? onMoved = null)
     {
         if (SftpRaw.UploadOverwriteSupported && path.StartsWith('/'))
         {
-            await SftpRaw.UploadOverwriteAsync(c, fs, path, uploaded => ReportUploadProgress(progress, uploaded), ct, onTruncated);
-            return;
+            long sent = 0;
+            await SftpRaw.UploadOverwriteAsync(c, fs, path, uploaded =>
+            {
+                sent = (long)uploaded;
+                onMoved?.Invoke();
+                ReportUploadProgress(progress, uploaded);
+            }, ct, onTruncated);
+            return sent;
         }
+        var from = fs.CanSeek ? fs.Position : -1;
         ct.ThrowIfCancellationRequested();
         onTruncated?.Invoke();   // UploadFileAsync 는 언제 잘랐는지 알려 주지 않는다 — 건드린 것으로 본다
-        await c.UploadFileAsync(fs, path, true, new MovedProgress(c, progress), ct);
+        await c.UploadFileAsync(fs, path, true, new MovedProgress(c, progress, onMoved), ct);
+        return from < 0 ? -1 : fs.Position - from;
     }
 
     /// <summary>쓰기가 나아갈 때마다 <see cref="ServerWriteGuard.Moved"/> 도 부른다 (SftpRaw 는 스스로 부른다)</summary>
-    private sealed class MovedProgress(SftpClient c, IProgress<Renci.SshNet.UploadFileProgressReport> inner) : IProgress<Renci.SshNet.UploadFileProgressReport>
+    private sealed class MovedProgress(SftpClient c, IProgress<Renci.SshNet.UploadFileProgressReport> inner, Action? onMoved) : IProgress<Renci.SshNet.UploadFileProgressReport>
     {
         public void Report(Renci.SshNet.UploadFileProgressReport value)
         {
             ServerWriteGuard.App.Moved(c);
+            onMoved?.Invoke();
             inner.Report(value);
         }
     }

@@ -83,6 +83,7 @@ public static class SftpRaw
     /// 있는 파일을 잘라 열고 파이프라인으로 덮어쓴다 (경로를 그대로 보내므로 링크면 서버가 따라가 대상에 쓴다).
     /// SftpClient.UploadFileAsync 와 달리 취소·실패해도 서버의 파일 핸들을 반드시 닫는다 — 열린 채 남으면 Windows 서버에서 그 임시 파일을 지우지 못했다.
     /// 여는 요청은 취소하지 않고 응답까지 기다린다: 취소하면 서버가 이미 파일을 잘랐는지 알 수 없다.
+    /// 다 쓴 뒤의 닫기를 서버가 거절해도 예외 — 받아 둔 내용을 저장하지 못했다는 뜻이다 (NFS 의 할당량 · 디스크 가득 참).
     /// </summary>
     /// <param name="onTruncated">원래 내용이 사라졌거나 사라졌을 수 있는 순간 (열기 성공, 또는 응답을 못 받음). 서버가 열기를 거절하면 부르지 않는다</param>
     internal static async Task UploadOverwriteAsync(SftpClient client, Stream input, string path, Action<ulong>? onProgress, CancellationToken ct, Action? onTruncated = null)
@@ -135,6 +136,7 @@ public static class SftpRaw
                       ?? throw new SshConnectionException("Client not connected.");
 
         byte[]? handle = null;
+        var written = false;
         try
         {
             Task<byte[]> openTask;
@@ -185,6 +187,7 @@ public static class SftpRaw
                     onProgress?.Invoke(uploaded);
                 },
                 ct).ConfigureAwait(false);
+            written = true;
         }
         finally
         {
@@ -194,7 +197,12 @@ public static class SftpRaw
                 {
                     await ((Task)CloseAsyncMethod!.Invoke(session, new object[] { handle, CancellationToken.None })!).ConfigureAwait(false);
                 }
-                catch { }
+                // 쓰다 실패했으면 그 예외가 먼저다. 다 썼으면 닫기 실패도 실패 — 서버는 미뤄 둔 쓰기의 오류를 닫을 때에야 알리기도 한다
+                catch (TargetInvocationException ex) when (written && ex.InnerException != null)
+                {
+                    ExceptionDispatchInfo.Capture(ex.InnerException).Throw();
+                }
+                catch when (!written) { }
             }
         }
     }

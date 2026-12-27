@@ -14,6 +14,8 @@ internal sealed class OverwriteTrace
     public byte[]? KnownOriginal { get; init; }
     /// <summary>전송 단계(임시 파일 올리기 · 원래 내용 받기 · 원본에 쓰기)를 시작할 때 그 단계의 바이트 수로 — 시간 제한을 단계마다 새로 재게</summary>
     public Action<long>? OnStage { get; init; }
+    /// <summary>원본에 바로 쓰는 중에 한 조각을 서버가 받을 때마다 — 나아가고 있으면 시간 제한으로 끊지 않게 (임시 파일에 올릴 때는 부르지 않는다: 끊겨도 원본은 그대로)</summary>
+    public Action? OnMoved { get; init; }
     /// <summary>덮어쓰기 전의 내용 (너무 크거나 못 읽었으면 null)</summary>
     public byte[]? Original { get; set; }
     /// <summary>원본을 잘랐거나 잘랐을 수 있음 — 없던 파일을 만들다 멈췄고 지우지 못한 것도 (그때 <see cref="Original"/> 은 null)</summary>

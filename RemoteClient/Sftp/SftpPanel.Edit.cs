@@ -263,6 +263,19 @@ public partial class SftpPanel
     public static TimeSpan EditUploadTimeout(long bytes) =>
         TimeSpan.FromMinutes(2) + TimeSpan.FromSeconds(Math.Max(0, bytes) / (64 * 1024));
 
+    /// <summary>
+    /// 편집 저장 하나의 시간 제한. 단계(임시 파일 올리기 · 원래 내용 받기 · 원본에 쓰기)마다 크기에 비례해 새로 재고(<see cref="EditUploadTimeout"/>),
+    /// 원본에 바로 쓰는 동안은 한 조각이 나아갈 때마다 <see cref="ServerWriteGuard.StallLimit"/> 으로 다시 잰다 —
+    /// 느린 회선에서 잘 올라가던 것을 전체 시간으로 끊으면 서버의 파일이 잘린 채 남는다
+    /// </summary>
+    internal sealed class EditUploadLimit(long bytes, TimeProvider? clock = null) : IDisposable
+    {
+        public CancellationTokenSource Source { get; } = new(EditUploadTimeout(bytes), clock ?? TimeProvider.System);
+        public void Stage(long bytes) => Source.CancelAfter(EditUploadTimeout(bytes));
+        public void Moved() => Source.CancelAfter(ServerWriteGuard.App.StallLimit);
+        public void Dispose() => Source.Dispose();
+    }
+
     /// <summary>연결 잠금(_clientLock)을 잡고 연결을 얻어 작업한다 — 그동안 사용자 전환·패널 닫기가 이 연결을 닫지 않는다</summary>
     private async Task<T> WithClientLockAsync<T>(Func<SftpClient, Task<T>> work)
     {

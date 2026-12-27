@@ -110,6 +110,9 @@ internal sealed class ServerWriteGuard
         lock (_gate) { _stopped = true; return _active.Count == 0; }
     }
 
+    /// <summary>이 연결에서 하던 쓰기가 있는가</summary>
+    public bool IsWriting(object connection) { lock (_gate) return _active.Any(e => e.On(connection)); }
+
     /// <summary>쓰고 있는 서버 파일들</summary>
     public IReadOnlyList<string> Writing { get { lock (_gate) return _active.Select(e => e.Remote).ToList(); } }
 

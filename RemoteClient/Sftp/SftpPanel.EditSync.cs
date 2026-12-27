@@ -217,11 +217,13 @@ public partial class SftpPanel
     {
         // 채널이 멈추면 잠금을 영원히 잡고 있지 않게 시간 제한 — 전송 단계마다 새로 잰다
         // (원래 내용 받기 · 두 번째 전송이 한 제한을 나눠 쓰면 느린 회선에서 큰 파일이 늘 시간 초과로 끝난다)
-        using var timeout = new CancellationTokenSource(EditUploadTimeout(data.Length));
+        using var limit = new EditUploadLimit(data.Length);
+        var timeout = limit.Source;
         var trace = new OverwriteTrace
         {
             KnownOriginal = s.Server.Damaged && !approved ? s.Server.Original : null,
-            OnStage = bytes => timeout.CancelAfter(EditUploadTimeout(bytes)),
+            OnStage = limit.Stage,
+            OnMoved = limit.Moved,
         };
         // 탭 닫기의 시간 제한(ct)이 지나면 멈춘다 — 다만 원본을 이미 자른 뒤면 끝까지 쓴다 (timeout 은 그대로 걸린다).
         // 멈추면 되돌리는 데 그만큼 더 걸리고 저장분도 못 올라가며, 되돌릴 내용이 없으면 잘린 채 남는다

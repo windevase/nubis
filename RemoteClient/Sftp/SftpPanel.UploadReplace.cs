@@ -174,8 +174,8 @@ public partial class SftpPanel
         // 살아 있는 링크는 아래 바꿔치기에서 RenameFile 도 경로를 풀어 대상 파일을 교체하므로 링크는 그대로 남는다
         if (old.IsSymbolicLink)
             throw new IOException(L.F("업로드 대상이 끊긴 심볼릭 링크라 중단했습니다: {0}", remote));
-        // 이 연결의 서버가 바꿔치기(posix-rename)를 못 한다고 이미 확인됐으면 임시 파일에 올렸다가 다시 올리는 2배 전송을 하지 않고 바로 덮어쓴다
-        if (IsSwapReplaceUnsupported(c))
+        // 이 연결의 서버(또는 이 파일)가 바꿔치기(posix-rename)를 못 한다고 이미 확인됐으면 임시 파일에 올렸다가 다시 올리는 2배 전송을 하지 않고 바로 덮어쓴다
+        if (IsSwapReplaceUnsupported(c, remote))
         {
             if (refuseLink) await RefuseIfLinkNowAsync(c, remote, rawReplace, ct);
             await OverwriteDirectAsync(c, open, remote, old.Size, progress, ct, onRestoring, trace);
@@ -242,14 +242,15 @@ public partial class SftpPanel
                 // posix-rename: 원자적 교체 (OpenSSH)
                 if (refuseLink && SftpRaw.PosixRenameSupported && remote.StartsWith('/')) SftpRaw.PosixRename(c, temp, remote);
                 else c.RenameFile(temp, remote, true);
-                RecordSwapSuccess(c);
+                RecordSwapSuccess(c, remote);
                 return true;
             }
             catch (Exception ex)
             {
-                // 서버가 posix-rename 을 지원하지 않을 때, 또는 일반 실패(SSH_FX_FAILURE)로만 거절하는 서버에서 같은 연결의 교체가 연달아 실패할 때만
-                // 이 연결에서는 다음부터 바로 덮어쓴다 — 권한·일시 오류 등은 이 파일만 직접 덮어쓰고 기억하지 않는다
-                RecordSwapFailure(c, ex);
+                // 서버가 posix-rename 을 지원하지 않을 때, 또는 일반 실패(SSH_FX_FAILURE)로만 거절하는 서버에서 서로 다른 파일의 교체가 연달아 실패할 때만
+                // 이 연결에서는 다음부터 바로 덮어쓴다 — 같은 파일만 거듭 실패하면 그 파일만, 권한·일시 오류 등은 기억하지 않는다.
+                // 링크를 따라간 교체는 대상이 다른 파일 시스템이면 늘 실패하므로(EXDEV) 서버 탓으로 세지 않는다
+                RecordSwapFailure(c, ex, remote, viaLink: !refuseLink && hasLStat && IsLinkNow(c, remote));
                 return false;
             }
         }, CancellationToken.None);
@@ -271,19 +272,6 @@ public partial class SftpPanel
             originalIntact: ex => ex is not SftpPartialOverwriteException);
     }
 
-    /// <summary>
-    /// 교체(posix-rename) 실패가 "이 서버는 이 방식을 못 한다"는 뜻인가 — SSH.NET 은 확장이 광고되지 않으면 NotSupportedException,
-    /// 서버가 SSH_FX_OP_UNSUPPORTED 로 답하면 메시지에 unsupported 가 든 SshException 을 던진다. 권한 없음·경로 없음·연결 끊김 등은 아니다
-    /// </summary>
-    internal static bool IsSwapUnsupportedError(Exception ex) => ex switch
-    {
-        NotSupportedException => true,
-        SftpPermissionDeniedException or SftpPathNotFoundException or SshConnectionException or SshOperationTimeoutException => false,
-        SftpException { StatusCode: Renci.SshNet.Sftp.StatusCode.OperationUnsupported } => true,
-        SshException e => e.Message.Contains("unsupported", StringComparison.OrdinalIgnoreCase) || e.Message.Contains("not supported", StringComparison.OrdinalIgnoreCase),
-        _ => false,
-    };
-
     private static Renci.SshNet.Sftp.SftpFileAttributes? TryLStatAttributes(SftpClient c, string path)
     {
         try { return SftpRaw.LStat(c, path); }
@@ -304,48 +292,6 @@ public partial class SftpPanel
             throw rawReplace ? new McpToolException(McpSftpRules.LinkChangedMessage(remote)) : new IOException(L.F("업로드 대상이 폴더여서 중단했습니다: {0}", remote));
     }
 
-    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<object, object> NoSwapReplace = new();
-
-    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<object, System.Runtime.CompilerServices.StrongBox<int>> SwapGenericFailures = new();
-
-    /// <summary>같은 연결에서 교체가 일반 실패(SSH_FX_FAILURE)로 이만큼 연달아 거절되면 "교체 불가"로 기억한다</summary>
-    internal const int SwapGenericFailureLimit = 2;
-
-    /// <summary>
-    /// 서버가 SSH_FX_FAILURE 로만 알리는 오류 — 권한·경로 없음·끊김·시간 초과·미지원 표시가 아닌 일반 실패 (SSH.NET 은 이를 SshException 그대로 던진다).
-    /// 교체(posix-rename)를 일반 실패로만 거절하는 서버가 있어 연달아 나오면 미지원으로 본다
-    /// </summary>
-    internal static bool IsGenericSwapFailure(Exception ex) =>
-        ((ex is SftpException { StatusCode: Renci.SshNet.Sftp.StatusCode.Failure } && ex.GetType() == typeof(SftpException)) ||
-         ex.GetType() == typeof(SshException)) &&
-        !IsSwapUnsupportedError(ex);
-
-    /// <summary>
-    /// 교체 실패를 기록한다: 미지원 오류면 바로, 일반 실패면 연달아 <see cref="SwapGenericFailureLimit"/> 번째에 이 연결을 "교체 불가"로 기억한다.
-    /// 그 밖의 오류(권한 없음 등)는 연속 횟수만 끊는다. 기억했으면 true
-    /// </summary>
-    internal static bool RecordSwapFailure(object connection, Exception ex)
-    {
-        if (IsSwapUnsupportedError(ex)) { MarkSwapReplaceUnsupported(connection); return true; }
-        if (!IsGenericSwapFailure(ex)) { RecordSwapSuccess(connection); return false; }
-        var box = SwapGenericFailures.GetOrCreateValue(connection);
-        if (Interlocked.Increment(ref box.Value) < SwapGenericFailureLimit) return false;
-        MarkSwapReplaceUnsupported(connection);
-        return true;
-    }
-
-    /// <summary>교체가 성공했거나 일반 실패가 아닌 오류로 끝남 — 일반 실패의 연속 횟수를 0 으로</summary>
-    internal static void RecordSwapSuccess(object connection)
-    {
-        if (SwapGenericFailures.TryGetValue(connection, out var box)) Volatile.Write(ref box.Value, 0);
-    }
-
-    /// <summary>이 연결(SftpClient)에서 바꿔치기가 안 된다고 확인했는가 — 연결이 사라지면 기억도 사라진다</summary>
-    internal static bool IsSwapReplaceUnsupported(object connection) => NoSwapReplace.TryGetValue(connection, out _);
-
-    /// <summary>이 연결에서는 바꿔치기가 안 된다고 기억한다 (다음 덮어쓰기부터 임시 파일을 거치지 않음)</summary>
-    internal static void MarkSwapReplaceUnsupported(object connection) => NoSwapReplace.AddOrUpdate(connection, connection);
-
     /// <summary>
     /// 실패 · 취소 뒤 정리용 삭제 (오류 무시). 경로를 그대로 지운다(SftpRaw.Remove) — DeleteFile 은 REALPATH 로 링크를 따라가,
     /// 그사이 그 이름이 링크로 바뀌었으면 링크가 가리키는 다른 파일을 지운다. SftpRaw 를 못 쓰는 버전에서만 예전처럼 DeleteFile
@@ -363,11 +309,17 @@ public partial class SftpPanel
         catch { return false; }
     }
 
+    /// <summary>임시 파일에 올린다. 서버가 모두 성공으로 답했어도 크기가 올린 양과 다르면 예외 — 원본을 그런 파일로 바꾸지 않는다</summary>
     private static async Task UploadToAsync(SftpClient c, Func<Stream> open, string path, IProgress<Renci.SshNet.UploadFileProgressReport> progress, CancellationToken ct, Action<long>? onStage)
     {
         await using var fs = open();
         onStage?.Invoke(fs.CanSeek ? fs.Length : 0);
-        await WriteOverAsync(c, fs, path, progress, ct, null);
+        var sent = await WriteOverAsync(c, fs, path, progress, ct, null);
+        long size;
+        try { size = await Task.Run(() => c.GetAttributes(path).Size, ct); }
+        catch (SftpException) { return; }   // 속성을 못 읽으면 권한도 못 맞춰 교체하지 않는다 (ApplyOriginalMode)
+        if (sent >= 0 && size >= 0 && size != sent)   // 크기를 알려 주지 않는 서버는 -1
+            throw new IOException(L.F("서버에 저장된 크기가 올린 크기와 달라 원래 파일을 바꾸지 않았습니다: {0} ({1} / {2} 바이트). 서버의 디스크 공간이나 할당량을 확인하세요.", path, size, sent));
     }
 
     /// <summary>

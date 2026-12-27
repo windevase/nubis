@@ -146,13 +146,13 @@ public class Loop4SftpTests
     }
 
     /// <summary>연결하지 않은 세션 개체를 클라이언트에 넣는다 — 리플렉션으로 찾는 자리가 맞는지도 함께 본다</summary>
-    private static object FakeSession(SshClient client)
+    internal static object FakeSession(BaseClient client)
     {
         var services = typeof(BaseClient).GetField("_serviceFactory", Any)!.GetValue(client)!;
         var sockets = services.GetType().GetMethod("CreateSocketFactory", Any)!.Invoke(services, null);
         var session = Activator.CreateInstance(typeof(BaseClient).Assembly.GetType("Renci.SshNet.Session", throwOnError: true)!, Any, null, [client.ConnectionInfo, services, sockets], null)!;
         typeof(BaseClient).GetProperty("Session", Any)!.SetValue(client, session);
-        Assert.Same(session, SharedSftpClient.SessionOf(client));
+        if (client is SshClient shell) Assert.Same(session, SharedSftpClient.SessionOf(shell));
         return session;
     }
 }

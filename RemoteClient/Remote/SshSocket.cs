@@ -2,6 +2,7 @@ using System;
 using System.Net.Sockets;
 using System.Reflection;
 using System.Threading;
+using System.Threading.Tasks;
 using Renci.SshNet;
 
 namespace Nubis;
@@ -32,6 +33,44 @@ internal static class SshSocket
     public static void Abort(BaseClient? client)
     {
         try { Of(client)?.Dispose(); } catch { }
+    }
+
+    /// <summary>
+    /// 자기 연결로 하는 작업(session_id 없는 Claude 의 SFTP 도구)을 감싼다: ct 가 취소된 뒤에도 작업이 끝나지 않고 서버가 <see cref="ServerWriteGuard.StallLimit"/> 동안
+    /// 받지 않으면 소켓을 닫아 끝나게 한다. 나아가는 쓰기 · 되돌리기는 느려도 끝까지 기다린다. 터미널 연결 위의 채널이면 아무것도 하지 않는다 (사용자의 터미널이 끊긴다).
+    /// 작업과 연결 닫기까지 끝난 뒤 Dispose
+    /// </summary>
+    public static IDisposable AbortIfStalledAfter(BaseClient client, CancellationToken ct, ServerWriteGuard? guard = null) => new StallCut(client, ct, guard ?? ServerWriteGuard.App);
+
+    private sealed class StallCut : IDisposable
+    {
+        private readonly TaskCompletionSource _done = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly CancellationTokenRegistration _onCancel;
+
+        public StallCut(BaseClient client, CancellationToken ct, ServerWriteGuard guard)
+        {
+            if (client is ISharedConnection) return;
+            var socket = Of(client);   // 닫는 동안 SSH.NET 이 참조를 지우므로 먼저 찾아 둔다
+            if (socket != null) _onCancel = ct.Register(() => _ = Task.Run(() => WatchAsync(client, socket, guard)));
+        }
+
+        private async Task WatchAsync(BaseClient client, Socket socket, ServerWriteGuard guard)
+        {
+            while (await guard.WhenIdleOrStalledAsync(client).ConfigureAwait(false))
+            {
+                // 보호 중인 쓰기는 없다 — 하던 요청 하나와 뒷정리(임시 파일 지우기)가 끝날 시간을 준다
+                if (await Task.WhenAny(_done.Task, Task.Delay(guard.StallLimit)).ConfigureAwait(false) == _done.Task) return;
+                if (!guard.IsWriting(client)) break;
+            }
+            if (_done.Task.IsCompleted) return;
+            try { socket.Dispose(); } catch { }
+        }
+
+        public void Dispose()
+        {
+            _onCancel.Dispose();
+            _done.TrySetResult();
+        }
     }
 
     /// <summary>close(연결 닫기)를 부르고, 오래 막혀 있으면 소켓을 닫아 끝나게 한다. 끊어도 되는 연결에만</summary>

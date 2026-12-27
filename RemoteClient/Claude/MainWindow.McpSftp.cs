@@ -263,8 +263,9 @@ public partial class MainWindow
         return await Task.Run(() =>
         {
             ct.ThrowIfCancellationRequested();
-            using var c = OpenSftpClient(t);
-            return MapSftpErrors(() => f(c, ct), ct, progress);
+            var c = OpenSftpClient(t);
+            using var cut = SshSocket.AbortIfStalledAfter(c, ct);   // 취소했는데 멈춘 서버가 놓아주지 않으면 이 연결을 끊는다 (연결 닫기까지)
+            using (c) return MapSftpErrors(() => f(c, ct), ct, progress);
         }, ct);
     }
 
