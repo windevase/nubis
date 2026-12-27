@@ -57,7 +57,7 @@ public partial class SftpPanel
 
     /// <summary>
     /// 받아 둔 원래 내용을 다시 쓴다. 사용자의 취소와 따로 — 다만 멈춘 채널에서 끝없이 기다리지 않게 제한을 둔다.
-    /// 제한은 파일을 연 뒤부터 잰다: 여는 순간 서버가 파일을 비우므로, 여는 답이 늦었다고(그것은 요청의 OperationTimeout 이 끊는다) 쓰지 않고 멈추면 0바이트로 남는다
+    /// 제한은 파일을 연 뒤부터 잰다: 여는 순간 서버가 파일을 비우므로, 여는 답이 늦었다고(그것은 <see cref="SftpRaw.RestoreOpenWait"/> 가 끊는다) 쓰지 않고 멈추면 0바이트로 남는다
     /// </summary>
     internal static async Task RestoreOriginalAsync(SftpClient c, byte[] original, string remote, TimeProvider? clock = null)
     {
@@ -65,13 +65,20 @@ public partial class SftpPanel
         using var ms = new MemoryStream(original, writable: false);
         await WriteOverAsync(c, ms, remote, NoProgress<Renci.SshNet.UploadFileProgressReport>.Instance, limit.Token,
             () => limit.CancelAfter(RestoreTimeout(original.Length)),
-            () => limit.CancelAfter(ServerWriteGuard.App.StallLimit));   // 느려도 나아가면 끊지 않는다
+            () => limit.CancelAfter(ServerWriteGuard.App.StallLimit),   // 느려도 나아가면 끊지 않는다
+            openTimeout: SftpRaw.RestoreOpenWait);
         var size = await Task.Run(() => c.GetAttributes(remote).Size);
         if (size != original.Length) throw new IOException($"restored size {size} != {original.Length}");
     }
 
-    /// <summary>되돌리려고 파일을 연 뒤의 처음 시간 제한 — 30초 + 64KB/s. 한 조각이라도 나아가면 그때부터는 멈춘 시간으로 잰다 (<see cref="ServerWriteGuard.StallLimit"/>)</summary>
-    internal static TimeSpan RestoreTimeout(long bytes) => TimeSpan.FromSeconds(30 + Math.Max(0, bytes) / (64 * 1024));
+    /// <summary>되돌리려고 파일을 연 뒤의 처음 시간 제한 — 30초 + 64KB/s, 적어도 <see cref="ServerWriteGuard.StallLimit"/>: 요청 하나의 제한보다 짧으면
+    /// 첫 쓰기의 답이 늦을 뿐인 서버에서 앱이 먼저 멈춰 뒤가 잘린다. 한 조각이라도 나아가면 그때부터는 멈춘 시간으로 잰다</summary>
+    internal static TimeSpan RestoreTimeout(long bytes)
+    {
+        var bySize = TimeSpan.FromSeconds(30 + Math.Max(0, bytes) / (64 * 1024));
+        var least = ServerWriteGuard.App.StallLimit;
+        return bySize > least ? bySize : least;
+    }
 
     /// <summary>
     /// 바로 덮어쓰기의 순서만 (UI·연결 독립): 원래 내용 받기 → 쓰기 → 원본을 건드린 뒤 실패하면 되돌리기.
@@ -131,7 +138,7 @@ public partial class SftpPanel
     /// <summary>있는 파일(임시 파일·원본)을 잘라 쓴다. onTruncated 는 원래 내용이 사라졌을 수 있는 순간에, onMoved 는 한 조각을 서버가 받을 때마다 (다 쓴 뒤 닫기의 답을 기다리는 동안에도 가끔) 부른다</summary>
     /// <returns>올린 바이트 수 (알 수 없으면 -1)</returns>
     private static async Task<long> WriteOverAsync(SftpClient c, Stream fs, string path, IProgress<Renci.SshNet.UploadFileProgressReport> progress, CancellationToken ct,
-        Action? onTruncated, Action? onMoved = null, Action? onSlowClose = null, Action? beforeRestore = null)
+        Action? onTruncated, Action? onMoved = null, Action? onSlowClose = null, Action? beforeRestore = null, TimeSpan? openTimeout = null)
     {
         if (SftpRaw.UploadOverwriteSupported && path.StartsWith('/'))
         {
@@ -141,7 +148,7 @@ public partial class SftpPanel
                 sent = (long)uploaded;
                 onMoved?.Invoke();
                 ReportUploadProgress(progress, uploaded);
-            }, ct, onTruncated, onMoved, onSlowClose, beforeRestore);
+            }, ct, onTruncated, onMoved, onSlowClose, beforeRestore, openTimeout);
             return sent;
         }
         var from = fs.CanSeek ? fs.Position : -1;
@@ -201,15 +208,15 @@ public sealed class SftpTempKeptException : IOException
     public string TempPath { get; }
 
     public SftpTempKeptException(string tempPath, Exception inner)
-        : base(L.F("업로드가 중간에 실패해 원래 파일이 일부만 덮어써졌을 수 있습니다. 올릴 내용의 완전한 사본이 서버의 {0} 에 남아 있습니다 ({1})", tempPath, inner.Message), inner)
+        : base(L.F("업로드가 중간에 실패해 원래 파일이 비었거나 일부만 덮어써졌을 수 있습니다. 올릴 내용의 완전한 사본이 서버의 {0} 에 남아 있습니다 ({1})", tempPath, inner.Message), inner)
     {
         TempPath = tempPath;
     }
 }
 
-/// <summary>원래 파일에 바로 덮어쓰다 멈췄고 원래 내용을 되돌리지도 못했다 — 서버의 파일이 일부만 덮어써졌을 수 있다</summary>
+/// <summary>원래 파일에 바로 덮어쓰다 멈췄고 원래 내용을 되돌리지도 못했다 — 서버의 파일이 비었거나 일부만 덮어써졌을 수 있다</summary>
 public sealed class SftpPartialOverwriteException(string remote, Exception inner)
-    : IOException(L.F("업로드가 중간에 멈춰 서버의 원래 파일이 일부만 덮어써졌을 수 있습니다: {0} ({1}). 같은 파일을 다시 올리세요.", remote, inner is OperationCanceledException ? L.T("취소") : inner.Message), inner)
+    : IOException(L.F("업로드가 중간에 멈춰 서버의 원래 파일이 비었거나 일부만 덮어써졌을 수 있습니다: {0} ({1}). 같은 파일을 다시 올리세요.", remote, inner is OperationCanceledException ? L.T("취소") : inner.Message), inner)
 {
     public string RemotePath { get; } = remote;
 }

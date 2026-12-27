@@ -128,7 +128,7 @@ public class Loop2SftpTests
     [Fact]
     public void 되돌리기도_올리기와_같은_속도를_기준으로_기다린다()
     {
-        Assert.Equal(TimeSpan.FromSeconds(30), SftpPanel.RestoreTimeout(0));
+        Assert.Equal(ServerWriteGuard.App.StallLimit, SftpPanel.RestoreTimeout(0));
         Assert.Equal(TimeSpan.FromSeconds(30 + 512), SftpPanel.RestoreTimeout(SftpPanel.OverwriteBackupMax));
     }
 

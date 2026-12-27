@@ -198,6 +198,7 @@ public partial class SftpPanel
                 // 폴더에 임시 파일을 만들 수 없음(권한 없음) · 서버가 "없을 때만 만들기"(EXCL)를 지원하지 않음(SSH_FX_FAILURE·OP_UNSUPPORTED 등)
                 // → 아래에서 원래 파일에 바로 덮어쓴다. 만들기가 실패했으므로 그 이름의 파일은 지우지 않는다 (남의 것일 수 있음)
             }
+            catch (SshOperationTimeoutException) { throw SftpCreateUnansweredException.ForTemp(remote, temp); }   // 만들어졌는지 모른다 — 지우지 않고 알린다
             // 내 파일이 아니면(예: www-data 소유 664 파일을 그룹 쓰기로 편집) 바꿔치기하면 소유자가 나로 바뀌고
             // 하드링크·ACL 이 끊긴다 → 빈 임시 파일만 지우고 원래 파일에 바로 덮어쓴다 (예전 방식)
             if (created && !await Task.Run(() => TryMatchOwner(c, temp, old), ct))

@@ -17,6 +17,12 @@ public static partial class SftpRaw
     /// </summary>
     internal static readonly TimeSpan CloseWaitMax = TimeSpan.FromMinutes(15);
 
+    /// <summary>
+    /// 되돌리려고 원본을 다시 여는 요청의 응답 제한. 서버는 답하기 전에 이미 파일을 비웠을 수 있어 보통 제한(<see cref="SharedSftpClient.RequestTimeout"/>)보다 오래 기다린다.
+    /// <see cref="ServerWriteGuard.StallLimit"/> 보다는 짧게 — 닫는 탭 · 앱이 멈춘 쓰기로 보고 연결을 끊기 전에 이 요청이 먼저 끝난다
+    /// </summary>
+    internal static TimeSpan RestoreOpenWait => ServerWriteGuard.App.StallLimit - TimeSpan.FromSeconds(10);
+
     /// <summary>다 쓴 뒤 닫기의 답이 이보다 늦으면 화면에 알린다 (보통은 바로 와서 문구가 깜빡이기만 한다)</summary>
     private static readonly TimeSpan SlowCloseNotice = TimeSpan.FromSeconds(1);
 
@@ -26,7 +32,7 @@ public static partial class SftpRaw
     /// 이 요청에만 긴 응답 제한을 준다. SSH.NET 은 요청을 보내는 순간의 OperationTimeout 으로 재므로 보내는 동안만 바꾼다 —
     /// 제한이 지난 요청의 늦은 응답은 버려져, 나중에 온 거절(할당량 초과)을 알 길이 없다
     /// </summary>
-    private static Task RequestWithTimeout(SftpClient client, TimeSpan timeout, Func<Task> request)
+    private static T RequestWithTimeout<T>(SftpClient client, TimeSpan timeout, Func<T> request) where T : Task
     {
         lock (CloseGates.GetValue(client, _ => new object()))   // 겹치면 서로의 긴 값을 원래 값으로 알고 되돌린다
         {
@@ -112,9 +118,19 @@ public sealed class SftpCloseUnansweredException(string path)
 /// 새 파일을 만들라는 요청에 서버가 제때 답하지 않았다 — 빈 파일이 남았을 수 있다. 같은 이름이 이미 있다는 거절이 늦은 것일 수도 있어
 /// (그러면 남의 파일) 지우지 않고 알리기만 한다
 /// </summary>
-public sealed class SftpCreateUnansweredException(string path)
-    : SshOperationTimeoutException(L.F("서버가 새 파일을 만들라는 요청에 제때 답하지 않아 올리지 못했습니다: {0} — 서버에 빈 파일이 남았을 수 있으니 확인하세요.", path))
+public sealed class SftpCreateUnansweredException : SshOperationTimeoutException
 {
+    public SftpCreateUnansweredException(string path)
+        : this(L.F("서버가 새 파일을 만들라는 요청에 제때 답하지 않아 올리지 못했습니다: {0} — 서버에 빈 파일이 남았을 수 있으니 확인하세요.", path),
+            L.F("업로드를 취소했습니다. 서버가 새 파일을 만들라는 요청에 제때 답하지 않아 빈 파일이 남았을 수 있으니 확인하세요: {0}", path)) { }
+
+    private SftpCreateUnansweredException(string message, string cancelled) : base(message) => CancelledMessage = cancelled;
+
+    /// <summary>있는 파일을 바꿔치기할 임시 파일(temp)을 만들라는 요청에 답이 없었다 — 원래 파일(remote)은 건드리지 않았다</summary>
+    internal static SftpCreateUnansweredException ForTemp(string remote, string temp) => new(
+        L.F("서버가 임시 파일을 만들라는 요청에 제때 답하지 않아 올리지 못했습니다: {0} (원래 파일은 그대로입니다) — 서버에 빈 임시 파일이 남았을 수 있으니 확인하세요: {1}", remote, temp),
+        L.F("업로드를 취소했습니다. 원래 파일은 그대로입니다. 서버가 임시 파일을 만들라는 요청에 제때 답하지 않아 빈 임시 파일이 남았을 수 있으니 확인하세요: {0}", temp));
+
     /// <summary>사용자가 취소한 뒤 이렇게 끝났을 때의 결과 문구 — 실패가 아니라 취소다</summary>
-    public string CancelledMessage { get; } = L.F("업로드를 취소했습니다. 서버가 새 파일을 만들라는 요청에 제때 답하지 않아 빈 파일이 남았을 수 있으니 확인하세요: {0}", path);
+    public string CancelledMessage { get; }
 }
