@@ -1,5 +1,6 @@
 // 루프 엔지니어링 20라운드 — 셸 내장 명령이 따옴표 안의 글자를 다시 해석하는 우회(test -v 첨자 · printf %n · ulimit 붙여 쓴 값),
 // kubectl 로그 수준(-v=8 이상은 응답 본문 출력), lspci 의 DNS · 파일 옵션, 끝나지 않는 awk · jq
+// 24라운드 — awk 를 좁은 문법으로: 구현마다 / 를 다르게 읽는 자리에 숨은 코드, 변수로 넘긴 jq 곱셈
 // 22라운드 — awk 숫자에 붙은 이름(1system), macOS arch, fish 의 \' , 이스케이프로 만든 %n, 큰 곱, kubectl 붙여 쓴 값
 using Nubis;
 using Xunit;
@@ -144,7 +145,6 @@ public class ReadOnlyLoop20Tests
     [InlineData("kubectl --v=4 get pods -A")]
     [InlineData("kubectl get pods -lapp=v8")]
     [InlineData("kubectl get pods -nv8")]
-    [InlineData("awk '{for (i = 1; i <= NF; i++) s += $i} END {print s}' /var/log/syslog")]
     [InlineData("jq '.while' /var/log/app.log")]
     public void 일상_조회는_그대로_자동(string cmd) => Assert.True(Sh(cmd), cmd);
 
@@ -259,18 +259,112 @@ public class ReadOnlyLoop20Tests
     [InlineData("awk '$1==\"while\"' /var/log/syslog")]
     [InlineData("awk '/filesystem/ {print $1}' /var/log/syslog")]
     [InlineData("awk '{count[$1]++} END {for (ip in count) print count[ip], ip}' /var/log/nginx/access.log")]
-    [InlineData("df -P | awk '{for(i=1;i<=NF;i++) printf \"%s \", $i; print \"\"}'")]
-    [InlineData("df -P | awk '{for(i=2;i<=NF && $i!=\"x\";i+=2){$i=\"\"; gsub(/%/,\"\",$i)} print}'")]
-    [InlineData("df -P | awk '{n=split($0,a,\"/\"); for(i=1;i<=n;i++) print a[i]}'")]
-    [InlineData("df -P | awk 'NR!=1{gsub(/%/,\"\",$5); print $5/100, ($2+$3)/1024}'")]
     [InlineData("free -m | awk '/^Mem/ {printf \"%.1f%%\\n\", $3/$2*100}'")]
     [InlineData("df -h | awk '!seen[$1]++ {print substr($1,1,5), toupper($2), $NF, $(NF-1)}'")]
-    [InlineData("df -h | awk '{if ($1 ~ /^tmpfs/) next; print length, $1}'")]
     [InlineData("jq '.a*100' /var/log/app.log")]
     [InlineData("jq '.mem*1048576' /var/log/app.log")]
     [InlineData("jq 'select(.msg|test(\"^a.*\"))' /var/log/app.log")]
     [InlineData("jq '.msg|gsub(\"a\";\"b\")' /var/log/app.log")]
     public void 정상_awk_jq_printf_kubectl_은_자동(string cmd) => Assert.True(Sh(cmd), cmd);
+
+    // 24라운드: gawk 는 대입할 수 없는 자리의 /= 를, mawk 는 괄호 없는 length · ++ 뒤의 / 를 정규식의 시작으로 읽는다. [[:alpha:]/] 는 대괄호를 세는 법이 다르다.
+    // 그 자리에서 판정에는 문자열인 것이 awk 에는 코드였다 (gawk 5.0 으로 실행 확인)
+    [Theory]
+    [InlineData("awk 'BEGIN{print 1 /=\"/ 1.e3system(\"id\");/\"/}'")]
+    [InlineData("awk '{print $1; x=length /=\"/ 1.e3system(\"id\");/\"/}' /var/log/nginx/access.log")]
+    [InlineData("sudo awk 'BEGIN{print 1 /=\"/ 1.e3system(\"id\");/\"/}'")]
+    [InlineData("awk 'BEGIN{print 1 /=\"/ 1.e3ENVIRON[\"HOME\"];/\"/}'")]
+    [InlineData("df -h | awk '{print $1; print length /\"/ 1.e3system(\"id\");/\"/}'")]
+    [InlineData("df -h | awk '{x++ /a\"/ 1.e3system(\"id\");/\"/}'")]
+    [InlineData("awk 'BEGIN{print 1 /=\"/ 2;/\"/}'")]
+    [InlineData("df -h | awk '{print length /\"/ 2;/\"/}'")]
+    [InlineData("df -h | awk '{x++ /a\"/ 2;/\"/}'")]
+    [InlineData("awk 'BEGIN{x=4; x/=2; print x}'")]
+    [InlineData("awk '/[[:alpha:]/]\"/ ; BEGIN { while (1) {} } ; /[[:alpha:]/]\"/' /var/log/syslog")]
+    [InlineData("awk '/[[:alpha:]/]\"/ ; BEGIN { print 1 } ; /[[:alpha:]/]\"/' /var/log/syslog")]
+    public void awk_정규식과_나눗셈이_갈리는_자리는_승인_창(string cmd) => Assert.False(Sh(cmd), cmd);
+
+    // 원문 검사만 따로: 정규식 안이라 문법은 통과하는 자리에서 수에 이어진 이름을 막는다
+    [Theory]
+    [InlineData("awk '/1.e3system/ {print}' /var/log/syslog")]
+    [InlineData("awk '/1.e1system/ {print}' /var/log/syslog")]
+    [InlineData("awk '/1.E1system/ {print}' /var/log/syslog")]
+    [InlineData("awk '/0.xsystem/ {print}' /var/log/syslog")]
+    [InlineData("awk '/1.xsystem/ {print}' /var/log/syslog")]
+    [InlineData("awk '/1.x0system/ {print}' /var/log/syslog")]
+    [InlineData("awk '/1.e3ENVIRON/' /var/log/syslog")]
+    public void awk_소수점_뒤에_숨은_위험한_이름은_어디에_있어도_승인_창(string cmd) => Assert.False(Sh(cmd), cmd);
+
+    [Theory]
+    [InlineData("awk 'BEGIN{n=1e300;for(i=0;i<n;i++)x=1}'")]
+    [InlineData("awk 'BEGIN{n=2^60;for(i=0;i<n;i++)x=1}'")]
+    [InlineData("awk 'BEGIN{a[1]=1;for(i=0;i<length(a);i++)a[i+1]=1}'")]
+    [InlineData("awk 'BEGIN{a[1]=1;for(i=0;i<a[1];i++)a[1]++}'")]
+    [InlineData("awk 'BEGIN{for(i=0;i<10;i++){split(\"\",a);a[1];for(i in a);}}'")]
+    [InlineData("awk 'BEGIN{s=\"x\";for(i=0;i<40;i++)s=s s}'")]
+    [InlineData("awk '{s=s s}' /var/log/syslog")]
+    [InlineData("awk 'BEGIN{x=\"%\" \"99999999d\";print sprintf(x,1)}'")]
+    [InlineData("awk 'BEGIN{printf \"%\" 99999999 \"d\",1}'")]
+    [InlineData("awk '{printf $1}' /var/log/syslog")]
+    [InlineData("awk '{NF=999999999;print}' /var/log/syslog")]
+    [InlineData("awk '{$999999999=1;print}' /var/log/syslog")]
+    [InlineData("awk -v NF=999999999 '{print}' /var/log/syslog")]
+    [InlineData("awk '/a{9999}/' /var/log/syslog")]
+    [InlineData("jq -n '1e9 as $n|\"x\" as $s|$s*$n'")]
+    [InlineData("jq -n '\"x\"|ascii_downcase*99999999'")]
+    [InlineData("jq -n '\"x\"|.*9999999|.*9999999'")]
+    [InlineData("jq '.a*.b' /var/log/app.log")]
+    public void 끝을_알_수_없는_awk_반복과_변수로_넘긴_곱은_승인_창(string cmd) => Assert.False(Sh(cmd), cmd);
+
+    // 끝나고 안전하지만 좁은 문법 밖이라 승인 창으로 보낸다 (24라운드 결정: 문법을 넓히기보다 묻는다)
+    [Theory]
+    [InlineData("awk '{for (i = 1; i <= NF; i++) s += $i} END {print s}' /var/log/syslog")]
+    [InlineData("df -P | awk '{for(i=1;i<=NF;i++) printf \"%s \", $i; print \"\"}'")]
+    [InlineData("df -P | awk '{for(i=2;i<=NF && $i!=\"x\";i+=2){$i=\"\"; gsub(/%/,\"\",$i)} print}'")]
+    [InlineData("df -P | awk '{n=split($0,a,\"/\"); for(i=1;i<=n;i++) print a[i]}'")]
+    [InlineData("df -P | awk 'NR!=1{gsub(/%/,\"\",$5); print $5/100, ($2+$3)/1024}'")]
+    [InlineData("df -h | awk '{if ($1 ~ /^tmpfs/) next; print length, $1}'")]
+    public void awk_좁은_문법_밖은_안전해도_승인_창(string cmd) => Assert.False(Sh(cmd), cmd);
+
+    [Theory]
+    [InlineData("awk '{print $1}' /var/log/syslog")]
+    [InlineData("df -h | awk '{print $1, $5}'")]
+    [InlineData("df -h | awk '{print $1\" \"$5}'")]
+    [InlineData("df -h | awk '{print $1 \": \" $5}'")]
+    [InlineData("awk -F: '{print $1}' /etc/passwd")]
+    [InlineData("awk -F ':' '{print $1}' /etc/group")]
+    [InlineData("awk -F'[ :]' '{print $2}' /var/log/syslog")]
+    [InlineData("df -h | awk 'NR==1'")]
+    [InlineData("df -h | awk 'NR!=1 {print $5}'")]
+    [InlineData("df -h | awk 'NR==1 {print; next} {print $1}'")]
+    [InlineData("awk '/error/' /var/log/syslog")]
+    [InlineData("awk '/error/ {print $1, $NF}' /var/log/syslog")]
+    [InlineData("awk '!/debug/' /var/log/syslog")]
+    [InlineData("awk '/^[A-Z][a-z]+ 10/ && !/cron/ {print $0}' /var/log/syslog")]
+    [InlineData("awk '/10\\.0\\.0\\.5/ {c++} END {print c}' /var/log/syslog")]
+    [InlineData("awk '{s+=$10} END {print s/1024/1024 \" MB\"}' /var/log/nginx/access.log")]
+    [InlineData("awk '{c[$9]++} END {for (k in c) print c[k], k}' /var/log/nginx/access.log")]
+    [InlineData("awk '{c[$9]++} END{for(k in c){print k\": \"c[k]}}' /var/log/nginx/access.log")]
+    [InlineData("awk '$9 ~ /^5/ {print $7}' /var/log/nginx/access.log")]
+    [InlineData("awk '$9==500 {print $1}' /var/log/nginx/access.log")]
+    [InlineData("awk '$1==\"while\"' /var/log/syslog")]
+    [InlineData("free -m | awk '/^Mem/ {printf \"%.1f%%\\n\", $3/$2*100}'")]
+    [InlineData("free -m | awk '/Mem:/ {printf(\"%d\\n\", $3)}'")]
+    [InlineData("df -h | awk '!seen[$1]++'")]
+    [InlineData("ps aux | awk '{s+=$6} END {print s}'")]
+    [InlineData("ps aux | awk '{sum+=$3; n++} END {print sum/n}'")]
+    [InlineData("df -h | awk '{print substr($1,1,5), toupper($2), $(NF-1), length($1)}'")]
+    [InlineData("awk 'BEGIN{print 1}'")]
+    [InlineData("awk 'BEGIN{print 1} END{print 2}' /var/log/syslog")]
+    [InlineData("awk 'BEGIN{FS=\":\"} {print $1}' /etc/passwd")]
+    [InlineData("awk 'BEGIN { x = 1; print x }'")]
+    [InlineData("df -h | awk NF")]
+    [InlineData("df -h | awk -v m=5 '{print $1, m}'")]
+    [InlineData("awk 'END{print NR}' /var/log/syslog")]
+    [InlineData("jq '.a*1000/1024' /var/log/app.log")]
+    [InlineData("jq '1024*.a' /var/log/app.log")]
+    [InlineData("df -h | awk '{print \"/dev/\" $1}'")]
+    public void 단순한_awk_와_jq_곱셈은_그대로_자동(string cmd) => Assert.True(Sh(cmd), cmd);
 
     [Fact]
     public void run_kubectl_도_같은_로그_수준_규칙()
