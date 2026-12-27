@@ -525,6 +525,7 @@ The approval prompt shows the target servers and the full command. It flags risk
 
 - A renamed tab is shown by its original name first, followed by the new name and whether Claude changed it.
 - If a terminal reconnects while its prompt is open, the approved input is not sent, because the new shell may be in another folder or signed in as another user.
+- If a server asks for an account, a one-time code or a host key check while an approval prompt is open, that window appears on top of it. Answer it first; the approval prompt then comes back to the front.
 - If the `claude` process ends or drops its connection, its open prompts close as rejected.
 - Terminal or RDP text that Claude marks as `secret` is written to the audit log as a character count instead of the text. Such input is never auto-approved, and the prompt says the log will not contain it while still showing the text. Reject it if it is a command rather than a password.
 - A password prompt on the screen does not hide anything from the log by itself, because the server can fake one. If a prompt is showing and Claude does not say whether the input is secret, the app sends nothing and asks Claude to say so. If Claude says it is not secret, the approval prompt warns that the text will be logged as is.
