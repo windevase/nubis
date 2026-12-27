@@ -120,10 +120,11 @@ public static partial class ReadOnlyCommands
     }
 
     private static readonly Regex DigitClassRx = new(@"^(?:[0-9](?:-[0-9])?)+\z", ReadOpts);
-    private static readonly Regex AlnumClassRx = new(@"^(?:[A-Za-z0-9](?:-[A-Za-z0-9])?)+\z", ReadOpts);
+    /// <summary>영숫자만 든 묶음. 범위는 두 끝이 같은 종류(숫자 · 소문자 · 대문자)일 때만 — [A-z] · [0-z] 는 코드값 순서에서 _ 같은 기호도 품는다</summary>
+    private static readonly Regex AlnumClassRx = new(@"^(?:[0-9]-[0-9]|[a-z]-[a-z]|[A-Z]-[A-Z]|[A-Za-z0-9])+\z", ReadOpts);
 
     /// <summary>
-    /// 경로 조각이 이 이름이거나, 와일드카드가 이 이름으로 펼쳐질 수 있다. [n] · [a-z] 는 한 글자(범위의 해석은 로캘마다 달라 영숫자면 아무 영숫자),
+    /// 경로 조각이 이 이름이거나, 와일드카드가 이 이름으로 펼쳐질 수 있다. [n] · [a-z] 는 한 글자(범위의 해석은 로캘마다 달라 같은 종류끼리면 아무 영숫자, [A-z] 처럼 종류를 넘으면 아무 글자),
     /// 그 안에 [ 가 또 있는 것([[:alpha:]])은 해석이 갈릴 수 있어 무엇이든 될 수 있다고 본다.
     /// 묶음을 닫는 ] 는 첫 글자가 아닌 첫 ] 다. [^]x] 의 첫 ] 는 bash 에서는 글자, dash 에서는 닫는 괄호라 둘 다 본다.
     /// 따옴표로 감싼 ] 도 글자인데([a']'n]) 여기서는 따옴표가 이미 벗겨져 구분하지 못한다 → quotedClose 면 뒤의 모든 ] 가 닫는 괄호일 수 있다고 본다

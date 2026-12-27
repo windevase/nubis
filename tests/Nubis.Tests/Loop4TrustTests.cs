@@ -116,6 +116,44 @@ public sealed class Loop4TrustTests : IDisposable
     }
 
     [Fact]
+    public void j04_열린_기록이_없어도_빈_폴더로_먼저_켠_뒤에_복사해_넣으면_확인한다()
+    {
+        var to = Path.Combine(_dir, "to");
+        Answer(false);
+        Run(to);
+        Run(to);   // 비어 있는 채로 몇 번을 켜도 같다
+        Assert.Empty(_asked);
+        CopyPlanted(to);
+        var s = Run(to);
+        Assert.Equal(2, _asked.Count);
+        Assert.Equal("", s.SftpEditor);
+        Assert.False(s.AutoApproveReadOnly);
+        Run(to);
+        Assert.Empty(_asked);
+    }
+
+    [Fact]
+    public void j04_빈_폴더로_시작해_앱이_만든_것뿐이면_묻지_않는다()
+    {
+        var to = Path.Combine(_dir, "to");
+        var profile = Path.Combine(to, "users", "github_1");
+        Answer(false);
+        Run(to, profile);
+        foreach (var dir in new[] { to, profile })
+        {
+            var mine = new AppSettings { SftpEditor = @"C:\Tools\ed.exe" };
+            mine.TrustSeal = SettingsSeal.Create(mine);
+            Assert.True(DataDirTrust.SaveSeal(Path.Combine(dir, "settings.json"), mine.TrustSeal!));
+            Put(dir, "settings.json", JsonSerializer.Serialize(mine));
+        }
+        Assert.Equal(@"C:\Tools\ed.exe", Run(to, profile).SftpEditor);
+        Assert.Empty(_asked);
+        Assert.Equal(@"C:\Tools\ed.exe", Run(to, profile).SftpEditor);
+        Assert.Empty(_asked);
+        Assert.False(DataDirTrust.NeedsReview(Path.Combine(to, "settings.json")));
+    }
+
+    [Fact]
     public void b01_알던_폴더를_비우고_켠_뒤에_복사해_넣어도_확인한다()
     {
         Planted();

@@ -162,26 +162,40 @@ public static partial class ReadOnlyCommands
     /// <summary>
     /// 경로가 장치나 끝나지 않는 파일에 닿을 수 있다: /dev 아래(/dev/null 제외) · /proc/PID/root 같은 링크(ProcLinkRx) · /proc/kmsg · /proc/kcore · 추적 폴더의 trace_pipe.
     /// 조각마다 와일드카드가 그 이름으로 펼쳐질 수 있는지 본다 (/[d]ev/zero · /d*/sda · /???/zero). 링크 뒤의 .. 는 글자대로 접히지 않아
-    /// (/var/run/../dev = /dev) .. 뒤의 조각도 맨 앞처럼 본다. 폴더 자체(/dev · /d*)는 해당 없다
+    /// (/var/run/../dev = /dev) .. 뒤의 조각도 맨 앞처럼 보고, /proc · /sys 안에서 .. 로 되돌아온 것(/proc/self/../kmsg)도 그 바로 아래처럼 본다.
+    /// 폴더 자체(/dev · /d*)는 해당 없다. endless=false 면 끝나지 않는 파일(kmsg · kcore · trace_pipe)은 보지 않는다 (내용을 열지 않는 명령)
     /// </summary>
-    internal static bool ReachesDevice(string raw, string? cwd = null, bool literalStar = false, bool quotedClose = false)
+    internal static bool ReachesDevice(string raw, string? cwd = null, bool literalStar = false, bool quotedClose = false, bool endless = true)
     {
         var p = ExpandHomeVar(raw);
         if (!p.StartsWith('/') && !p.StartsWith('~') && cwd != null) p = cwd + "/" + p;
-        if (p.StartsWith('~')) { var s = p.IndexOf('/'); p = "/home/u" + (s < 0 ? "" : p[s..]); }
+        if (p.StartsWith('~'))
+        {
+            // bash: ~+ 는 현재 폴더 · ~- 는 직전 폴더 · ~1 은 폴더 스택 → 어디인지 모른다
+            if (p.Length > 1 && (p[1] is '+' or '-' || char.IsAsciiDigit(p[1]))) return true;
+            var s = p.IndexOf('/');
+            var (user, rest) = s < 0 ? (p[1..], "") : (p[1..s], p[s..]);
+            // 다른 계정의 홈은 / 일 수 있고(nobody) Debian 의 sys 는 /dev 다. 내 홈(~)은 보통 폴더로 본다 (~/dev/app/*.c)
+            if (user.Length > 0 && ReachesDevice((user == "sys" ? "/dev" : "") + rest, null, literalStar, quotedClose, endless)) return true;
+            p = "/home/u" + rest;
+        }
         var c = p.Split('/').Where(x => x.Length > 0 && x != ".").ToList();
         bool May(int i, string name) => i < c.Count && GlobMayBe(c[i], name, literalStar, quotedClose);
+        bool Below(int top, int j) => j == top + 1 || (j > top + 1 && May(j - 1, ".."));   // j 가 top 폴더 바로 아래일 수 있다
+        // /proc/PID 의 링크 이름. /proc/net 은 PID 가 아니라 그런 링크가 없다 (wc -l /proc/net/*)
+        bool ProcAt(int j) => (c[j] != "net" && ProcLinkNames.Any(x => May(j + 1, x))) || (endless && j == c.Count - 1 && (May(j, "kmsg") || May(j, "kcore")));
         var up = false;   // 앞 조각에 .. 이 있을 수 있다 → 이 조각이 / 바로 아래일 수 있다
         for (var i = 0; i < c.Count; i++)
         {
             if (up || (i == 0 && p.StartsWith('/')))
             {
                 if (i + 1 < c.Count && May(i, "dev") && !(i + 2 == c.Count && c[i] == "dev" && c[i + 1] == "null")) return true;
-                if (May(i, "proc") && (ProcLinkNames.Any(x => May(i + 2, x)) || (i + 2 == c.Count && (May(i + 1, "kmsg") || May(i + 1, "kcore"))))) return true;
-                if (May(i, "sys") && May(i + 1, "kernel"))
+                if (May(i, "proc")) for (var j = i + 1; j < c.Count; j++) if (Below(i, j) && ProcAt(j)) return true;
+                if (endless && May(i, "sys"))
                 {
-                    var t = i + 2;
-                    while (t < c.Count && !May(t, "tracing")) t++;
+                    var t = i + 1;
+                    while (t < c.Count && !(Below(i, t) && May(t, "kernel"))) t++;
+                    for (t++; t < c.Count && !May(t, "tracing");) t++;
                     for (var k = t + 1; k < c.Count; k++) if (May(k, "trace_pipe") || May(k, "trace_pipe_raw")) return true;
                 }
             }
@@ -238,11 +252,15 @@ public static partial class ReadOnlyCommands
     {
         why = "";
         if (!ShDevMeta.Contains(cmd)) return true;
+        // du 는 대상의 크기만 보고 내용을 열지 않는다 (du -sh /proc/*). 목록 파일을 읽는 옵션(-X /proc/km*)이나 링크를 따라가는 -L(/proc/PID/root 로 나간다)이 있으면 뺀다
+        var endless = cmd != "du" || a.Any(x => ShortHas(x, "XL") || (LongPrefix(x, "exclude-from", "files0-from", "dereference") && x != "--exclude" && !x.StartsWith("--exclude=", StringComparison.Ordinal)));
         for (var i = 0; i < a.Count; i++)
         {
             var x = a[i];
             var literalStar = !bareGlobs.Contains(x);   // 따옴표 안의 * 는 펼쳐지지 않는다 (Automount.cs 와 같은 기준)
-            var namePattern = literalStar && IsNamePattern(cmd, a, i);   // find -path "/*/x" 는 이름과 비교만 한다
+            // du --exclude=/proc/* 는 이름과 비교만 한다. 따옴표가 없어도 셸이 낱말 전체("--exclude=" 로 시작하는 폴더)로 펼치려 해 글자 그대로 남는다
+            if (cmd == "du" && IsNamePattern(cmd, a, i)) continue;
+            var namePattern = literalStar && IsNamePattern(cmd, a, i);   // find -path "/*/x" 도 이름과 비교만 한다
             foreach (var cand in DevCandidates(x))
             {
                 if (cand.Length == 0 || cand == "-") continue;
@@ -255,7 +273,7 @@ public static partial class ReadOnlyCommands
                 if (!bad && !namePattern)
                 {
                     var bases = _shCwd == null && !cand.StartsWith('/') ? _shCdBases : null;
-                    bad = ReachesDevice(cand, _shCwd, literalStar, quotedClose) || (bases != null && bases.Any(b => ReachesDevice(cand, b, literalStar && !b.Contains('*'), quotedClose)));
+                    bad = ReachesDevice(cand, _shCwd, literalStar, quotedClose, endless) || (bases != null && bases.Any(b => ReachesDevice(cand, b, literalStar && !b.Contains('*'), quotedClose, endless)));
                 }
                 if (bad) { why = $"/dev 아래 장치(끝나지 않거나 열면 부작용이 있는 대상): {x}"; return false; }
             }

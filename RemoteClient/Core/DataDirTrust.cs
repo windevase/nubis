@@ -41,6 +41,8 @@ internal static class DataDirTrust
         public bool SealedBefore { get; set; }
         /// <summary>내용이 있는 이 폴더를 마지막으로 봤을 때 다른 폴더들의 가장 큰 Epoch</summary>
         public int Seen { get; set; }
+        /// <summary>마지막으로 봤을 때 비어 있었다 — 내용이 생긴 다음 실행을 처음 보는 것으로 다룬다</summary>
+        public bool Empty { get; set; }
         public List<string> Reviewed { get; set; } = new();
         /// <summary>settings.json 항목: 이 사용자가 마지막으로 저장한 표시 (SettingsSeal)</summary>
         public string? Seal { get; set; }
@@ -147,8 +149,9 @@ internal static class DataDirTrust
             var r = Read(key);
             var elsewhere = ExposedElsewhere(key);
             var empty = !HasContent(key);
-            if (r == null ? !overridden && elsewhere == 0 : empty ? r.Seen == 0 : elsewhere <= r.Seen) return;
-            var fromElsewhere = elsewhere > 0 || !SelfAndAncestors(key).Any(k => Read(k) != null);
+            if (r == null ? !overridden && elsewhere == 0 : empty ? r.Empty : !r.Empty && elsewhere <= r.Seen) return;
+            // 비어 있는 채로만 본 이 폴더 자신의 기록은 아는 폴더로 치지 않는다 (열린 기록이 하나도 없는 PC 에서도 복사해 넣은 것을 확인한다)
+            var fromElsewhere = elsewhere > 0 || !SelfAndAncestors(key).Skip(r is { Empty: true } ? 1 : 0).Any(k => Read(k) != null);
             r ??= new Record();
             if (fromElsewhere && !empty)
             {
@@ -157,6 +160,7 @@ internal static class DataDirTrust
                 r.Reviewed.Clear();
             }
             r.Seen = empty ? 0 : elsewhere;
+            r.Empty = empty;
             if (!Write(key, r)) Unsaved.Add(key);
         }
     }
