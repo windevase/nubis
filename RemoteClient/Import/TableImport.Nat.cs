@@ -31,30 +31,60 @@ public static partial class TableImport
 
         // 병합한 칸은 복사하면 첫 줄에만 값이 있다. 외부 포트가 적힌 줄만, 그 포트를 그 공인 IP 의 다른 줄이 쓰지 않을 때만 채운다.
         // 22 · 3389 는 서버의 포트를 그대로 적은 것일 수 있어 채우지 않는다.
-        // 같은 공인 IP 를 줄마다 적은 표의 빈칸이나 그룹이 바뀐 줄은 병합된 칸이 아니라 공인 IP 를 모르는 다른 곳의 서버다
+        // 그룹이 바뀌거나 같은 공인 IP 를 줄마다 적은 표의 빈칸이면 공인 IP 를 모르는 다른 곳의 서버일 수 있다 — 그 묶음(다음 그룹 · 공인 IP · 빈 줄까지)의
+        // 사설 IP 가 모두 위 줄들과 같은 대역이고 겹치지 않을 때만 이어서 채우고, 아니면 다음 공인 IP 까지 채우지 않는다
         string? last = null, group = null, above = null;   // above = 바로 윗줄에 직접 적힌 공인 IP
         bool repeated = false;
+        var behind = new Dictionary<string, List<string>>(StringComparer.Ordinal);   // 공인 IP → 그 뒤의 사설 IP (위 줄까지)
+        string? PrivateOf(List<string> row) => addr.Where(i => i != s.PublicColumn).Select(i => NarrowValue(row, i) is { } a && IpOf(a) is { } ip && !ImportMerge.IsPublicIp(ip) ? ip : null).FirstOrDefault(x => x != null);
+        string? GroupOf(List<string> row) => s.Map.TryGetValue(Field.Group, out var groups) ? groups.Select(i => NarrowValue(row, i)).FirstOrDefault(v => v != null) : null;
+        bool HasPublicCell(List<string> row) => s.PublicColumn < row.Count && row[s.PublicColumn].Trim().Length > 0;
+        void Remember(string? ip, List<string> row)
+        {
+            if (ip == null || PrivateOf(row) is not { } own) return;
+            if (!behind.TryGetValue(ip, out var list)) behind[ip] = list = new List<string>();
+            list.Add(own);
+        }
+        bool SamePlace(int from, string ip, string? before, string? current)
+        {
+            if (!behind.TryGetValue(ip, out var known)) return false;
+            var used = known.ToHashSet(StringComparer.Ordinal);
+            var roles = IsRole(before) && (current == before || IsRole(current));
+            var first = known[^1];
+            for (int r = from; r < s.End && !IsBlank(rows[r]) && !HasPublicCell(rows[r]) && (GroupOf(rows[r]) ?? current) == current; r++)
+                if (PrivateOf(rows[r]) is { } own && (used.Contains(own) || !(roles ? ImportMerge.SamePrefix(own, first, 2, 6) : ImportMerge.SamePrefix(own, first, 3, 8)))) return false;
+            return true;
+        }
         for (int r = s.HeaderRow + 1; r < s.End; r++)
         {
             var row = rows[r];
             if (IsBlank(row)) { last = above = null; continue; }
-            var rowGroup = s.Map.TryGetValue(Field.Group, out var groups) ? groups.Select(i => NarrowValue(row, i)).FirstOrDefault(v => v != null) : null;
-            var newGroup = rowGroup != null && rowGroup != group;
-            group = rowGroup ?? group;
-            if (s.PublicColumn < row.Count && row[s.PublicColumn].Trim().Length > 0)
+            var before = group;
+            group = GroupOf(row) ?? group;
+            if (HasPublicCell(row))
             {
                 var ip = IpOf(Narrow(row[s.PublicColumn]).Trim());
                 repeated = ip != null && (ip == above || (repeated && ip == last));
                 last = above = ip;
+                Remember(ip, row);
                 continue;
             }
+            var check = group != before || (repeated && above != null);
             above = null;
-            if (newGroup || repeated) last = null;
-            if (last == null || PortCells(row, s, NarrowValue).Outer is not { } v || ParsePort(v) is not { } port || port is 22 or 3389) continue;
-            if (!addr.Any(i => i != s.PublicColumn && NarrowValue(row, i) is { } a && IpOf(a) is { } ip && !ImportMerge.IsPublicIp(ip) && ip.Contains(':') == last.Contains(':'))) continue;
-            if (used.Add((last, port))) s.MergedPublicIps[r] = last;
+            if (check && last != null && !SamePlace(r, last, before, group)) last = null;
+            if (last == null) continue;
+            if (PortCells(row, s, NarrowValue).Outer is { } v && ParsePort(v) is { } port && port is not (22 or 3389)
+                && PrivateOf(row) is { } own && own.Contains(':') == last.Contains(':') && used.Add((last, port))) s.MergedPublicIps[r] = last;
+            Remember(last, row);
         }
     }
+
+    private static readonly System.Text.RegularExpressions.Regex RoleRx = new(
+        @"^(web|was|ap|app|api|db|rdb|dbms|database|dmz|batch|cache|redis|mq|kafka|lb|l4|proxy|nginx|bastion|gateway|gw|mgmt|management|admin|monitoring|log|file|nas|backup|웹|디비|데이터베이스|배치|관리|운영 ?관리|배스천|게이트웨이|모니터링|로그|파일|백업|캐시|프록시)[\s_-]*(서버|server|zone|tier|망|영역|용)?[\s_-]*\d*$",
+        System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+    /// <summary>지점이 아니라 서버의 역할을 적은 그룹인가 ("WEB" · "DB 서버") — 역할마다 서브넷을 나눈 한 지점의 표는 /16 까지 같은 대역으로 본다</summary>
+    private static bool IsRole(string? group) => group != null && RoleRx.IsMatch(group.Trim());
 
     /// <summary>병합된 공인 IP 칸이면 위 줄의 값을 넣고 true</summary>
     private static bool FillPublicIp(List<string> cells, Section s, int row)
@@ -115,7 +145,13 @@ public static partial class TableImport
         // 서버의 사설 IP 가 분명한가 — "IP" 열뿐인 표는 공인 IP 열이나 내부 포트가 있고 그 주소를 여러 외부 포트로 나눠 쓰지 않을 때만
         else if (picked.Kind == AddrKind.Private || (ip != null && (own != null || s.PublicColumn >= 0) && !s.Gateways.Contains(ip + "|" + own)))
         {
-            if (own != null || ParsePort(outer) is null or 22 or 3389) return (own ?? outer, null, null, null);
+            if (own != null)
+            {
+                // 공인 IP 열이 있는데 그 줄의 칸만 비었으면 밖에서 접속할 포트를 버렸다고 알린다
+                notes.OuterPort = s.PublicColumn >= 0 && ParsePort(outer) is { } dropped && dropped != ParsePort(own);
+                return (own, null, null, null);
+            }
+            if (ParsePort(outer) is null or 22 or 3389) return (outer, null, null, null);
             notes.OuterPort = true;
             return default;
         }
