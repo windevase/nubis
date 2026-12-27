@@ -107,6 +107,10 @@ public static partial class ReadOnlyCommands
     private static IEnumerable<string> DoubleQuotedInner(string s) =>
         QuotedRx.Matches(s).Where(m => m.Value[0] == '"').Select(m => m.Value[1..^1]);
 
+    /// <summary>작은따옴표 문자열들의 안쪽 내용</summary>
+    private static IEnumerable<string> SingleQuotedInner(string s) =>
+        QuotedRx.Matches(s).Where(m => m.Value[0] == '\'').Select(m => m.Value[1..^1]);
+
     private static string At(List<string> a, int i) => i >= 0 && i < a.Count ? a[i] : "";
 
     /// <summary>

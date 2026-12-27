@@ -322,6 +322,8 @@ public static partial class ReadOnlyCommands
                 return !a.Any(x => ShortHas(x, "r") || (x.Length > 1 && x[0] == '+' && x[1] != '+' && x.Contains('r')) || LongPrefix(x, "repeat")) && ShLsofTargetsOk(a);   // -r · +r 은 반복 (끝나지 않음)
             case "jq":
                 return ShJqOk(a);
+            case "arch":
+                return a.Count == 0;   // macOS 의 arch 는 인자로 받은 프로그램을 실행한다 (arch -x86_64 프로그램)
             case "ping":
                 return ShPingOk(a);
             case "traceroute":
@@ -353,23 +355,7 @@ public static partial class ReadOnlyCommands
             case "awk":
             case "gawk":
             case "mawk":
-            {
-                // 옵션은 -F 구분자, -v 변수만 (-f 프로그램 파일, -i/-l/@load 확장, -o/-p/-d 파일 쓰기 등 거부)
-                var i = 0;
-                while (i < a.Count && a[i].StartsWith('-'))
-                {
-                    var x = a[i];
-                    if (x is "-F" or "-v") { i += 2; continue; }
-                    if (x.StartsWith("-F", StringComparison.Ordinal) || (x.StartsWith("-v", StringComparison.Ordinal) && x.Length > 2)) { i++; continue; }
-                    if (x == "--") { i++; break; }
-                    return false;
-                }
-                if (i >= a.Count) return false;
-                // 프로그램 안의 system(…)(공백 허용), 파이프(| "cmd", "cmd" | getline), 리디렉션(print > "f"), getline, @load 등 거부
-                // ENVIRON(환경 변수 — 비밀값) · ARGV · ARGC 도 거부
-                return !a.Any(x => Regex.IsMatch(x, @"\bsystem\b") || x.Contains("getline") || x.IndexOfAny(new[] { '|', '>', '@' }) >= 0 ||
-                                   x.StartsWith("/inet", StringComparison.Ordinal) || AwkEnvRx.IsMatch(x) || AwkEndlessRx.IsMatch(x));
-            }
+                return ShAwkOk(a);
             case "uniq":
                 // 두 번째 피연산자는 출력 파일. '-' 단독은 표준 입력이라는 피연산자다 (uniq - /etc/cron.d/x → 출력 파일 /etc/cron.d/x).
                 // '--' 는 그 뒤가 전부 피연산자라 옵션과 구분하기 어려워 거부
