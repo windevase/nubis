@@ -85,7 +85,7 @@ public static partial class McpHelpers
     /// 명령이 git 상태나 폴더를 바꾸면 꼬리가 "(main)" → "(main *)" 로 달라져 글자 비교로는 그 줄을 놓치고 더 앞 명령의 출력까지 '이번 결과' 로 본다.
     /// 사용자·호스트가 다른 줄(출력에 섞인 남의 프롬프트)과 명령 없이 Enter 만 친 줄은 세지 않는다.
     /// PowerShell 과 호스트를 읽지 못하는 프롬프트("root@(none):/#")는 폴더 앞의 글자(PromptHead)가 같은 줄을 찾는다.
-    /// PowerShell 은 그 글자가 늘 "PS " 라, 지금 폴더에서 쳤거나 폴더를 옮기는 명령인 줄을 먼저 찾는다 — 문서의 예시나 다른 PC 의 기록이 출력에 섞여 있을 수 있다.
+    /// PowerShell 은 그 글자가 늘 "PS " 라, 지금 폴더(git 상태 꼬리는 떼고 비교)에서 쳤거나 폴더를 옮기는 명령인 줄을 먼저 찾는다 — 문서의 예시나 다른 PC 의 기록이 출력에 섞여 있을 수 있다.
     /// </summary>
     private static string? OutputAfterSameHostCommand(string screen)
     {
@@ -100,8 +100,11 @@ public static partial class McpHelpers
                 && m.Groups["k"].Value == head.Groups["k"].Value && PromptCommandLine.IsMatch(l);
             idx = -1;
             if (PowerShellPrompt.Match(lines[^1]) is { Success: true } here)
+            {
+                var folder = WithoutPromptTail(here.Groups["dir"].Value);
                 idx = lines.FindLastIndex(lines.Count - 2, l => SameHead(l) && PowerShellPrompt.Match(l) is { Success: true } m
-                    && (m.Groups["dir"].Value == here.Groups["dir"].Value || ChangesFolder.IsMatch(m.Groups["cmd"].Value)));
+                    && (WithoutPromptTail(m.Groups["dir"].Value) == folder || ChangesFolder.IsMatch(m.Groups["cmd"].Value)));
+            }
             if (idx < 0) idx = lines.FindLastIndex(lines.Count - 2, SameHead);
             return idx < 0 ? null : string.Join("\n", lines.Skip(idx + 1)) + " ";
         }
@@ -116,6 +119,22 @@ public static partial class McpHelpers
         @"^(?:\([^)]*\)\s*)?(?<k>PS (?=" + TerminalCwd.PowerShellPath + @">)|[^@\s\[]+@[^:\s]+:(?=[~/])|\[[^@\s\]]+@[^:\s\]]+[ :])", RegexOptions.Compiled);
 
     private static readonly Regex PowerShellPrompt = new(@"^(?:\([^)]*\)\s*)?PS (?<dir>" + TerminalCwd.PowerShellPath + @")>(?<cmd>.*)$", RegexOptions.Compiled);
+
+    /// <summary>
+    /// PowerShell 프롬프트의 폴더에서 끝에 붙은 git 상태(<c>C:\r (main *)</c> · <c>C:\r [main ↑1]</c>)를 뗀다 — 같은 폴더인지 비교할 때만 쓴다.
+    /// 이름이 그렇게 끝나는 폴더(<c>C:\a (x86)</c>)도 떼지만 양쪽에 똑같이 하므로, 틀려도 더 가까운 줄을 고를 뿐이다
+    /// </summary>
+    private static string WithoutPromptTail(string folder)
+    {
+        var rest = folder.AsSpan().TrimEnd();
+        while (rest.Length > 0 && rest[^1] is (')' or ']'))
+        {
+            var open = rest.LastIndexOf(rest[^1] == ')' ? '(' : '[');
+            if (open < 2 || rest[open - 1] != ' ') break;
+            rest = rest[..open].TrimEnd();
+        }
+        return rest.ToString();
+    }
 
     // PowerShell 에서 폴더를 옮기는 명령이 들어 있는가: cd .. · npm ci; cd\ · Set-Location x · D:
     private static readonly Regex ChangesFolder = new(

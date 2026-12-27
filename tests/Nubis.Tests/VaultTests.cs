@@ -30,6 +30,8 @@ internal static class TestDataDir
         Environment.SetEnvironmentVariable("TMP", temp);
         // 데이터 폴더 밖(%LOCALAPPDATA%\Nubis)에 두는 기록 — 사용자 폴더를 건드리지 않게 (AppPaths 를 처음 쓰기 전에)
         DataDirTrust.StoreDir = Path.Combine(temp, "Nubis.Tests", "trust");
+        // 이 실행의 폴더는 끝날 때 지운다. 아직 열린 파일이 있거나 강제로 끝나 남은 것은 하루 뒤 PruneOldDirs 가 치운다
+        AppDomain.CurrentDomain.ProcessExit += (_, _) => DeleteDir(new DirectoryInfo(temp));
     }
 
     /// <summary>
@@ -48,13 +50,22 @@ internal static class TestDataDir
                 {
                     // 링크는 따라가지 않는다 (링크 대상이 지워지지 않게)
                     if (d.Attributes.HasFlag(FileAttributes.ReparsePoint) || d.LastWriteTimeUtc > limit) continue;
-                    ClearReadOnly(d);   // 읽기 전용 파일이 있으면 Delete 가 거부돼 폴더가 계속 쌓인다
-                    d.Delete(recursive: true);
                 }
-                catch { }   // 쓰는 중이거나 권한이 없으면 남겨 둔다
+                catch { continue; }
+                DeleteDir(d);
             }
         }
         catch { }
+    }
+
+    private static void DeleteDir(DirectoryInfo d)
+    {
+        try
+        {
+            ClearReadOnly(d);   // 읽기 전용 파일이 있으면 Delete 가 거부돼 폴더가 계속 쌓인다
+            d.Delete(recursive: true);
+        }
+        catch { }   // 쓰는 중이거나 권한이 없으면 남겨 둔다
     }
 
     /// <summary>폴더 아래의 읽기 전용 속성을 푼다 (링크는 따라가지 않는다)</summary>
