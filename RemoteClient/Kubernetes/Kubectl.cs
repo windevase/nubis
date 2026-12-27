@@ -851,17 +851,28 @@ public static class Kubectl
         }
         var output = await outTask.ConfigureAwait(false);
         var error = await errTask.ConfigureAwait(false);
-        var (outText, errText) = (output.Text, error.Text);
+        string outText, errText;
         // kubectl 은 잘못된 proxy-url · server 를 오류에 원문 그대로 찍는다 — 결과는 화면 · Claude · 로그로 가므로 비밀번호를 여기서 가린다
-        if (errText.Length > 0 || output.Truncated || outText.Contains('@'))   // 잘렸으면 @ 없이 비밀번호의 앞부분만 남았을 수 있다
+        if (error.Text.Length > 0 || output.Truncated || output.Text.Contains('@'))   // 잘렸으면 @ 없이 비밀번호의 앞부분만 남았을 수 있다
         {
             var mask = KubeOutputMask.For(cluster.Kubeconfig);
-            (outText, errText) = (mask.Output(outText, output.Truncated), mask.Error(errText, error.Truncated));
+            (outText, errText) = (mask.Output(output), mask.Error(error));
         }
+        else (outText, errText) = (output.Text, error.Text);
         return new Result(timedOut ? -1 : p.ExitCode, outText, errText, timedOut) { Truncated = output.Truncated };
     }
 
-    internal static async Task<(string Text, bool Truncated)> ReadCappedAsync(TextReader reader, int max)
+    /// <summary>
+    /// 읽은 출력. Dropped 가 0 보다 크면 Head 와 Tail 사이의 그만큼을 버렸다 —
+    /// 자른 자리를 글에서 다시 찾지 않게 나눠 둔다 (출력에 생략 표시와 같은 글자가 있을 수 있다)
+    /// </summary>
+    internal readonly record struct Capped(string Head, string Tail, long Dropped)
+    {
+        public bool Truncated => Dropped > 0;
+        public string Text => Truncated ? Head + $"\n... (출력이 길어 가운데 {Dropped}자 생략) ...\n" + Tail : Head + Tail;
+    }
+
+    internal static async Task<Capped> ReadCappedAsync(TextReader reader, int max)
     {
         // 앞부분과 뒷부분만 남긴다 (SshExec.ClipOutput 과 같은 모양)
         var head = new StringBuilder();
@@ -878,6 +889,6 @@ public static class Kubectl
             if (tail.Length > keep * 2) { dropped += tail.Length - keep; tail.Remove(0, tail.Length - keep); }
         }
         if (tail.Length > max - max / 4) { dropped += tail.Length - (max - max / 4); tail.Remove(0, tail.Length - (max - max / 4)); }
-        return dropped > 0 ? (head + $"\n... (출력이 길어 가운데 {dropped}자 생략) ...\n" + tail, true) : (head.ToString() + tail, false);
+        return new Capped(head.ToString(), tail.ToString(), dropped);
     }
 }

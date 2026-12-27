@@ -15,7 +15,6 @@ namespace Nubis.Tests;
 [Collection("settings")]
 public class Loop8K8sTests
 {
-    private const string Mark = "\n... (출력이 길어 가운데 12자 생략) ...\n";
     // 정상이면 몇 ms — 끝나지 않는 것만 잡는 넉넉한 한도
     private static readonly TimeSpan Forever = TimeSpan.FromMinutes(2);
 
@@ -88,9 +87,9 @@ public class Loop8K8sTests
     public void 잘린_표준_출력도_잘린_자리에_걸친_줄을_버린다()
     {
         var mask = KubeOutputMask.For(Config("http://admin:LongPassw0rd@p:1/x"));
-        var text = "first\nat http://admin:LongPa" + Mark + "ssw0rd@p:1/x\nlast";
-        Assert.Equal("first\n" + Mark + "\nlast", mask.Output(text, truncated: true));
-        Assert.Equal("a" + Mark + "b", KubeOutputMask.For(Config("https://k.example")).Output("a" + Mark + "b", truncated: true));   // 가릴 것이 없으면 그대로
+        Assert.Equal("first\n\n... (출력이 길어 가운데 46자 생략) ...\n\nlast",
+            mask.Output(new Kubectl.Capped("first\nat http://admin:LongPa", "ssw0rd@p:1/x\nlast", 12)));
+        Assert.Equal("a\n... (출력이 길어 가운데 12자 생략) ...\nb", KubeOutputMask.For(Config("https://k.example")).Output(new Kubectl.Capped("a", "b", 12)));   // 가릴 것이 없으면 그대로
     }
 
     /// <summary>주소 길이를 한 글자씩 바꿔 잘리는 자리가 비밀번호를 지나가게 한다</summary>

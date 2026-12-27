@@ -72,9 +72,8 @@ public class Loop6K8sTests
     [Fact]
     public void 잘린_자리에_걸친_비밀번호_조각은_줄째_버린다()
     {
-        const string mark = "\n... (출력이 길어 가운데 12자 생략) ...\n";
-        var shown = Proxy("http://svc:LongS3cretValue@p:1").Error("first\nurl http://svc:LongS3c" + mark + "retValue@p:1\nlast", truncated: true);
-        Assert.Equal("first\n" + mark + "\nlast", shown);
+        var shown = Proxy("http://svc:LongS3cretValue@p:1").Error(new Kubectl.Capped("first\nurl http://svc:LongS3c", "retValue@p:1\nlast", 12));
+        Assert.Equal("first\n\n... (출력이 길어 가운데 46자 생략) ...\n\nlast", shown);
     }
 
     [Fact]
@@ -94,7 +93,7 @@ public class Loop6K8sTests
     [Fact]
     public void kubectl_을_실행하는_두_곳이_모두_가린_출력을_쓴다()
     {
-        Assert.Contains("(mask.Output(outText, output.Truncated), mask.Error(errText, error.Truncated))", Source("Kubernetes", "Kubectl.cs"));
+        Assert.Contains("(mask.Output(output), mask.Error(error))", Source("Kubernetes", "Kubectl.cs"));
         Assert.Contains("K8sPortForward.CleanError(mask.Error(line))", Source("Kubernetes", "K8sForwardProcess.cs"));
     }
 

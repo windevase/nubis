@@ -18,6 +18,9 @@ namespace Nubis;
 /// 매핑 키 자리의 컬렉션·별칭 (kubeconfig · Ansible 인벤토리에는 필요 없는 문법이다. 병합 키 `&lt;&lt;: *x` 의 값 자리 별칭은 값이므로 허용) ·
 /// 한 문서 안에서 같은 앵커 이름을 다시 정의하는 입력 (`&amp;a` 를 두 번 쓰면 YamlStream 은 별칭을 가장 가까운 앞 정의로 풀지만, 저장할 때는
 /// 이름이 같은 두 번째 노드를 첫 번째의 별칭(`*a`)으로 써서 저장본이 화면에 보인 것과 다른 내용이 된다 — 앵커 이름은 문서마다 유일해야 한다).
+/// 별칭은 그 자리에 앵커의 노드가 통째로 들어온 것으로 보고 중첩을 센다 — 글로 적힌 깊이는 얕아도 별칭을 한 줄로 이으면(`&amp;l1 [[…[*l0]…]]`, `&amp;l2 [[…[*l1]…]]` …)
+/// 읽은 뒤 트리를 따라 내려가는 코드가 수만 단계를 재귀한다(11KB 로 StackOverflow, 실측). 앞에서 정의를 마치지 않은 앵커를 가리키는 별칭도 거부한다:
+/// 자기 자신을 담는 노드는 깊이가 끝이 없고, YamlDotNet 은 뒤에 나오는 앵커(문법 위반)도 풀어 주어 그 순서로 쓰면 깊이를 셀 수 없다.
 /// 문법 오류는 여기서 판정하지 않는다 — 같은 파서가 Load 에서 같은 오류를 내므로 호출부의 기존 catch 가 그대로 처리한다.
 /// </summary>
 public static class YamlGuard
@@ -25,7 +28,7 @@ public static class YamlGuard
     /// <summary>입력 문자열 길이 상한 (8MB) — 거대한 주석 폭탄 등으로 파서가 끝없이 돌지 않게</summary>
     public const int MaxChars = 8 * 1024 * 1024;
 
-    /// <summary>루트 컬렉션 아래 컬렉션 중첩(블록 · 흐름 합계) 상한. 정상 파일은 10단계 안팎</summary>
+    /// <summary>루트 컬렉션 아래 컬렉션 중첩(블록 · 흐름 합계, 별칭은 펼친 깊이) 상한. 정상 파일은 10단계 안팎</summary>
     public const int MaxDepth = 64;
 
     /// <summary>문서 전체 별칭(*이름) 사용 수 상한. 정상 인벤토리는 수십 개 안팎(병합 키 `&lt;&lt;: *x`)</summary>
@@ -36,6 +39,7 @@ public static class YamlGuard
 
     // 스택 항목: 매핑이면 키 차례 · 값 차례, 시퀀스면 InSequence
     private const byte InSequence = 0, ExpectKey = 1, ExpectValue = 2;
+    private const int Unfinished = -1;
 
     /// <summary>위험한 구조면 FormatException (화면에 보이는 문구)</summary>
     public static void Check(string text)
@@ -44,7 +48,10 @@ public static class YamlGuard
         if (text.Length > MaxChars) throw TooBig();
 
         var stack = new List<byte>();   // 열린 컬렉션 (시퀀스 / 매핑: 키 차례 · 값 차례)
-        var anchors = new HashSet<string>(StringComparer.Ordinal);   // 현재 문서에서 정의한 앵커 이름
+        // 열린 컬렉션마다(stack 과 같은 자리) 지금까지 본 자식의 가장 큰 높이와 앵커 이름. 높이: 스칼라 0, 컬렉션은 자식의 최댓값 + 1
+        var heights = new int[MaxDepth + 2];
+        var names = new string?[MaxDepth + 2];
+        var anchors = new Dictionary<string, int>(StringComparer.Ordinal);   // 현재 문서에서 정의한 앵커 → 높이 (아직 닫히지 않은 컬렉션은 Unfinished)
         int aliases = 0, events = 0;
         try
         {
@@ -52,31 +59,40 @@ public static class YamlGuard
             while (parser.MoveNext())
             {
                 if (++events > MaxEvents) throw TooBig();
+                string? name = null;
                 if (parser.Current is Scalar or MappingStart or SequenceStart)
                 {
                     var anchor = ((NodeEvent)parser.Current).Anchor;
-                    if (!anchor.IsEmpty && !anchors.Add(anchor.Value)) throw DuplicateAnchor(anchor.Value);
+                    if (!anchor.IsEmpty && !anchors.TryAdd(name = anchor.Value, parser.Current is Scalar ? 0 : Unfinished)) throw DuplicateAnchor(name);
                 }
                 switch (parser.Current)
                 {
                     case Scalar:
                         Child(stack, scalar: true);
                         break;
-                    case AnchorAlias:
+                    case AnchorAlias alias:
                         if (++aliases > MaxAliases) throw ComplexKey();
                         Child(stack, scalar: false);
+                        if (!anchors.TryGetValue(alias.Value.Value, out var height) || height == Unfinished) throw UnknownAlias(alias.Value.Value);
+                        if (stack.Count + height > MaxDepth + 1) throw TooDeep();
+                        if (stack.Count > 0) heights[stack.Count - 1] = Math.Max(heights[stack.Count - 1], height);
                         break;
                     case MappingStart:
                         Child(stack, scalar: false);
                         Enter(stack, ExpectKey);
+                        (heights[stack.Count - 1], names[stack.Count - 1]) = (0, name);
                         break;
                     case SequenceStart:
                         Child(stack, scalar: false);
                         Enter(stack, InSequence);
+                        (heights[stack.Count - 1], names[stack.Count - 1]) = (0, name);
                         break;
                     case MappingEnd or SequenceEnd:
                         if (stack.Count == 0) break;
+                        var closed = heights[stack.Count - 1] + 1;
+                        if (names[stack.Count - 1] is { } own) anchors[own] = closed;
                         stack.RemoveAt(stack.Count - 1);
+                        if (stack.Count > 0) heights[stack.Count - 1] = Math.Max(heights[stack.Count - 1], closed);
                         break;
                     case DocumentStart:
                         stack.Clear();
@@ -119,6 +135,8 @@ public static class YamlGuard
     private static FormatException TooDeep() => new(L.T("YAML 중첩이 너무 깊습니다"));
 
     private static FormatException DuplicateAnchor(string name) => new(L.F("YAML 에서 같은 앵커 이름({0})을 두 번 정의할 수 없습니다", name));
+
+    private static FormatException UnknownAlias(string name) => new(L.F("YAML 별칭(*{0})은 앞에서 정의가 끝난 앵커만 가리킬 수 있습니다", name));
 
     private static FormatException TooBig() => new(L.T("YAML 이 너무 큽니다"));
 }

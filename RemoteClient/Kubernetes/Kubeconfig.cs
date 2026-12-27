@@ -52,7 +52,7 @@ public static partial class Kubeconfig
     /// 키 조회·검사·읽기가 같은 키를 보게 하려고 검사한다 — kubectl(Go YAML)은 태그가 붙은 키(!!str tokenFile) · 병합 키(&lt;&lt;) ·
     /// 스칼라가 아닌 키를 풀어 읽는데 우리 조회는 스칼라 값만 보면 서로 다른 키를 보게 되어 검사를 비껴갈 수 있다.
     /// 최상위와 clusters/users/contexts 항목 맵은 키만, 복사·사용되는 cluster/user/context 본문은 그 안(exec · exec.env 각 항목 ·
-    /// exec.args · auth-provider · auth-provider.config 포함)을 재귀로 훑어 키와 값 모두 거부한다 (명시 태그 !!binary · !!str 등은 값에도 거부 —
+    /// exec.args · auth-provider · auth-provider.config 포함)을 끝까지 훑어 키와 값 모두 거부한다 (명시 태그 !!binary · !!str 등은 값에도 거부 —
     /// 우리가 본 값과 kubectl 이 푼 값이 달라진다). 따옴표 스칼라(태그 없음)는 허용 (JSON kubeconfig).
     /// 별칭으로 공유된 노드는 한 번만 본다 (별칭 겹침으로 훑는 시간이 폭증하지 않게)
     /// </summary>
@@ -81,22 +81,27 @@ public static partial class Kubeconfig
     }
 
     /// <summary>본문 노드 전체 검사: 명시 태그가 붙은 노드(키·값·컬렉션) · 병합 키 · 스칼라가 아닌 키가 있으면 FormatException</summary>
-    private static void CheckBody(YamlNode node, string where, HashSet<YamlNode> seen)
+    private static void CheckBody(YamlNode body, string where, HashSet<YamlNode> seen)
     {
-        if (!seen.Add(node)) return;
-        if (!node.Tag.IsEmpty) throw BodyRejected(where);
-        switch (node)
+        var stack = new Stack<YamlNode>();   // 재귀하지 않는다 — 깊이는 YamlGuard 가 막지만, 넘치면 잡을 수 없이 프로세스가 죽는다
+        stack.Push(body);
+        while (stack.TryPop(out var node))
         {
-            case YamlMappingNode m:
-                foreach (var (k, v) in m.Children)
-                {
-                    if (k is not YamlScalarNode { Tag.IsEmpty: true } ks || ks.Value == "<<") throw BodyRejected(where);
-                    CheckBody(v, where, seen);
-                }
-                break;
-            case YamlSequenceNode s:
-                foreach (var c in s.Children) CheckBody(c, where, seen);
-                break;
+            if (!seen.Add(node)) continue;
+            if (!node.Tag.IsEmpty) throw BodyRejected(where);
+            switch (node)
+            {
+                case YamlMappingNode m:
+                    foreach (var (k, v) in m.Children)
+                    {
+                        if (k is not YamlScalarNode { Tag.IsEmpty: true } ks || ks.Value == "<<") throw BodyRejected(where);
+                        stack.Push(v);
+                    }
+                    break;
+                case YamlSequenceNode s:
+                    foreach (var c in s.Children) stack.Push(c);
+                    break;
+            }
         }
     }
 
