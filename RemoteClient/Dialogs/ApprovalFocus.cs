@@ -24,7 +24,7 @@ internal sealed class ApprovalFocus
         Modal,
         /// <summary>메인 창</summary>
         Owner,
-        /// <summary>승인 창이 뜨기 전에 쓰던 다른 프로그램</summary>
+        /// <summary>승인 창이 뜨기 전에 쓰던 다른 프로그램, 또는 이 앱의 다른 창(<see cref="_ownWindow"/>)</summary>
         Elsewhere,
     }
 
@@ -37,6 +37,8 @@ internal sealed class ApprovalFocus
     private readonly Window _owner;
     private readonly IntPtr _ownerHwnd;
     private readonly bool _blockedAtOpen;
+    /// <summary>승인 창이 뜰 때 전면이던 이 프로세스의 창 가운데 메인 창 · 그 소유 창이 아닌 것 — RDP 컨트롤의 전체 화면 창(UIMainClass) · Windows 파일 창 · 대화상자 위의 대화상자. 없으면 0</summary>
+    private readonly IntPtr _ownWindow;
     private bool _used;
 
     public bool UserHere { get; }
@@ -48,22 +50,21 @@ internal sealed class ApprovalFocus
         _ownerHwnd = Hwnd(owner);
         _blockedAtOpen = !IsWindowEnabled(_ownerHwnd);
         UserHere = AppInFront() && (owner.IsActive || owner.OwnedWindows.Cast<Window>().Any(w => w.IsActive));
+        if (!UserHere && AppInFront()) _ownWindow = ForegroundWindow();
     }
 
     /// <summary>표시하기 직전: 사용자가 Nubis 를 쓰는 중이면 활성화해서, 아니면 키 입력을 빼앗지 않게 활성화하지 않고 띄운다</summary>
     public void Prepare(Window approval)
     {
+        // 메인 창을 되살리기 전에 단다 — SW_SHOWNOACTIVATE 도 활성화만 하지 않을 뿐 창을 맨 위로 올린다
+        if (!UserHere) HwndSource.FromHwnd(_ownerHwnd)?.AddHook(KeepBehind);
         if (_owner.WindowState == WindowState.Minimized)
         {
             // 최소화된 메인 창의 창은 보이지 않는다. 되살리면서 메인 창이 활성화되지 않게 한다 — 다른 프로그램에 치던 글자가 터미널로 간다
             if (UserHere) _owner.WindowState = WindowState.Normal;
             else ShowWindow(_ownerHwnd, 4 /* SW_SHOWNOACTIVATE */);
         }
-        if (!UserHere)
-        {
-            approval.ShowActivated = false;
-            HwndSource.FromHwnd(_ownerHwnd)?.AddHook(KeepBehind);
-        }
+        if (!UserHere) approval.ShowActivated = false;
         // 계정 · OTP 창 같은 모달 창에 답하던 중이면 그 창을 활성인 채로 둔다 — WPF 는 승인 창이 닫힐 때 지금의 활성 창으로 돌려주는데,
         // 막혀 있는 메인 창을 활성화해 두면 이어 친 비밀번호가 메인 창의 칸에 그대로 보였다
         else if (AnswerableOver(_ownerHwnd) == null) _owner.Activate();
@@ -71,12 +72,12 @@ internal sealed class ApprovalFocus
     }
 
     /// <summary>
-    /// 맨 위(Topmost)로 뜨는 창의 주인 창을 Windows 가 같이 올릴 때가 있다 — 사용자가 쓰는 다른 프로그램을 메인 창이 덮지 않게, 딸려 올라오는 것(NOACTIVATE)만 막는다.
+    /// 맨 위(Topmost)로 뜨는 창의 주인 창을 Windows 가 같이 올릴 때가 있다 — 사용자가 쓰는 다른 프로그램(또는 RDP 전체 화면)을 메인 창이 덮지 않게, 딸려 올라오는 것(NOACTIVATE)만 막는다.
     /// 사용자가 메인 창을 직접 고른 것은 활성화하며 올리는 것이라 걸리지 않는다
     /// </summary>
-    private static IntPtr KeepBehind(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+    private IntPtr KeepBehind(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
-        if (msg != 0x0046 /* WM_WINDOWPOSCHANGING */ || AppInFront()) return IntPtr.Zero;
+        if (msg != 0x0046 /* WM_WINDOWPOSCHANGING */ || (AppInFront() && (_ownWindow == IntPtr.Zero || ForegroundWindow() != _ownWindow))) return IntPtr.Zero;
         var flags = Marshal.ReadInt32(lParam, FlagsOffset);
         if ((flags & 0x0010 /* SWP_NOACTIVATE */) != 0) Marshal.WriteInt32(lParam, FlagsOffset, flags | 0x0004 /* SWP_NOZORDER */);
         return IntPtr.Zero;
@@ -103,7 +104,8 @@ internal sealed class ApprovalFocus
         _used = window.IsActive && AppInFront();
         // 메인 창을 승인 창보다 먼저 막은 창이 남아 있나 — 그 창이 닫히면 WPF 가 메인 창을 푼다 (승인 창이 막은 것이면 남은 창이 없다)
         var modal = _blockedAtOpen && !IsWindowEnabled(_ownerHwnd);
-        if (Decide(UserHere, _used, modal) == Target.Elsewhere) LeaveApp(Hwnd(window));
+        // 쓰던 곳이 앱의 다른 창(RDP 전체 화면)이면 그대로 닫는다 — WPF 가 그 창을 풀고 되돌린다. LeaveApp 은 막혀 있는 그 창을 건너뛰고 뒤의 다른 프로그램을 앞으로 놓는다
+        if (Decide(UserHere, _used, modal) == Target.Elsewhere && _ownWindow == IntPtr.Zero) LeaveApp(Hwnd(window));
     }
 
     /// <summary>승인 창이 닫힌 뒤(그 위에 떠 있던 입력 창도 모두 닫힌 뒤) 부른다</summary>
@@ -112,7 +114,19 @@ internal sealed class ApprovalFocus
         if (!UserHere) HwndSource.FromHwnd(_ownerHwnd)?.RemoveHook(KeepBehind);
         if (!_owner.IsVisible) return;
         var modal = AnswerableOver(_ownerHwnd);
-        switch (Decide(UserHere, _used, modal != null))
+        var to = Decide(UserHere, _used, modal != null);
+        if (to == Target.Elsewhere && _ownWindow != IntPtr.Zero)
+        {
+            if (ForegroundWindow() == _ownWindow) return;
+            // 승인 창이 먼저 없어지고 그 위의 입력 창이 나중에 닫히면 WPF 가 돌려줄 창이 없다
+            if (IsWindowVisible(_ownWindow) && IsWindowEnabled(_ownWindow))
+            {
+                if (!SetForegroundWindow(_ownWindow)) SetActiveWindow(_ownWindow);
+                return;
+            }
+            to = Target.Owner;   // 그 사이 전체 화면이 끝났다 — 원격 화면은 메인 창 안에 있다
+        }
+        switch (to)
         {
             case Target.Modal:
                 Give(modal!);
@@ -204,6 +218,7 @@ internal sealed class ApprovalFocus
     [DllImport("user32.dll")] private static extern IntPtr SetFocus(IntPtr hwnd);
     [DllImport("user32.dll")] private static extern IntPtr SetActiveWindow(IntPtr hwnd);
     [DllImport("user32.dll")] private static extern bool IsWindowEnabled(IntPtr hwnd);
+    [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hwnd);
     [DllImport("user32.dll")] private static extern bool EnableWindow(IntPtr hwnd, bool enable);
     [DllImport("user32.dll")] private static extern bool ShowWindow(IntPtr hwnd, int cmd);
 }
