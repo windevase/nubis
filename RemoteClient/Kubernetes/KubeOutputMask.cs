@@ -27,14 +27,16 @@ internal sealed class KubeOutputMask
     private static readonly Regex UrlAccount = new(@"://([^\s""'/?#]*)@([A-Za-z0-9.\-_:\[\]%\u0080-\uFFFF]*)", RegexOptions.CultureInvariant);
     // Go 의 주소 해석 오류는 비밀번호의 일부만 따로 찍기도 한다: invalid port ":S3r" after host · invalid URL escape "%xy"
     private static readonly Regex GoParts = new(@"(invalid port|invalid URL escape) (?:""(?:[^""\\]|\\.)*""|\S+)", RegexOptions.CultureInvariant);
-    // Kubectl.ReadCappedAsync 가 자른 자리와 그 앞뒤 줄
-    private static readonly Regex Clip = new(@"[^\n]*(\n\.\.\. \(출력이 길어 가운데 \d+자 생략\) \.\.\.\n)[^\n]*", RegexOptions.CultureInvariant);
+    // 잘린 자리에 걸친 줄이 이보다 짧으면 줄째 버린다. 길면(한 줄짜리 출력) 비밀번호 조각이 있을 수 있는 만큼만
+    private const int MaxClipLine = 1000;
 
     // 주소 전체 (표준 출력에도 적용) 와, 오류에만 적용하는 비밀번호 조각. 긴 것부터
     private readonly List<(string Text, string Shown)> _urls = new(), _pieces = new();
     private readonly HashSet<string> _seenUrls = new(StringComparer.Ordinal), _seenPieces = new(StringComparer.Ordinal);
-    // 주소에 든 계정 (Go 가 쓰는 모양으로 맞춘 것). 비밀번호가 없는 계정은 흔한 이름(git 등)과 겹칠 수 있어 "계정@호스트" 로 둔다
+    // 주소에 든 계정:비밀번호 (Go 가 쓰는 모양으로 맞춘 것)
     private readonly HashSet<string> _accounts = new(StringComparer.Ordinal);
+    // 비밀번호가 없는 계정 → 그 호스트들. 흔한 이름(git 등)과 겹칠 수 있어 호스트까지 맞을 때만 가린다
+    private readonly Dictionary<string, HashSet<string>> _tokens = new(StringComparer.Ordinal);
     // 이미 본 노드 (참조 기준 — YamlNode 의 Equals 는 값을 재귀로 비교한다). 별칭을 겹쳐 쓰면 같은 노드를 지수로 다시 만난다.
     // 스칼라는 어느 키의 값인지에 따라 주소로 볼지가 달라져 (x: &u "a:pw@h" … server: *u) 두 경우를 따로 센다
     private readonly HashSet<YamlNode> _seenNodes = new(ReferenceEqualityComparer.Instance), _seenServers = new(ReferenceEqualityComparer.Instance);
@@ -48,7 +50,7 @@ internal sealed class KubeOutputMask
         var mask = new KubeOutputMask();
         // 대부분의 kubeconfig 에는 가릴 것이 없다 — 해석하지 않고 끝낸다 (\ 는 이스케이프로 적은 @)
         if (string.IsNullOrEmpty(kubeconfig) || kubeconfig.IndexOfAny(['@', '\\']) < 0) return mask;
-        try { mask.Collect(Kubeconfig.Load(kubeconfig).Root, null); }
+        try { mask.Collect(Kubeconfig.Load(kubeconfig).Root); }
         catch (FormatException) { }   // 읽지 못하는 kubeconfig — 주소 모양으로만 가린다
         mask._urls.Sort((a, b) => b.Text.Length.CompareTo(a.Text.Length));
         mask._pieces.Sort((a, b) => b.Text.Length.CompareTo(a.Text.Length));
@@ -57,36 +59,66 @@ internal sealed class KubeOutputMask
 
     /// <summary>
     /// 표준 출력: 주소에 든 것만 바꾼다 — JSON 으로 해석하는 값이라 비밀번호와 같은 낱말까지 바꾸지 않는다.
-    /// truncated: Error 와 같다 (잘린 JSON 은 이미 해석할 수 없다)
     /// </summary>
-    public string Output(string text, bool truncated = false)
+    public string Output(string text)
     {
-        if (_tooMany) return truncated || text.Contains('@') ? TooManyText : text;
-        if (truncated && _urls.Count > 0) text = Clip.Replace(text, "$1");
+        if (_tooMany) return text.Contains('@') ? TooManyText : text;
         text = Replace(text, _urls);
-        return _accounts.Count == 0 ? text : UrlAccount.Replace(text, m =>
+        return _accounts.Count + _tokens.Count == 0 ? text : UrlAccount.Replace(text, m =>
         {
             var account = Account(m.Groups[1].Value);
-            return _accounts.Contains(account) || _accounts.Contains(account + "@" + Host(m.Groups[2].Value))
+            return _accounts.Contains(account) || (_tokens.TryGetValue(account, out var hosts) && IsHost(m.Groups[2].Value, hosts))
                 ? $"://{Hidden}@{m.Groups[2].Value}" : m.Value;
         });
     }
 
+    /// <summary>잘린 표준 출력도 Error 와 같이 잘린 자리를 버린다 (잘린 JSON 은 이미 해석할 수 없다)</summary>
+    public string Output(Kubectl.Capped read) => _tooMany && read.Truncated ? TooManyText : Masked(read, Output);
+
+    /// <summary>호스트가 저장된 것인가. 바로 뒤에 붙은 문장부호 · 한글 조사 · 굽은따옴표는 호스트가 아닐 수 있어 떼고도 본다</summary>
+    private static bool IsHost(string printed, HashSet<string> hosts)
+    {
+        var host = Host(printed);
+        if (hosts.Contains(host)) return true;
+        foreach (var saved in hosts)
+            if (host.StartsWith(saved, StringComparison.Ordinal) && host.AsSpan(saved.Length).TrimStart(".:-_[]%") is var rest && (rest.IsEmpty || !char.IsAscii(rest[0])))
+                return true;
+        return false;
+    }
+
+    /// <summary>
+    /// 앞뒤를 따로 가린 뒤, 잘린 자리에 비밀번호의 일부만 남았을 수 있는 부분을 버린다. 먼저 버리면 그 경계가 다른 주소를 잘라
+    /// 새 조각을 만든다. 버린 만큼 생략한 글자 수에 더한다
+    /// </summary>
+    private string Masked(Kubectl.Capped read, Func<string, string> mask)
+    {
+        if (!read.Truncated || _urls.Count == 0) return mask(read.Text);
+        var longest = Math.Max(_urls[0].Text.Length, _pieces.Count > 0 ? _pieces[0].Text.Length : 0);
+        var margin = longest * 3 + 64;   // 글자마다 %XX 로 다시 쓴 모양과 GoParts 의 앞 문구까지
+        var (head, tail) = (mask(read.Head), mask(read.Tail));
+        var before = Drop(head.Length - 1 - head.LastIndexOf('\n'), margin);
+        var line = tail.IndexOf('\n');
+        var after = Drop(line < 0 ? tail.Length : line, margin);
+        return new Kubectl.Capped(head[..^before], tail[after..], read.Dropped + before + after).Text;
+    }
+
+    /// <param name="line">잘린 자리에 걸친 줄의 길이</param>
+    private static int Drop(int line, int margin) => line <= Math.Max(margin, MaxClipLine) ? line : margin;
+
     /// <summary>다 가릴 수 없으면 조용히 덜 가리지 않고 출력을 보이지 않는다</summary>
     private static string TooManyText => L.T("kubeconfig 가 너무 크거나 계정이 든 주소가 너무 많아 비밀번호를 모두 가릴 수 없습니다. kubectl 출력을 표시하지 않습니다.");
 
-    /// <summary>오류 출력. truncated: 가운데를 잘랐다 — 잘린 자리에 걸친 줄에는 비밀번호의 일부만 남을 수 있어 그 줄을 버린다</summary>
-    public string Error(string text, bool truncated = false)
+    /// <summary>오류 출력 — 비밀번호 조각까지 바꾼다</summary>
+    public string Error(string text)
     {
         if (text.Length == 0) return text;
         if (_tooMany) return TooManyText;
-        if (_urls.Count > 0)
-        {
-            if (truncated) text = Clip.Replace(text, "$1");
-            text = GoParts.Replace(Replace(Replace(text, _urls), _pieces), $"$1 \"{Hidden}\"");
-        }
+        if (_urls.Count > 0) text = GoParts.Replace(Replace(Replace(text, _urls), _pieces), $"$1 \"{Hidden}\"");
         return UrlUser.Replace(text, $"://{Hidden}@");
     }
+
+    /// <summary>가운데를 잘랐으면 잘린 자리를 버린다 — 비밀번호의 일부만 남아 찾을 수 없다</summary>
+    public string Error(Kubectl.Capped read) => _tooMany ? Error(read.Text) : Masked(read, Error);
 
     private static string Replace(string text, List<(string Text, string Shown)> items)
     {
@@ -94,31 +126,43 @@ internal sealed class KubeOutputMask
         return text;
     }
 
-    private void Collect(YamlNode node, string? key)
+    // 재귀하지 않는다 (Kubeconfig.CheckBody 와 같은 이유)
+    private void Collect(YamlNode root)
     {
-        if (_tooMany || (_tooMany = ++_visits > MaxVisits)) return;
-        var server = key is "server" or "proxy-url";
-        if (!(server && node is YamlScalarNode ? _seenServers : _seenNodes).Add(node)) return;
-        switch (node)
+        var stack = new Stack<(YamlNode Node, string? Key)>();
+        stack.Push((root, null));
+        while (stack.TryPop(out var next))
         {
-            case YamlMappingNode map:
-                foreach (var (k, v) in map.Children) Collect(v, (k as YamlScalarNode)?.Value);
-                break;
-            case YamlSequenceNode list:
-                foreach (var v in list.Children) Collect(v, null);
-                break;
-            case YamlScalarNode { Value: { } value } when value.Contains('@'):
-                var sep = value.IndexOf("://", StringComparison.Ordinal);
-                if (sep >= 0)
-                {
-                    // --proxy=http://… 처럼 앞에 다른 글자가 붙을 수 있다
-                    var start = sep;
-                    while (start > 0 && (char.IsAsciiLetterOrDigit(value[start - 1]) || value[start - 1] is '+' or '.' or '-')) start--;
-                    AddUrl(value[start..(sep + 3)], value[(sep + 3)..].TrimEnd());
-                }
-                else if (server) AddUrl("", value.Trim());
-                break;
+            if (_tooMany || (_tooMany = ++_visits > MaxVisits)) return;
+            var (node, key) = next;
+            var server = key is "server" or "proxy-url";
+            if (!(server && node is YamlScalarNode ? _seenServers : _seenNodes).Add(node)) continue;
+            switch (node)
+            {
+                case YamlMappingNode map:
+                    foreach (var (k, v) in map.Children) stack.Push((v, (k as YamlScalarNode)?.Value));
+                    break;
+                case YamlSequenceNode list:
+                    foreach (var v in list.Children) stack.Push((v, null));
+                    break;
+                case YamlScalarNode { Value: { } value } when value.Contains('@'):
+                    AddValue(value, server);
+                    break;
+            }
         }
+    }
+
+    private void AddValue(string value, bool server)
+    {
+        var sep = value.IndexOf("://", StringComparison.Ordinal);
+        if (sep >= 0)
+        {
+            // --proxy=http://… 처럼 앞에 다른 글자가 붙을 수 있다
+            var start = sep;
+            while (start > 0 && (char.IsAsciiLetterOrDigit(value[start - 1]) || value[start - 1] is '+' or '.' or '-')) start--;
+            AddUrl(value[start..(sep + 3)], value[(sep + 3)..].TrimEnd());
+        }
+        else if (server) AddUrl("", value.Trim());
     }
 
     /// <param name="rest">scheme 뒤 전체</param>
@@ -169,7 +213,8 @@ internal sealed class KubeOutputMask
         var colon = user.IndexOf(':');
         if (colon < 0 || colon == user.Length - 1)
         {
-            _accounts.Add(Account(user) + "@" + Host(authority[(at + 1)..]));
+            if (!_tokens.TryGetValue(Account(user), out var hosts)) _tokens[Account(user)] = hosts = new(StringComparer.Ordinal);
+            hosts.Add(Host(authority[(at + 1)..]));
             return;
         }
         _accounts.Add(Account(user));

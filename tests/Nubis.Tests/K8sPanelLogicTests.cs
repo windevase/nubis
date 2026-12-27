@@ -112,13 +112,13 @@ public class K8sPanelLogicTests
     [Fact]
     public async Task 출력이_한도를_넘으면_잘림을_알린다()
     {
-        var (small, cut) = await Kubectl.ReadCappedAsync(new StringReader(new string('a', 1000)), 4000);
-        Assert.False(cut);
-        Assert.Equal(1000, small.Length);
+        var small = await Kubectl.ReadCappedAsync(new StringReader(new string('a', 1000)), 4000);
+        Assert.False(small.Truncated);
+        Assert.Equal(1000, small.Text.Length);
         var json = "{\"items\":[" + string.Join(",", Enumerable.Repeat("{\"metadata\":{\"name\":\"p\"}}", 2000)) + "]}";
-        var (text, truncated) = await Kubectl.ReadCappedAsync(new StringReader(json), 4000);
-        Assert.True(truncated);
-        Assert.True(text.Length < json.Length);
+        var big = await Kubectl.ReadCappedAsync(new StringReader(json), 4000);
+        Assert.True(big.Truncated);
+        Assert.True(big.Text.Length < json.Length);
     }
 
     [Fact]
