@@ -88,17 +88,22 @@ public static class SudoSftp
 
     /// <summary>
     /// 계정이 잠겨 비밀번호를 확인하지 못했나 (pam_faillock · pam_tally2 의 안내) — 맞는 비밀번호도 이렇게 실패한다.
-    /// 틀렸다는 글이 먼저 나왔으면 이번에 틀려서 잠긴 것이므로 틀린 비밀번호다
+    /// 틀렸다는 글이 먼저 나왔으면 이번에 틀려서 잠긴 것이므로 틀린 비밀번호다. tty 가 없으면 sudo 는 PAM 의 안내(PAM_TEXT_INFO)를
+    /// 표준 출력에 쓴다 — 표준 오류의 "try again" 과는 순서를 알 수 없으므로, 거기에 있으면 잠긴 것으로 본다
     /// </summary>
-    internal static bool IsLocked(string stderr)
+    internal static bool IsLocked(string stderr, string stdout = "")
     {
-        var at = new[] { "account is locked", "account locked", "account temporarily locked", "계정이 잠" }
-            .Select(p => stderr.IndexOf(p, StringComparison.OrdinalIgnoreCase)).Where(i => i >= 0).DefaultIfEmpty(-1).Min();
-        return at >= 0 && !IsWrongPassword(stderr[..at]);
+        return Says(stderr) || Says(stdout);
+        static bool Says(string text)
+        {
+            var at = new[] { "account is locked", "account locked", "account temporarily locked", "account temporary locked", "계정이 잠" }
+                .Select(p => text.IndexOf(p, StringComparison.OrdinalIgnoreCase)).Where(i => i >= 0).DefaultIfEmpty(-1).Min();
+            return at >= 0 && !IsWrongPassword(text[..at]);
+        }
     }
 
-    /// <summary>sudo 오류(stderr)를 사용자에게 보일 원인으로</summary>
-    public static string Explain(string stderr)
+    /// <summary>sudo 오류(stderr)를 사용자에게 보일 원인으로. stdout 은 계정 잠금 안내를 찾는 데만 쓴다</summary>
+    public static string Explain(string stderr, string stdout = "")
     {
         var s = stderr.Trim();
         if (s.Contains("not in the sudoers", StringComparison.OrdinalIgnoreCase) || s.Contains("may not run sudo", StringComparison.OrdinalIgnoreCase))
@@ -107,7 +112,7 @@ public static class SudoSftp
             return L.T("sudo 설정이 sftp-server 실행을 허용하지 않습니다.");
         if (s.Contains("must have a tty", StringComparison.OrdinalIgnoreCase) || s.Contains("requiretty", StringComparison.OrdinalIgnoreCase))
             return L.T("서버의 sudo 설정(requiretty)이 터미널 없는 실행을 막고 있습니다.");
-        if (IsLocked(s)) return L.T("서버가 계정을 잠가 두어 sudo 비밀번호를 확인하지 못했습니다.");
+        if (IsLocked(s, stdout)) return L.T("서버가 계정을 잠가 두어 sudo 비밀번호를 확인하지 못했습니다.");
         if (IsWrongPassword(s)) return L.T("sudo 비밀번호가 틀렸습니다.");
         if (s.Contains("unknown user", StringComparison.OrdinalIgnoreCase))
             return L.T("서버에 없는 사용자입니다.");
@@ -147,7 +152,7 @@ public static class SudoSftp
         None,
         /// <summary>통과한 적이 있다</summary>
         Passed,
-        /// <summary>맞는지 모른다: 답이 없었거나, 통과했던 것이 거절됐다(글 없이 잠긴 계정). 자동으로는 다시 보내지 않고, 사용자가 직접 입력하면 보낸다</summary>
+        /// <summary>맞는지 모른다: 답이 없었거나, 계정이 잠겨 있었거나, 통과했던 것이 거절됐다(글 없이 잠긴 계정). 자동으로는 다시 보내지 않고, 사용자가 직접 입력하면 보낸다</summary>
         Unsure,
         /// <summary>틀렸다 — 누가 부르든 다시 보내지 않는다</summary>
         Refused,
@@ -163,7 +168,7 @@ public static class SudoSftp
         public Attempt this[string key] => _seen.GetValueOrDefault(key);
         public void Passed(string key) { _seen[key] = Attempt.Passed; _passed.Add(key); }
         public void Refused(string key) => _seen[key] = _passed.Contains(key) ? Attempt.Unsure : Attempt.Refused;
-        /// <summary>답이 없었다 — 통과한 적이 있는 비밀번호면 서버가 늦었을 뿐이므로 그대로 둔다</summary>
+        /// <summary>맞는지 확인하지 못했다(답이 없음 · 잠긴 계정) — 통과한 적이 있는 비밀번호면 그대로 둔다</summary>
         public void Unanswered(string key) { if (this[key] == Attempt.None) _seen[key] = Attempt.Unsure; }
     }
 
@@ -186,7 +191,8 @@ public static class SudoSftp
             {
                 var r = on.Check(server, password);
                 if (r.Exit == 0) attempts.Passed(key);
-                else if (!IsLocked(r.Error) && IsWrongPassword(r.Error)) attempts.Refused(key);
+                else if (IsLocked(r.Error, r.Output)) attempts.Unanswered(key);   // 잠긴 동안의 시도도 실패로 세는 서버가 있다 — 자동으로 되풀이하지 않는다
+                else if (IsWrongPassword(r.Error)) attempts.Refused(key);
                 return (r, before);
             }
             catch (SshOperationTimeoutException) { attempts.Unanswered(key); throw; }
@@ -259,7 +265,7 @@ public static class SudoSftp
             }
             if (r.Exit == 0) { RequireQuiet(r.Output); password = candidate; break; }
             lastError = r.Error;
-            if (IsLocked(r.Error) || !IsWrongPassword(r.Error)) throw new SudoException(Explain(r.Error));
+            if (IsLocked(r.Error, r.Output) || !IsWrongPassword(r.Error)) throw new SudoException(Explain(r.Error, r.Output));
         }
         if (password == null)
         {
@@ -267,7 +273,7 @@ public static class SudoSftp
                 ?? throw new SudoException(L.T("sudo 비밀번호 입력이 취소되었습니다."));
             if (HasNewline(typed)) throw new SudoException(L.T("sudo 비밀번호에 줄바꿈 문자를 사용할 수 없습니다."));
             if (CheckOnce(on, user, server, typed, typed: true).Result is not { } r) throw new SudoException(L.T("sudo 비밀번호가 틀렸습니다."));
-            if (r.Exit != 0) throw new SudoException(Explain(r.Error));
+            if (r.Exit != 0) throw new SudoException(Explain(r.Error, r.Output));
             RequireQuiet(r.Output);
             password = typed;
         }

@@ -73,6 +73,7 @@ public sealed class Loop21SudoTests : IDisposable
         Assert.Empty(_asked);
         _next.Enqueue(Lock + Wrong);
         Assert.Contains("잠가", Fails("", typed: "right"));
+        Assert.Equal("right", Open("right", typed: "right"));   // 풀린 뒤에도 자동으로는 안 보낸다 (루프22 j-03)
         Assert.Equal("right", Open("right"));
     }
 

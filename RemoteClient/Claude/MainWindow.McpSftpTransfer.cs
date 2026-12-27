@@ -174,7 +174,8 @@ public partial class MainWindow
     private sealed record UploadTop(string Local, bool IsDir, List<(string Path, long Size)> Files, List<string> Dirs, int Skipped);
 
     /// <summary>sftp_upload 승인 전 로컬 검사 (백그라운드 스레드): 절대 경로 · 막힌 경로 · 있는지 · 겹침, 파일마다 막힌 경로와 크기. 5000개를 넘으면 세다가 멈춘다</summary>
-    private static List<UploadTop> ScanUploadLocals(IReadOnlyList<string> locals, CancellationToken ct)
+    /// <param name="approvedNetworks">사용자가 접속을 승인한 네트워크 경로 — 그 밖의 네트워크로 이어지는 항목은 열지 않고 거부한다</param>
+    private static List<UploadTop> ScanUploadLocals(IReadOnlyList<string> locals, IReadOnlyCollection<string> approvedNetworks, CancellationToken ct)
     {
         var tops = new List<UploadTop>();
         var counted = 0;
@@ -186,6 +187,7 @@ public partial class MainWindow
             var local = Path.TrimEndingDirectorySeparator(RawPath.Long(raw));
             if (McpSftpRules.UploadTopName(local) is null)
                 throw new McpToolException($"이 경로는 올릴 수 없습니다 (드라이브 루트이거나 이름이 없음): {raw}");
+            if (McpSftpRules.UnapprovedNetworkReason(local, approvedNetworks) is { } network) throw new McpToolException(network);
             if (McpHelpers.BlockedUploadReason(local, AppPaths.DataDir, AppPaths.RootDir) is { } why) throw new McpToolException(why);
             var isDir = Directory.Exists(local);
             if (!isDir && !File.Exists(local)) throw new McpToolException($"로컬 경로가 없습니다: {local}");
@@ -237,29 +239,37 @@ public partial class MainWindow
         if (mode == "overwrite" && !SftpRaw.PosixRenameSupported)
             throw new McpToolException("이 SSH.NET 버전에서는 링크를 건드리지 않고 파일을 교체할 수 없어(posix-rename 없음) on_conflict=overwrite 를 쓸 수 없습니다.");
 
-        // UNC 경로는 존재 확인·정규화(FinalPath)만으로도 그 서버에 Windows 자격 증명(NTLM)을 보낼 수 있다.
+        // 네트워크 경로(UNC, 그리로 가는 로컬 링크 아래)는 존재 확인만으로도 그 서버에 Windows 자격 증명(NTLM)을 보낼 수 있다.
         // 외부 공유는 BlockedUploadReason 이 허용하지만, 파일 시스템에 닿기 전에 먼저 사용자 승인을 받는다
-        var uncLocals = locals.Where(McpImport.IsUncLike).ToList();
-        if (uncLocals.Count > 0)
+        var networks = await Task.Run(() => locals.Select(l => (Local: l, Target: McpSftpRules.UploadNetworkTarget(l) ?? "")).Where(n => n.Target.Length > 0).ToList(), McpRequest.Token);
+        if (networks.Count > 0)
         {
-            foreach (var u in uncLocals)
+            foreach (var (u, to) in networks)
             {
+                if (!McpImport.IsUncLike(u))
+                {
+                    if (NetworkLinkGuard.IsDevice(to)) throw new McpToolException($"어디로 이어지는지 알 수 없는 링크 아래의 경로는 업로드할 수 없습니다: {McpHelpers.OneLine(u)}");
+                    if (McpHelpers.IsLocalOrAdminUnc(to)) throw new McpToolException("이 PC 를 가리키는 네트워크 경로나 관리 공유($)로 이어지는 링크는 업로드할 수 없습니다.");
+                    continue;
+                }
                 if (u.Length >= 4 && (u[3] is '\\' or '/') &&
                     ((u[0] is '\\' or '/') && (u[1] is '\\' or '/') && u[2] is '?' or '.' || (u[0] is '\\' or '/') && u[1] == '?' && u[2] == '?'))
                     throw new McpToolException("장치 경로는 업로드할 수 없습니다. 드라이브 경로(C:\\...)나 일반 네트워크 공유 경로를 쓰세요.");
                 if (McpHelpers.IsLocalOrAdminUnc(u))
                     throw new McpToolException("이 PC 를 가리키는 네트워크 경로나 관리 공유($)는 업로드할 수 없습니다. 드라이브 경로(C:\\...)를 쓰세요.");
             }
-            var uncWhat = string.Join("\n", uncLocals.Select(McpHelpers.OneLine));
+            var shown = networks.Select(n => McpHelpers.OneLine(McpImport.IsUncLike(n.Local) ? n.Local : $"{n.Local} → {n.Target}")).ToList();
+            var uncAudit = $"UNC 사전 확인: {string.Join(", ", shown)}";
             var uncOk = await OnUiAsync(() => AskApprovalAsync("sftp_upload", L.T("Claude 가 네트워크 경로(UNC) 접근을 요청합니다"),
                 L.T("파일 정보를 확인하기 위해 아래 네트워크 경로에 접속합니다. 이 PC 의 Windows 자격 증명(NTLM)이 해당 서버로 전송됩니다. 믿을 수 있는 서버인지 확인하세요."),
-                new[] { conn.Label }, uncWhat, auditCommand: $"UNC 사전 확인: {string.Join(", ", uncLocals)}"));
-            AuditLog.Write("sftp_upload", new[] { conn.Label }, $"UNC 사전 확인: {string.Join(", ", uncLocals)}", uncOk ? "승인" : "거부");
+                new[] { conn.Label }, string.Join("\n", shown), auditCommand: uncAudit));
+            AuditLog.Write("sftp_upload", new[] { conn.Label }, uncAudit, uncOk ? "승인" : "거부");
             if (!uncOk) throw new McpToolException("사용자가 네트워크 경로(UNC) 접근을 거부했습니다.");
         }
 
         // 로컬 폴더 훑기·파일마다 검사는 디스크를 오래 읽을 수 있어 UI 스레드에서 돌지 않게 (앞의 await 가 UI 스레드에서 이어질 수 있음)
-        var tops = await Task.Run(() => ScanUploadLocals(locals, McpRequest.Token), McpRequest.Token);
+        var approvedNetworks = networks.Select(n => n.Target).ToList();
+        var tops = await Task.Run(() => ScanUploadLocals(locals, approvedNetworks, McpRequest.Token), McpRequest.Token);
         var fileCount = tops.Sum(t => t.Files.Count);
         var total = tops.Sum(t => t.Files.Sum(f => f.Size));
 
@@ -322,7 +332,7 @@ public partial class MainWindow
         {
             // 승인 대기 중 최상위 경로가 링크·정션으로 바뀌었을 수 있다 — 접속 뒤 쓰기 전에 다시 검사 (파일별 핸들 검사는 아래)
             foreach (var t in tops)
-                if (McpHelpers.BlockedUploadReason(t.Local, AppPaths.DataDir, AppPaths.RootDir) is { } again) throw new McpToolException(again);
+                if ((McpSftpRules.UnapprovedNetworkReason(t.Local, approvedNetworks) ?? McpHelpers.BlockedUploadReason(t.Local, AppPaths.DataDir, AppPaths.RootDir)) is { } again) throw new McpToolException(again);
 
             // 1) 계획: 원격의 지금 상태(LSTAT — 링크를 따라가지 않음)를 보고 항목마다 할 일을 정한다. 이 단계에서는 서버를 바꾸지 않는다 —
             //    거부할 항목(링크 자리 · 종류가 다른 같은 이름)이나 fail 의 같은 이름이 있으면 아무것도 올리기 전에 멈춘다
@@ -409,6 +419,7 @@ public partial class MainWindow
                 if (!overwrite && mode == "skip" && TryLStat(c, remote) != null) { skipped.Add($"{remote} (승인 뒤 생김)"); continue; }
                 // 승인 뒤 읽기 직전에 다시 검사한다: 파일을 열고 그 핸들의 실제 경로·하드 링크 수로 판단한 뒤 같은 핸들로 읽는다
                 // (승인 대기 중 링크로 바꿔치기·id_rsa 하드 링크 차단). 열기는 읽기 시작 직전에 한 번, 교체 업로드가 다시 올릴 때는 다시 연다
+                if (McpSftpRules.UnapprovedNetworkReason(localFile, approvedNetworks) is { } moved) throw new McpToolException(moved);
                 FileStream? first;
                 try { first = McpHelpers.OpenUploadFile(localFile, AppPaths.DataDir, AppPaths.RootDir); }
                 catch (InvalidOperationException ex) { throw new McpToolException($"{ex.Message} — {localFile}"); }
