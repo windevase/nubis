@@ -320,7 +320,7 @@ public static partial class ReadOnlyCommands
             case "netstat":
                 return !a.Any(x => ShortHas(x, "c") || LongPrefix(x, "continuous"));   // -c 는 1초마다 계속 출력
             case "lsof":
-                return !a.Any(x => ShortHas(x, "r") || (x.Length > 1 && x[0] == '+' && x[1] != '+' && x.Contains('r')) || LongPrefix(x, "repeat")) && ShLsofTargetsOk(a);   // -r · +r 은 반복 (끝나지 않음)
+                return !a.Any(x => ShortHas(x, "r") || (x.Length > 1 && x[0] == '+' && x[1] != '+' && x.Contains('r')) || LongPrefix(x, "repeat") || LsofDeviceCache(x)) && ShLsofTargetsOk(a);   // -r · +r 은 반복 (끝나지 않음)
             case "jq":
                 return ShJqOk(a);
             case "arch":
@@ -380,7 +380,8 @@ public static partial class ReadOnlyCommands
                        && a.Where(x => x.StartsWith('-')).All(x => x is "-n" or "-c" or "-v");
             }
             case "ntpq":
-                return a.All(x => x is "-p" or "-n" or "-pn" or "-np");
+                // -p 가 없으면 표준 입력을 명령으로 읽는다: echo "version > 파일" | sudo ntpq 는 그 파일을 덮어쓰고, "host 이름" 은 DNS 로 나간다
+                return a.All(x => x is "-p" or "-n" or "-pn" or "-np") && a.Any(x => x.Contains('p'));
             case "ss":
                 return !a.Any(x => ShortHas(x, "KDE") || LongPrefix(x, "kill", "diag", "events")) && ShSsTargetsOk(a);   // -K 소켓 종료, -D 파일로 덤프, -E/--events 는 끝없이 지켜봄
             case "history":
