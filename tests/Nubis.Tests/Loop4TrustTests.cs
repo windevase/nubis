@@ -153,6 +153,71 @@ public sealed class Loop4TrustTests : IDisposable
         Assert.False(DataDirTrust.NeedsReview(Path.Combine(to, "settings.json")));
     }
 
+    [Theory]
+    [InlineData("new", false)]        // 빈 폴더로 시작해 쓰던 공통 폴더
+    [InlineData("new", true)]
+    [InlineData("content", false)]    // 내용이 있는 채로 처음 본 공통 폴더
+    [InlineData("content", true)]
+    [InlineData("narrowed", false)]   // 열려 있다가 앱이 권한을 좁힌 공통 폴더
+    [InlineData("narrowed", true)]
+    public void 루프7_b01_빈_프로필을_먼저_켠_뒤에_복사해_넣어도_확인한다(string shared, bool openedPanel)
+    {
+        var data = shared == "narrowed" ? OpenDir("l7") : Path.Combine(_dir, "l7");
+        if (shared == "new") Run(data);
+        Put(data, "settings.json", "{}");
+        Answer(false);
+        Run(data);
+        var profile = Path.Combine(data, "users", "github_1");
+        var work = Path.Combine(profile, "claude");
+        Run(data, profile);
+        if (openedPanel) Assert.True(DataDirTrust.MarkReviewed(work));
+        Assert.Empty(_asked);
+
+        CopyPlanted(profile);
+        var s = Run(data, profile);
+        Assert.Equal(2, _asked.Count);
+        Assert.Equal("", s.SftpEditor);
+        Assert.False(s.AutoApproveReadOnly);
+        Assert.Equal(new[] { Path.Combine(work, "CLAUDE.md") }, ClaudeWorkFolder.Check(profile, work, overridden: true).Unverified);
+        Run(data, profile);   // 한 번 확인하면 되풀이하지 않는다
+        Assert.Empty(_asked);
+    }
+
+    [Theory]
+    [InlineData("new")]
+    [InlineData("content")]
+    [InlineData("narrowed")]
+    public void 루프7_b01_빈_프로필에서_앱이_저장한_것과_다른_계정의_확인은_그대로다(string shared)
+    {
+        var data = shared == "narrowed" ? OpenDir("l7n") : Path.Combine(_dir, "l7n");
+        if (shared == "new") Run(data);
+        Put(data, "settings.json", "{}");
+        Answer(false);
+        Run(data);
+        var first = Path.Combine(data, "users", "github_1");
+        var second = Path.Combine(data, "users", "github_12");   // 앞부분이 같은 이름
+        foreach (var dir in new[] { second, first })
+        {
+            Run(data, dir);
+            Save(dir, new AppSettings { SftpEditor = @"C:\Tools\ed.exe", AutoApproveReadOnly = true });
+            Put(dir, @"claude\CLAUDE.md", ClaudeWorkFolder.DefaultMemo);
+        }
+        Run(data, second);
+        Assert.False(DataDirTrust.NeedsReview(Path.Combine(second, "settings.json")));
+        for (var i = 0; i < 2; i++)
+        {
+            foreach (var dir in new[] { first, second })
+            {
+                var s = Run(data, dir);
+                Assert.Empty(_asked);
+                Assert.Equal(@"C:\Tools\ed.exe", s.SftpEditor);
+                Assert.True(s.AutoApproveReadOnly);
+                Assert.True(ClaudeWorkFolder.Check(dir, Path.Combine(dir, "claude"), overridden: true).Clean);
+                Assert.False(DataDirTrust.NeedsReview(Path.Combine(second, "settings.json")));
+            }
+        }
+    }
+
     [Fact]
     public void b01_알던_폴더를_비우고_켠_뒤에_복사해_넣어도_확인한다()
     {

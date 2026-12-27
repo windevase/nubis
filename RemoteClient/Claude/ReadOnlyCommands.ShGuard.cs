@@ -143,18 +143,24 @@ public static partial class ReadOnlyCommands
 
     /// <summary>
     /// 앞의 cd 들이 옮겼을 수 있는 폴더 (글자 그대로, 와일드카드 포함). 현재 폴더를 확실히 모를 때(_shCwd == null) 상대 경로를 이 모두와 합쳐 본다
-    /// (cd /; wc dev/sda · cd /[d]ev &amp;&amp; wc sda). cd 가 실패했을 수도 있어 앞의 후보를 버리지 않는다
+    /// (cd /; wc dev/sda · cd /[d]ev &amp;&amp; wc sda). cd 가 실패했을 수도 있어 앞의 후보를 버리지 않는다.
+    /// .. 이 든 cd 뒤에는 현재 폴더를 알아도 함께 본다 — bash 는 글자대로 접은 폴더가 없으면 적힌 그대로 다시 옮긴다
+    /// (cd /var/run/../dev → /var/dev 가 없어 /dev · cd /proc/net/../cwd → /proc/PID/cwd)
     /// </summary>
     [ThreadStatic] private static List<string>? _shCdBases;
 
-    private static void ShAddCdBase(string raw)
+    /// <summary>cd 의 대상을 후보에 더한다. 후보가 너무 많아 버렸으면 false (글자로 계산한 현재 폴더도 믿지 않는다)</summary>
+    private static bool ShAddCdBase(string raw)
     {
         var bases = _shCdBases ??= new List<string>();
         var p = ExpandHomeVar(raw);
-        if (p.Contains('$')) return;   // 모르는 변수는 ShCdReachesDev 가 본다
+        if (p.Contains('$')) return true;   // 모르는 변수는 ShCdReachesDev 가 본다
         foreach (var b in p.StartsWith('/') || p.StartsWith('~') ? new List<string> { p } : bases.Select(b => b + "/" + p).ToList())
             if (!bases.Contains(b)) bases.Add(b);
-        if (bases.Count > 32) { bases.Clear(); _shInDev = true; }   // 상대 cd 를 거듭해 후보가 너무 많다 → 어디든 될 수 있다고 본다
+        if (bases.Count <= 32) return true;
+        bases.Clear();
+        _shInDev = true;   // 상대 cd 를 거듭해 후보가 너무 많다 → 어디든 될 수 있다고 본다
+        return false;
     }
 
     private static readonly string[] ProcLinkNames = { "root", "cwd", "exe", "fd", "task", "map_files" };
@@ -162,7 +168,8 @@ public static partial class ReadOnlyCommands
     /// <summary>
     /// 경로가 장치나 끝나지 않는 파일에 닿을 수 있다: /dev 아래(/dev/null 제외) · /proc/PID/root 같은 링크(ProcLinkRx) · /proc/kmsg · /proc/kcore · 추적 폴더의 trace_pipe.
     /// 조각마다 와일드카드가 그 이름으로 펼쳐질 수 있는지 본다 (/[d]ev/zero · /d*/sda · /???/zero). 링크 뒤의 .. 는 글자대로 접히지 않아
-    /// (/var/run/../dev = /dev) .. 뒤의 조각도 맨 앞처럼 보고, /proc · /sys 안에서 .. 로 되돌아온 것(/proc/self/../kmsg)도 그 바로 아래처럼 본다.
+    /// (/var/run/../dev = /dev) .. 바로 뒤의 조각도 맨 앞처럼 보고, /proc · /sys 안에서 .. 로 되돌아온 것(/proc/self/../kmsg)도 그 바로 아래처럼,
+    /// /proc 안의 .. 바로 뒤는 PID 폴더 바로 아래처럼도 본다 (/proc/net/../cwd = /proc/PID/cwd). .. 뒤라도 이름을 더 지난 dev 는 보통 폴더다 (../logs/dev/app.log).
     /// 폴더 자체(/dev · /d*)는 해당 없다. endless=false 면 끝나지 않는 파일(kmsg · kcore · trace_pipe)은 보지 않는다 (내용을 열지 않는 명령)
     /// </summary>
     internal static bool ReachesDevice(string raw, string? cwd = null, bool literalStar = false, bool quotedClose = false, bool endless = true)
@@ -184,13 +191,13 @@ public static partial class ReadOnlyCommands
         bool Below(int top, int j) => j == top + 1 || (j > top + 1 && May(j - 1, ".."));   // j 가 top 폴더 바로 아래일 수 있다
         // /proc/PID 의 링크 이름. /proc/net 은 PID 가 아니라 그런 링크가 없다 (wc -l /proc/net/*)
         bool ProcAt(int j) => (c[j] != "net" && ProcLinkNames.Any(x => May(j + 1, x))) || (endless && j == c.Count - 1 && (May(j, "kmsg") || May(j, "kcore")));
-        var up = false;   // 앞 조각에 .. 이 있을 수 있다 → 이 조각이 / 바로 아래일 수 있다
         for (var i = 0; i < c.Count; i++)
         {
-            if (up || (i == 0 && p.StartsWith('/')))
+            // 앞 조각이 .. 일 수 있다 → 이 조각이 / 바로 아래일 수 있다
+            if (i == 0 ? p.StartsWith('/') : May(i - 1, ".."))
             {
                 if (i + 1 < c.Count && May(i, "dev") && !(i + 2 == c.Count && c[i] == "dev" && c[i + 1] == "null")) return true;
-                if (May(i, "proc")) for (var j = i + 1; j < c.Count; j++) if (Below(i, j) && ProcAt(j)) return true;
+                if (May(i, "proc")) for (var j = i + 1; j < c.Count; j++) if ((Below(i, j) && ProcAt(j)) || (May(j - 1, "..") && ProcLinkNames.Any(x => May(j, x)))) return true;
                 if (endless && May(i, "sys"))
                 {
                     var t = i + 1;
@@ -199,7 +206,6 @@ public static partial class ReadOnlyCommands
                     for (var k = t + 1; k < c.Count; k++) if (May(k, "trace_pipe") || May(k, "trace_pipe_raw")) return true;
                 }
             }
-            up |= May(i, "..");
         }
         return false;
     }
@@ -272,7 +278,7 @@ public static partial class ReadOnlyCommands
                 else bad = (n.StartsWith("..", StringComparison.Ordinal) && n.Split('/').Any(c => c is "dev" or "proc")) || (!x.StartsWith('-') && _shInDev);   // /dev 안으로 cd 한 뒤의 상대 경로 (cwd 를 모를 때)
                 if (!bad && !namePattern)
                 {
-                    var bases = _shCwd == null && !cand.StartsWith('/') ? _shCdBases : null;
+                    var bases = !cand.StartsWith('/') && (_shCwd == null || _shCdBases?.Any(b => b.Contains("..", StringComparison.Ordinal)) == true) ? _shCdBases : null;
                     bad = ReachesDevice(cand, _shCwd, literalStar, quotedClose, endless) || (bases != null && bases.Any(b => ReachesDevice(cand, b, literalStar && !b.Contains('*'), quotedClose, endless)));
                 }
                 if (bad) { why = $"/dev 아래 장치(끝나지 않거나 열면 부작용이 있는 대상): {x}"; return false; }

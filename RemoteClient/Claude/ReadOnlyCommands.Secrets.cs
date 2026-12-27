@@ -305,13 +305,14 @@ public static partial class ReadOnlyCommands
         { why = $"/net 아래 (이름을 풀고 원격 서버에 접속하는 자동 마운트): {net}"; return false; }
         if (cmd == "cd")
         {
+            var lost = false;
             foreach (var x in a.Where(x => !x.StartsWith('-')))
             {
                 if (SecretPathHit(x, windows: false) || DockerDirRx.IsMatch(NormalizeSecretPath(x, false))) { why = $"비밀 폴더로 이동: {x}"; return false; }
                 if (ShCdReachesDev(x, quotedClose)) _shInDev = true;
-                ShAddCdBase(x);
+                if (!ShAddCdBase(x)) lost = true;
             }
-            _shCwd = NextShCwd(a);
+            _shCwd = lost ? null : NextShCwd(a);
             afterCd = true;
             return true;
         }

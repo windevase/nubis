@@ -152,6 +152,7 @@ internal static class DataDirTrust
     /// - 다른 폴더가 열려 있었다는 기록이, 이 폴더를 마지막으로 본 뒤에 생겼다 (함께 열려 있던 같은 공통 폴더의 다른 계정 프로필은 다른 폴더가 아니다 — SharedUsersDir)
     /// - NUBIS_DATA_DIR 폴더인데 내용이 있는 채로 처음 본다 (기록을 남기지 않던 예전 버전이 쓰던 폴더에서 옮겼을 수 있다). 이미 아는 폴더 아래의 프로필은 새로 온 것이 아니다
     /// 비어 있는 채로 켠 것은 확인한 것이 아니다 — 빈 목록을 보고 예전 파일을 복사해 넣는 순서가 흔하므로, 내용이 생긴 다음 실행에서 확인한다.
+    /// 비어 있는 동안 상위 폴더(공통 폴더)의 기록에 남은 확인도 빈 내용을 본 것이라 함께 지운다 (새 계정의 빈 프로필을 켠 뒤 예전 프로필을 복사).
     /// 기본 위치만 쓰는 사용자에게는 아무것도 남기지 않는다. 예외를 던지지 않는다
     /// </summary>
     internal static void NoteArrival(string dir, bool overridden)
@@ -167,6 +168,12 @@ internal static class DataDirTrust
             var arrivedFrom = SharedUsersDir(key) is { } users ? ExposedElsewhere(key, except: users) : elsewhere;
             // 비어 있는 채로만 본 이 폴더 자신의 기록은 아는 폴더로 치지 않는다 (열린 기록이 하나도 없는 PC 에서도 복사해 넣은 것을 확인한다)
             var fromElsewhere = arrivedFrom > (r?.Seen ?? 0) || !SelfAndAncestors(key).Skip(r is { Empty: true } ? 1 : 0).Any(k => Read(k) != null);
+            if (r is { Empty: true } && !empty)
+            {
+                r.Reviewed.Clear();
+                // 지우지 못하면 이번 실행은 의심하고, 비어 있었다는 기록을 남겨 두어 다음 실행이 다시 지운다
+                if (!ForgetReviewsBelow(key)) { Unsaved.Add(key); return; }
+            }
             r ??= new Record();
             if (fromElsewhere && !empty)
             {
@@ -178,6 +185,14 @@ internal static class DataDirTrust
             r.Empty = empty;
             if (!Write(key, r)) Unsaved.Add(key);
         }
+    }
+
+    /// <summary>상위 폴더의 기록에서 이 폴더 아래 항목의 확인을 지운다</summary>
+    private static bool ForgetReviewsBelow(string key)
+    {
+        foreach (var k in SelfAndAncestors(key).Skip(1))
+            if (Read(k) is { } r && r.Reviewed.RemoveAll(x => x.StartsWith(key + "\\", StringComparison.OrdinalIgnoreCase)) > 0 && !Write(k, r)) return false;
+        return true;
     }
 
     private static bool HasContent(string dir)
