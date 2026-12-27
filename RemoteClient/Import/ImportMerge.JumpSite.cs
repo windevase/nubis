@@ -17,8 +17,10 @@ public static partial class ImportMerge
     {
         /// <summary>주소로 찾았고, 포트를 적었거나 SSH 기본 포트의 서버다</summary>
         public bool Standard { get; init; }
-        /// <summary>목록에 사설 IP · 포트가 같은 다른 이름의 배스천이 또 있다 — 연결하더라도(확인 필요) 어느 배스천을 거치는 서버인지 견줄 때 쓰지 않는다</summary>
+        /// <summary>사설 IP 가 같은 다른 이름의 배스천이 또 있다 (목록에서는 포트가 같거나 적지 않았을 때, 표에서는 적지 않은 포트만 다를 때) — 연결하더라도 어느 배스천을 거치는 서버인지 견줄 때 쓰지 않는다</summary>
         public bool Twins { get; init; }
+        /// <summary>포트를 적지 않았고 표에는 기본 포트가 아닌 서버 하나뿐인데, 목록에 같은 주소 · 다른 포트의 서버가 또 있다 — 연결하되 체크를 끈다</summary>
+        public bool OtherPort { get; init; }
     }
 
     /// <summary>
@@ -35,13 +37,16 @@ public static partial class ImportMerge
         ImportedHost? t = null;
         var here = false;
         var byName = !(IsIpLiteral(host) && address != null) && (names.TryFind(spec, site, out t, out here) || (host.Length > 0 && names.TryFind(host, site, out t, out here)));
-        if (!byName && address is { } a) (t, here) = (a.Value, a.SameSite);
+        if (byName) t = OnlyOne(t, address);
+        else if (address is { } a) (t, here) = (a.Value, a.SameSite);
         var found = byName || address != null;
         if (found && here) return new JumpPick(t, true, byPrivateIp);
         var listed = ResolveJump(spec, site, existingSsh);
         // 공인 IP · 호스트명을 포트 없이 적었는데 표에는 다른 포트의 서버만 있고 목록에 SSH 기본 포트의 서버가 있으면 그것이다 (사설 IP 는 다른 지점의 것일 수 있어 표가 먼저다)
         var otherPort = !byName && !byPrivateIp && address is { Standard: false } && listed is { Standard: true, Target: not null };
-        return !found || otherPort || listed is { SameSite: true, Target: not null } ? listed : new JumpPick(t, false, byPrivateIp);
+        if (!found || otherPort || listed is { SameSite: true, Target: not null }) return listed;
+        var unsure = !byName && t != null && address is { Standard: false } && addresses.HasOther(host, existingSsh.Addresses);
+        return new JumpPick(t, false, byPrivateIp) { OtherPort = unsure, Twins = unsure || (!byName && address is { PortTwins: true }) };
     }
 
     /// <summary>고른 점프 서버를 얼마나 믿을 수 있는가: Exact = 같은 지점임이 확실함, Sure = 다른 지점이라는 근거가 없음, Unsure = 연결하되 체크를 끄고 알림, Other = 비움</summary>
@@ -387,7 +392,10 @@ public static partial class ImportMerge
         /// 이 줄이 고른 점프 서버를 얼마나 믿을 수 있는가 — 점프 서버를 적은 방법과 관계없이 이 함수 하나로 정한다.
         /// maybeSame = 앞 줄이나 목록의 호스트와 이름 · 주소가 같고 공인 IP 만 다른 줄: 같은 서버면 등록하지 않으므로, 등록한다면 다른 지점의 서버다
         /// </summary>
-        public JumpTrust Judge(int row, bool maybeSame = false)
+        public JumpTrust Judge(int row, bool maybeSame = false) =>
+            JudgeSite(row, maybeSame) is var trust && trust != JumpTrust.Other && _picks[row].OtherPort ? JumpTrust.Unsure : trust;
+
+        private JumpTrust JudgeSite(int row, bool maybeSame)
         {
             var pick = _picks[row];
             if (pick.Target is not { } target) return JumpTrust.Other;

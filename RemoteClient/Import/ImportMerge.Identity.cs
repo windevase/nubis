@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Net;
 
@@ -76,7 +77,17 @@ public static partial class ImportMerge
     /// <summary>이름이 주소 그 자체인지 ("host:2222" · "[v6]" 처럼 포트 · 괄호가 붙은 형태 포함 — 이름 쪽에 괄호 · 포트가 있어도)</summary>
     private static bool IsAddressName(string name, string address) => HostKey(address) is { Length: > 0 } a && HostKey(name) == a;
 
-    /// <summary>이름이 자기 IP 인가 — 점프 서버를 이름으로 찾는 색인에 넣지 않는다 (주소로는 찾는다)</summary>
+    /// <summary>
+    /// 이름이 자기 주소(IP · 접속하는 호스트명)인가 — 점프 서버를 이름으로 찾는 색인에 넣지 않고 주소 · 포트로만 찾는다. 이름으로 찾으면 적은 포트를 보지 않아
+    /// 같은 도메인의 다른 포트(NAT 뒤의 다른 서버)에 로그인한다. 짝짓기 · 갱신에서는 호스트명도 이름이다(SameName)
+    /// </summary>
+    private static bool IsOwnAddress(ImportedHost h) =>
+        IsAddressName(CleanText(h.Name), h.Address) || IsOwnIp(CleanText(h.Name), h.PrivateAddress, h.PrivateIp, h.PublicIp, h.SharedPublicIp);
+
+    /// <summary>목록의 호스트 이름이 자기 주소인가 (위와 같은 규칙)</summary>
+    private static bool IsOwnAddress(HostEntry e, IReadOnlySet<string> sharedIps) =>
+        Addresses(e, sharedIps).Any(a => IsAddressName(e.Label, a)) || IsOwnIp(e.Label, e.PublicIp, e.SharedPublicIp);
+
     private static bool IsOwnIp(string name, params string?[] addresses) => HostKey(name) is var ip && IsIpLiteral(ip) && addresses.Any(a => HostKey(a) == ip);
 
     // ───────── 이름으로 적힌 사설 IP ─────────

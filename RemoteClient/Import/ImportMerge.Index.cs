@@ -158,9 +158,12 @@ public static partial class ImportMerge
         var (host, port) = ParseJumpSpec(spec);
         var address = ssh.Addresses.Find(host, port, site);
         if (!(IsIpLiteral(host) && address != null) && (ssh.ByLabel(spec, site, out var found, out var here) || (host.Length > 0 && ssh.ByLabel(host, site, out found, out here))))
-            return new JumpPick(found, here, IsPrivateIp(host));
+            return new JumpPick(OnlyOne(found, address), here, IsPrivateIp(host));
         return address is { } a ? new JumpPick(a.Value, a.SameSite, IsPrivateIp(host)) { Standard = a.Standard, Twins = a.Twins } : default;
     }
+
+    /// <summary>이름으로 찾은 서버. 적은 값이 다른 서버의 호스트명이기도 하면 어느 것인지 모르므로 null</summary>
+    private static T? OnlyOne<T>(T? named, Found<T>? address) where T : class => address is { Value: { } other } && !ReferenceEquals(other, named) ? null : named;
 
     /// <summary>
     /// 이름이 같은 두 항목이 한 서버인지 볼 값. Own = 서버 자신의 주소(사설 IP · 호스트명), 공인 IP 만 아는 서버는 "".
@@ -228,7 +231,7 @@ public static partial class ImportMerge
     }
 
     /// <summary>
-    /// 주소(·포트) → SSH 서버. 표의 줄과 목록의 호스트가 같은 규칙을 쓴다: 포트를 적지 않으면 SSH 기본 포트(22 · 설정의 기본 포트)의 서버이고, 그런 서버가 없는데 포트가 다른 서버가 둘 이상이면 고르지 않는다 —
+    /// 주소(·포트) → SSH 서버. 표의 줄과 목록의 호스트가 같은 규칙을 쓴다: 포트를 적지 않으면 SSH 기본 포트(설정의 기본 포트 — 포트를 비운 줄이 등록되는 포트, 없으면 22)의 서버이고, 그런 서버가 없는데 포트가 다른 서버가 둘 이상이면 고르지 않는다 —
     /// 한 주소의 포트를 나눠 쓰는 다른 서버(NAT · 컨테이너)에 로그인하지 않게
     /// </summary>
     private sealed class AddressMap<T> where T : class
@@ -237,11 +240,12 @@ public static partial class ImportMerge
         private readonly Dictionary<string, (int Port, string Name, string Site)> _firstOf = new(StringComparer.Ordinal);
         private readonly HashSet<string> _several = new(StringComparer.Ordinal);   // 포트가 다른 서버가 둘 이상인 주소
         private readonly HashSet<string> _twins = new(StringComparer.Ordinal);     // 사설 IP · 포트는 같고 이름이 다른 서버가 둘 이상인 주소|포트 (공인 IP 까지 같으면 한 서버다)
+        private readonly HashSet<string> _portTwins = new(StringComparer.Ordinal); // 사설 IP 는 같고 이름 · 포트가 다른 서버가 둘 이상인 주소 (〃) — 한 서버의 포트를 나눠 쓰는 것인지 두 지점의 배스천인지 모른다
         private readonly Dictionary<string, (string Server, string Site)> _hidden = new(StringComparer.Ordinal);
         private readonly HashSet<string> _unclear = new(StringComparer.Ordinal);   // AddHidden 으로만 넣은 서로 다른 서버가 둘 이상인데 공인 IP 로 가릴 수 없는 주소
         private readonly int[] _standard;
 
-        public AddressMap(int sshPort) => _standard = new[] { 22, sshPort }.Distinct().ToArray();
+        public AddressMap(int sshPort) => _standard = new[] { sshPort, 22 }.Distinct().ToArray();
 
         public void Add(string address, int port, Site site, T value, string name)
         {
@@ -250,10 +254,23 @@ public static partial class ImportMerge
             AddPort(ip, port, site, value);
             if (Differs(ip, f => port != f.Port)) _several.Add(ip);
             if (site.Ip.Length > 0 && Differs(ip + "\n" + site.Ip, f => port != f.Port)) _several.Add(ip + "\n" + site.Ip);
-            if (IsPrivateIp(ip) && Differs(PortKey(ip, port), f => site.Ip.Length == 0 || site.Ip != f.Site)) _twins.Add(PortKey(ip, port));
+            if (!IsPrivateIp(ip)) return;
+            if (Differs(ip, f => port != f.Port && OtherSite(f.Site))) _portTwins.Add(ip);
+            if (Differs(PortKey(ip, port), f => OtherSite(f.Site))) _twins.Add(PortKey(ip, port));
 
+            bool OtherSite(string s) => site.Ip.Length == 0 || site.Ip != s;
             bool Differs(string key, Func<(int Port, string Name, string Site), bool> other) =>
-                !_firstOf.TryAdd(key, (port, name, site.Ip)) && _firstOf[key] is var f && !SameName(f.Name, name) && other(f);
+                !_firstOf.TryAdd(key, (port, name, site.Ip)) && _firstOf[key] is var f && !IsOneServer(ip, f.Name, name) && other(f);
+        }
+
+        /// <summary>한 주소의 포트가 다른 두 항목이 (다른 포트로 한 번 더 적은) 한 서버인가: 붙인 이름이 같다. 이름이 그 주소 자체면(이름 칸이 빈 줄) 이름으로 가릴 수 없어 포트가 다르면 다른 서버다</summary>
+        private static bool IsOneServer(string ip, string a, string b) => SameName(a, b) && HostKey(b) != ip;
+
+        /// <summary>포트 없이 찾은 이 주소의 (첫) 서버와 이름 · 포트가 다른 서버가 다른 색인(목록)에 있는가 — 표와 목록을 한 표로 가져왔으면 여럿이다</summary>
+        public bool HasOther<TOther>(string host, AddressMap<TOther> list) where TOther : class
+        {
+            var ip = IpKey(host);
+            return _firstOf.TryGetValue(ip, out var own) && (list._several.Contains(ip) || (list._firstOf.TryGetValue(ip, out var f) && f.Port != own.Port && !IsOneServer(ip, f.Name, own.Name)));
         }
 
         /// <summary>
@@ -279,16 +296,21 @@ public static partial class ImportMerge
             if (port is { } p) return At(PortKey(ip, p), site);
             if (!_map.TryFind(ip, site, out var value, out var sameSite)) return null;
             if (value == null) return new(null, sameSite, true, false);
+            var ports = !sameSite && _portTwins.Contains(ip);
             foreach (var std in _standard)
-                if (At(PortKey(ip, std), site) is { } s && (s.SameSite || !sameSite)) return s;
-            return new(_several.Contains(sameSite ? ip + "\n" + site : ip) ? null : value, sameSite, false, false);
+                if (At(PortKey(ip, std), site) is { } s && (s.SameSite || !sameSite)) return s with { Twins = s.Twins || (!s.SameSite && ports), PortTwins = !s.SameSite && ports };
+            return new(_several.Contains(sameSite ? ip + "\n" + site : ip) ? null : value, sameSite, false, ports) { PortTwins = ports };
         }
 
         private Found<T>? At(string key, string site) => _map.TryFind(key, site, out var value, out var sameSite) ? new(value, sameSite, true, !sameSite && _twins.Contains(key)) : null;
     }
 
-    /// <summary>AddressMap 에서 찾은 서버. Value = null 이면 어느 서버인지 모름, SameSite = 찾는 쪽과 공인 IP 까지 같음, Standard = 포트를 적었거나 SSH 기본 포트의 서버임, Twins = 사설 IP · 포트가 같은 다른 이름의 서버가 또 있음</summary>
-    private readonly record struct Found<T>(T? Value, bool SameSite, bool Standard, bool Twins) where T : class;
+    /// <summary>AddressMap 에서 찾은 서버. Value = null 이면 어느 서버인지 모름, SameSite = 찾는 쪽과 공인 IP 까지 같음, Standard = 포트를 적었거나 SSH 기본 포트의 서버임, Twins = 사설 IP 와 (포트를 적었으면) 포트가 같은 다른 이름의 서버가 또 있음</summary>
+    private readonly record struct Found<T>(T? Value, bool SameSite, bool Standard, bool Twins) where T : class
+    {
+        /// <summary>포트를 적지 않았는데 사설 IP 가 같고 포트가 다른 서버가 또 있음</summary>
+        public bool PortTwins { get; init; }
+    }
 
     /// <summary>
     /// 목록의 SSH 호스트 색인 — 이름(앞뒤 공백 무시) · 주소 · 주소+포트 → 목록에서 처음 나오는 호스트 (FirstOrDefault 와 같은 우선순위)
@@ -306,7 +328,7 @@ public static partial class ImportMerge
             foreach (var e in ssh)
             {
                 var site = KnownSite(e);
-                if (NamedPrivateIp(e) == null && !IsOwnIp(e.Label, e.Address, e.PrivateIp, e.PublicIp, e.SharedPublicIp)) _label.Add(e.Label.Trim(), site, e, ServerId.Of(e));
+                if (NamedPrivateIp(e) == null && !IsOwnAddress(e, sharedIps)) _label.Add(e.Label.Trim(), site, e, ServerId.Of(e));
                 foreach (var a in ImportMerge.Addresses(e, sharedIps).Select(IpKey).Distinct()) Addresses.Add(a, e.Port, site, e, e.Label);
             }
             foreach (var e in ssh)
