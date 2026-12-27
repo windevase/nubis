@@ -51,7 +51,7 @@ public sealed class Loop18PluginDirTests : IDisposable
         return ClaudeWorkFolder.Check(Data, work, overridden: false, config ?? Config, Home).UserConfig;
     }
 
-    private static string Put(string path, string text = "{}")
+    internal static string Put(string path, string text = "{}")
     {
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         File.WriteAllText(path, text);
@@ -59,9 +59,9 @@ public sealed class Loop18PluginDirTests : IDisposable
     }
 
     /// <summary>다른 사용자가 고칠 수 있는 파일</summary>
-    private static string Open(string path)
+    internal static string Open(string path, string text = "{}")
     {
-        var file = new FileInfo(Put(path));
+        var file = new FileInfo(Put(path, text));
         var acl = file.GetAccessControl();
         acl.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null), FileSystemRights.Modify, AccessControlType.Allow));
         file.SetAccessControl(acl);
@@ -69,7 +69,7 @@ public sealed class Loop18PluginDirTests : IDisposable
     }
 
     /// <summary>답하지 않는 공유 흉내. 실제로 열지 않고, 응답을 물은 공유를 모은다</summary>
-    private static void WithDeadShare(Action<List<string>> test)
+    internal static void WithDeadShare(Action<List<string>> test)
     {
         var (touch, limit) = (ShareProbe.Touch, ShareProbe.Limit);
         var touched = new List<string>();
@@ -178,7 +178,7 @@ public sealed class Loop18PluginDirTests : IDisposable
     public void b03_읽을_수_없는_설정이어도_멈추지_않는다(string text)
     {
         Put(Path.Combine(Config, "settings.json"), text);
-        Assert.Empty(ClaudeWorkFolder.EnvPluginDirs(Data, Config));
+        Assert.Empty(ClaudeWorkFolder.EnvPluginDirs(Data, Config).Dirs);
     }
 
     // ----- i-01 T6 -----

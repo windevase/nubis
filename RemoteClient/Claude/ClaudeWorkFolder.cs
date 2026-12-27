@@ -63,16 +63,43 @@ internal static partial class ClaudeWorkFolder
     /// <summary>플러그인 폴더를 옮기거나 더하는 환경 변수 (CLI 2.1.331 로 확인). 뒤의 둘은 ; 로 여러 폴더를 적는다</summary>
     private static readonly string[] PluginDirVariables = { "CLAUDE_CODE_PLUGIN_CACHE_DIR", "CLAUDE_CODE_PLUGIN_SEED_DIR", "CLAUDE_CODE_PLUGIN_DIRS" };
 
+    /// <summary>사용자 설정 파일의 env 에서 받아들이는 플러그인 폴더 수 — 점검은 화면 스레드에서 돈다</summary>
+    private const int MaxSettingsPluginDirs = 64;
+
+    /// <param name="Dirs">안을 볼 폴더</param>
+    /// <param name="Unopened">
+    /// 사용자 설정 파일의 env 에 적힌 네트워크 경로. 규칙은 만들되 <b>열지 않고</b> 확인하지 못한 것으로 알린다: 설정 파일을 다른 사용자가 고쳤으면 여는 것만으로
+    /// 그 서버에 이 PC 의 자격 증명이 나가, 경고에 "아니요" 를 골라도 늦다. 지금 권한이 닫혀 있어도 예전에 고쳐 뒀을 수 있어 늘 그렇게 한다
+    /// </param>
+    /// <param name="TooMany">적은 폴더가 <see cref="MaxSettingsPluginDirs"/> 를 넘어 다 보지 않은 설정 파일 (아니면 null)</param>
+    internal sealed record PluginFolders(List<string> Dirs, List<string> Unopened, string? TooMany);
+
     /// <summary>
     /// 환경 변수(사용자 설정 파일의 env 포함)로 정한 플러그인 폴더 (없으면 빈 목록). 기본 위치(<see cref="UserPlugins"/>)를 대신하지 않고 더한다 — 영구 변수가 아니면 claude 에 넘어가지 않아 기본 위치를 쓴다.
     /// CLI 처럼 맨 앞의 ~ 는 홈 폴더, 상대 경로는 작업 폴더 기준
     /// </summary>
     /// <param name="userConfigDir">이 사용자 설정 폴더의 settings.json 의 env 에 적은 것도 더한다 — claude 가 시작할 때 환경 변수로 쓴다 (작업 폴더 설정의 env 에 적은 이 변수들은 쓰지 않는다). null 이면 환경 변수만</param>
-    internal static List<string> EnvPluginDirs(string workDir, string? userConfigDir = null)
+    internal static PluginFolders EnvPluginDirs(string workDir, string? userConfigDir = null)
+    {
+        var dirs = ParsePluginDirs(workDir, PluginDirVariables.Select(n => (n, Environment.GetEnvironmentVariable(n) ?? "")));
+        if (userConfigDir == null) return new(dirs, new(), null);
+        var added = ParsePluginDirs(workDir, SettingsPluginDirs(userConfigDir)).Except(dirs, StringComparer.OrdinalIgnoreCase).ToList();
+        var tooMany = added.Count > MaxSettingsPluginDirs ? Path.Combine(userConfigDir, UserFiles[0]) : null;
+        var local = added.Take(MaxSettingsPluginDirs).ToLookup(IsLocal);
+        return new(dirs.Concat(local[true]).ToList(), local[false].ToList(), tooMany);
+    }
+
+    /// <summary>이 PC 의 드라이브 경로인지. UNC 와 \\.\UNC\ · \\?\GLOBALROOT\ 같은 장치 경로는 모두 네트워크로 나갈 수 있는 것으로 본다</summary>
+    private static bool IsLocal(string full)
+    {
+        var p = full.StartsWith(@"\\?\", StringComparison.Ordinal) ? full[4..] : full;
+        return p.Length >= 3 && char.IsAsciiLetter(p[0]) && p[1] == ':' && p[2] == '\\' && !DataDirGuard.OnNetwork(p);
+    }
+
+    private static List<string> ParsePluginDirs(string workDir, IEnumerable<(string Name, string Value)> values)
     {
         var dirs = new List<string>();
-        var values = PluginDirVariables.Select(n => (Name: n, Value: Environment.GetEnvironmentVariable(n) ?? ""));
-        foreach (var (name, value) in userConfigDir == null ? values : values.Concat(SettingsPluginDirs(userConfigDir)))
+        foreach (var (name, value) in values)
         {
             foreach (var part in name == PluginDirVariables[0] ? new[] { value } : value.Split(Path.PathSeparator))
             {
@@ -120,9 +147,9 @@ internal static partial class ClaudeWorkFolder
     {
         using var memo = CheckMemo.Begin();
         DataDirGuard.StartProbes(WorkFiles.Append(".claude").Select(n => Path.Combine(workDir, n))
-            .Concat(userConfigDir == null ? Array.Empty<string>() : UserFiles.Concat(UserDirs).Append(UserPlugins).Select(n => Path.Combine(userConfigDir, n)).Concat(EnvPluginDirs(workDir))));
-        var pluginDirs = userConfigDir == null ? new() : EnvPluginDirs(workDir, userConfigDir);   // 설정 파일이 꺼진 공유에 있으면 기다리므로 위의 확인을 모두 시작한 뒤에
-        DataDirGuard.StartProbes(pluginDirs);
+            .Concat(userConfigDir == null ? Array.Empty<string>() : UserFiles.Concat(UserDirs).Append(UserPlugins).Select(n => Path.Combine(userConfigDir, n)).Concat(EnvPluginDirs(workDir).Dirs)));
+        var pluginDirs = userConfigDir == null ? new(new(), new(), null) : EnvPluginDirs(workDir, userConfigDir);   // 설정 파일이 꺼진 공유에 있으면 기다리므로 위의 확인을 모두 시작한 뒤에
+        DataDirGuard.StartProbes(pluginDirs.Dirs);
         var open = new List<string>();
         foreach (var dir in new[] { dataDir, workDir }) if (DataDirGuard.CanOthersWrite(dir)) open.Add(dir);
         // 확인을 남길 수 있는 조건(DataDirTrust.MarkReviewed)과 같은 범위 — 프로필 폴더를 쓰면 공통 폴더까지. 다르면 고를 수 없는 "읽고 시작" 을 권하게 된다
@@ -283,10 +310,12 @@ internal static partial class ClaudeWorkFolder
     }
 
     /// <summary>환경 변수로 정한 플러그인 폴더에서 지금 다른 사용자가 고칠 수 있는 것 (<see cref="UserConfigConcerns"/> 와 같은 규칙. 기본 플러그인 폴더의 몫을 쓰지 않게 따로 훑는다)</summary>
-    private static List<string> PluginDirConcerns(List<string> dirs)
+    private static List<string> PluginDirConcerns(PluginFolders plugins)
     {
-        var open = dirs.Where(d => !DataDirGuard.CanEnter(d)).ToList();
-        var roots = dirs.Except(open).Where(Directory.Exists).ToList();
+        var closed = plugins.Dirs.Where(d => !DataDirGuard.CanEnter(d)).ToList();
+        var roots = plugins.Dirs.Except(closed).Where(Directory.Exists).ToList();
+        var open = plugins.Unopened.Concat(closed).ToList();
+        if (plugins.TooMany != null) open.Add(plugins.TooMany);
         if (roots.Count == 0) return open;
         // 시작할 때 실행되는 것은 폴더가 아무리 많아도 빠지지 않게 먼저 본다
         open.AddRange(roots.SelectMany(r => PluginFiles.Select(f => Path.Combine(r, f))).Where(p => DataDirGuard.CanEnter(p) && Exists(p) && OthersCanChange(p)));

@@ -22,17 +22,14 @@ public static class SudoSftp
     internal const string ServerTag = "NUBIS_SFTP=";
     internal const string HomeTag = "NUBIS_HOME=";
 
-    /// <summary>sftp-server 위치 찾기: sshd_config 의 Subsystem 경로 → 배포판별 기본 경로</summary>
-    public const string FindServerScript =
-        "/bin/sh -c 'p=$(awk '\''$1==\"Subsystem\" && $2==\"sftp\" {print $3; exit}'\'' /etc/ssh/sshd_config 2>/dev/null); " +
+    /// <summary>
+    /// sftp-server 위치 찾기: sshd_config 의 Subsystem 경로 → 배포판별 기본 경로. 로그인 셸이 무엇이든 같게 /bin/sh 로 실행한다.
+    /// 안의 작은따옴표는 <see cref="Quote"/> 가 처리한다 — 손으로 이스케이프하면 C# 이 먼저 풀어 인용이 깨진다
+    /// </summary>
+    internal static string FindServerCommand(string tag = ServerTag) => "/bin/sh -c " + Quote(
+        "p=$(awk '$1==\"Subsystem\" && $2==\"sftp\" {print $3; exit}' /etc/ssh/sshd_config 2>/dev/null); " +
         "for c in \"$p\" /usr/lib/openssh/sftp-server /usr/libexec/openssh/sftp-server /usr/lib/ssh/sftp-server /usr/libexec/sftp-server /usr/lib/sftp-server; do " +
-        "case \"$c\" in /*) [ -f \"$c\" ] && [ -x \"$c\" ] && { printf \"\\nNUBIS_SFTP=%s\\n\" \"$c\"; exit 0; };; esac; done; exit 1'";
-
-    internal static string FindServerCommand(string tag = ServerTag) =>
-        tag == ServerTag ? FindServerScript
-        : "/bin/sh -c 'p=$(awk '\''$1==\"Subsystem\" && $2==\"sftp\" {print $3; exit}'\'' /etc/ssh/sshd_config 2>/dev/null); " +
-          "for c in \"$p\" /usr/lib/openssh/sftp-server /usr/libexec/openssh/sftp-server /usr/lib/ssh/sftp-server /usr/libexec/sftp-server /usr/lib/sftp-server; do " +
-          $"case \"$c\" in /*) [ -f \"$c\" ] && [ -x \"$c\" ] && {{ printf \"\\n{tag}%s\\n\" \"$c\"; exit 0; }};; esac; done; exit 1'";
+        $"case \"$c\" in /*) [ -f \"$c\" ] && [ -x \"$c\" ] && {{ printf \"\\n{tag}%s\\n\" \"$c\"; exit 0; }};; esac; done; exit 1");
 
     /// <summary>sh 작은따옴표 인용</summary>
     public static string Quote(string s) => "'" + s.Replace("'", "'\\''") + "'";
