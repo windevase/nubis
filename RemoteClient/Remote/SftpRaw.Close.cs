@@ -107,3 +107,14 @@ internal sealed class SftpStoppedCloseUnansweredException(string path, Exception
 /// <summary>내용은 모두 보냈지만 서버가 닫기에 끝내 답하지 않아 저장됐는지 알 수 없다</summary>
 public sealed class SftpCloseUnansweredException(string path)
     : SshOperationTimeoutException(L.F("내용은 모두 보냈지만 서버가 저장을 마쳤다고 답하지 않아 확인하지 못했습니다: {0}", path));
+
+/// <summary>
+/// 새 파일을 만들라는 요청에 서버가 제때 답하지 않았다 — 빈 파일이 남았을 수 있다. 같은 이름이 이미 있다는 거절이 늦은 것일 수도 있어
+/// (그러면 남의 파일) 지우지 않고 알리기만 한다
+/// </summary>
+public sealed class SftpCreateUnansweredException(string path)
+    : SshOperationTimeoutException(L.F("서버가 새 파일을 만들라는 요청에 제때 답하지 않아 올리지 못했습니다: {0} — 서버에 빈 파일이 남았을 수 있으니 확인하세요.", path))
+{
+    /// <summary>사용자가 취소한 뒤 이렇게 끝났을 때의 결과 문구 — 실패가 아니라 취소다</summary>
+    public string CancelledMessage { get; } = L.F("업로드를 취소했습니다. 서버가 새 파일을 만들라는 요청에 제때 답하지 않아 빈 파일이 남았을 수 있으니 확인하세요: {0}", path);
+}

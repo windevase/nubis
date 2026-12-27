@@ -89,7 +89,7 @@ public partial class SftpPanel
                         var (link, now) = await Task.Run(() => ReadEditRemoteState(c, s.Remote, s.OpenedAsLink));
                         if (MustAskAgain(asked, link != look.IsLink, now?.LastWriteTimeUtc != look.Attr?.LastWriteTimeUtc || now?.Size != look.Attr?.Size)) return false;
                     }
-                    await UploadEditAsync(c, s, data, hash, look, ask, bits => lostSpecial = bits, CancellationToken.None);
+                    await UploadEditAsync(c, s, data, hash, look, ask, bits => lostSpecial = bits, CancellationToken.None, text => ShowEditWaiting(s, text));
                     return true;
                 });
                 if (sent) break;
@@ -208,12 +208,18 @@ public partial class SftpPanel
         return new(isLink, attr, conflict);
     }
 
+    /// <summary>편집 저장이 서버의 답을 기다리는 중임을 상태 줄에 (전송 중이면 그 표시를 가리지 않는다) — 이어지는 결과 문구가 덮을 때까지 남는다</summary>
+    private void ShowEditWaiting(EditSession s, string text) =>
+        Dispatcher.BeginInvoke(() => { if (s.Uploading && !s.Disposed && !_closed) ShowStatus(text, untilReplaced: true); });
+
     /// <summary>
     /// 편집한 내용을 올리고 충돌 판단 기준을 맞춘다 (연결 잠금을 잡은 상태에서 — 잠금을 놓기 전에 기준값까지 바꿔야,
     /// 그 사이 탭을 닫아도 Close 가 옛 기준으로 "서버 파일이 바뀜"이라 잘못 판단하지 않는다)
     /// </summary>
     /// <param name="approved">서버의 파일이 바뀌었는데 사용자가 덮어쓰기로 함</param>
-    private static async Task UploadEditAsync(SftpClient c, EditSession s, byte[] data, string hash, RemoteLook look, bool approved, Action<uint>? onSpecialBitsLost, CancellationToken ct)
+    /// <param name="onWaiting">서버의 답을 오래 기다리게 됐을 때 보일 문구 (마무리 · 되돌리기 — 길면 15분). 백그라운드 스레드에서 불린다</param>
+    private static async Task UploadEditAsync(SftpClient c, EditSession s, byte[] data, string hash, RemoteLook look, bool approved, Action<uint>? onSpecialBitsLost, CancellationToken ct,
+        Action<string>? onWaiting = null)
     {
         // 채널이 멈추면 잠금을 영원히 잡고 있지 않게 시간 제한 — 전송 단계마다 새로 잰다
         // (원래 내용 받기 · 두 번째 전송이 한 제한을 나눠 쓰면 느린 회선에서 큰 파일이 늘 시간 초과로 끝난다)
@@ -224,6 +230,7 @@ public partial class SftpPanel
             KnownOriginal = s.Server.Damaged && !approved ? s.Server.Original : null,
             OnStage = limit.Stage,
             OnMoved = limit.Moved,
+            OnFinishing = () => onWaiting?.Invoke(L.F("서버가 저장을 마무리하는 중: {0}", RemoteName(s.Remote))),
         };
         // 탭 닫기의 시간 제한(ct)이 지나면 멈춘다 — 다만 원본을 이미 자른 뒤면 끝까지 쓴다 (timeout 은 그대로 걸린다).
         // 멈추면 되돌리는 데 그만큼 더 걸리고 저장분도 못 올라가며, 되돌릴 내용이 없으면 잘린 채 남는다
@@ -233,7 +240,8 @@ public partial class SftpPanel
             await UploadOneAsync(c, () => new MemoryStream(data, writable: false), s.Remote,
                 NoProgress<Renci.SshNet.UploadFileProgressReport>.Instance, timeout.Token,
                 noFollowSymlink: !look.IsLink,
-                onSpecialBitsLost: onSpecialBitsLost, trace: trace);
+                onSpecialBitsLost: onSpecialBitsLost, trace: trace,
+                onRestoring: () => onWaiting?.Invoke(L.F("원래 내용으로 되돌리는 중: {0}", RemoteName(s.Remote))));
         }
         catch (Exception ex)
         {

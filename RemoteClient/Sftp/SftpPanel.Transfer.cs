@@ -239,6 +239,7 @@ public partial class SftpPanel
                 modeNote != null || blockedNote != null || openNote != null ? ToastKind.Warning : ToastKind.Success);
         }
         catch (OperationCanceledException) { EndTransfer(L.T("업로드를 취소했습니다.") + DoneNote()); }
+        catch (SftpCreateUnansweredException ex) when (ct.IsCancellationRequested) { EndTransfer(ex.CancelledMessage + DoneNote(), ToastKind.Warning); }
         catch (Exception ex)
         {
             EndTransfer(L.F("업로드 실패: {0}", ex.Message) + DoneNote(), ToastKind.Error);

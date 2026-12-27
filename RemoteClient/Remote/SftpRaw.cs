@@ -116,8 +116,9 @@ public static partial class SftpRaw
     /// 최대 <see cref="MaxConcurrentWrites"/>개의 동시 RequestWriteAsync 요청을 파이프라인으로 보낸다.
     /// 파일이 생성되기 전(RequestOpenAsync 실패)에는 <paramref name="onCreated"/> 가 호출되지 않는다.
     /// 여는 요청은 취소하지 않고 응답까지(최대 OperationTimeout) 기다린다: 취소하면 서버가 이미 만든 빈 파일을 만들지 않은 것으로 알고 지우지 못한다.
+    /// 그 응답이 끝내 없으면 <see cref="SftpCreateUnansweredException"/> — 만들어졌는지 알 수 없다.
     /// </summary>
-    internal static Task UploadCreateNewAsync(
+    internal static async Task UploadCreateNewAsync(
         SftpClient client,
         Stream input,
         string path,
@@ -127,7 +128,12 @@ public static partial class SftpRaw
         Action? onSlowClose = null)
     {
         ct.ThrowIfCancellationRequested();
-        return UploadCoreAsync(client, input, path, WriteCreateNewFlags, onProgress, ct, onCreated, onSlowClose: onSlowClose);
+        var opened = false;
+        try
+        {
+            await UploadCoreAsync(client, input, path, WriteCreateNewFlags, onProgress, ct, () => { opened = true; onCreated?.Invoke(); }, onSlowClose: onSlowClose).ConfigureAwait(false);
+        }
+        catch (SshOperationTimeoutException) when (!opened) { throw new SftpCreateUnansweredException(path); }
     }
 
     private static async Task UploadCoreAsync(
