@@ -83,7 +83,7 @@ public sealed class ImportRow : INotifyPropertyChanged
     public string Message { get; }
     /// <summary>점프 서버로 연결될 호스트 (ImportedHost · HostEntry, 찾지 못했으면 null)</summary>
     internal object? JumpTarget { get; init; }
-    /// <summary>점프 서버가 될 표의 줄 (목록에서 찾았거나 없으면 null)</summary>
+    /// <summary>점프 서버가 될 표의 줄 (목록에서 찾았거나 없으면 null). 표기가 가리키는 줄이 중복 줄이면 그 대신 등록되는 줄</summary>
     internal ImportRow? JumpRow { get; set; }
     /// <summary>점프 서버가 될 줄이 아직 목록에 없는 새 호스트인데 함께 고르지 않아, 등록하면 점프 서버가 비게 되는가 (ImportMerge.Apply 와 같은 규칙)</summary>
     internal bool LosesJump(IReadOnlySet<ImportRow> picked) => JumpLabel is { Length: > 0 } && JumpRow is { Status: ImportStatus.New } jump && !picked.Contains(jump);
@@ -91,6 +91,8 @@ public sealed class ImportRow : INotifyPropertyChanged
     internal string? JumpLabel { get; init; }
     /// <summary>점프 서버로 볼 서버가 여러 곳에 있어 비운 줄 (등록 결과의 경고가 "찾지 못해" 로 나오지 않게)</summary>
     internal bool JumpAmbiguous { get; init; }
+    /// <summary>점프 한 단계 규칙으로 비운 줄 — 어떤 줄을 고르든 등록할 때도 비운다 (미리보기 · 승인 창과 결과가 같게)</summary>
+    internal bool JumpDropped { get; init; }
     /// <summary>등록하면 거치게 될 점프 서버 안내 ("점프 서버 bastion (2.2.2.2)", 없으면 null)</summary>
     internal string? JumpText => JumpLabel is { Length: > 0 } j ? L.F("점프 서버 {0}", j) : null;
     /// <summary>사설 · 공인 IP 를 둘 다 읽은 새 호스트에서 접속 주소가 아닌 쪽 ("공인 1.2.3.4", 없으면 null)</summary>

@@ -75,6 +75,7 @@ public partial class ImportHostsDialog : Window
         UpdateSummary();
 
         Loaded += (_, _) => PasteBox.Focus();
+        SizeChanged += (_, _) => FitToHeight();
         Closed += (_, _) =>
         {
             _closed = true;

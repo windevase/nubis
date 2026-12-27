@@ -145,8 +145,8 @@ public class Loop13ImportTests
         foreach (var r in plan.Rows) r.IsSelected = true;
         Assert.Contains("점프 서버가 다른 지점의 것일 수 있는 줄 4개", ImportHostsDialog.AttentionFor(plan.Rows));
         var lines = ImportHostsDialog.JumpRiskLines(plan.Rows);
-        Assert.Equal(4, lines.Count);
-        Assert.StartsWith("x-web → bas (", lines[0]);
+        Assert.StartsWith("bas (", Assert.Single(lines));
+        Assert.EndsWith("← 4개: x-web, x-db, y-web, y-db", lines[0]);
         plan.Rows[0].IsSelected = false;   // 배스천을 빼면 점프 서버가 비워지므로 묻지 않는다
         Assert.Empty(ImportHostsDialog.JumpRiskLines(plan.Rows.Where(r => r.IsSelected)));
         Assert.Equal("", ImportHostsDialog.AttentionFor(Plan(new List<HostEntry>(), Head, "a|1.1.1.1|10.0.0.1|").Rows));

@@ -1,3 +1,4 @@
+using System;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
@@ -80,6 +81,17 @@ public partial class ImportHostsDialog
         WarningsScroll.MaxHeight = WarningsScroll.MaxHeight > 100 ? 74 : 260;
         // 펼친 상태면 위 화살표(접기), 접힌 상태면 아래 화살표(펼치기)
         WarningsChevron.Text = WarningsScroll.MaxHeight > 100 ? "" : "";
+        FitToHeight();
+    }
+
+    private const double RoomyHeight = 700, PasteHeight = 112, MinPasteHeight = 72;   // 기본 창 높이 · 그때의 붙여넣기 칸 높이 · 옆 버튼 두 개의 높이
+
+    /// <summary>창이 낮으면 붙여넣기 칸을 줄이고 경고는 머리글만 보인다 (누르면 펼침) — "확인 필요" 줄에 마우스를 올려 보라고 안내하는 미리보기 목록이 사라지지 않게</summary>
+    private void FitToHeight()
+    {
+        PasteBox.Height = Math.Clamp(PasteHeight - (RoomyHeight - ActualHeight), MinPasteHeight, PasteHeight);
+        var expanded = WarningsScroll.MaxHeight > 100;
+        WarningsScroll.Visibility = expanded || ActualHeight >= RoomyHeight - (PasteHeight - MinPasteHeight) ? Visibility.Visible : Visibility.Collapsed;
     }
 
     // ===================== 열 머리글 =====================

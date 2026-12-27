@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Windows;
@@ -32,17 +33,23 @@ public partial class ImportHostsDialog
         return picked.Where(r => r.JumpUnsure && !r.LosesJump(picked)).ToList();
     }
 
-    /// <summary>확인 창에 보일 줄: "이름 → 점프 서버 (주소)"</summary>
+    private const int MaxRiskNames = 10;   // 확인 창에서 점프 서버마다 이름을 적을 줄 수
+
+    /// <summary>확인 창에 보일 줄 — 점프 서버마다 하나 (모두 보인다): "점프 서버 (주소) ← 12개: 이름, 이름 … 외 2개"</summary>
     internal static List<string> JumpRiskLines(IEnumerable<ImportRow> selected) =>
-        JumpRisks(selected).Select(r => McpHelpers.VisibleControlChars($"{r.NameText} → {r.JumpLabel}")).ToList();
+        JumpRisks(selected).GroupBy(r => r.JumpLabel!, StringComparer.Ordinal).Select(g =>
+        {
+            var names = g.Take(MaxRiskNames).Select(r => McpHelpers.VisibleControlChars(r.NameText));
+            return L.F("{0} ← {1}개: {2}", McpHelpers.VisibleControlChars(g.Key), g.Count(), string.Join(", ", names)) +
+                   (g.Count() > MaxRiskNames ? " " + L.F("… 외 {0}개", g.Count() - MaxRiskNames) : "");
+        }).ToList();
 
     /// <summary>다른 지점의 것일 수 있는 점프 서버에 연결될 줄이 있으면 등록 전에 확인 (아니오면 false) — "모두 선택" 으로 이유를 보지 않고 고를 수 있다</summary>
     private bool ConfirmJumpRisks(IReadOnlyList<ImportRow> selected)
     {
-        var lines = JumpRiskLines(selected);
-        if (lines.Count == 0) return true;
-        var shown = string.Join("\n", lines.Take(MaxRiskLines)) + (lines.Count > MaxRiskLines ? "\n" + L.F("… 외 {0}개", lines.Count - MaxRiskLines) : "");
-        var text = L.F("선택한 줄 중 {0}개는 점프 서버가 다른 지점의 것일 수 있습니다.", lines.Count) + "\n\n" + shown + "\n\n" +
+        var count = JumpRisks(selected).Count;
+        if (count == 0) return true;
+        var text = L.F("선택한 줄 중 {0}개는 점프 서버가 다른 지점의 것일 수 있습니다.", count) + "\n\n" + string.Join("\n", JumpRiskLines(selected)) + "\n\n" +
                    L.T("점프 서버가 틀리면 다른 지점의 서버에 이 계정으로 로그인하게 됩니다. 모두 맞는 점프 서버입니까?");
         return Dialog.Show(this, text, L.T("호스트 가져오기"), MessageBoxButton.YesNo, MessageBoxImage.Warning) == MessageBoxResult.Yes;
     }
