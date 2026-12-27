@@ -58,19 +58,19 @@ public partial class MainWindow
             else row.SetState(rule.Enabled ? PortForwardRowState.Open : PortForwardRowState.Off,
                 rule.Enabled ? L.T("연결하면 자동으로 엶") : L.T("꺼짐"));
             // 고치는 동안에도 규칙은 목록에 남는다 — 꺼내 두면 적용하지 않고 다른 규칙을 고칠 때 조용히 사라졌다
-            if (editing) row.AddAction("\uE711", L.T("고치기 취소 (원래 규칙 그대로)"), () => _edForwardForm?.Clear());
-            else row.AddAction("", L.T("아래 칸에서 고치기"), () =>
+            PortForwardRow.IgnoreRepeatClicks(editing ? row.AddAction("\uE711", L.T("고치기 취소 (원래 규칙 그대로)"), () => _edForwardForm?.Clear())
+                : row.AddAction("", L.T("아래 칸에서 고치기"), () =>
             {
                 // 칸에 적다 만 값을 덮어쓰지 않는다
                 if (PendingForwardInput() is { } pending) _edForwardForm?.ShowError(pending);
                 else _edForwardForm?.Load(rule);
-            });
-            row.AddAction("", L.T("삭제"), () =>
+            }));
+            PortForwardRow.IgnoreRepeatClicks(row.AddAction("", L.T("삭제"), () =>
             {
                 _edForwards.Remove(rule);
                 if (_edForwardForm?.Editing == rule) _edForwardForm.Clear();
                 RenderEditorForwards();
-            });
+            }));
             row.AddToggle(rule.Enabled, L.T("연결하면 자동으로 열기"), on =>
             {
                 rule.Enabled = on;
@@ -90,7 +90,7 @@ public partial class MainWindow
     /// <summary>칸에 적고 아직 목록에 넣지 않은 값이 있으면 안내 문구</summary>
     private string? PendingForwardInput() =>
         _edForwardForm is not { HasPending: true } form ? null
-        : form.Editing != null ? L.T("고치던 포트 포워딩 규칙을 적용하지 않았습니다. '적용' 을 누르거나 고치기를 취소하세요.")
+        : form.Editing != null ? L.T("고치던 포트 포워딩 규칙을 적용하지 않았습니다. '적용' 을 누르거나 ✕ 로 고치기를 취소하세요.")
         : L.T("포트 포워딩 칸에 추가하지 않은 값이 있습니다. '추가' 를 누르거나 칸을 비우세요.");
 
     /// <summary>저장 전 확인: 칸에 적고 추가하지 않은 값이 있거나 목록이 잘못됐으면 오류 문구</summary>

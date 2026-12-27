@@ -219,7 +219,7 @@ public static class ClaudeGuard
     }
 
     /// <summary>사용자 전역 설정 폴더 안에서 claude 가 스스로 읽는 것 (ClaudeWorkFolder 와 같은 목록)</summary>
-    private static readonly string[] UserConfigRules = ClaudeWorkFolder.UserFiles.Concat(ClaudeWorkFolder.UserDirs.Select(d => d + "/**")).ToArray();
+    private static readonly string[] UserConfigRules = ClaudeWorkFolder.UserFiles.Concat(ClaudeWorkFolder.UserDirs.Append(ClaudeWorkFolder.UserPlugins).Select(d => d + "/**")).ToArray();
 
     /// <summary>사용자 전역 Claude Code 설정·지침 (권한 규칙의 ~/ 표기 — 홈 폴더 기준)</summary>
     internal static readonly string[] GlobalClaudeSettings = UserConfigRules.Select(f => "~/.claude/" + f).Append("~/.claude.json").ToArray();

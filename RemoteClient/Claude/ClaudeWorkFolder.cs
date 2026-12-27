@@ -51,6 +51,12 @@ internal static partial class ClaudeWorkFolder
     internal static readonly string[] UserFiles = { "settings.json", "settings.local.json", "CLAUDE.md" };
     internal static readonly string[] UserDirs = { "rules", "skills", "commands", "agents" };
 
+    /// <summary>
+    /// 사용자 전체 설정 폴더의 플러그인 — 켜 둔 플러그인의 훅을 시작할 때 실행한다 (CLI 2.1.331 로 확인).
+    /// 저장소를 통째로 내려받은 큰 폴더라 <see cref="UserDirs"/> 와 따로 훑는다 (스킬을 볼 몫을 쓰지 않게)
+    /// </summary>
+    internal const string UserPlugins = "plugins";
+
     /// <summary>믿을 수 없는 경로 목록 (비어 있으면 정상)</summary>
     public static List<string> Concerns(string dataDir, string workDir)
     {
@@ -65,7 +71,7 @@ internal static partial class ClaudeWorkFolder
     {
         using var memo = CheckMemo.Begin();
         DataDirGuard.StartProbes(WorkFiles.Append(".claude").Select(n => Path.Combine(workDir, n))
-            .Concat(userConfigDir == null ? Array.Empty<string>() : UserFiles.Concat(UserDirs).Select(n => Path.Combine(userConfigDir, n))));
+            .Concat(userConfigDir == null ? Array.Empty<string>() : UserFiles.Concat(UserDirs).Append(UserPlugins).Select(n => Path.Combine(userConfigDir, n))));
         var open = new List<string>();
         foreach (var dir in new[] { dataDir, workDir }) if (DataDirGuard.CanOthersWrite(dir)) open.Add(dir);
         // 확인을 남길 수 있는 조건(DataDirTrust.MarkReviewed)과 같은 범위 — 프로필 폴더를 쓰면 공통 폴더까지. 다르면 고를 수 없는 "읽고 시작" 을 권하게 된다
@@ -215,10 +221,11 @@ internal static partial class ClaudeWorkFolder
         if (!Directory.Exists(dir)) return new();
         var open = UserFiles.Select(n => Path.Combine(dir, n)).Prepend(dir).Where(p => Exists(p) && OthersCanChange(p)).ToList();
         var w = Walk(UserDirs.Select(n => Path.Combine(dir, n)).ToArray(), skimBulky: true);
-        open.AddRange(w.Found.Where(OthersCanChange));
+        var plugins = Walk(new[] { Path.Combine(dir, UserPlugins) }, skimBulky: true, skillDepth: 3);   // plugins\cache\마켓\플러그인
+        open.AddRange(w.Found.Concat(plugins.Found).Where(OthersCanChange));
         // 직접 둔 폴더를 읽을 수 없으면 claude 도 읽지 못한다. 링크 너머면 남의 폴더일 수 있어 알린다
         var own = RealPath(dir) + "\\";
-        open.AddRange(w.Unreadable.Where(p => !(RealPath(p) + "\\").StartsWith(own, StringComparison.OrdinalIgnoreCase)));
+        open.AddRange(w.Unreadable.Concat(plugins.Unreadable).Where(p => !(RealPath(p) + "\\").StartsWith(own, StringComparison.OrdinalIgnoreCase)));
         return Unique(open);
     }
 
