@@ -686,7 +686,7 @@ Claude looks at the screen with `capture_screen` and works it like a person woul
 
 | Kind | Runs without approval (examples) | Asks for approval (examples) |
 |---|---|---|
-| Linux | `ls` `cat` (log locations) `grep` `df` `ps` `ss` `journalctl` `systemctl status` `docker ps` `kubectl get` | `systemctl restart`, `find -delete`, file redirection `>`, command substitution `$( )` or backticks, non-printable/non-ASCII characters, reading Secrets (`kubectl get secret -o yaml`), `kubectl config view --raw` |
+| Linux | `ls` `cat` (log locations) `grep` `df` `ps` `ss` `journalctl` `systemctl status` `docker ps` `kubectl get` | `systemctl restart`, `find -delete`, file redirection `>`, command substitution `$( )` or backticks, non-printable/non-ASCII characters, reading Secrets (`kubectl get secret -o yaml`), `kubectl config view --raw`, `kubectl -v=7` and above (prints response bodies), `test -v` / `[ -v ]` |
 | PowerShell | Query cmdlets such as `Get-Service`, `Get-Process`, `Get-EventLog`, `Test-Path`, then `Select-/Where-/Sort-/Format-*` after a pipe | `Invoke-*`, method or .NET calls, unknown commands — and also `Test-NetConnection`, `Test-Connection`, reading files (`Get-Content`), the registry (`HKLM:`), `Env:` and `Get-Credential` |
 | cmd · common | `ipconfig` `sc query` `netstat` `tasklist` | `reg query` (registry reads always require approval), write options such as `ipconfig /release` |
 

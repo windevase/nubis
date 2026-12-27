@@ -126,6 +126,7 @@ public static partial class ReadOnlyCommands
                 // (--tls_server_name · --profile_output), 값 옵션 뒤의 --(-l -- --server=x), 로컬 파일 읽기·쓰기(-o go-template-file= ·
                 // --profile-output · --log-file · --kuberc), 플러그인(kubectl-이름 실행). 그 서버 kubeconfig 안의 --context·--cluster·--user 선택만 허용
                 if (KubectlArgs.Check(a, fixedCluster: false) != null) return false;
+                if (!KubectlVerbosityOk(a)) return false;
                 if (a.Contains("--")) return false;   // 조회 명령에는 -- 가 필요 없다 (값인지 끝 표시인지 해석이 엇갈릴 수 있어 승인 받기)
                 if (a.Any(x => (x.StartsWith("-s", StringComparison.Ordinal) && !x.StartsWith("--", StringComparison.Ordinal)) ||
                                KubectlArgs.ShortHas(x, "s") || LongPrefix(KubectlArgs.LongName(x), "server", "tls-server-name"))) return false;
@@ -367,7 +368,7 @@ public static partial class ReadOnlyCommands
                 // 프로그램 안의 system(…)(공백 허용), 파이프(| "cmd", "cmd" | getline), 리디렉션(print > "f"), getline, @load 등 거부
                 // ENVIRON(환경 변수 — 비밀값) · ARGV · ARGC 도 거부
                 return !a.Any(x => Regex.IsMatch(x, @"\bsystem\b") || x.Contains("getline") || x.IndexOfAny(new[] { '|', '>', '@' }) >= 0 ||
-                                   x.StartsWith("/inet", StringComparison.Ordinal) || AwkEnvRx.IsMatch(x));
+                                   x.StartsWith("/inet", StringComparison.Ordinal) || AwkEnvRx.IsMatch(x) || AwkEndlessRx.IsMatch(x));
             }
             case "uniq":
                 // 두 번째 피연산자는 출력 파일. '-' 단독은 표준 입력이라는 피연산자다 (uniq - /etc/cron.d/x → 출력 파일 /etc/cron.d/x).
@@ -406,9 +407,14 @@ public static partial class ReadOnlyCommands
             case "column":
                 return !a.Any(x => ShortHas(x, "n"));   // -n 은 util-linux 와 구버전(BSD)에서 뜻이 달라 값을 받는지 알 수 없다
             case "printf":
-                return !a.Any(x => x.StartsWith("-v", StringComparison.Ordinal));   // -v 변수 대입 (PATH 등)
+                return ShPrintfOk(a);
             case "ulimit":
-                return a.All(x => x.StartsWith('-'));   // 값을 주면 한도 변경
+                return ShUlimitOk(a);   // 값을 주면 한도 변경
+            case "test":
+            case "[":
+                return ShTestOk(cmd, a);
+            case "lspci":
+                return ShLspciOk(a);
             case "lastlog":
                 return !a.Any(x => ShortHas(x, "CS") || LongPrefix(x, "clear", "set"));
             case "blkid":

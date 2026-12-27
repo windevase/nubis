@@ -686,7 +686,7 @@ Claude 는 `capture_screen` 으로 화면을 보고 사람처럼 조작합니다
 
 | 구분 | 승인 없이 실행 (예) | 승인 창이 뜸 (예) |
 |---|---|---|
-| Linux | `ls` `cat` (로그 위치) `grep` `df` `ps` `ss` `journalctl` `systemctl status` `docker ps` `kubectl get` | `systemctl restart`, `find -delete`, 파일 리디렉션 `>`, 명령 치환 `$( )`·백틱, 비ASCII/제어 문자, Secret 조회(`kubectl get secret -o yaml`), `kubectl config view --raw` |
+| Linux | `ls` `cat` (로그 위치) `grep` `df` `ps` `ss` `journalctl` `systemctl status` `docker ps` `kubectl get` | `systemctl restart`, `find -delete`, 파일 리디렉션 `>`, 명령 치환 `$( )`·백틱, 비ASCII/제어 문자, Secret 조회(`kubectl get secret -o yaml`), `kubectl config view --raw`, 응답 본문을 찍는 `kubectl -v=7` 이상, `test -v`·`[ -v ]` |
 | PowerShell | `Get-Service`, `Get-Process`, `Get-EventLog`, `Test-Path` 같은 조회 cmdlet, 파이프 뒤의 `Select-/Where-/Sort-/Format-*` | `Invoke-*`, 메서드·.NET 호출, 모르는 명령 — 그리고 `Test-NetConnection`, `Test-Connection`, 파일 읽기(`Get-Content`), 레지스트리(`HKLM:`), `Env:`, `Get-Credential` |
 | cmd · 공통 | `ipconfig` `sc query` `netstat` `tasklist` | `reg query` (레지스트리 조회는 항상 승인), `ipconfig /release` 같은 쓰기 옵션 |
 

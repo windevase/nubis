@@ -681,7 +681,7 @@ public class ReadOnlyBypassTests
     [InlineData("kubectl auth can-i delete pods")]
     [InlineData("kubectl config get-contexts")]
     [InlineData("kubectl config current-context")]
-    [InlineData("kubectl --v 9 get pods")]
+    [InlineData("kubectl --v 6 get pods")]
     [InlineData("kubectl -v 6 -n x get pods")]
     [InlineData("docker ps -a")]
     [InlineData("docker container ls")]
