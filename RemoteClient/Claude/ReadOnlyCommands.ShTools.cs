@@ -137,6 +137,37 @@ public static partial class ReadOnlyCommands
     private static bool ShJqOk(List<string> a) =>
         !a.Any(x => LongPrefix(x, "rawfile", "slurpfile", "argfile", "run-tests", "from-file", "library-path", "args", "jsonargs") || ShortHas(x, "fL") || JqUnsafeRx.IsMatch(x) || JqEndlessRx.IsMatch(x) || JqHuge(x)) && JqSimple(a);
 
+    /// <summary>jq 의 값 없는 짧은 옵션. -f · -L 은 파일을 읽어 ShJqOk 가 막는다</summary>
+    private static readonly Regex JqShortRx = new(@"^-[nRsrjaSCMcehV]+\z", RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
+    /// <summary>
+    /// jq 인자를 옵션 · 프로그램(첫 위치 인자) · 파일로 나눈다. jq 는 - 다음이 영문자나 - 일 때만 옵션으로 읽고 '-(0),.' · '-1,.' 은 프로그램으로 읽는다 —
+    /// 그것을 옵션으로 보면 진짜 파일이 프로그램 자리로 밀려 허용 위치 검사를 받지 않는다. 그래서 아는 옵션이 아닌 - 인자가 하나라도 있으면 false
+    /// (판마다 뜻이 다른 -- 도). 위치 인자가 없으면 program 은 null: 파이프 뒤의 jq 는 . 으로 돈다
+    /// </summary>
+    private static bool JqSplit(List<string> a, out string? program)
+    {
+        program = null;
+        for (var i = 0; i < a.Count; i++)
+        {
+            var x = a[i];
+            if (x.Length > 1 && x[0] == '-')
+            {
+                if (x == "--indent") { if (++i >= a.Count || a[i].Length != 1 || !char.IsAsciiDigit(a[i][0])) return false; }
+                else if (!JqShortRx.IsMatch(x) && !(x.StartsWith("--", StringComparison.Ordinal) && ShReadSpecs["jq"].LongFlag.Contains(x[2..]))) return false;
+            }
+            else if (program == null) program = x;
+            else if (x.Contains('*')) return false;
+        }
+        return true;
+    }
+
+    /// <summary>프로그램 자리가 분명하고, 프로그램이 좁은 문법 안이다</summary>
+    private static bool JqSimple(List<string> a) => JqSplit(a, out var program) && (program == null || new JqSimpleProgram(program).Ok());
+
+    /// <summary>input · inputs 는 -n 이어도 입력을 읽는다 (파일이 없으면 표준 입력을 기다린다)</summary>
+    private static readonly Regex JqInputRx = new(@"(?<![\w.$])inputs?(?!\w)", RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
     private static readonly HashSet<string> PsLongValue = new(StringComparer.Ordinal)
     {
         "user", "User", "group", "Group", "pid", "ppid", "tty", "sid", "format", "sort", "cols", "columns", "lines", "rows", "width",

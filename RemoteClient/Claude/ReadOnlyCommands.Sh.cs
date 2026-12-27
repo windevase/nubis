@@ -62,6 +62,7 @@ public static partial class ReadOnlyCommands
         if (cmd is "systemctl" or "hostnamectl" or "timedatectl" or "localectl" or "loginctl" && SystemdRemote(a)) return false;
         // timedatectl timesync-status --monitor 등: 변경을 끝없이 지켜본다
         if (cmd is "timedatectl" or "hostnamectl" or "localectl" or "loginctl" && a.Any(x => LongPrefix(x, "monitor"))) return false;
+        if (!ShWidthOk(cmd, a)) return false;
         switch (cmd)
         {
             case "systemctl":
