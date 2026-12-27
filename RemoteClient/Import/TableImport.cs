@@ -107,12 +107,14 @@ public static partial class TableImport
         var unnamed = new List<int>();
         var extraIp = new List<int>();
         var outerPort = new List<int>();
+        var webPort = new List<int>();
+        var filledPublic = new List<int>();
         bool urlPassword = false, jumpSecret = false;
         // 엑셀에서 병합한 그룹 칸은 복사하면 첫 줄에만 값이 있고 나머지는 빈 칸 → 위 줄의 그룹으로 채운다
         // 병합 셀은 붙어 있는 줄에만 걸치므로 빈 줄을 만나면 끊는다 (빈 줄로 나눈 다음 묶음은 그룹이 없는 게 의도일 수 있음).
         // 주소가 없어 건너뛴 줄이라도 그룹 칸에 값이 있으면 그 값부터 아래로 채운다
         string? lastGroup = null;
-        int filledGroups = 0, filledPublic = 0;
+        int filledGroups = 0;
         bool hostLimitHit = false;
         int sectionIndex = -1;
         for (int i = first; i < rows.Count; i++)
@@ -125,7 +127,7 @@ public static partial class TableImport
             // 첫 머리글보다 위: 제목 줄은 조용히 넘기고, 주소 칸이 있는 줄만 머리글 없는 줄로 읽는다 (데이터를 말없이 버리지 않게)
             var section = sectionIndex >= 0 ? sections[sectionIndex] : null;
             if (section == null && map != null && !IsRowAboveHeader(cells)) continue;
-            if (section != null && FillPublicIp(cells, section, i)) filledPublic++;
+            if (section != null && FillPublicIp(cells, section, i)) filledPublic.Add(rowNo);
             var host = section != null ? FromHeader(cells, section, notes) : FromCells(cells, serial, notes);
             if (notes.PortBad) badPort.Add(rowNo);
             if (notes.UserSecret) badUser.Add(rowNo);
@@ -133,6 +135,7 @@ public static partial class TableImport
             if (notes.UnnamedCell) unnamed.Add(rowNo);
             if (notes.ExtraIp) extraIp.Add(rowNo);
             if (notes.OuterPort) outerPort.Add(rowNo);
+            if (notes.WebPort) webPort.Add(rowNo);
             urlPassword |= notes.UrlPassword;
             jumpSecret |= notes.JumpSecret;
             bool fillGroups = section != null && section.Map.ContainsKey(Field.Group);
@@ -166,8 +169,10 @@ public static partial class TableImport
             result.Warnings.Add(L.F("호스트가 {0}개를 넘어 나머지는 가져오지 않았습니다.", MaxHosts));
         if (filledGroups > 0)
             result.Warnings.Add(L.F("그룹 칸이 빈 {0}개 줄은 위 줄의 그룹으로 채웠습니다 (병합된 셀). 다르면 미리보기에서 확인하세요.", filledGroups));
-        if (filledPublic > 0)
-            result.Warnings.Add(L.F("공인 IP 칸이 비고 외부 포트가 적힌 {0}개 줄은 위 줄의 공인 IP 로 채웠습니다 (병합된 셀). 다르면 미리보기에서 확인하세요.", filledPublic));
+        if (filledPublic.Count > 0)
+            result.Warnings.Add(L.F("공인 IP 칸이 비고 외부 포트가 적혀 위 줄의 공인 IP 로 채운 줄 ({0}개, 병합된 셀): {1}. 다르면 미리보기에서 확인하세요.", filledPublic.Count, FormatRows(filledPublic)));
+        if (webPort.Count > 0)
+            result.Warnings.Add(L.F("외부 포트 80 · 443 을 웹 서비스의 포트로 보고 쓰지 않은 줄 ({0}개): {1}", webPort.Count, FormatRows(webPort)));
         if (outerPort.Count > 0)
             result.Warnings.Add(L.F("공인 IP 를 알 수 없어 외부 포트를 쓰지 않고 사설 IP 와 기본 포트로 가져온 줄 ({0}개): {1}", outerPort.Count, FormatRows(outerPort)));
 

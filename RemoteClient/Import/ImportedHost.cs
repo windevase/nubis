@@ -90,6 +90,8 @@ public sealed record ImportedHost
     public bool? PublicPort { get; init; }
     /// <summary>PublicPort 가 true 일 때 사설 IP 로 접속하면 쓸 포트 (내부 포트 열의 값, 없으면 기본 포트)</summary>
     public int? PrivatePort { get; init; }
+    /// <summary>사설 IP · 내부 포트로 등록하는 줄에 함께 적힌 외부 포트 — 접속에는 쓰지 않고, 공인 IP 와 이 포트로 등록된 서버나 그렇게 적은 점프 서버를 찾을 때만 쓴다</summary>
+    public int? OuterPort { get; init; }
     /// <summary>SSH / RDP. null = 출처에 정보가 없음 (미리보기에서 포트·OS 로 추정, 기본 SSH)</summary>
     public Protocol? Protocol { get; init; }
     /// <summary>그룹 (폴더 · 인벤토리 그룹 · OU 등). 여러 단계면 " / " 로 잇는다</summary>

@@ -137,22 +137,6 @@ public static partial class ImportMerge
         return (s, null);
     }
 
-    /// <summary>
-    /// 점프 서버로 쓸 호스트(가져온 ImportedHost · 기존 HostEntry)를 찾는다 — 미리보기 안내용. 못 찾으면 null.
-    /// site = 이 점프 서버를 거칠 줄의 공인 IP ("" = 모름). 이름 · 주소가 같은 서버가 여러 곳에 있으면 같은 곳의 것만 고른다
-    /// </summary>
-    private static object? ResolveJumpTarget(string spec, string site, SiteMap<ImportedHost> imported, ref SshLookup? existingSsh, IReadOnlyList<HostEntry> existing, IReadOnlySet<string> sharedIps)
-    {
-        spec = spec.Trim();
-        if (!imported.TryFind("n:" + spec, site, out var t))
-        {
-            var (host, port) = ParseJumpSpec(spec);
-            if (host.Length > 0 && !imported.TryFind("n:" + host, site, out t) && !imported.TryFind("a:" + (port is { } p ? PortKey(host, p) : host), site, out t))
-                return ResolveJump(spec, site, existingSsh ??= new SshLookup(existing, sharedIps));
-        }
-        return t;
-    }
-
     private static bool CanResolveJump(string spec, HashSet<string> names, JumpAddressSet addrs)
     {
         if (names.Contains(spec.Trim())) return true;

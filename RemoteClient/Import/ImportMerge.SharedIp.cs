@@ -106,24 +106,53 @@ public static partial class ImportMerge
         // 이 줄의 서버가 목록에 이미 사설 IP · 포트로 등록돼 있는가 (공인 IP 나 이름이 달라 다른 곳의 서버로 볼 호스트는 빼고)
         bool ListedByPrivate(ImportedHost h, IpPair p) => WrittenPort(h) is { } port
             && Listed(p.Private!, port, e => IpKey(e.EffectiveAddress) == p.Private && !IsOtherSite(new Site(p.Public, true), CleanText(h.Name), h.Address, e));
-        // 이 줄의 서버가 목록에 이미 사설 IP · 내부 포트로 등록돼 있는가 (공인 IP · 외부 포트로도 등록돼 있으면 그 호스트가 먼저).
-        // 공인 IP 가 다르면 다른 곳의 서버이고, 목록의 호스트가 공인 IP 를 모르면 이름으로 본다. 내부 포트를 모르는 줄은 같은 서버인지 알 수 없다
-        bool ListedByInner(ImportedHost h, IpPair p, bool sharedIp)
+        // 사설 IP|서버 자신의 포트 → 그것을 쓰는 줄들의 공인 IP (모르는 줄은 "?이름"), 사설 IP|공인 IP → 줄 수
+        var innerSites = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+        var serverRows = new Dictionary<string, int>(StringComparer.Ordinal);
+        static string UnknownSite(ImportedHost h) => "?" + CleanText(h.Name).Trim().ToLowerInvariant();
+        // 이 줄을 사설 IP · 포트로 바꾸면 공인 IP 를 모르는 다른 이름의 줄과 같아지는가 — 그러면 둘 중 하나가 "앞 줄과 같음" 으로 빠진다
+        bool Collides(ImportedHost h, IpPair p, int port) =>
+            innerSites.GetValueOrDefault(PortKey(p.Private!, port))?.Any(s => s.StartsWith('?') && s != UnknownSite(h)) == true;
+        foreach (var h in list)
         {
-            if (h.PublicPort != true || h.PrivatePort is not { } inner || WrittenPort(h) is not { } outer || Listed(p.Public, outer, e => !IsOtherServer(e, p, h.Name))) return false;
-            var proto = InferProtocol(h with { Port = inner });
+            var p = PairOf(h);
+            if ((p.Private ?? p.Public) is not { Length: > 0 } ip) continue;
+            var key = PortKey(ip, (h.PublicPort == true ? h.PrivatePort : WrittenPort(h)) ?? (InferProtocol(h) == Protocol.Rdp ? d.RdpPort : d.SshPort));
+            if (!innerSites.TryGetValue(key, out var sites)) innerSites[key] = sites = new HashSet<string>(StringComparer.Ordinal);
+            sites.Add(p.Private == null ? UnknownSite(h) : p.Public);
+            serverRows[ip + "|" + p.Public] = serverRows.GetValueOrDefault(ip + "|" + p.Public) + 1;
+        }
+        // 이 줄의 서버가 목록에 이미 사설 IP · 내부 포트로 등록돼 있으면 그 포트 (공인 IP · 외부 포트로도 등록돼 있으면 그 호스트가 먼저).
+        // 공인 IP 가 다르면 다른 곳의 서버다. 목록의 호스트가 공인 IP 를 모르면 이름으로 보되, 표의 다른 곳에도 그 사설 IP · 포트가 있으면 어느 곳의 서버인지 모른다.
+        // 내부 포트를 모르는 줄은 이름 · 사설 IP · 공인 IP 가 모두 같은 호스트가 하나일 때만 같은 서버로 본다
+        int? ListedByInner(ImportedHost h, IpPair p, bool sharedIp)
+        {
+            if (h.PublicPort == null || WrittenPort(h) is not { } outer || Listed(p.Public, outer, e => !IsOtherServer(e, p, h.Name))) return null;
             var name = CleanText(h.Name).Trim();
+            bool SameName(HostEntry e) => name.Length > 0 && e.Label.Trim().Equals(name, StringComparison.OrdinalIgnoreCase);
+            if ((h.PublicPort == true ? h.PrivatePort : outer) is not { } inner)
+            {
+                if (serverRows[p.Private + "|" + p.Public] > 1) return null;
+                var same = users.GetValueOrDefault(p.Private!)?.Where(e => e.Protocol == InferProtocol(h) && SiteOf(e).Ip == p.Public && SameName(e)).Take(2).ToList();
+                return same is { Count: 1 } && !Collides(h, p, same[0].Port) ? same[0].Port : null;
+            }
+            var proto = InferProtocol(h with { Port = inner });
+            if (Collides(h, p, inner)) return null;
+            var oneSite = !innerSites[PortKey(p.Private!, inner)].Any(s => s != p.Public && !s.StartsWith('?'));
             return Listed(p.Private!, inner, e =>
             {
                 if (e.Protocol != proto) return false;
-                var sameName = name.Length > 0 && e.Label.Trim().Equals(name, StringComparison.OrdinalIgnoreCase);
                 var site = SiteOf(e).Ip;
-                return site == p.Public || (site.Length == 0 && (sameName || (sharedIp && IsAddressName(name, h.Address))));
-            });
+                return site == p.Public || (oneSite && site.Length == 0 && (SameName(e) || (sharedIp && IsAddressName(name, h.Address))));
+            }) ? inner : null;
         }
+        // 사설 IP 로 접속하는 줄의 서버가 목록에 이미 공인 IP · 외부 포트로만 등록돼 있는가 (이름까지 같을 때만)
+        bool ListedByOuter(ImportedHost h, IpPair p) => !p.PublicFirst && h.OuterPort is { } outer && !ListedByPrivate(h, p)
+            && Listed(p.Public, outer, e => e.Protocol == InferProtocol(h) && Addresses(e).All(a => IpKey(a) == p.Public)
+                && CleanText(h.Name).Trim() is { Length: > 0 } name && e.Label.Trim().Equals(name, StringComparison.OrdinalIgnoreCase));
         // 외부 포트로 접속하는 줄인가 (마지막 조건 = 목록에 이미 이 공인 IP · 포트로만 등록된 서버: NAT 표의 한 줄만 다시 가져옴)
         bool IsNatRow(ImportedHost h, IpPair p) => h.PublicPort != false && WrittenPort(h) is { } port
-            && !rowPorts.IsShared(PortKey(p.Public, port)) && !Listed(p.Public, port, e => IsOtherServer(e, p, h.Name)) && !ListedByPrivate(h, p) && !ListedByInner(h, p, true)
+            && !rowPorts.IsShared(PortKey(p.Public, port)) && !Listed(p.Public, port, e => IsOtherServer(e, p, h.Name)) && !ListedByPrivate(h, p) && ListedByInner(h, p, true) == null
             && (h.PublicPort == true || natTables.Contains(p.Public)
                 || (port is not (22 or 3389) && Listed(p.Public, port, e => Addresses(e).All(a => IpKey(a) == p.Public))));
         for (var i = 0; i < list.Count; i++)
@@ -131,13 +160,19 @@ public static partial class ImportMerge
             var h = list[i];
             var p = PairOf(h);
             if (p.Private == null || p.Private == p.Public) continue;
+            if (ListedByOuter(h, p))
+            {
+                list[i] = h with { Address = h.PublicIp!, PublicIp = null, PrivateAddress = h.Address, Port = h.OuterPort, PublicPort = true, PrivatePort = h.Port, OuterPort = null };
+                if (rowIps.IsShared(p.Public) || dropped.Contains(p.Public)) shared.Add(p.Public);
+                continue;
+            }
             var rowShared = rowIps.IsShared(p.Public) || dropped.Contains(p.Public);
             var other = rowShared ? null : users.GetValueOrDefault(p.Public)?.Find(e => IsOtherServer(e, p, h.Name));
             if (!rowShared && other == null)
             {
                 // 공인 IP 를 혼자 쓰는 서버도 이미 내부 포트로 등록돼 있으면 외부 포트로 한 번 더 등록하지 않는다
-                if (p.PublicFirst && ListedByInner(h, p, false))
-                    list[i] = h with { Address = h.PrivateIp!, PrivateIp = null, PublicIp = h.Address, Port = h.PrivatePort, PublicPort = false, PrivatePort = null, Name = IsAddressName(h.Name, h.Address) ? h.PrivateIp! : h.Name };
+                if (p.PublicFirst && ListedByInner(h, p, false) is { } own)
+                    list[i] = h with { Address = h.PrivateIp!, PrivateIp = null, PublicIp = h.Address, Port = own, PublicPort = false, PrivatePort = null, OuterPort = h.PublicPort == true ? WrittenPort(h) : null, Name = IsAddressName(h.Name, h.Address) ? h.PrivateIp! : h.Name };
                 continue;
             }
             shared.Add(p.Public);
@@ -150,8 +185,10 @@ public static partial class ImportMerge
                     notes[i] = L.F("공인 IP {0} 를 여러 서버가 포트로 나눠 쓰므로 이 주소와 포트로만 등록하고 사설 IP {1} 는 저장하지 않습니다.", p.Public, p.Private);
                     continue;
                 }
+                var inner = h.PublicPort == true && !ListedByPrivate(h, p) ? ListedByInner(h, p, true) : null;
                 // 이름 칸이 없어 공인 IP 를 이름으로 채운 줄은 이름도 사설 IP 로 (여러 호스트가 같은 공인 IP 를 이름으로 갖지 않게)
-                list[i] = h with { Address = h.PrivateIp!, PrivateIp = null, SharedPublicIp = p.Public, Port = h.PublicPort == true && !ListedByPrivate(h, p) ? h.PrivatePort : WrittenPort(h), Name = IsAddressName(h.Name, h.Address) ? h.PrivateIp! : h.Name };
+                list[i] = h with { Address = h.PrivateIp!, PrivateIp = null, SharedPublicIp = p.Public, OuterPort = inner == null ? null : WrittenPort(h),
+                    Port = inner ?? (h.PublicPort == true && !ListedByPrivate(h, p) ? h.PrivatePort : WrittenPort(h)), Name = IsAddressName(h.Name, h.Address) ? h.PrivateIp! : h.Name };
             }
             else list[i] = h with { PublicIp = null, SharedPublicIp = p.Public };
             notes[i] = other != null
