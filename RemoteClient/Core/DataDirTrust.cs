@@ -93,20 +93,40 @@ internal static class DataDirTrust
     {
         string[] files;
         try { files = Directory.Exists(StoreDir) ? Directory.GetFiles(StoreDir, "*.json") : Array.Empty<string>(); }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return new(); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return new() { ("", new Record { Exposed = true, Epoch = 1, Unreadable = true }) }; }
         return files.Select(f => (f, Record: ReadFile(f, ""))).Where(x => x.Record != null).Select(x => (x.f, x.Record!)).ToList();
     }
 
     private static int LastEpoch(IEnumerable<Record> records) => records.Select(r => r.Exposed ? Math.Max(1, r.Epoch) : 0).DefaultIfEmpty().Max();
 
     /// <summary>이 폴더와 상위·하위 폴더가 아닌 곳이 마지막으로 열린 번호 (없으면 0). 상위 폴더의 기록은 항목마다 따로 본다</summary>
+    /// <param name="unknown">지금 읽지 못한 다른 기록이 있다 — 어느 폴더가 몇 번째로 열렸는지 모른다 (번호에는 넣지 않는다)</param>
     /// <param name="except">이 폴더 아래의 기록은 세지 않는다</param>
-    private static int ExposedElsewhere(string key, string? except = null)
+    private static int ExposedElsewhere(string key, out bool unknown, string? except = null)
     {
+        var all = All();
         var mine = SelfAndAncestors(key).Select(FileOf).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var below = key.TrimEnd('\\') + "\\";
-        return LastEpoch(All().Where(x => !mine.Contains(x.File) && !x.Record.Dir.StartsWith(below, StringComparison.OrdinalIgnoreCase)
+        var locked = all.Where(x => x.Record.Unreadable && !mine.Contains(x.File)).ToList();
+        unknown = locked.Count > 0 && locked.Select(x => x.File).Except(OwnRecordFiles(key), StringComparer.OrdinalIgnoreCase).Any();
+        return LastEpoch(all.Where(x => !x.Record.Unreadable && !mine.Contains(x.File) && !x.Record.Dir.StartsWith(below, StringComparison.OrdinalIgnoreCase)
             && (except == null || !x.Record.Dir.StartsWith(except + "\\", StringComparison.OrdinalIgnoreCase))).Select(x => x.Record));
+    }
+
+    /// <summary>
+    /// 읽지 못해도 "다른 폴더가 열렸다" 는 기록일 수 없는 것 (읽지 못한 기록은 어느 폴더의 것인지 파일 이름으로만 안다): 이 폴더 · 공통 폴더와 그 로그인 프로필들의
+    /// settings.json · Claude 작업 폴더 항목, 이 폴더 아래의 프로필 폴더. 기본 위치만 쓰는 사용자도 설정 표시 때문에 이 기록은 있다
+    /// </summary>
+    private static HashSet<string> OwnRecordFiles(string key)
+    {
+        static string[] ProfilesOf(string dir)
+        {
+            try { return Directory.Exists(Path.Combine(dir, "users")) ? Directory.GetDirectories(Path.Combine(dir, "users")) : Array.Empty<string>(); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return Array.Empty<string>(); }
+        }
+        var root = Path.GetDirectoryName(key) is { } users && Path.GetFileName(users).Equals("users", StringComparison.OrdinalIgnoreCase) ? Path.GetDirectoryName(users) : null;
+        return new[] { key, root }.OfType<string>().SelectMany(d => ProfilesOf(d).Prepend(d)).SelectMany(d => new[] { "settings.json", "claude" }.Select(n => Path.Combine(d, n)))
+            .Concat(ProfilesOf(key)).Select(p => FileOf(KeyOf(p))).ToHashSet(StringComparer.OrdinalIgnoreCase);
     }
 
     /// <summary>
@@ -123,6 +143,7 @@ internal static class DataDirTrust
 
     private static bool Write(string key, Record r)
     {
+        if (r.Unreadable) return false;   // 읽지 못해 대신 만든 기록으로 실제 기록을 덮지 않는다
         try
         {
             Directory.CreateDirectory(StoreDir);
@@ -142,9 +163,13 @@ internal static class DataDirTrust
         lock (Gate)
         {
             var r = Read(key) ?? new Record();
+            // 지금 읽지 못하면 예전 확인이 남아 있을 수 있다 — 남긴 것으로 치고 좁히면 다음 실행이 그 확인을 믿는다
+            if (r.Unreadable) { Unsaved.Add(key); return false; }
             if (r is { Exposed: true, Reviewed.Count: 0 }) return true;
             r.Exposed = true;
-            r.Epoch = LastEpoch(All().Select(x => x.Record)) + 1;
+            // 읽지 못한 기록의 번호는 모르므로 다른 폴더가 이미 본 번호(Seen)보다도 크게 — 같은 번호를 다시 쓰면 그 폴더가 새로 열린 것을 알아보지 못한다
+            var all = All().Select(x => x.Record).ToList();
+            r.Epoch = all.Select(x => x.Seen).Append(LastEpoch(all)).Max() + 1;
             r.Reviewed.Clear();
             if (Write(key, r)) return true;
             Unsaved.Add(key);
@@ -168,11 +193,13 @@ internal static class DataDirTrust
             var r = Read(key);
             // 이 폴더의 기록을 지금 읽지 못한다 — 비어 있었는지 · 어디까지 봤는지 모르므로 이번 실행은 의심하고, 기록은 그대로 두어 다음 실행이 판단한다
             if (r is { Unreadable: true }) { Unsaved.Add(key); return; }
-            var elsewhere = ExposedElsewhere(key);
+            var elsewhere = ExposedElsewhere(key, out var unknown);
             var empty = !HasContent(key);
+            // 다른 기록을 읽지 못하면 그 사이 새로 열린 폴더가 있는지 모른다 — 이번 실행만 의심하고, 본 것으로도 옮겨 온 것으로도 남기지 않는다
+            if (unknown && !empty) { Unsaved.Add(key); return; }
             if (r == null ? !overridden && elsewhere == 0 : empty ? r.Empty : !r.Empty && elsewhere <= r.Seen) return;
             // 본 번호(Seen)에는 다른 계정의 프로필도 넣는다 — 공통 폴더의 확인이 끝난 뒤에 그 번호가 새로 열린 것으로 보이지 않게
-            var arrivedFrom = SharedUsersDir(key) is { } users ? ExposedElsewhere(key, except: users) : elsewhere;
+            var arrivedFrom = SharedUsersDir(key) is { } users ? ExposedElsewhere(key, out _, except: users) : elsewhere;
             // 비어 있는 채로만 본 이 폴더 자신의 기록은 아는 폴더로 치지 않는다 (열린 기록이 하나도 없는 PC 에서도 복사해 넣은 것을 확인한다)
             var fromElsewhere = arrivedFrom > (r?.Seen ?? 0) || !SelfAndAncestors(key).Skip(r is { Empty: true } ? 1 : 0).Any(k => Read(k) != null);
             if (r is { Empty: true } && !empty)

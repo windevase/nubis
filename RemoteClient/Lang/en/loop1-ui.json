@@ -1,6 +1,7 @@
 {
   "▼ 아래에 더 있습니다 (약 {0}줄) — 끝까지 내려 확인해야 실행할 수 있습니다": "▼ More below (about {0} lines) — scroll to the end to enable Run",
   "▼ 아래에 더 있습니다 (약 {0}줄) — 끝까지 내려 확인해야 계속할 수 있습니다": "▼ More below (about {0} lines) — scroll to the end to continue",
+  "▼ 아래에 더 있습니다 (약 {0}줄) — 끝까지 내려 확인해야 \"{1}\" 를 고를 수 있습니다": "▼ More below (about {0} lines) — scroll to the end to enable \"{1}\"",
   "▼ 아래에 더 있습니다 (약 {0}줄)": "▼ More below (about {0} lines)",
   "명령 · {0}줄 · {1:N0}자": "Command · {0} line(s) · {1:N0} characters",
   "{0} 그룹, 호스트 {1}개, 접힘": "{0} group, {1} host(s), collapsed",
