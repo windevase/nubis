@@ -128,7 +128,7 @@ public static partial class ImportMerge
 
     /// <summary>
     /// 이름 · 주소 → 처음 넣은 값 (대소문자 무시). 같은 이름 · 주소가 공인 IP 가 다른 여러 곳에 있으면 찾는 쪽과 같은 곳의 값을 고르고,
-    /// 그중 여러 서버가 함께 쓰는 공인 IP 가 있는데 어느 곳인지 모르면 고르지 않는다 (다른 곳의 점프 서버로 연결하지 않게)
+    /// 같은 곳의 값이 없으면 고르지 않는다 (사설 IP 가 겹치는 다른 곳의 점프 서버로 연결해 그곳의 서버에 로그인하지 않게)
     /// </summary>
     private sealed class SiteMap<T> where T : class
     {
@@ -142,7 +142,7 @@ public static partial class ImportMerge
             {
                 // 처음 값의 공인 IP 를 모르면 다음에 나온 공인 IP 를 기억해 뒤의 값과 비교한다
                 if (f.Site.Ip.Length == 0) _first[key] = f with { Site = site };
-                else if (f.Site.Ip != site.Ip && (f.Site.Shared || site.Shared)) _first[key] = f with { Ambiguous = true };
+                else if (f.Site.Ip != site.Ip) _first[key] = f with { Ambiguous = true };
             }
             if (site.Ip.Length > 0) _bySite.TryAdd(key + "\n" + site.Ip, value);
         }
@@ -169,7 +169,7 @@ public static partial class ImportMerge
             foreach (var e in hosts)
             {
                 if (e.Protocol != Protocol.Ssh) continue;
-                var site = SiteOf(e);
+                var site = KnownSite(e);
                 _label.Add(e.Label.Trim(), site, e);
                 foreach (var a in Addresses(e, sharedIps))
                 {

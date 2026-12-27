@@ -58,7 +58,7 @@ public static partial class TableImport
         // "IP(사설)" · "IP 공인" 처럼 IP 가 앞에 오는 형태
         if (n.StartsWith("ip", StringComparison.Ordinal) && (n.Contains("사설") || n.Contains("공인") || n.Contains("내부") || n.Contains("외부")
             || n.EndsWith("private", StringComparison.Ordinal) || n.EndsWith("public", StringComparison.Ordinal)
-            || n.EndsWith("internal", StringComparison.Ordinal) || n.EndsWith("external", StringComparison.Ordinal)))
+            || IpInOutRx.IsMatch(n)))   // "IPSec External" 같은 다른 장비 · 설정 열은 아니다
             return Field.Address;
         if (SuffixWithQualifiers(n, "port", "포트") || SuffixLoose(header, "port", "포트") || PrefixWithQualifiers(n, "port", "포트")) return Field.Port;
         if (SuffixWithQualifiers(n, "username", "계정", "계정명") || SuffixLoose(header, "username", "계정", "계정명")
@@ -67,6 +67,8 @@ public static partial class TableImport
         if (n.StartsWith("osaccordingto", StringComparison.Ordinal)) return Field.Os;
         return null;
     }
+
+    private static readonly Regex IpInOutRx = new(@"^ip(?:v[46])?(?:주소|address|addr)?(?:internal|external)$", RegexOptions.CultureInvariant);
 
     /// <summary>머리글 앞뒤에 붙을 수 있는 수식어 (정규화된 형태). 이 목록에 없는 낱말이 붙으면 다른 열로 본다</summary>
     private static readonly string[] HeaderQualifiers =
@@ -287,7 +289,7 @@ public static partial class TableImport
 
     /// <summary>두 단 머리글의 아랫줄에서 "IP" 를 둘로 나누는 낱말 (정규화한 형태)</summary>
     private static readonly HashSet<string> IpSideWords = new(StringComparer.Ordinal)
-        { "사설", "공인", "내부", "외부", "내부망", "외부망", "사설망", "공인망", "private", "public", "internal", "external" };
+        { "사설", "공인", "내부", "외부", "내부망", "외부망", "사설망", "공인망", "비공인", "private", "public", "internal", "external" };
 
     /// <summary>
     /// 두 단 머리글(윗줄 "서버명 · IP주소 · (빈 칸) · 계정", 아랫줄 "(빈 칸) · 내부 · 외부 · ID"): 윗줄이 머리글로 뽑혔을 때 아랫줄을 합친다.

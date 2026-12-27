@@ -37,6 +37,7 @@ public static partial class TableImport
 
     private static AddrKind AddressKind(string n)
     {
+        if (n.Contains("비공인")) return AddrKind.Private;   // 네이버 클라우드의 사설 IP — "공인" 이 들어 있어 먼저 본다
         if (n.Contains("공인") || n.Contains("외부") || n.Contains("public") || n.Contains("external")) return AddrKind.Public;
         if (n.Contains("사설") || n.Contains("내부") || n.Contains("private") || n.Contains("internal")) return AddrKind.Private;
         return HeaderNames.TryGetValue(n, out var f) && f == Field.Address || n.Contains("서버") || n.Contains("server") || n.Contains("primary") || n.Contains("ipv4")

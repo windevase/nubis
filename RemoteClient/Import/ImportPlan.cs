@@ -70,6 +70,8 @@ public sealed class ImportRow : INotifyPropertyChanged
 
     /// <summary>파서가 읽은 원본</summary>
     public ImportedHost Source { get; }
+    /// <summary>Plan 에 넘긴 바로 그 항목 (Source 는 공유 공인 IP 를 뺀 사본일 수 있음) — 미리보기를 다시 만들 때 사용자가 바꾼 체크를 이어 주는 키</summary>
+    internal ImportedHost? Origin { get; set; }
     public ImportStatus Status { get; }
     /// <summary>등록할 호스트 (Invalid 이면 null). Existing 이면 갱신에 쓸 값</summary>
     public HostEntry? Host { get; }
@@ -91,6 +93,14 @@ public sealed class ImportRow : INotifyPropertyChanged
 
     /// <summary>체크할 수 있는 줄 — 새 호스트, 또는 클라우드가 아닌 기존 호스트 (갱신 옵션용)</summary>
     public bool IsSelectable => Status == ImportStatus.New || (Status == ImportStatus.Existing && Existing is { IsCloud: false });
+
+    private bool _likelySame;
+    /// <summary>앞 줄이나 목록의 호스트와 공인 IP 만 달라 같은 서버일 수 있는 새 호스트 — 기본으로 고르지 않는다 (미리보기를 만들 때만 정함)</summary>
+    internal bool LikelySame
+    {
+        get => _likelySame;
+        set => (_likelySame, _isSelected) = (value, IsSelectable && !value);
+    }
 
     private bool _isSelected;
     public bool IsSelected

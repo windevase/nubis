@@ -452,7 +452,7 @@ public partial class MainWindow
                 prevProtocol, prevAddress, prevPublicIp, prevUsePublicIp, prevPort, prevJumpHostId,
                 h.Protocol, h.Address, h.PublicIp, h.UsePublicIp, h.Port, h.JumpHostId))
         {
-            h.ResetDetectedOsOnTargetChange();
+            h.ResetDetectedOsOnTargetChange(prevAddress, prevPublicIp);
         }
         if (editing == null || readd) _hosts.Add(h);
         _template = null;

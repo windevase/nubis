@@ -162,7 +162,7 @@ public sealed class HostEntry : INotifyPropertyChanged
     public string? PublicIp { get; set; }
     /// <summary>
     /// 가져온 표에 적혀 있었지만 여러 서버가 함께 써서 접속에는 쓰지 않는 공인 IP (NAT · L4). 다시 가져올 때 사설 IP 가 겹치는 다른 곳의 서버와
-    /// 구별하는 데만 쓴다(ImportMerge) — 접속 주소로 쓰지 않는다. 주소를 바꾸면 지운다
+    /// 구별하는 데만 쓴다(ImportMerge) — 접속 주소로 쓰지 않는다. 주소 · 공인 IP 를 바꾸면 지운다 (포트 · 점프 서버만 바꾸면 남긴다)
     /// </summary>
     public string? SharedPublicIp { get; set; }
     /// <summary>접속할 때 공인 IP 사용 (공인 IP 가 있을 때만)</summary>
@@ -355,12 +355,23 @@ public sealed class HostEntry : INotifyPropertyChanged
     }
 
     /// <summary>접속 대상(주소·포트)이 바뀔 때 이전 서버에서 알아낸 OS 판별 값과 탐색 기록, 가져온 표의 공유 공인 IP 를 지운다. 클라우드 호스트의 Os 는 유지한다.</summary>
-    public void ResetDetectedOsOnTargetChange()
+    public void ResetDetectedOsOnTargetChange() => ResetDetectedOs(keepSharedPublicIp: false);
+
+    /// <summary>〃 — 바꾸기 전의 주소 · 공인 IP 와 비교해, 포트 · 점프 서버 · 종류만 바뀌었으면 공유 공인 IP(어느 지점의 서버인지)는 남긴다</summary>
+    public void ResetDetectedOsOnTargetChange(string prevAddress, string? prevPublicIp) =>
+        ResetDetectedOs(SameAddresses(prevAddress, prevPublicIp));
+
+    /// <summary>주소 · 공인 IP 가 그대로인가 (대소문자 무시, 빈 공인 IP 는 없는 것과 같음)</summary>
+    internal bool SameAddresses(string address, string? publicIp) =>
+        string.Equals(Address, address, StringComparison.OrdinalIgnoreCase)
+        && string.Equals(PublicIp ?? "", publicIp ?? "", StringComparison.OrdinalIgnoreCase);
+
+    private void ResetDetectedOs(bool keepSharedPublicIp)
     {
         SshBannerOs = null;
         OsDistro = null;
         if (!IsCloud) Os = null;
-        SharedPublicIp = null;
+        if (!keepSharedPublicIp) SharedPublicIp = null;
         SshServerOs.ForgetProbes(Id);
     }
 

@@ -129,8 +129,10 @@ public static partial class ImportMerge
     public static ImportPlan Plan(IEnumerable<ImportedHost> hosts, IReadOnlyList<HostEntry> existing, ImportDefaults d)
     {
         // 여러 서버가 함께 쓰는 공인 IP 는 저장하지도, 같은 서버인지 볼 때 쓰지도 않는다
-        var (list, sharedNotes, sharedIps) = DropSharedPublicIps(hosts, existing, d);
+        var origins = hosts.ToList();
+        var (list, sharedNotes, sharedIps) = DropSharedPublicIps(origins, existing, d);
         var rows = new List<ImportRow>();
+        var likelySame = new List<ImportRow>();   // 이름 · 주소 · 포트가 같고 공인 IP 만 다른 줄
         var seen = new SeenRows();
         // 종류|주소|포트(|공인 IP) → 처음 나온 줄 (중복 줄의 이름으로 점프 서버를 적었으면 실제로 등록될 첫 줄로)
         var firstByKey = new Dictionary<string, (int Order, ImportedHost Host)>(StringComparer.Ordinal);
@@ -192,7 +194,7 @@ public static partial class ImportMerge
             var h = list[i];
             if (AddressError(h) is { } error)
             {
-                lines.Add(new PlanLine(h, null, error, new List<string>(), null, null, false, null));
+                lines.Add(new PlanLine(h, null, error, new List<string>(), null, null, false, false, null));
                 continue;
             }
             var host = ToHostEntry(h, d);
@@ -222,7 +224,8 @@ public static partial class ImportMerge
 
             // 다른 점프 서버를 거치거나 공인 IP 가 다르면 주소가 같아도 다른 서버
             var duplicate = !seen.TryAdd(Key(host), SiteOf(h).Ip, jumpId);
-            lines.Add(new PlanLine(h, host, null, notes, target, jumpId, duplicate, sharedNotes[i]));
+            var sameName = !duplicate && seen.SameNameBefore(Key(host), host.Label, jumpId);
+            lines.Add(new PlanLine(h, host, null, notes, target, jumpId, duplicate, sameName, sharedNotes[i]));
         }
 
         // 2) 새로 넣거나 갱신할 줄만 목록의 호스트와 짝지은 뒤 (한 호스트는 한 줄에만)
@@ -268,7 +271,8 @@ public static partial class ImportMerge
                 continue;
             }
             if (line.SharedIpNote != null) notes.Add(line.SharedIpNote);
-            if (OtherSiteNote(host, index) is { } siteNote) notes.Add(siteNote);
+            if (OtherSiteNote(host, index, out var sameAsList) is { } siteNote) notes.Add(siteNote);
+            if (line.SameName && !sameAsList) notes.Add(L.T("앞 줄과 이름·주소·포트가 같고 공인 IP 만 다릅니다. 같은 서버일 수 있으니 다른 서버일 때만 등록하세요."));
             // 점프 한 단계 규칙을 Apply 와 같은 순서(줄 순서, 먼저 연결한 쪽이 남음)로 미리 계산한다 — 새로 추가될 줄만
             var jumpLabel = "";
             if (target != null)
@@ -289,12 +293,19 @@ public static partial class ImportMerge
                 }
             }
             rows.Add(new ImportRow(h, ImportStatus.New, host, null, string.Join(" ", notes)) { JumpTarget = target, JumpLabel = jumpLabel });
+            if (line.SameName || sameAsList) likelySame.Add(rows[^1]);
         }
+        // 고른 줄의 점프 서버가 되는 줄은 고른 채로 둔다 (빼면 그 줄의 점프 설정이 비게 된다)
+        foreach (var r in likelySame) r.LikelySame = true;
+        var jumps = rows.Where(r => r is { Status: ImportStatus.New, LikelySame: false, JumpLabel.Length: > 0, JumpTarget: not null })
+            .Select(r => r.JumpTarget!).ToHashSet(ReferenceEqualityComparer.Instance);
+        foreach (var r in likelySame.Where(r => jumps.Contains(r.Source))) r.LikelySame = false;
+        for (var i = 0; i < rows.Count; i++) rows[i].Origin = origins[i];
         return new ImportPlan(rows, d) { SharedIps = sharedIps };
     }
 
     /// <summary>미리보기를 만드는 동안의 한 줄 (Host 가 null 이면 오류 줄)</summary>
-    private sealed record PlanLine(ImportedHost Source, HostEntry? Host, string? Error, List<string> Notes, object? Target, string? JumpId, bool Duplicate, string? SharedIpNote);
+    private sealed record PlanLine(ImportedHost Source, HostEntry? Host, string? Error, List<string> Notes, object? Target, string? JumpId, bool Duplicate, bool SameName, string? SharedIpNote);
 
     /// <summary>등록할 수 없는 줄의 이유 (주소 · 포트 · 종류), 괜찮으면 null</summary>
     private static string? AddressError(ImportedHost h)

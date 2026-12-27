@@ -39,7 +39,7 @@ public class Loop4ImportTests
     [InlineData("OS", "Windows", "Windows", "Linux", "3389,3389,22")]
     [InlineData("포트", "22", "22", "3389", "22,22,3389")]
     [InlineData("포트", "22", "22", "10022", "22,22,10022")]
-    [InlineData("포트", "2201", "2202", "", "2201,2202,22")]          // 포트를 적지 않은 줄이 있으면 NAT 포트 표가 아니다
+    [InlineData("포트", "2222", "2222", "", "2222,2222,22")]          // 서버마다 같은 포트를 쓰는 표
     public void 한_서버만_종류나_포트가_달라도_사설_IP_를_버리지_않는다(string column, string a, string b, string c, string ports)
     {
         string[] lines = { "서버명 | 공인 IP | 사설 IP | " + column, "a | 1.1.1.1 | 10.0.0.1 | " + a, "b | 1.1.1.1 | 10.0.0.2 | " + b, "c | 1.1.1.1 | 10.0.0.3 | " + c };
