@@ -205,9 +205,9 @@ public class Loop12ImportTests
         var (all, _) = McpImport.SelectRows(plan.Rows, Array.Empty<string>(), false);
         Assert.Same(plan.Rows[0], Assert.Single(all));
         Assert.Contains("뺀 New 4개", McpImport.FormatPreview("표", plan.Rows, all, Array.Empty<string>(), false));
-        var (one, unmatched) = McpImport.SelectRows(plan.Rows, new[] { "x-web" }, false);
-        Assert.Same(plan.Rows[1], Assert.Single(one));
+        var (one, unmatched) = McpImport.SelectRows(plan.Rows, new[] { "bas", "x-web" }, false);   // 점프 서버 줄도 함께 골라야 연결된다 (Loop13ImportTests)
+        Assert.Equal(plan.Rows.Take(2), one);
         Assert.Empty(unmatched);
-        Assert.Contains("다른 지점의 것일 수 있음", Assert.Single(McpImport.ApprovalTargets(one)));
+        Assert.Contains("다른 지점의 것일 수 있음", McpImport.ApprovalTargets(one)[1]);
     }
 }

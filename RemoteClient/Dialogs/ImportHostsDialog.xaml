@@ -388,7 +388,7 @@
                                                 <TextBlock Grid.Column="4" Style="{StaticResource Cell}" Text="{Binding ProtocolText, Mode=OneTime}"/>
                                                 <TextBlock Grid.Column="5" Style="{StaticResource Cell}" Text="{Binding GroupText, Mode=OneTime}"/>
                                                 <TextBlock Grid.Column="6" Style="{StaticResource Cell}" Text="{Binding UserText, Mode=OneTime}"/>
-                                                <!-- 상태 알약: 새 호스트 = 강조 · 이미 있음 = 정보 · 중복 = 경고 · 오류 = 위험 (옅은 채움 + 같은 색 글자) -->
+                                                <!-- 상태 알약: 새 호스트 = 강조 · 확인 필요 = 경고 · 이미 있음 = 정보 · 중복 = 경고 · 오류 = 위험 (옅은 채움 + 같은 색 글자) -->
                                                 <Border x:Name="pill" Grid.Column="7" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="0,0,6,0"
                                                         Background="{StaticResource AccentSubtle}" CornerRadius="8" Padding="7,1,7,2">
                                                     <TextBlock x:Name="st" Text="{Binding StatusText, Mode=OneTime}" FontSize="11" FontWeight="SemiBold"
@@ -398,6 +398,10 @@
                                                            Foreground="{StaticResource SubText}"/>
                                             </Grid>
                                             <DataTemplate.Triggers>
+                                                <DataTrigger Binding="{Binding NeedsCheck, Mode=OneTime}" Value="True">
+                                                    <Setter TargetName="pill" Property="Background" Value="{StaticResource WarningSubtle}"/>
+                                                    <Setter TargetName="st" Property="Foreground" Value="{StaticResource Warning}"/>
+                                                </DataTrigger>
                                                 <DataTrigger Binding="{Binding Status, Mode=OneTime}" Value="Existing">
                                                     <Setter TargetName="pill" Property="Background" Value="{StaticResource InfoSubtle}"/>
                                                     <Setter TargetName="st" Property="Foreground" Value="{StaticResource Info}"/>
@@ -479,8 +483,12 @@
                     <ColumnDefinition Width="*"/>
                     <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
-                <TextBlock x:Name="SummaryText" Style="{StaticResource Hint}" FontSize="12.5" Foreground="{StaticResource DialogText}"
-                           VerticalAlignment="Center" Margin="0,0,16,0"/>
+                <StackPanel VerticalAlignment="Center" Margin="0,0,16,0">
+                    <!-- 확인이 필요한 줄의 합계 (메모 칸은 좁아서 줄마다의 이유가 잘린다) -->
+                    <TextBlock x:Name="AttentionText" Style="{StaticResource Hint}" Foreground="{StaticResource Warning}" Margin="0,0,0,4"
+                               AutomationProperties.LiveSetting="Polite" Visibility="Collapsed"/>
+                    <TextBlock x:Name="SummaryText" Style="{StaticResource Hint}" FontSize="12.5" Foreground="{StaticResource DialogText}"/>
+                </StackPanel>
                 <StackPanel Grid.Column="1" Orientation="Horizontal">
                     <Button Content="{l:Tr '취소'}" Style="{StaticResource GhostButton}" Margin="0,0,8,0" IsCancel="True" MinWidth="96"/>
                     <Button x:Name="ImportButton" Content="{l:Tr '등록'}" Style="{StaticResource PrimaryButton}" MinWidth="104" Click="OnImport" IsEnabled="False"/>

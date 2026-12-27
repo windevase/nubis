@@ -178,10 +178,13 @@ public class Loop11ImportTests
     [Theory]
     [InlineData("1.1.1.9", null)]    // 목록의 배스천이 공인 IP 를 혼자 씀 (J16)
     [InlineData(null, "1.1.1.1")]    // NAT 뒤의 배스천과 같은 대역의 공인 IP 를 따로 받은 서버
-    public void 지점이_하나뿐이면_목록의_배스천에_연결한다(string? publicIp, string? shared)
+    public void 지점이_하나뿐이면_체크했을_때_목록의_배스천에_연결한다(string? publicIp, string? shared)
     {
         var hosts = new List<HostEntry> { E("bastion", "10.0.0.10", publicIp, shared: shared) };
-        Import(hosts, "서버명|공인 IP|사설 IP|점프 서버", "web01|1.1.1.21|10.0.0.1|10.0.0.10", "web02|1.1.1.22|10.0.0.2|10.0.0.10");
+        // 배스천을 목록에서 사설 IP 로만 찾았으므로 체크는 꺼져 있다 (루프13 e-02) — 사용자가 고르면 연결한다
+        var plan = Import(hosts, "서버명|공인 IP|사설 IP|점프 서버", "web01|1.1.1.21|10.0.0.1|10.0.0.10", "web02|1.1.1.22|10.0.0.2|10.0.0.10");
+        Assert.Single(hosts);
+        ImportMerge.Apply(plan, plan.Rows, hosts, updateExisting: true);
         AssertJump(hosts, "bastion", "web01", "web02");
     }
 
