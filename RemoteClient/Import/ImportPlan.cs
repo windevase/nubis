@@ -85,6 +85,8 @@ public sealed class ImportRow : INotifyPropertyChanged
     internal object? JumpTarget { get; init; }
     /// <summary>등록하면 거치게 될 점프 서버 "bastion (2.2.2.2)". "" = 거치지 않음 (찾지 못함 · 한 단계 제한), null = 계산하지 않은 줄</summary>
     internal string? JumpLabel { get; init; }
+    /// <summary>점프 서버로 볼 서버가 여러 곳에 있어 비운 줄 (등록 결과의 경고가 "찾지 못해" 로 나오지 않게)</summary>
+    internal bool JumpAmbiguous { get; init; }
     /// <summary>등록하면 거치게 될 점프 서버 안내 ("점프 서버 bastion (2.2.2.2)", 없으면 null)</summary>
     internal string? JumpText => JumpLabel is { Length: > 0 } j ? L.F("점프 서버 {0}", j) : null;
     /// <summary>사설 · 공인 IP 를 둘 다 읽은 새 호스트에서 접속 주소가 아닌 쪽 ("공인 1.2.3.4", 없으면 null)</summary>

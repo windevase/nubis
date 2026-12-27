@@ -71,10 +71,29 @@ public static partial class ImportMerge
         if (target is HostEntry e) return e.Id.ToString("N");
         if (target is not ImportedHost h) return null;
         var (address, addrPort) = SplitHostPort(h.Address);
-        var port = h.Port ?? addrPort ?? d.SshPort;
-        var site = SiteOf(h);
-        return index.Find(Protocol.Ssh, address, port, site, CleanText(h.Name))?.Id.ToString("N") ?? "new:" + Key(Protocol.Ssh, address, port) + "|" + site.Ip;
+        // 다른 지점의 배스천일 수 있으면 그 호스트를 거치는 목록의 서버와 같다고 보지 않는다 (그 서버의 이름 · 사용자를 바꾸지 않게)
+        if (FindListed(h, index, d) is { } listed && !IsOtherJumpSite(h, listed)) return listed.Id.ToString("N");
+        return "new:" + Key(Protocol.Ssh, address, h.Port ?? addrPort ?? d.SshPort) + "|" + SiteOf(h).Ip;
     }
+
+    /// <summary>새로 추가될 점프 서버의 식별값에서 공인 IP 를 뺀다 (JumpId 의 "new:주소 키|공인 IP")</summary>
+    private static string? WithoutSite(string? jumpId) =>
+        jumpId?.StartsWith("new:", StringComparison.Ordinal) == true ? jumpId[..jumpId.LastIndexOf('|')] : jumpId;
+
+    /// <summary>점프 서버가 될 표의 줄과 같은 서버로 볼 목록의 호스트 (없으면 null = 새로 추가될 서버)</summary>
+    private static HostEntry? FindListed(ImportedHost h, ExistingIndex index, ImportDefaults d)
+    {
+        var (address, addrPort) = SplitHostPort(h.Address);
+        return index.Find(Protocol.Ssh, address, h.Port ?? addrPort ?? d.SshPort, SiteOf(h), CleanText(h.Name));
+    }
+
+    /// <summary>
+    /// 점프 서버가 될 표의 줄(jump)이 목록의 호스트와 맞았지만 둘의 공인 IP 가 다른가. 공인 IP 가 바뀐 같은 서버인지 사설 IP · 이름이 겹치는 다른 지점의
+    /// 배스천인지 알 수 없다 — 그대로 연결하면 다른 지점의 서버에 로그인할 수 있으므로 점프 서버를 비운다
+    /// </summary>
+    private static bool IsOtherJumpSite(ImportedHost jump, HostEntry? listed) =>
+        listed != null && KnownSite(jump).Ip is { Length: > 0 } ip && KnownSite(listed).Ip is { Length: > 0 } own
+        && own != ip && !Addresses(listed).Any(a => IpKey(a) == ip);
 
     /// <summary>미리보기 · 승인 창에 보일 점프 서버 "이름 (주소:포트)" — 이름만으로는 어떤 서버를 거치는지 알 수 없다</summary>
     private static string JumpLabel(object target, ImportDefaults d)

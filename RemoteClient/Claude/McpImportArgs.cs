@@ -245,12 +245,15 @@ internal static partial class McpImport
                 if (list.Count == 0 || !ReferenceEquals(list[^1], r)) list.Add(r);   // 같은 줄의 중복 키(이름 = 원본 이름)는 한 번만
             }
 
+        // 이미 등록된 서버의 키 — 그 이름 · 주소와 공인 IP 만 다른 줄(LikelySame)만 남았으면 같은 서버를 한 번 더 등록하지 않게 맞지 않는 항목으로 알린다
+        var registered = rows.Where(r => r.Status == ImportStatus.Existing).SelectMany(RowKeys).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var picked = new HashSet<ImportRow>(ReferenceEqualityComparer.Instance);
         var unmatched = new List<string>();
         foreach (var spec in select)
         {
             if (!index.TryGetValue(spec, out var hits)) { unmatched.Add(spec); continue; }
             var sure = hits.Exists(h => !h.LikelySame);
+            if (!sure && registered.Contains(spec)) { unmatched.Add(spec); continue; }
             foreach (var h in hits) if (!sure || !h.LikelySame) picked.Add(h);
         }
         // 원래 순서 유지
@@ -271,7 +274,8 @@ internal static partial class McpImport
         var sb = new StringBuilder($"select 의 {unmatched.Count}개 항목이 등록할 수 있는 줄과 맞지 않습니다:\n");
         foreach (var spec in unmatched.Take(50))
         {
-            var other = rows.FirstOrDefault(r => RowKeys(r).Any(k => k.Equals(spec, StringComparison.OrdinalIgnoreCase)));
+            var same = rows.Where(r => RowKeys(r).Any(k => k.Equals(spec, StringComparison.OrdinalIgnoreCase))).ToList();
+            var other = same.Find(r => r.Status == ImportStatus.Existing) ?? same.FirstOrDefault();
             var why = other == null ? "가져온 목록에 없음 (이름·주소·주소:포트로 정확히 지정)"
                 : other.Status == ImportStatus.Existing && !updateExisting ? "이미 목록에 있음 (갱신하려면 update_existing=true)"
                 : other.Status == ImportStatus.Existing ? "클라우드 동기화 호스트라 바꿀 수 없음"

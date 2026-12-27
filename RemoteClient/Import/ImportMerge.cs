@@ -74,32 +74,6 @@ public static partial class ImportMerge
     private static string TruncateSpec(string s) =>
         s.Length > 256 ? s.Substring(0, 256) + "…" : s;
 
-    /// <summary>
-    /// 주소 칸에 포트가 붙어 온 경우("host:2222" · "[v6]:22" · "[v6]")를 나눈다. 콜론이 여럿인 IPv6 는 그대로.
-    /// 이렇게 하지 않으면 "host:2222" 가 주소로 등록돼 접속할 수 없다 (':' 는 IPv6 때문에 주소 글자로 허용됨)
-    /// </summary>
-    public static (string Host, int? Port) SplitHostPort(string address)
-    {
-        var span = (address ?? "").AsSpan().Trim();
-        if (span.Length > MaxMetadataLength)
-            return (span[..MaxMetadataLength].ToString(), null);
-        var s = span.ToString();
-        if (s.StartsWith('[') && s.IndexOf(']') is var close && close > 0)
-        {
-            var rest = s[(close + 1)..];
-            var host6 = s[1..close].Trim();
-            if (rest.Length == 0) return (host6, null);
-            if (rest[0] == ':' && int.TryParse(rest[1..], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var p6) && p6 is >= 1 and <= 65535)
-                return (host6, p6);
-            return (s, null);
-        }
-        var colon = s.IndexOf(':');
-        if (colon > 0 && colon == s.LastIndexOf(':') &&
-            int.TryParse(s[(colon + 1)..], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var p) && p is >= 1 and <= 65535)
-            return (s[..colon], p);
-        return (s, null);
-    }
-
     /// <summary>종류: 출처에 있으면 그대로, 없으면 OS 에 Windows 가 있거나 포트가 3389 면 RDP, 아니면 SSH</summary>
     public static Protocol InferProtocol(ImportedHost h)
     {
@@ -148,7 +122,7 @@ public static partial class ImportMerge
             // 주소가 잘못돼 등록되지 않을 줄도 점프 서버가 될 수 없다
             if (InferProtocol(h) != Protocol.Ssh || AddressError(h) != null) continue;
             var cleanName = CapMetadata(h.Name).Trim();
-            if (cleanName.Length > 0) { names.Add(cleanName); importedJump.Add("n:" + cleanName, KnownSite(h), h); }
+            if (cleanName.Length > 0) { names.Add(cleanName); importedJump.Add("n:" + cleanName, KnownSite(h), h, IpKey(SplitHostPort(h.Address).Host)); }
             if (!string.IsNullOrWhiteSpace(h.Address))
             {
                 var (ha, hp) = SplitHostPort(h.Address);
@@ -194,7 +168,7 @@ public static partial class ImportMerge
             var h = list[i];
             if (AddressError(h) is { } error)
             {
-                lines.Add(new PlanLine(h, null, error, new List<string>(), null, null, false, false, null));
+                lines.Add(new PlanLine(h, null, error, new List<string>(), null, null, false, false, false, false, null));
                 continue;
             }
             var host = ToHostEntry(h, d);
@@ -211,9 +185,10 @@ public static partial class ImportMerge
             }
 
             var target = jumpCandidate ? ResolveJumpTarget(jumpSpec, KnownSite(h).Ip, importedJump, ref existingSsh, existing, sharedIps) : null;
-            if (jumpCandidate && target == null) notes.Add(L.F("점프 서버 '{0}' 에 맞는 서버가 여러 곳에 있어 비워 둡니다.", TruncateSpec(jumpSpec)));
+            var otherSites = jumpCandidate && target == null;
             if (target is ImportedHost t)
             {
+                otherSites = IsOtherJumpSite(t, FindListed(t, index, d));
                 var (ta, tp) = SplitHostPort(t.Address);
                 var targetKey = Key(Protocol.Ssh, ta, t.Port ?? tp ?? d.SshPort) + "|";
                 // 공인 IP 가 적히지 않은 줄은 같은 주소의 어느 줄과도 중복이다 — 둘 중 먼저 나온 줄이 등록된다
@@ -225,7 +200,9 @@ public static partial class ImportMerge
             // 다른 점프 서버를 거치거나 공인 IP 가 다르면 주소가 같아도 다른 서버
             var duplicate = !seen.TryAdd(Key(host), SiteOf(h).Ip, jumpId);
             var sameName = !duplicate && seen.SameNameBefore(Key(host), host.Label, jumpId);
-            lines.Add(new PlanLine(h, host, null, notes, target, jumpId, duplicate, sameName, sharedNotes[i]));
+            // 점프 서버까지 공인 IP 만 다른 줄 (VIP 마다 배스천도 적은 표) — 다른 지점의 표와 구별할 수 없어 체크는 두고 알리기만 한다
+            var maybeSame = !duplicate && seen.SameNameBefore("vip:" + Key(host), host.Label, WithoutSite(jumpId)) && SiteOf(h).Ip.Length > 0;
+            lines.Add(new PlanLine(h, host, null, notes, target, jumpId, duplicate, sameName, sameName || maybeSame, otherSites, sharedNotes[i]));
         }
 
         // 2) 새로 넣거나 갱신할 줄만 목록의 호스트와 짝지은 뒤 (한 호스트는 한 줄에만)
@@ -272,10 +249,16 @@ public static partial class ImportMerge
             }
             if (line.SharedIpNote != null) notes.Add(line.SharedIpNote);
             if (OtherSiteNote(host, index, out var sameAsList) is { } siteNote) notes.Add(siteNote);
-            if (line.SameName && !sameAsList) notes.Add(L.T("앞 줄과 이름·주소·포트가 같고 공인 IP 만 다릅니다. 같은 서버일 수 있으니 다른 서버일 때만 등록하세요."));
+            if (line.MaybeSame && !sameAsList) notes.Add(L.T("앞 줄과 이름·주소·포트가 같고 공인 IP 만 다릅니다. 같은 서버일 수 있으니 다른 서버일 때만 등록하세요."));
             // 점프 한 단계 규칙을 Apply 와 같은 순서(줄 순서, 먼저 연결한 쪽이 남음)로 미리 계산한다 — 새로 추가될 줄만
             var jumpLabel = "";
-            if (target != null)
+            var listed = target is ImportedHost jumpRow ? existingOf.GetValueOrDefault(jumpRow) : null;   // 점프 서버가 이미 목록에 있으면 실제로 연결될 호스트
+            var otherSites = line.OtherSites || (target is ImportedHost own && IsOtherJumpSite(own, listed));
+            if (otherSites)
+            {
+                notes.Insert(0, L.F("점프 서버 '{0}' 에 맞는 서버가 여러 곳에 있어 비워 둡니다.", TruncateSpec(CapMetadata(h.JumpHost).Trim())));
+            }
+            else if (target != null)
             {
                 var targetHasJump = target switch
                 {
@@ -289,10 +272,10 @@ public static partial class ImportMerge
                 {
                     keptJump.Add(h);
                     usedAsJump.Add(target);
-                    jumpLabel = JumpLabel(target, d);
+                    jumpLabel = JumpLabel(listed ?? target, d);
                 }
             }
-            rows.Add(new ImportRow(h, ImportStatus.New, host, null, string.Join(" ", notes)) { JumpTarget = target, JumpLabel = jumpLabel });
+            rows.Add(new ImportRow(h, ImportStatus.New, host, null, string.Join(" ", notes)) { JumpTarget = target, JumpLabel = jumpLabel, JumpAmbiguous = otherSites });
             if (line.SameName || sameAsList) likelySame.Add(rows[^1]);
         }
         // 고른 줄의 점프 서버가 되는 줄은 고른 채로 둔다 (빼면 그 줄의 점프 설정이 비게 된다)
@@ -305,22 +288,7 @@ public static partial class ImportMerge
     }
 
     /// <summary>미리보기를 만드는 동안의 한 줄 (Host 가 null 이면 오류 줄)</summary>
-    private sealed record PlanLine(ImportedHost Source, HostEntry? Host, string? Error, List<string> Notes, object? Target, string? JumpId, bool Duplicate, bool SameName, string? SharedIpNote);
-
-    /// <summary>등록할 수 없는 줄의 이유 (주소 · 포트 · 종류), 괜찮으면 null</summary>
-    private static string? AddressError(ImportedHost h)
-    {
-        var address = SplitHostPort(h.Address).Host;
-        return InferProtocol(h) == Protocol.Local ? L.T("SSH 또는 RDP 서버만 가져올 수 있습니다.")
-            : address.Length == 0 ? L.T("주소가 없습니다.")
-            : !IsValidAddress(address) ? L.T("주소 형식이 올바르지 않습니다.")
-            // 콜론이 하나뿐이면 IPv6 가 아니라 포트를 읽지 못한 "host:99999" · "host:ssh" 같은 값 (그대로 두면 접속할 수 없는 호스트가 생김)
-            : address.Count(c => c == ':') == 1 ? L.T("주소 뒤의 포트 형식이 올바르지 않습니다.")
-            // 괄호가 남아 있으면 SplitHostPort 가 읽지 못한 "[v6]:0" · "[v6]:99999" · "[v6]x" (괄호째 등록되면 접속할 수 없음)
-            : address.IndexOfAny(new[] { '[', ']' }) >= 0 ? L.T("주소 뒤의 포트 형식이 올바르지 않습니다.")
-            : (h.Port is < 1 or > 65535) ? L.T("포트는 1~65535 사이여야 합니다.")
-            : null;
-    }
+    private sealed record PlanLine(ImportedHost Source, HostEntry? Host, string? Error, List<string> Notes, object? Target, string? JumpId, bool Duplicate, bool SameName, bool MaybeSame, bool OtherSites, string? SharedIpNote);
 
     /// <summary>
     /// 고른 줄을 호스트 목록에 반영한다 (목록을 바꾼다 — 저장은 호출한 쪽에서).
@@ -386,7 +354,8 @@ public static partial class ImportMerge
             var spec = CapMetadata(row.Source.JumpHost).Trim();
             if (spec.Length == 0 || host.Protocol != Protocol.Ssh) continue;
             HostEntry? jump = null;
-            if (row.JumpTarget is ImportedHost t)
+            var otherSites = row.JumpAmbiguous;
+            if (!otherSites && row.JumpTarget is ImportedHost t)
             {
                 // 표의 다른 줄이 이미 맞은 호스트라 건너뛴 줄이면 목록에서 주소로
                 if (!registered.TryGetValue(t, out jump) && taken.Contains(t))
@@ -396,9 +365,12 @@ public static partial class ImportMerge
                     warnings.Add(L.F("{0}: 점프 서버 '{1}' 를 함께 등록하지 않아 비워 두었습니다.", host.DisplayName, TruncateSpec(spec)));
                     continue;
                 }
+                otherSites = IsOtherJumpSite(t, jump);   // 미리보기 뒤 목록이 바뀐 경우
             }
             else if (row.JumpTarget is HostEntry e) byId.TryGetValue(e.Id, out jump);
-            if (jump == null || jump.Id == host.Id || jump.Protocol != Protocol.Ssh)
+            if (otherSites)
+                warnings.Add(L.F("{0}: 점프 서버 '{1}' 에 맞는 서버가 여러 곳에 있어 비워 두었습니다.", host.DisplayName, TruncateSpec(spec)));
+            else if (jump == null || jump.Id == host.Id || jump.Protocol != Protocol.Ssh)
                 warnings.Add(L.F("{0}: 점프 서버 '{1}' 를 찾지 못해 비워 두었습니다.", host.DisplayName, TruncateSpec(spec)));
             else if (McpHostRules.JumpError(host, jump) != null)
                 warnings.Add(L.F("{0}: 점프 서버 '{1}' 도 점프 서버를 거쳐 접속합니다. 점프 서버는 한 단계만 지원해 비워 두었습니다.", host.DisplayName, TruncateSpec(spec)));
@@ -448,15 +420,6 @@ public static partial class ImportMerge
         return new ImportUpdate(target.Label, label, target.Group, group, target.Username, username);
     }
 
-    /// <summary>이름이 주소 그 자체인지 ("host:2222" · "[v6]" 처럼 포트 · 괄호가 붙은 형태 포함 — 이름 쪽에 괄호 · 포트가 있어도)</summary>
-    private static bool IsAddressName(string name, string address)
-    {
-        var a = address.Trim();
-        if (a.Length == 0) return false;
-        return name.Equals(a, StringComparison.OrdinalIgnoreCase)
-            || SplitHostPort(name).Host.Equals(SplitHostPort(a).Host, StringComparison.OrdinalIgnoreCase);
-    }
-
     /// <summary>목록에서 같은 호스트 (주소 대소문자 무시 + 포트 + 종류). 클라우드 호스트는 사설·공인 IP 도 비교</summary>
     public static HostEntry? FindExisting(IEnumerable<HostEntry> existing, Protocol protocol, string address, int port) =>
         existing.FirstOrDefault(e => e.Protocol == protocol && e.Port == port &&
@@ -474,16 +437,4 @@ public static partial class ImportMerge
     private static string Key(HostEntry h) => Key(h.Protocol, h.EffectiveAddress, h.Port);
 
     private static string Key(Protocol p, string address, int port) => $"{p}|{address.Trim().ToLowerInvariant()}|{port}";
-
-    /// <summary>
-    /// IP · 호스트명에 쓸 수 있는 글자만 (공백·@·/ 등이 있으면 잘못 읽은 값). "-" 처럼 글자가 없거나 '-' 로 시작하면 주소가 아니다.
-    /// 숫자와 점만 있으면 0~255 네 묶음이어야 한다 ("10.6.0.999" · "10.0.0" 은 오타)
-    /// </summary>
-    public static bool IsValidAddress(string address) =>
-        address.Length is > 0 and <= 253 && address.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '-' or '_' or ':' or '%' or '[' or ']')
-        && address[0] != '-' && address.Any(char.IsAsciiLetterOrDigit)
-        && (!address.Contains('.') || !address.All(c => char.IsAsciiDigit(c) || c == '.') || IsIpv4(address));
-
-    private static bool IsIpv4(string address) =>
-        address.Split('.') is { Length: 4 } parts && parts.All(p => p.Length is > 0 and <= 3 && int.Parse(p, System.Globalization.CultureInfo.InvariantCulture) <= 255);
 }
