@@ -134,9 +134,17 @@ public static class YamlGuard
 
     private static FormatException TooDeep() => new(L.T("YAML 중첩이 너무 깊습니다"));
 
-    private static FormatException DuplicateAnchor(string name) => new(L.F("YAML 에서 같은 앵커 이름({0})을 두 번 정의할 수 없습니다", name));
+    private static FormatException DuplicateAnchor(string name) => new(L.F("YAML 에서 같은 앵커 이름({0})을 두 번 정의할 수 없습니다", Short(name)));
 
-    private static FormatException UnknownAlias(string name) => new(L.F("YAML 별칭(*{0})은 앞에서 정의가 끝난 앵커만 가리킬 수 있습니다", name));
+    private static FormatException UnknownAlias(string name) => new(L.F("YAML 별칭(*{0})은 앞에서 정의가 끝난 앵커만 가리킬 수 있습니다", Short(name)));
+
+    /// <summary>오류 문구에 넣을 파일의 글 — 수십만 자가 그대로 창에 들어가면 줄을 나누느라 화면이 멈춘다</summary>
+    internal static string Short(string text, int max = 60)
+    {
+        if (text.Length <= max) return TextSanitizer.OneLine(text);
+        if (char.IsHighSurrogate(text[max - 1])) max--;
+        return TextSanitizer.OneLine(text[..max]) + "…";
+    }
 
     private static FormatException TooBig() => new(L.T("YAML 이 너무 큽니다"));
 }
