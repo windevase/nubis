@@ -111,30 +111,44 @@ public static partial class ReadOnlyCommands
 
     private static readonly Regex SmallWidthRx = new(@"^[-+]?[0-9]{1,3}\z", RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
-    /// <summary>출력 형식 · 너비 옵션이 세 자리까지다. 그보다 크면 한 줄이 몇 GB 가 될 수 있다. printf · awk 는 각자의 형식 검사가 본다</summary>
+    /// <summary>
+    /// 출력 형식 · 너비 옵션이 세 자리까지다. 그보다 크면 한 줄이 몇 GB 가 될 수 있다. printf · awk 는 각자의 형식 검사가 본다.
+    /// 경로 · 필터의 %20 뒤 연도(app%202024.log)나 jq 의 나머지(% 1000)는 너비가 아니므로 형식을 받는 자리만 본다. docker 는 {{ }} 안, jq 는 strftime 이 있을 때만
+    /// </summary>
     private static bool ShWidthOk(string cmd, List<string> a) => cmd switch
     {
-        "date" or "stat" or "find" or "rpm" or "ls" or "ll" or "du" or "docker" or "podman" or "jq" => !a.Any(x => WideFormatRx.IsMatch(x)),
+        "date" or "rpm" => !a.Any(x => WideFormatRx.IsMatch(x)),
+        "stat" => OptionValues(a, "c", "", "format", "printf").All(NotWide),
+        "find" => !a.Where((x, i) => At(a, i - 1) == "-printf").Any(x => WideFormatRx.IsMatch(x)),
+        "ls" or "ll" or "du" => OptionValues(a, "", "", "time-style").All(NotWide),
+        "docker" or "podman" => !a.Any(x => x.Contains("{{", StringComparison.Ordinal) && WideFormatRx.IsMatch(x)),
+        "jq" => !a.Any(x => x.Contains("strf", StringComparison.Ordinal) && WideFormatRx.IsMatch(x)),
         "ps" or "dpkg-query" => !a.Any(x => WideColumnRx.IsMatch(x)),
-        "numfmt" => !a.Any(x => WideFormatRx.IsMatch(x)) && SmallValues(a, "", "padding"),
-        "nl" => SmallValues(a, "w", "number-width"),
-        "diff" => SmallValues(a, "W", "width", "tabsize"),
+        "numfmt" => !a.Any(x => WideFormatRx.IsMatch(x)) && OptionValues(a, "", "", "padding").All(Small),
+        "nl" => OptionValues(a, "w", ShReadSpecs["nl"].ShortValue, "number-width").All(Small),
+        "diff" => OptionValues(a, "W", "", "width", "tabsize").All(Small) && OptionValues(a, "", "", DiffFormats).All(NotWide),
         _ => true,
     };
 
-    /// <summary>적은 옵션의 값이 모두 세 자리 이하의 수다 (붙여 쓴 값 · = · 다음 낱말). 묶음 안의 글자는 값인지 몰라도 옵션으로 본다 (안전한 쪽)</summary>
-    private static bool SmallValues(List<string> a, string letters, params string[] names)
+    /// <summary>diff 의 줄 · 묶음 형식 (%999999999dn). 약어(--line · --old-g)는 OptionValues 가 접두로 본다</summary>
+    private static readonly string[] DiffFormats = S(
+        "line-format old-line-format new-line-format unchanged-line-format old-group-format new-group-format unchanged-group-format changed-group-format");
+
+    private static bool Small(string value) => SmallWidthRx.IsMatch(value);
+
+    private static bool NotWide(string value) => !WideFormatRx.IsMatch(value);
+
+    /// <summary>
+    /// 적은 옵션의 값들 (붙여 쓴 값 · = · 다음 낱말). 묶음 안의 글자는 값인지 몰라도 옵션으로 보되(안전한 쪽), stops 의 글자를 만나면 나머지는 그 옵션의 값이다 (nl -bpwarn)
+    /// </summary>
+    private static IEnumerable<string> OptionValues(List<string> a, string letters, string stops, params string[] names)
     {
         for (var i = 0; i < a.Count; i++)
         {
             var x = a[i];
-            string value;
-            if (LongPrefix(x, names)) value = x.IndexOf('=') is var eq and >= 0 ? x[(eq + 1)..] : At(a, i + 1);
-            else if (letters.Length > 0 && IsShortOpt(x) && x.IndexOfAny(letters.ToCharArray(), 1) is var k and > 0) value = k + 1 < x.Length ? x[(k + 1)..] : At(a, i + 1);
-            else continue;
-            if (!SmallWidthRx.IsMatch(value)) return false;
+            if (LongPrefix(x, names)) yield return x.IndexOf('=') is var eq and >= 0 ? x[(eq + 1)..] : At(a, i + 1);
+            else if (IsShortOpt(x) && x.IndexOfAny((letters + stops).ToCharArray(), 1) is var k and > 0 && letters.Contains(x[k])) yield return k + 1 < x.Length ? x[(k + 1)..] : At(a, i + 1);
         }
-        return true;
     }
 
     // ================================================================ ulimit · lspci
