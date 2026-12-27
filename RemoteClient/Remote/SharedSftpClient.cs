@@ -31,6 +31,15 @@ public sealed class SharedSftpClient : SftpClient, ISharedConnection
     /// <summary>이 클라이언트를 쓰는 사용자의 홈</summary>
     internal static string HomeOf(SftpClient c) => (c as SharedSftpClient)?.RunAsHome ?? c.WorkingDirectory;
 
+    /// <summary>
+    /// 사용자가 준 경로를 그 사용자의 홈 기준으로: 비었으면 홈, 상대 경로면 홈 아래. sudo 로 바꾼 연결은 서버가 상대 경로를
+    /// 로그인 계정의 홈에서 풀어 목록(홈)과 읽기가 다른 폴더를 보게 된다. 로그인 계정이면 서버가 푸는 그대로 둔다
+    /// </summary>
+    internal static string FromHome(SftpClient c, string path) =>
+        path.Length == 0 ? HomeOf(c)
+        : path.StartsWith('/') || c is not SharedSftpClient { RunAsHome: { } home } ? path
+        : SftpPanel.Combine(home, path);
+
     private readonly object _borrowedSession;
     object ISharedConnection.SharedSession => _borrowedSession;
 

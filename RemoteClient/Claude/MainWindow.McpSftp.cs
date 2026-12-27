@@ -309,7 +309,7 @@ public partial class MainWindow
         {
             result = await WithSftp(t, (c, ct) =>
             {
-                var d = path.Length > 0 ? path : SharedSftpClient.HomeOf(c);
+                var d = SharedSftpClient.FromHome(c, path);
                 var r = c.Get(d).FullName;
                 if (McpSftpRules.NeedsRealPathApproval(d, r))
                     return (d, r, (string?)null);
@@ -335,7 +335,7 @@ public partial class MainWindow
         await ApproveRemoteRead("sftp_list", t, $"{what}\n실제 경로: {McpHelpers.OneLine(real)}", sensitive: true);
         return await WithSftp(t, (c, ct) =>
         {
-            var d2 = path.Length > 0 ? path : SharedSftpClient.HomeOf(c);
+            var d2 = SharedSftpClient.FromHome(c, path);
             var r2 = c.Get(d2).FullName;
             if (r2 != real && McpSftpRules.NeedsRealPathApproval(d2, r2))
                 throw new McpToolException("승인을 기다리는 동안 원격 폴더의 실제 경로가 바뀌어 목록을 읽지 않았습니다.");
@@ -409,10 +409,11 @@ public partial class MainWindow
                 // 자동 승인으로 왔으면 실제 경로도 허용 위치여야 한다.
                 // 요청 경로가 비밀 경로라 이미 물었어도 링크 너머의 실제 경로는 사용자가 못 본 것이므로, 실제 경로가 다르고 비밀 경로면
                 // 채널을 닫은 뒤 실제 경로를 보여 주는 승인을 한 번 더 받는다 (거부하면 읽지 않음).
-                var r = c.Get(path).FullName;
+                var at = SharedSftpClient.FromHome(c, path);   // sftp_list 와 같은 기준
+                var r = c.Get(at).FullName;
                 if (McpSftpRules.ReadNeedsRealPathApproval(path, r, preApproved))
                     return (r, (string?)null);
-                var readPath = r.Length > 0 ? r : path;
+                var readPath = r.Length > 0 ? r : at;
                 return (r, ReadRemoteText(c, h, path, readPath, max, tail));
             });
         }
@@ -436,10 +437,11 @@ public partial class MainWindow
         await ApproveRemoteRead("sftp_read", t, $"{what}\n실제 경로: {realShown}", sensitive: McpHelpers.IsSensitiveRemotePath(real), outside: true);
         return await WithSftp(t, (c, _) =>
         {
-            var r2 = c.Get(path).FullName;
+            var at = SharedSftpClient.FromHome(c, path);
+            var r2 = c.Get(at).FullName;
             if (r2 != real && McpSftpRules.ReadNeedsRealPathApproval(path, r2, preApproved))
                 throw new McpToolException("승인을 기다리는 동안 원격 파일의 실제 경로가 바뀌어 읽지 않았습니다.");
-            var readPath = r2.Length > 0 ? r2 : path;
+            var readPath = r2.Length > 0 ? r2 : at;
             return ReadRemoteText(c, h, path, readPath, max, tail);
         });
     }

@@ -133,13 +133,14 @@ public partial class MainWindow
             {
                 ct.ThrowIfCancellationRequested();
                 Renci.SshNet.Sftp.SftpFileAttributes attr;
-                try { attr = c.GetAttributes(path); }
+                var from = SharedSftpClient.FromHome(c, path);   // sftp_list 와 같은 기준
+                try { attr = c.GetAttributes(from); }
                 catch (Renci.SshNet.Common.SftpPathNotFoundException) { failed.Add($"{McpSftpOutput.Name(path)} (원격 경로가 없음)"); continue; }
                 catch (Renci.SshNet.Common.SftpPermissionDeniedException) { failed.Add($"{McpSftpOutput.Name(path)} (권한 없음)"); continue; }
                 if (!attr.IsDirectory && !attr.IsRegularFile) { failed.Add($"{McpSftpOutput.Name(path)} (일반 파일이 아님 — 장치·FIFO·소켓 등)"); continue; }
                 var top = SftpPanel.UniquePath(Path.Combine(root, SftpPanel.SafeLocalName(McpHelpers.RemoteFileName(path))), attr.IsDirectory);
                 var before = count;
-                try { Get(path, attr.IsDirectory, top, attr.Size); }
+                try { Get(from, attr.IsDirectory, top, attr.Size); }
                 // 여러 항목이면 폴더 안의 권한 없는 파일 등으로 그 항목만 멈추고 다음 항목으로 (한도 · 취소 · 연결 오류는 전체를 멈춤)
                 catch (Exception ex) when (multi && ex is Renci.SshNet.Common.SftpPermissionDeniedException or Renci.SshNet.Common.SftpPathNotFoundException)
                 {
