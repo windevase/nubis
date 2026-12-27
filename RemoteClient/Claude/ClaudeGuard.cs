@@ -203,6 +203,13 @@ public static class ClaudeGuard
                 rules.Add($"Edit({cfgDir}/{f})");
             AddLinkTargets(rules, ClaudeWorkFolder.UserConfigDir, UserConfigRules.Append(".claude.json"));
         }
+        // 환경 변수로 옮긴 플러그인 폴더 — 훅을 고치면 다음에 시작할 때 실행된다. 드라이브 전체(D:\)는 막지 않는다 (점검이 알린다)
+        foreach (var dir in ClaudeWorkFolder.EnvPluginDirs(Path.Combine(Path.GetFullPath(dataDir), "claude")))
+        {
+            if (Path.GetDirectoryName(dir) is not { Length: > 0 } parent || ToRulePath(dir) is not { } plugins) continue;
+            if ($"Edit({plugins}/**)" is var rule && !rules.Contains(rule)) rules.Add(rule);
+            AddLinkTargets(rules, parent, new[] { Path.GetFileName(dir) + "/**" });
+        }
         // 셸로 앱 settings.json 을 고치는 것도 막는다 — Nubis 경로가 들어간 명령 · 작업 폴더(<data>\claude)에서 본 상위 폴더만 (2차 안전장치)
         foreach (var pat in new[] { "*Nubis*settings.json*", "*../settings.json*", @"*..\settings.json*" })
         {

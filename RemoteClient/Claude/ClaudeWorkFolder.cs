@@ -57,6 +57,32 @@ internal static partial class ClaudeWorkFolder
     /// </summary>
     internal const string UserPlugins = "plugins";
 
+    /// <summary>플러그인 폴더를 옮기거나 더하는 환경 변수 (CLI 2.1.331 로 확인). 뒤의 둘은 ; 로 여러 폴더를 적는다</summary>
+    private static readonly string[] PluginDirVariables = { "CLAUDE_CODE_PLUGIN_CACHE_DIR", "CLAUDE_CODE_PLUGIN_SEED_DIR", "CLAUDE_CODE_PLUGIN_DIRS" };
+
+    /// <summary>
+    /// 환경 변수로 정한 플러그인 폴더 (없으면 빈 목록). 기본 위치(<see cref="UserPlugins"/>)를 대신하지 않고 더한다 — 영구 변수가 아니면 claude 에 넘어가지 않아 기본 위치를 쓴다.
+    /// CLI 처럼 맨 앞의 ~ 는 홈 폴더, 상대 경로는 작업 폴더 기준
+    /// </summary>
+    internal static List<string> EnvPluginDirs(string workDir)
+    {
+        var dirs = new List<string>();
+        foreach (var name in PluginDirVariables)
+        {
+            var value = Environment.GetEnvironmentVariable(name) ?? "";
+            foreach (var part in name == PluginDirVariables[0] ? new[] { value } : value.Split(Path.PathSeparator))
+            {
+                var dir = part.Trim();
+                if (dir.Length == 0) continue;
+                if (dir == "~" || dir.StartsWith("~/", StringComparison.Ordinal) || dir.StartsWith(@"~\", StringComparison.Ordinal))
+                    dir = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) + dir[1..];
+                try { dirs.Add(Path.TrimEndingDirectorySeparator(Path.GetFullPath(dir, Path.GetFullPath(workDir)))); }
+                catch (Exception ex) when (ex is ArgumentException or NotSupportedException or IOException) { }   // 경로가 아닌 값 — claude 도 열지 못한다
+            }
+        }
+        return Unique(dirs);
+    }
+
     /// <summary>믿을 수 없는 경로 목록 (비어 있으면 정상)</summary>
     public static List<string> Concerns(string dataDir, string workDir)
     {
@@ -71,7 +97,7 @@ internal static partial class ClaudeWorkFolder
     {
         using var memo = CheckMemo.Begin();
         DataDirGuard.StartProbes(WorkFiles.Append(".claude").Select(n => Path.Combine(workDir, n))
-            .Concat(userConfigDir == null ? Array.Empty<string>() : UserFiles.Concat(UserDirs).Append(UserPlugins).Select(n => Path.Combine(userConfigDir, n))));
+            .Concat(userConfigDir == null ? Array.Empty<string>() : UserFiles.Concat(UserDirs).Append(UserPlugins).Select(n => Path.Combine(userConfigDir, n)).Concat(EnvPluginDirs(workDir))));
         var open = new List<string>();
         foreach (var dir in new[] { dataDir, workDir }) if (DataDirGuard.CanOthersWrite(dir)) open.Add(dir);
         // 확인을 남길 수 있는 조건(DataDirTrust.MarkReviewed)과 같은 범위 — 프로필 폴더를 쓰면 공통 폴더까지. 다르면 고를 수 없는 "읽고 시작" 을 권하게 된다
@@ -110,7 +136,7 @@ internal static partial class ClaudeWorkFolder
         }
         else if (unknown)
             unverified.AddRange(files.Where(f => IsProjectSettings(workDir, f) && RunsCode(f)));   // 폴더 리디렉션된 기본 위치
-        return new Result(Unique(open), Unique(unverified.Except(open, StringComparer.OrdinalIgnoreCase)), UserConfigConcerns(userConfigDir), strict || unknown);
+        return new Result(Unique(open), Unique(unverified.Except(open, StringComparer.OrdinalIgnoreCase)), Unique(UserConfigConcerns(userConfigDir).Concat(userConfigDir == null ? new() : PluginDirConcerns(EnvPluginDirs(workDir)))), strict || unknown);
     }
 
     /// <summary>
@@ -227,6 +253,19 @@ internal static partial class ClaudeWorkFolder
         var own = RealPath(dir) + "\\";
         open.AddRange(w.Unreadable.Concat(plugins.Unreadable).Where(p => !(RealPath(p) + "\\").StartsWith(own, StringComparison.OrdinalIgnoreCase)));
         return Unique(open);
+    }
+
+    /// <summary>환경 변수로 정한 플러그인 폴더에서 지금 다른 사용자가 고칠 수 있는 것 (<see cref="UserConfigConcerns"/> 와 같은 규칙. 기본 플러그인 폴더의 몫을 쓰지 않게 따로 훑는다)</summary>
+    private static List<string> PluginDirConcerns(List<string> dirs)
+    {
+        var open = dirs.Where(d => !DataDirGuard.CanEnter(d)).ToList();
+        var roots = dirs.Except(open).Where(Directory.Exists).ToList();
+        if (roots.Count == 0) return open;
+        var w = Walk(roots, skimBulky: true, skillDepth: 3);
+        open.AddRange(w.Found.Where(OthersCanChange));
+        var own = roots.Select(r => RealPath(r).TrimEnd('\\') + "\\").ToList();
+        open.AddRange(w.Unreadable.Where(p => !own.Any(o => (RealPath(p) + "\\").StartsWith(o, StringComparison.OrdinalIgnoreCase))));
+        return open;
     }
 
     /// <summary>

@@ -121,7 +121,7 @@ public static partial class ReadOnlyCommands
         "stat" => OptionValues(a, "c", "", "format", "printf").All(NotWide),
         "find" => !a.Where((x, i) => At(a, i - 1) == "-printf").Any(x => WideFormatRx.IsMatch(x)),
         "ls" or "ll" or "du" => OptionValues(a, "", "", "time-style").All(NotWide),
-        "docker" or "podman" => !a.Any(x => x.Contains("{{", StringComparison.Ordinal) && WideFormatRx.IsMatch(x)),
+        "docker" or "podman" => a.All(x => !x.Contains("{{", StringComparison.Ordinal) || (NotWide(x) && DockerTemplateOk(x))),
         "jq" => !a.Any(x => x.Contains("strf", StringComparison.Ordinal) && WideFormatRx.IsMatch(x)),
         "ps" or "dpkg-query" => !a.Any(x => WideColumnRx.IsMatch(x)),
         "numfmt" => !a.Any(x => WideFormatRx.IsMatch(x)) && OptionValues(a, "", "", "padding").All(Small),
