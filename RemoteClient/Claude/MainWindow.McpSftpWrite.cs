@@ -151,6 +151,7 @@ public partial class MainWindow
         var ct = McpRequest.Token;
         var targets = new[] { t.Label };
         var c = await Task.Run(() => { ct.ThrowIfCancellationRequested(); return OpenSftpClient(t); }, ct);
+        using var cut = SshSocket.AbortIfStalledAfter(c, ct);   // 취소했는데 멈춘 서버가 놓아주지 않으면 이 연결을 끊는다 (연결 닫기까지)
         try
         {
             (TInfo Info, string What, string Note) inspected;
