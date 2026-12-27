@@ -31,13 +31,6 @@ public static partial class ImportMerge
     /// <summary>가져온 줄의 공인 · 사설 IP 짝. Private = null 이면 주소가 하나뿐인 줄 (Public = 그 주소). PublicFirst = 공인 IP 를 접속 주소로 고른 줄</summary>
     private readonly record struct IpPair(string Public, string? Private, bool PublicFirst);
 
-    /// <summary>비교용 주소 (소문자, IPv6 는 줄인 표기로)</summary>
-    private static string IpKey(string? address)
-    {
-        var s = (address ?? "").Trim();
-        return s.Contains(':') && IPAddress.TryParse(s, out var ip) ? ip.ToString() : s.ToLowerInvariant();
-    }
-
     private static IpPair PairOf(ImportedHost h)
     {
         var address = IpKey(SplitHostPort(h.Address).Host);
@@ -45,8 +38,6 @@ public static partial class ImportMerge
         if (h.PublicIp is { } pb && IsValidAddress(pb)) return new IpPair(IpKey(pb), address, false);
         return new IpPair(address, null, false);
     }
-
-    private static string PortKey(string ip, int port) => ip + "|" + port.ToString(System.Globalization.CultureInfo.InvariantCulture);
 
     /// <summary>
     /// 가져온 줄에서 여러 서버가 함께 쓰는 공인 IP 를 뺀다: 같은 공인 IP 가 사설 IP 가 다른 여러 줄에 있거나, 목록의 다른 서버가 이미 쓰는 주소.
@@ -135,11 +126,10 @@ public static partial class ImportMerge
         {
             if (h.PublicPort == null || WrittenPort(h) is not { } outer || Listed(p.Public, outer, e => !IsOtherServer(e, p, h.Name))) return null;
             var name = CleanText(h.Name).Trim();
-            bool SameName(HostEntry e) => name.Length > 0 && e.Label.Trim().Equals(name, StringComparison.OrdinalIgnoreCase);
             if ((h.PublicPort == true ? h.PrivatePort : outer) is not { } inner)
             {
                 if (serverRows[p.Private + "|" + p.Public] > 1) return null;
-                var same = users.GetValueOrDefault(p.Private!)?.Where(e => e.Protocol == InferProtocol(h) && SiteOf(e).Ip == p.Public && SameName(e)).Take(2).ToList();
+                var same = users.GetValueOrDefault(p.Private!)?.Where(e => e.Protocol == InferProtocol(h) && SiteOf(e).Ip == p.Public && (IsNamed(e, name) || (IsUnnamed(h) && IsUnnamed(e.Label)))).Take(2).ToList();
                 return same is { Count: 1 } && !Collides(h, p, same[0].Port) ? same[0].Port : null;
             }
             var proto = InferProtocol(h with { Port = inner });
@@ -150,13 +140,13 @@ public static partial class ImportMerge
             {
                 if (e.Protocol != proto) return false;
                 var site = SiteOf(e).Ip;
-                return site == p.Public || (site.Length == 0 && (SameName(e) ? oneName : oneSite && sharedIp && IsAddressName(name, h.Address)));
+                return site == p.Public || (site.Length == 0 && (IsNamed(e, name) ? oneName : oneSite && sharedIp && IsAddressOnly(h)));
             }) ? inner : null;
         }
-        // 사설 IP 로 접속하는 줄의 서버가 목록에 이미 공인 IP · 외부 포트로만 등록돼 있는가 (이름까지 같을 때만)
+        // 사설 IP 로 접속하는 줄의 서버가 목록에 이미 공인 IP · 외부 포트로만 등록돼 있는가 (이름이 같거나, 호스트의 이름이 이 줄의 사설 IP 일 때만)
         bool ListedByOuter(ImportedHost h, IpPair p) => !p.PublicFirst && h.OuterPort is { } outer && !ListedByPrivate(h, p)
             && Listed(p.Public, outer, e => e.Protocol == InferProtocol(h) && Addresses(e).All(a => IpKey(a) == p.Public)
-                && CleanText(h.Name).Trim() is { Length: > 0 } name && e.Label.Trim().Equals(name, StringComparison.OrdinalIgnoreCase));
+                && (IsNamed(e, CleanText(h.Name)) || NamedPrivateIp(e) == p.Private));
         // 외부 포트로 접속하는 줄인가 (마지막 조건 = 목록에 이미 이 공인 IP · 포트로만 등록된 서버: NAT 표의 한 줄만 다시 가져옴)
         bool IsNatRow(ImportedHost h, IpPair p) => h.PublicPort != false && WrittenPort(h) is { } port
             && !rowPorts.IsShared(PortKey(p.Public, port)) && !Listed(p.Public, port, e => IsOtherServer(e, p, h.Name)) && !ListedByPrivate(h, p) && ListedByInner(h, p, true) == null
@@ -240,8 +230,8 @@ public static partial class ImportMerge
     private static bool IsOtherServer(HostEntry e, IpPair p, string? name)
     {
         var own = Addresses(e).Select(IpKey).ToList();
-        if (own.Contains(p.Private!)) return false;
-        var sameName = CleanText(name).Trim() is { Length: > 0 } n && e.Label.Trim().Equals(n, StringComparison.OrdinalIgnoreCase);
+        if (own.Contains(p.Private!) || NamedPrivateIp(e) == p.Private) return false;
+        var sameName = IsNamed(e, CleanText(name));
         return own.All(a => a == p.Public) ? !p.PublicFirst && !sameName : !p.PublicFirst || !sameName;
     }
 
@@ -271,8 +261,6 @@ public static partial class ImportMerge
     private static Site KnownSite(HostEntry e) =>
         SiteOf(e) is { Ip.Length: > 0 } site ? site : IsPublicIp(IpKey(e.PrimaryAddress)) ? new Site(IpKey(e.PrimaryAddress), false) : Site.Unknown;
 
-    internal static bool IsPublicIp(string address) => IPAddress.TryParse(address, out var ip) && !WinRmPolicy.IsPrivateOrLocal(ip);
-
     /// <summary>목록 호스트의 공인 IP (접속에 쓰는 값, 없으면 가져올 때 구별용으로 남긴 값)</summary>
     private static Site SiteOf(HostEntry e) =>
         e.HasPublicIp ? new Site(IpKey(e.PublicIp), false)
@@ -289,8 +277,8 @@ public static partial class ImportMerge
         if (site.Ip.Length == 0) return false;
         var own = SiteOf(e).Ip;
         if (site.Shared && own.Length > 0) return own != site.Ip;
-        var sameName = e.Label.Trim().Equals(name.Trim(), StringComparison.OrdinalIgnoreCase);
-        return site.Shared ? !sameName && !IsAddressName(name, address) : !e.IsCloud && own.Length > 0 && !sameName && own != site.Ip;
+        var sameName = IsNamed(e, name);
+        return site.Shared ? !sameName && !IsUnnamed(name) && !IsAddressName(name, address) : !e.IsCloud && own.Length > 0 && !sameName && own != site.Ip;
     }
 
     /// <summary>
@@ -303,11 +291,16 @@ public static partial class ImportMerge
         var site = SiteOf(host);
         // 점프 서버가 어느 곳의 것인지 몰라 맞추지 못한 줄은 공인 IP 가 없어도 이미 등록된 서버일 수 있다
         if (site.Ip.Length == 0)
-            return unknownJump && index.Candidates(host, samePublic: false) is { Count: > 0 } same ? UnknownSite(same[0]) : null;
+        {
+            if (!unknownJump || index.Candidates(host, samePublic: false) is not { Count: > 0 } same) return null;
+            likelySame = IsUnnamed(host.Label) && same.Any(e => IsUnnamed(e.Label));   // 둘 다 이름이 없으면 다시 가져온 같은 줄일 수 있다
+            return UnknownSite(same[0]);
+        }
         foreach (var e in index.Candidates(host, samePublic: false))
-            if (host.Label.Length > 0 && e.Label.Trim().Equals(host.Label, StringComparison.OrdinalIgnoreCase) && IsOtherSite(site, host.Label, host.Address, e))
+            if ((IsNamed(e, host.Label) || (IsUnnamed(host.Label) && IsUnnamed(e.Label))) && IsOtherSite(site, host.Label, host.Address, e))
             {
                 likelySame = true;
+                if (IsUnnamed(host.Label)) return L.F("목록의 '{0}' 와 사설 IP 는 같고 공인 IP 가 다른데 둘 다 이름이 없습니다. 같은 서버일 수 있으니 다른 서버일 때만 등록하세요.", e.DisplayName);
                 return L.F("목록의 '{0}' 와 이름·사설 IP 가 같고 공인 IP 만 다릅니다. 같은 서버일 수 있으니 다른 서버일 때만 등록하세요.", e.DisplayName);
             }
         foreach (var e in index.Candidates(host, samePublic: false))

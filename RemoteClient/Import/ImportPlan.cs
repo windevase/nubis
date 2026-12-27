@@ -83,6 +83,8 @@ public sealed class ImportRow : INotifyPropertyChanged
     public string Message { get; }
     /// <summary>점프 서버로 연결될 호스트 (ImportedHost · HostEntry, 찾지 못했으면 null)</summary>
     internal object? JumpTarget { get; init; }
+    /// <summary>JumpTarget 이 목록의 사설 IP 가 같은 배스천 가운데 하나라 목록의 호스트와 짝지을 때 쓰지 않음 — 등록할 때도 미리보기와 같게</summary>
+    internal bool JumpTwins { get; init; }
     /// <summary>점프 서버가 될 표의 줄 (목록에서 찾았거나 없으면 null). 표기가 가리키는 줄이 중복 줄이면 그 대신 등록되는 줄</summary>
     internal ImportRow? JumpRow { get; set; }
     /// <summary>점프 서버가 될 목록의 호스트 (표의 줄을 거치면 null — JumpRow). 표기가 중복 줄을 가리켜도 그 줄과 이름 · 주소가 같은 호스트가 목록에 있으면 그 호스트</summary>

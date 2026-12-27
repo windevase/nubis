@@ -2,6 +2,7 @@
   "점프 서버 '{0}' 가 다른 지점의 것일 수 있습니다. 같은 지점의 점프 서버가 맞을 때만 등록하세요.": "Jump host '{0}' may belong to another site. Add this row only if it is the right jump host for the same site.",
   "표의 점프 서버가 목록의 '{0}' 와 이름이 다르고 주소만 같습니다.": "The table's jump host matches '{0}' in your list by address only; the names differ.",
   "표의 '{0}' 는 이름이 다르고 주소만 같아 다른 지점의 서버일 수 있으므로 갱신하지 않습니다.": "The table's '{0}' matches by address only and the names differ, so it may be another site's server. This host is not updated.",
+  "목록의 '{0}' 와 사설 IP 는 같고 공인 IP 가 다른데 둘 다 이름이 없습니다. 같은 서버일 수 있으니 다른 서버일 때만 등록하세요.": "'{0}' in your list has the same private IP but a different public IP, and neither has a name. It may be the same server, so add it only if it is a different one.",
   "표의 '{0}' 줄은 이름이 없고 주소만 같아 다른 지점의 서버일 수 있으므로 갱신하지 않습니다.": "The table's '{0}' row has no name and matches by address only, so it may be another site's server. This host is not updated.",
   "표에 적은 점프 서버 '{0}' 가 이 서버와 같은 지점의 것인지 확인할 수 없습니다.": "It isn't certain that the table's jump host '{0}' belongs to the same site as this server.",
   "표에 적은 점프 서버 '{0}' 를 찾지 못했습니다 (RDP 연결에는 쓰지 않고 어느 지점의 서버인지 볼 때만 씁니다).": "The table's jump host '{0}' was not found (it is not used for RDP connections, only to tell which site the server belongs to).",
