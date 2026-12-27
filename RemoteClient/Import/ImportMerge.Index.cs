@@ -15,8 +15,11 @@ public static partial class ImportMerge
         public void Add(string address, int port)
         {
             _hosts.Add(address);
-            _hostPorts.Add(address + "|" + port.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            AddPort(address, port);
         }
+
+        /// <summary>포트까지 적은 점프 서버만 찾게 (여러 서버가 함께 쓰는 주소)</summary>
+        public void AddPort(string address, int port) => _hostPorts.Add(address + "|" + port.ToString(System.Globalization.CultureInfo.InvariantCulture));
 
         public bool Contains(string host, int? port) =>
             port == null ? _hosts.Contains(host) : _hostPorts.Contains(host + "|" + port.Value.ToString(System.Globalization.CultureInfo.InvariantCulture));
@@ -119,11 +122,13 @@ public static partial class ImportMerge
     }
 
     /// <summary>점프 서버 찾기: 목록의 이름 → 주소(·포트). SSH 호스트만. site = 이 점프 서버를 거칠 줄의 공인 IP ("" = 모름)</summary>
-    private static HostEntry? ResolveJump(string spec, string site, SshLookup ssh)
+    private static JumpPick ResolveJump(string spec, string site, SshLookup ssh)
     {
-        if (ssh.ByLabel(spec, site, out var found)) return found;
+        if (ssh.ByLabel(spec, site, out var found, out var here)) return new JumpPick(found, here, false);
         var (host, port) = ParseJumpSpec(spec);
-        return host.Length == 0 ? null : ssh.ByLabel(host, site, out found) ? found : ssh.ByAddress(host, port, site);
+        if (host.Length == 0) return default;
+        return ssh.ByLabel(host, site, out found, out here) ? new JumpPick(found, here, false)
+            : ssh.ByAddress(host, port, site, out found, out here) ? new JumpPick(found, here, IsPrivateIp(host)) : default;
     }
 
     /// <summary>
@@ -180,12 +185,12 @@ public static partial class ImportMerge
             }
         }
 
-        /// <summary>key 가 있으면 true — 어느 곳의 것인지 정할 수 없으면 value 는 null</summary>
-        public bool TryFind(string key, string site, out T? value)
+        /// <summary>key 가 있으면 true — 어느 곳의 것인지 정할 수 없으면 value 는 null. sameSite = 찾는 쪽과 공인 IP 까지 같은 값이 있음</summary>
+        public bool TryFind(string key, string site, out T? value, out bool sameSite)
         {
-            value = null;
+            (value, sameSite) = (null, false);
             if (!_first.TryGetValue(key, out var f)) return false;
-            if (site.Length > 0 && _bySite.TryGetValue(key + "\n" + site, out var here)) f = here;
+            if (site.Length > 0 && _bySite.TryGetValue(key + "\n" + site, out var here)) (f, sameSite) = (here, true);
             value = f.Ambiguous ? null : f.Value;
             return true;
         }
@@ -213,9 +218,11 @@ public static partial class ImportMerge
             }
         }
 
-        public bool ByLabel(string label, string site, out HostEntry? host) => _label.TryFind(label.Trim(), site, out host);
+        public bool ByLabel(string label, string site, out HostEntry? host, out bool sameSite) => _label.TryFind(label.Trim(), site, out host, out sameSite);
 
-        public HostEntry? ByAddress(string host, int? port, string site) =>
-            _addr.TryFind(port is { } p ? PortKey(host, p) : host, site, out var h) ? h : null;
+        public HostEntry? ByAddress(string host, int? port, string site) => ByAddress(host, port, site, out var h, out _) ? h : null;
+
+        public bool ByAddress(string host, int? port, string site, out HostEntry? found, out bool sameSite) =>
+            _addr.TryFind(port is { } p ? PortKey(host, p) : host, site, out found, out sameSite);
     }
 }

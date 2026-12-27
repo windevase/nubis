@@ -156,7 +156,14 @@ public static partial class ImportMerge
                 importedJump.Add("a:" + PortKey(hidden, pp), KnownSite(h), h);
             }
         }
-        SshLookup? existingSsh = null;
+        // 사설 IP 로 등록하는 줄도 공인 IP · 외부 포트로 적은 점프 서버("1.1.1.1:10022")가 될 수 있다
+        foreach (var (h, _) in jumpRows)
+        {
+            if (h.OuterPort is not { } outer || SiteOf(h).Ip is not { Length: > 0 } ip) continue;
+            addrs.AddPort(ip, outer);
+            importedJump.Add("a:" + PortKey(ip, outer), KnownSite(h), h);
+        }
+        var existingSsh = new SshLookup(existing, sharedIps);
         var keptJump = new HashSet<object>(ReferenceEqualityComparer.Instance);    // 점프가 남는 가져온 줄
         var usedAsJump = new HashSet<object>(ReferenceEqualityComparer.Instance);  // 다른 줄의 점프 서버가 된 호스트
         foreach (var e in existing.Where(x => x.Protocol == Protocol.Ssh))
@@ -166,6 +173,17 @@ public static partial class ImportMerge
         }
         // 기존 목록 대조용 색인 (줄마다 목록 전체를 훑지 않게 — 수백~수천 대 가져오기)
         var index = new ExistingIndex(existing, sharedIps);
+
+        // 점프 서버는 표 전체를 보고 고른다 (여러 지점의 줄이 같은 배스천을 가리키면 어느 지점의 것인지 모른다)
+        var picks = new JumpPick[list.Count];
+        var jumpSites = new JumpSites(origins, sharedIps);
+        for (var i = 0; i < list.Count; i++)
+        {
+            var spec = CapMetadata(list[i].JumpHost).Trim();
+            if (spec.Length == 0 || AddressError(list[i]) != null || InferProtocol(list[i]) != Protocol.Ssh || !CanResolveJump(spec, names, addrs)) continue;
+            picks[i] = ResolveJumpTarget(spec, KnownSite(list[i]).Ip, importedJump, existingSsh);
+            jumpSites.Add(picks[i], KnownSite(list[i]).Ip);
+        }
 
         // 1) 줄마다 오류 · 점프 서버 · 앞 줄과의 중복을 먼저 정하고
         var lines = new List<PlanLine>(list.Count);
@@ -190,11 +208,11 @@ public static partial class ImportMerge
                 else jumpCandidate = true;
             }
 
-            var target = jumpCandidate ? ResolveJumpTarget(jumpSpec, KnownSite(h).Ip, importedJump, ref existingSsh, existing, sharedIps) : null;
-            var otherSites = jumpCandidate && target == null;
+            var target = jumpCandidate ? picks[i].Target : null;
+            var otherSites = jumpCandidate && (target == null || jumpSites.IsDoubtful(picks[i], KnownSite(h).Ip));
             if (target is ImportedHost t)
             {
-                otherSites = IsOtherJumpSite(t, FindListed(t, index, d));
+                otherSites |= IsOtherJumpSite(t, FindListed(t, index, d));
                 var (ta, tp) = SplitHostPort(t.Address);
                 var targetKey = Key(Protocol.Ssh, ta, t.Port ?? tp ?? d.SshPort) + "|";
                 // 공인 IP 가 적히지 않은 줄은 같은 주소의 어느 줄과도 중복이다 — 둘 중 먼저 나온 줄이 등록된다
