@@ -96,6 +96,14 @@ public static partial class ReadOnlyCommands
         return !rx.IsMatch("..") && !rx.IsMatch(".");
     }
 
+    /// <summary>
+    /// 접기 전 경로의 어느 조각이든 와일드카드가 .. 이나 . 로 펼쳐질 수 있다 (.? · .* · .[.]). dash 와 bash 5.1 이하는 실제로 펼친다 —
+    /// NormalizeSecretPath 는 이것을 보통 이름으로 보고 뒤의 .. 과 함께 지워, /var/log/.?/../etc 를 /var/log/etc 로 읽는다 (실제로는 /etc).
+    /// 접은 경로에는 흔적이 남지 않으므로 GlobShapeOk 와 따로 적힌 글자를 본다. 앞의 cd 폴더에는 와일드카드가 없다 (NextShCwd)
+    /// </summary>
+    private static bool GlobClimbs(string raw) => raw.IndexOfAny(GlobChars) >= 0 && raw.Split('/').Any(p =>
+        p.Length > 0 && p[0] is '.' or '[' && p.IndexOfAny(GlobChars) >= 0 && (GlobMayBe(p, "..") || GlobMayBe(p, ".")));
+
     private static bool IsUnderVarLog(string n) => n == "/var/log" || n.StartsWith("/var/log/", StringComparison.Ordinal);
 
     private static bool LinuxLocationOk(string n)
@@ -137,7 +145,7 @@ public static partial class ReadOnlyCommands
         if (raw is "-" or "/dev/null") return true;   // 표준 입력 · 버리는 곳
         if (raw.Length == 0) return false;
         var n = LinuxResolve(raw, cwd);
-        if (n.Length == 0 || SecretPathHit(n, windows: false) || !GlobShapeOk(n) || ReachesAutomount(raw, cwd)) return false;
+        if (n.Length == 0 || SecretPathHit(n, windows: false) || !GlobShapeOk(n) || GlobClimbs(raw) || ReachesAutomount(raw, cwd)) return false;
         // 장치 · 끝나지 않는 파일(/sys/kernel/tracing/trace_pipe · trace_p*). sftp_read 는 명령 글자를 보는 규칙(EndlessSourceRx)을 거치지 않으므로 여기서 본다.
         // 링크 뒤의 .. 는 글자대로 접히지 않아 접기 전 경로도 본다
         if (n.StartsWith('/') && (ReachesDevice(n, quotedClose: true) || ReachesDevice(raw, cwd, quotedClose: true))) return false;
@@ -171,7 +179,7 @@ public static partial class ReadOnlyCommands
     private static bool RecursiveAllowedLinux(string raw, string? cwd)
     {
         var n = LinuxResolve(raw, cwd);
-        return n.StartsWith('/') && IsUnderVarLog(n) && !SecretPathHit(n, windows: false) && GlobShapeOk(n);
+        return n.StartsWith('/') && IsUnderVarLog(n) && !SecretPathHit(n, windows: false) && GlobShapeOk(n) && !GlobClimbs(raw);
     }
 
     // ---------------------------------------------------------------- sh: 내용을 읽는 명령의 인자 분류
