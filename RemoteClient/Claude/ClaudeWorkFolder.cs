@@ -123,8 +123,9 @@ internal static class ClaudeWorkFolder
             real.Where(r => !typedReal.Any(t => Same(t, r.Dir))).ToList());
     }
 
-    /// <summary>링크·정션·subst 드라이브를 푼 실제 경로. 아직 없는 폴더면 있는 상위 폴더까지만 푼다</summary>
+    /// <summary>링크·정션·subst 드라이브를 푼 실제 경로 (폴더 · 파일). 아직 없으면 있는 상위 폴더까지만 푼다</summary>
     internal static string RealPath(string path) =>
+        File.Exists(path) ? DataDirTrust.KeyOf(McpHelpers.FinalPath(Path.GetFullPath(path))) :
         DataDirTrust.KeyOf(Path.Combine(McpHelpers.FinalPath(ClaudeGuard.ExistingParent(path, out var below)), below));
 
     /// <summary>
@@ -164,7 +165,7 @@ internal static class ClaudeWorkFolder
 
     private static bool Exists(string path) => File.Exists(path) || Directory.Exists(path);
 
-    /// <summary>링크·정션은 가리키는 곳의 권한이 보이므로, 링크를 바꿔치기할 수 있는지는 링크가 놓인 폴더로 본다</summary>
+    /// <summary>링크·정션은 링크 자신과 가리키는 곳(DataDirGuard.CanOthersWrite)에 더해, 링크를 바꿔치기할 수 있는지 링크가 놓인 폴더도 본다</summary>
     private static bool OthersCanChange(string path) =>
         DataDirGuard.CanOthersWrite(path) || (IsLink(path) && Path.GetDirectoryName(path) is { } parent && DataDirGuard.CanOthersWrite(parent));
 
@@ -181,35 +182,49 @@ internal static class ClaudeWorkFolder
     private static List<string> UserConfigConcerns(string? dir)
     {
         if (dir == null || !Directory.Exists(dir)) return new();
-        return UserFiles.Concat(UserDirs).Select(n => Path.Combine(dir, n)).Prepend(dir).Where(p => Exists(p) && DataDirGuard.CanOthersWrite(p)).ToList();
+        var open = UserFiles.Select(n => Path.Combine(dir, n)).Prepend(dir).Where(p => Exists(p) && OthersCanChange(p)).ToList();
+        // 스킬 하나만 링크로 둔 것(skills\x → D:\shared\x)도 읽힌다. 링크는 따로 훑어, 이 폴더에 파일이 많아도 다 보지 못한 것을 링크 탓으로 알리지 않는다
+        foreach (var path in UserDirs.SelectMany(n => Walk(Path.Combine(dir, n), out _, followLinks: false)))
+        {
+            if (OthersCanChange(path)) { open.Add(path); continue; }
+            if (!IsLink(path) || !Directory.Exists(path)) continue;
+            open.AddRange(Walk(path, out var tooMany).Where(OthersCanChange));
+            if (tooMany) open.Add(path);
+        }
+        return Unique(open);
     }
 
     /// <summary>
     /// claude 가 작업 폴더에서 스스로 읽는 것: CLAUDE.md · CLAUDE.local.md · .mcp.json 과 .claude 아래 모든 파일·폴더 (설정 · 훅 스크립트 · rules · skills · commands · agents).
-    /// 링크·정션은 따라가지 않고 그 자체를 넣는다
+    /// 링크·정션은 그 자체와 가리키는 곳의 내용을 모두 넣는다
     /// </summary>
     private static List<string> AutoLoaded(string workDir, out bool tooMany) =>
         WorkFiles.Select(n => Path.Combine(workDir, n)).Where(Exists).Concat(Walk(Path.Combine(workDir, ".claude"), out tooMany)).ToList();
 
-    /// <summary>폴더와 그 아래 모든 파일·폴더. 개수가 한도를 넘거나 읽을 수 없는 폴더가 있으면 tooMany</summary>
-    private static List<string> Walk(string root, out bool tooMany)
+    /// <summary>
+    /// 폴더와 그 아래 모든 파일·폴더 (위쪽부터). 개수가 한도를 넘거나 읽을 수 없는 폴더가 있으면 tooMany.
+    /// claude 는 링크·정션 안의 것도 읽으므로 따라간다 (같은 곳은 한 번만). 다른 사용자가 바꿀 수 있는 링크는 그것만으로 알릴 것이라 안을 열지 않는다
+    /// </summary>
+    private static List<string> Walk(string root, out bool tooMany, bool followLinks = true)
     {
         tooMany = false;
         var found = new List<string>();
-        var pending = new Stack<string>();
-        pending.Push(root);
-        while (pending.TryPop(out var path))
+        var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (Directory.Exists(root) && !IsLink(root)) visited.Add(RealPath(root));
+        var pending = new Queue<string>();
+        pending.Enqueue(root);
+        while (pending.TryDequeue(out var path))
         {
             if (File.Exists(path)) { found.Add(path); continue; }
             if (!Directory.Exists(path)) continue;
             if (found.Count + pending.Count > MaxFiles) { tooMany = true; break; }
             found.Add(path);
-            if (IsLink(path)) continue;
+            if (IsLink(path) && (!followLinks || OthersCanChange(path) || !visited.Add(RealPath(path)))) continue;
             try
             {
                 var entries = Directory.EnumerateFileSystemEntries(path).Take(MaxFiles + 1).ToList();
                 tooMany |= entries.Count > MaxFiles;
-                foreach (var e in entries) pending.Push(e);
+                foreach (var e in entries) pending.Enqueue(e);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { tooMany = true; }   // 읽을 수 없으면 믿지 않는다
         }
