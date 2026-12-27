@@ -266,7 +266,7 @@ public static partial class ReadOnlyCommands
         foreach (var raw in operands)
         {
             var n = NormalizeSecretPath(raw, windows);
-            if (n.Length == 0 || !IsRootedSecretPath(n)) return false;
+            if (n.Length == 0 || !IsRootedSecretPath(n) || (!windows && GlobClimbs(raw))) return false;
             if (n.IndexOfAny(GlobChars) >= 0)
             {
                 // 마지막 이름만 와일드카드일 때 그 위 폴더를 본다 (/var/log/*.log → /var/log). 폴더 이름 자리의 와일드카드는 판단 불가
