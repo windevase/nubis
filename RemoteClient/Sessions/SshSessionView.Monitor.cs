@@ -303,7 +303,7 @@ public sealed partial class SshSessionView
             cmd.CommandTimeout = TimeSpan.FromSeconds(10);
             var cap = new CappedProbeOutput(ServerStats.MaxOutputChars);
             void Cancel() { try { cmd.CancelAsync(); } catch { } }
-            var exec = StartCommand(cmd);
+            var exec = SshCommandStart.Run(cmd);
             var outTask = Task.Run(() => cap.Drain(cmd.OutputStream, ServerStats.MaxOutputChars, Cancel));
             var errTask = Task.Run(() => cap.Drain(cmd.ExtendedOutputStream, 4096, Cancel));
             try
@@ -326,25 +326,6 @@ public sealed partial class SshSessionView
         catch (Exception ex)
         {
             return (null, L.F("서버 상태를 읽지 못했습니다: {0}", FirstLine(ex.Message) ?? ex.GetType().Name));
-        }
-    }
-
-    /// <summary>SshCommand 가 안에 들고 있는 작업 (SSH.NET 내부 필드 — 이름이 바뀌면 null 이고 로그만 한 줄 남는다)</summary>
-    private static readonly System.Reflection.FieldInfo? CommandTaskField =
-        typeof(SshCommand).GetField("_tcs", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
-
-    /// <summary>
-    /// ExecuteAsync 를 부른다. 채널을 여는 중 탭이 닫히거나 응답이 없으면 Task 를 돌려주지 못하고 던지는데, 안에 만들어 둔 작업은 남아 cmd 를 해제할 때
-    /// ObjectDisposedException 으로 끝난다 — 아무도 보지 않아 오류 로그에 "버려진 작업의 예외" 로 남으므로 여기서 본 것으로 한다 (예외는 그대로 던진다)
-    /// </summary>
-    internal static Task StartCommand(SshCommand cmd)
-    {
-        try { return cmd.ExecuteAsync(); }
-        catch
-        {
-            if (CommandTaskField?.GetValue(cmd) is TaskCompletionSource<object> abandoned)
-                _ = abandoned.Task.ContinueWith(t => _ = t.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
-            throw;
         }
     }
 

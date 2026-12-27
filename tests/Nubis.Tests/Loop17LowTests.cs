@@ -185,7 +185,7 @@ public class Loop17MonitorTests
         }
     }
 
-    private static SshCommand Command()
+    internal static SshCommand Command()
     {
         var ctor = typeof(SshCommand).GetConstructors(Any).Single();
         return (SshCommand)ctor.Invoke([DispatchProxy.Create(ctor.GetParameters()[0].ParameterType, typeof(FakeSsh)), "true", Encoding.UTF8]);
@@ -198,7 +198,10 @@ public class Loop17MonitorTests
         Assert.Throws<TimeoutException>(() => { _ = start(cmd); });   // 예외는 그대로 나온다
     }
 
-    private static int Unobserved(Func<SshCommand, Task> start)
+    private static int Unobserved(Func<SshCommand, Task> start) => Unobserved(() => Fail(start));
+
+    /// <summary>fail 을 다섯 번 부른 뒤 아무도 보지 않은 SshCommand 예외의 수</summary>
+    internal static int Unobserved(Action fail)
     {
         var count = 0;
         void Seen(object? s, UnobservedTaskExceptionEventArgs e)
@@ -211,7 +214,7 @@ public class Loop17MonitorTests
         try
         {
             // 다른 스레드에서 — 이 스레드의 스택에 남은 참조가 수거를 막지 않게
-            var t = new Thread(() => { for (var i = 0; i < 5; i++) Fail(start); });
+            var t = new Thread(() => { for (var i = 0; i < 5; i++) fail(); });
             t.Start();
             t.Join();
             for (var i = 0; i < 3; i++) { GC.Collect(); GC.WaitForPendingFinalizers(); }
@@ -223,7 +226,7 @@ public class Loop17MonitorTests
     [Fact]
     public void 채널을_열지_못한_명령은_버려진_예외를_남기지_않는다()
     {
-        Assert.NotEqual(0, Unobserved(c => c.ExecuteAsync()));   // SSH.NET 이 스스로 고치면 여기서 알게 된다 — 그때는 StartCommand 를 지운다
-        Assert.Equal(0, Unobserved(SshSessionView.StartCommand));
+        Assert.NotEqual(0, Unobserved(c => c.ExecuteAsync()));   // SSH.NET 이 스스로 고치면 여기서 알게 된다 — 그때는 SshCommandStart 를 지운다
+        Assert.Equal(0, Unobserved(SshCommandStart.Run));
     }
 }

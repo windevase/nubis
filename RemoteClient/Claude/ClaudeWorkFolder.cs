@@ -57,19 +57,23 @@ internal static partial class ClaudeWorkFolder
     /// </summary>
     internal const string UserPlugins = "plugins";
 
+    /// <summary>플러그인 하나의 폴더에서 훅 · MCP 서버를 정하는 파일</summary>
+    private static readonly string[] PluginFiles = { @"hooks\hooks.json", @".claude-plugin\plugin.json", ".mcp.json" };
+
     /// <summary>플러그인 폴더를 옮기거나 더하는 환경 변수 (CLI 2.1.331 로 확인). 뒤의 둘은 ; 로 여러 폴더를 적는다</summary>
     private static readonly string[] PluginDirVariables = { "CLAUDE_CODE_PLUGIN_CACHE_DIR", "CLAUDE_CODE_PLUGIN_SEED_DIR", "CLAUDE_CODE_PLUGIN_DIRS" };
 
     /// <summary>
-    /// 환경 변수로 정한 플러그인 폴더 (없으면 빈 목록). 기본 위치(<see cref="UserPlugins"/>)를 대신하지 않고 더한다 — 영구 변수가 아니면 claude 에 넘어가지 않아 기본 위치를 쓴다.
+    /// 환경 변수(사용자 설정 파일의 env 포함)로 정한 플러그인 폴더 (없으면 빈 목록). 기본 위치(<see cref="UserPlugins"/>)를 대신하지 않고 더한다 — 영구 변수가 아니면 claude 에 넘어가지 않아 기본 위치를 쓴다.
     /// CLI 처럼 맨 앞의 ~ 는 홈 폴더, 상대 경로는 작업 폴더 기준
     /// </summary>
-    internal static List<string> EnvPluginDirs(string workDir)
+    /// <param name="userConfigDir">이 사용자 설정 폴더의 settings.json 의 env 에 적은 것도 더한다 — claude 가 시작할 때 환경 변수로 쓴다 (작업 폴더 설정의 env 에 적은 이 변수들은 쓰지 않는다). null 이면 환경 변수만</param>
+    internal static List<string> EnvPluginDirs(string workDir, string? userConfigDir = null)
     {
         var dirs = new List<string>();
-        foreach (var name in PluginDirVariables)
+        var values = PluginDirVariables.Select(n => (Name: n, Value: Environment.GetEnvironmentVariable(n) ?? ""));
+        foreach (var (name, value) in userConfigDir == null ? values : values.Concat(SettingsPluginDirs(userConfigDir)))
         {
-            var value = Environment.GetEnvironmentVariable(name) ?? "";
             foreach (var part in name == PluginDirVariables[0] ? new[] { value } : value.Split(Path.PathSeparator))
             {
                 var dir = part.Trim();
@@ -81,6 +85,25 @@ internal static partial class ClaudeWorkFolder
             }
         }
         return Unique(dirs);
+    }
+
+    /// <summary>사용자 설정 파일의 env 에 적은 플러그인 폴더 변수. 읽을 수 없거나 JSON 이 아니면 claude 도 쓰지 못하므로 없는 것으로 본다</summary>
+    private static List<(string Name, string Value)> SettingsPluginDirs(string userConfigDir)
+    {
+        var found = new List<(string, string)>();
+        try
+        {
+            var path = Path.Combine(userConfigDir, UserFiles[0]);
+            if (!DataDirGuard.CanEnter(path) || !File.Exists(path) || new FileInfo(path).Length > MaxFileBytes) return found;
+            using var doc = ParseJson(path);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object || !doc.RootElement.TryGetProperty("env", out var env) || env.ValueKind != JsonValueKind.Object) return found;
+            foreach (var p in env.EnumerateObject())   // Windows 의 환경 변수 이름은 대소문자를 가리지 않는다
+                if (p.Value.ValueKind == JsonValueKind.String && PluginDirVariables.FirstOrDefault(n => n.Equals(p.Name, StringComparison.OrdinalIgnoreCase)) is { } name)
+                    found.Add((name, p.Value.GetString()!));
+        }
+        // InvalidOperationException: 짝 없는 서로게이트가 든 문자열
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException or ArgumentException or NotSupportedException) { }
+        return found;
     }
 
     /// <summary>믿을 수 없는 경로 목록 (비어 있으면 정상)</summary>
@@ -98,6 +121,8 @@ internal static partial class ClaudeWorkFolder
         using var memo = CheckMemo.Begin();
         DataDirGuard.StartProbes(WorkFiles.Append(".claude").Select(n => Path.Combine(workDir, n))
             .Concat(userConfigDir == null ? Array.Empty<string>() : UserFiles.Concat(UserDirs).Append(UserPlugins).Select(n => Path.Combine(userConfigDir, n)).Concat(EnvPluginDirs(workDir))));
+        var pluginDirs = userConfigDir == null ? new() : EnvPluginDirs(workDir, userConfigDir);   // 설정 파일이 꺼진 공유에 있으면 기다리므로 위의 확인을 모두 시작한 뒤에
+        DataDirGuard.StartProbes(pluginDirs);
         var open = new List<string>();
         foreach (var dir in new[] { dataDir, workDir }) if (DataDirGuard.CanOthersWrite(dir)) open.Add(dir);
         // 확인을 남길 수 있는 조건(DataDirTrust.MarkReviewed)과 같은 범위 — 프로필 폴더를 쓰면 공통 폴더까지. 다르면 고를 수 없는 "읽고 시작" 을 권하게 된다
@@ -136,7 +161,7 @@ internal static partial class ClaudeWorkFolder
         }
         else if (unknown)
             unverified.AddRange(files.Where(f => IsProjectSettings(workDir, f) && RunsCode(f)));   // 폴더 리디렉션된 기본 위치
-        return new Result(Unique(open), Unique(unverified.Except(open, StringComparer.OrdinalIgnoreCase)), Unique(UserConfigConcerns(userConfigDir).Concat(userConfigDir == null ? new() : PluginDirConcerns(EnvPluginDirs(workDir)))), strict || unknown);
+        return new Result(Unique(open), Unique(unverified.Except(open, StringComparer.OrdinalIgnoreCase)), Unique(UserConfigConcerns(userConfigDir).Concat(PluginDirConcerns(pluginDirs))), strict || unknown);
     }
 
     /// <summary>
@@ -159,6 +184,7 @@ internal static partial class ClaudeWorkFolder
 
     /// <summary>
     /// 링크·정션·subst 드라이브를 푼 실제 경로 (폴더 · 파일). 아직 없으면 있는 상위 폴더까지만 푼다. 링크가 네트워크로 가면 열지 않고 푼다.
+    /// 적힌 경로가 네트워크(UNC · 네트워크 드라이브)인데 제때 답하지 않으면 열지 않고 적힌 그대로 — 꺼진 공유를 열면 수십 초 동안 화면이 멈춘다 (그런 폴더는 점검이 따로 알린다).
     /// 끊긴 링크는 가리키는 자리의 경로다 — 거기에 새로 만들면 링크가 살아난다. 순환하는 링크는 받은 경로 그대로
     /// </summary>
     internal static string RealPath(string path)
@@ -168,7 +194,7 @@ internal static partial class ClaudeWorkFolder
         var end = full;
         if (NetworkLinkGuard.NetworkTarget(full, links: links, enter: p => { end = p; return true; }) is { } network) return DataDirTrust.KeyOf(network);
         end = DataDirTrust.KeyOf(end);
-        if (DataDirGuard.OnNetworkDrive(end) && !DataDirGuard.CanEnter(full)) return end;
+        if (DataDirGuard.OnNetwork(end) && !DataDirGuard.CanEnter(full)) return end;
         var real = File.Exists(full) ? RawPath.Final(full) : Path.Combine(RawPath.Final(ClaudeGuard.ExistingParent(full, out var below)), below);
         if (links.Count > 0 && DataDirTrust.KeyOf(real).Equals(full, StringComparison.OrdinalIgnoreCase))
         {
@@ -232,9 +258,10 @@ internal static partial class ClaudeWorkFolder
     internal static bool Accept(string workDir) => DataDirTrust.MarkReviewed(workDir);
 
     /// <summary>claude 가 쓰는 사용자 전체 설정 폴더 (CLAUDE_CONFIG_DIR 또는 ~/.claude)</summary>
-    internal static string UserConfigDir =>
-        Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR")?.Trim() is { Length: > 0 } dir ? dir
-            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".claude");
+    internal static string UserConfigDir => UserConfigDirIn(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
+
+    internal static string UserConfigDirIn(string home) =>
+        Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR")?.Trim() is { Length: > 0 } dir ? dir : Path.Combine(home, ".claude");
 
     /// <summary>
     /// 사용자 전체 설정에서 지금 다른 사용자가 고칠 수 있는 것. 스킬 하나만 링크로 둔 것(skills\x → D:\shared\x)도 읽히므로 링크 안까지 본다.
@@ -261,7 +288,9 @@ internal static partial class ClaudeWorkFolder
         var open = dirs.Where(d => !DataDirGuard.CanEnter(d)).ToList();
         var roots = dirs.Except(open).Where(Directory.Exists).ToList();
         if (roots.Count == 0) return open;
-        var w = Walk(roots, skimBulky: true, skillDepth: 3);
+        // 시작할 때 실행되는 것은 폴더가 아무리 많아도 빠지지 않게 먼저 본다
+        open.AddRange(roots.SelectMany(r => PluginFiles.Select(f => Path.Combine(r, f))).Where(p => DataDirGuard.CanEnter(p) && Exists(p) && OthersCanChange(p)));
+        var w = Walk(roots, skimBulky: true, skillDepth: 3, bulkyDepth: 1);
         open.AddRange(w.Found.Where(OthersCanChange));
         var own = roots.Select(r => RealPath(r).TrimEnd('\\') + "\\").ToList();
         open.AddRange(w.Unreadable.Where(p => !own.Any(o => (RealPath(p) + "\\").StartsWith(o, StringComparison.OrdinalIgnoreCase))));

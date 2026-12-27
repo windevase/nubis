@@ -59,7 +59,8 @@ internal static partial class ClaudeWorkFolder
     /// <param name="skimBulky"><see cref="BulkyDirs"/> 의 안은 얕게만 본다. roots 바로 아래는 이름이 같아도 스킬 · 명령 폴더라 다 본다.
     /// 내용을 확인할 목록에는 쓰지 않는다 — 거기 심어 둔 지침이 빠진다</param>
     /// <param name="skillDepth">스킬 폴더가 roots 의 몇 단계 아래인지 (.claude 를 통째로 볼 때는 .claude\skills\이름 = 2)</param>
-    private static Walked Walk(IReadOnlyCollection<string> roots, bool skimBulky = false, int skillDepth = 1)
+    /// <param name="bulkyDepth">skimBulky 를 roots 의 몇 단계 아래부터 적용할지. roots 가 플러그인 폴더 자체면 1 — 바로 아래의 node_modules 는 스킬이 아니다</param>
+    private static Walked Walk(IReadOnlyCollection<string> roots, bool skimBulky = false, int skillDepth = 1, int bulkyDepth = 2)
     {
         var tooMany = false;
         var found = new List<string>();
@@ -117,7 +118,7 @@ internal static partial class ClaudeWorkFolder
             if (entries.Count > MaxNames) tooMany = true;
             names += entries.Count;
 
-            var bulky = item.Bulky > 0 ? item.Bulky + 1 : skimBulky && item.Depth > 1 && BulkyDirs.Contains(Path.GetFileName(path)) ? 1 : 0;
+            var bulky = item.Bulky > 0 ? item.Bulky + 1 : skimBulky && item.Depth >= bulkyDepth && BulkyDirs.Contains(Path.GetFileName(path)) ? 1 : 0;
             var links = new List<string>();
             Group? rest = null;
             int nLinks = 0, nDirs = 0, nRisky = 0, nOther = 0;
@@ -135,7 +136,7 @@ internal static partial class ClaudeWorkFolder
                 var added = new Item(child, item.Depth == 0 && isDir ? 0 : item.Cost + 1 + place, item.Depth + 1, bulky, direct);
                 // 폴더 하나하나가 스킬이다. roots 바로 아래의 파일은 root 마다 한 묶음으로 따로 센다 — 파일이 많은 rules 와 스킬이 서로의 몫을 쓰지 않게
                 if (direct) { Add(rest ??= new Group(), added); continue; }
-                var own = item.Depth < skillDepth && isDir;
+                var own = bulky == 0 && item.Depth < skillDepth && isDir;   // 큰 폴더 안의 꾸러미는 스킬이 아니다
                 var to = own ? new Group() : bulky > 0 && item.Bulky == 0 ? group.Bulky ??= new Group() : group;
                 Add(to, added);
                 if (to != group) Wait(to);
