@@ -177,11 +177,12 @@ public static partial class ImportMerge
         /// <summary>
         /// 점프 서버의 키 — 표의 줄과 목록의 호스트가 같은 서버면 같은 값. 사설 · 공인 IP 가 같은 배스천 줄들은 한 줄만 등록되므로(나머지는 중복) 언제나 같은 키다:
         /// 그 가운데 하나가 이미 목록에 있으면 모두 그 호스트의 키를 쓴다 — 갈라지면 처음 가져올 때 보인 겹침 · 고객사 차이가 같은 표를 다시 가져올 때 보이지 않는다.
-        /// 저마다 다른 목록의 호스트와 맞은 줄은 이름으로 가려 연결하므로 다른 키다
+        /// 저마다 다른 목록의 호스트와 맞은 줄은 이름으로 가려 연결하므로 다른 키다. 목록의 호스트가 이 줄에 없는 공인 IP 를 알고 이름도 다르면(IsMaybeOtherBastion)
+        /// 이 표에서 등록된 배스천이 아니라 다른 지점의 것일 수 있어 그 키를 빌리지 않는다 — 빌리면 두 배스천이 하나로 보여, 주소로 적은 점프 서버를 의심하지 않게 된다
         /// </summary>
         private string KeyOf(ImportedHost h, out HostEntry? listed)
         {
-            listed = OwnListed(h) ?? _listedOf.GetValueOrDefault(RowKey(h));
+            listed = OwnListed(h) ?? (_listedOf.GetValueOrDefault(RowKey(h)) is { } lent && !IsMaybeOtherBastion(h, lent) ? lent : null);
             return listed != null ? ListedKey(listed.Id) : RowKey(h);
         }
 

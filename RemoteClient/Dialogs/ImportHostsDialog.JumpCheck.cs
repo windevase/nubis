@@ -5,9 +5,30 @@ using System.Windows;
 
 namespace Nubis;
 
-// 확인이 필요한 줄(ImportRow.NeedsCheck)의 합계 안내와, 점프 서버가 다른 지점의 것일 수 있는 줄을 등록하기 전의 확인
+// 창 아래의 합계와 확인이 필요한 줄(ImportRow.NeedsCheck)의 안내, 점프 서버가 다른 지점의 것일 수 있는 줄을 등록하기 전의 확인
 public partial class ImportHostsDialog
 {
+    /// <summary>창 아래의 합계와 등록할 것이 있는지. 갱신 수는 실제로 바뀌는 줄만 센다 — 등록 결과의 수와 같게 (갱신하지 않는 줄 · 값이 이미 같은 줄은 따로)</summary>
+    internal static (string Text, bool CanImport) SummaryFor(IReadOnlyList<ImportRow> rows, bool update)
+    {
+        // 한 번만 훑는다 (체크 하나 바꿀 때마다 불림)
+        int added = 0, updated = 0, same = 0, problems = 0;
+        foreach (var r in rows)
+        {
+            if (r.Status is ImportStatus.Duplicate or ImportStatus.Invalid) problems++;
+            else if (!r.IsSelected) continue;
+            else if (r.Status == ImportStatus.New) added++;
+            else if (r.ChangesAnything) updated++;
+            else same++;
+        }
+        var text = L.F("새 호스트 {0}개 추가", added);
+        if (!update && updated + same > 0) text += " · " + L.F("이미 있는 호스트 {0}개 건너뜀", updated + same);
+        if (update && updated > 0) text += " · " + L.F("이미 있는 호스트 {0}개 갱신", updated);
+        if (update && same > 0) text += " · " + L.F("이미 있는 호스트 {0}개 바뀌는 값 없음", same);
+        if (problems > 0) text += " · " + L.F("중복·오류 {0}개 제외", problems);
+        return (text, added > 0 || (update && updated > 0));
+    }
+
     /// <summary>창 아래에 보일 안내: 고르지 않은 확인 필요 줄 · 고른 줄 가운데 다른 지점의 점프 서버에 연결될 수 있는 줄의 개수 (없으면 "")</summary>
     internal static string AttentionFor(IReadOnlyList<ImportRow> rows)
     {
