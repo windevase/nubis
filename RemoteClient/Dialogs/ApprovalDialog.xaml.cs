@@ -94,6 +94,15 @@ public partial class ApprovalDialog : Window
             EnsureTopmost();
             // 사용자가 돌아왔으므로 작업 표시줄 깜박임을 멈춘다 (모달이라 소유 창 대신 이 창이 활성화돼 TIMERNOFG 로는 안 멈출 수 있음)
             if (Owner != null) StopFlash(Owner);
+            // 다른 모달 창에 막혀 있는데 작업 표시줄 단추 · Alt+Tab 으로 이 창을 골랐다 — 누를 수 없는 이 창이 답해야 할 창을 가리므로 그 창에 넘긴다.
+            // 활성화를 처리하는 중에 다른 창을 활성화하지 않게 한 박자 늦춘다
+            Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Input, () =>
+            {
+                var hwnd = new System.Windows.Interop.WindowInteropHelper(this).Handle;
+                if (!IsActive || AnswerableOver(hwnd) is not { } modal) return;
+                modal.Activate();
+                PlaceBelowModal(hwnd);
+            });
         };
         Deactivated += (_, _) => Lock();
         Closed += (_, _) => timer.Stop();
@@ -129,14 +138,20 @@ public partial class ApprovalDialog : Window
 
     private static void PlaceBelowModal(IntPtr hwnd)
     {
-        if (IsWindowEnabled(hwnd) || Application.Current == null) return;   // 그사이 닫혔다
+        if (AnswerableOver(hwnd) is { } modal)
+            SetWindowPos(hwnd, new System.Windows.Interop.WindowInteropHelper(modal).Handle, 0, 0, 0, 0, KeepPlace);
+    }
+
+    /// <summary>hwnd 를 비활성으로 만든 모달 창 — 지금 답할 수 있는 창. hwnd 가 막혀 있지 않으면(그 창이 닫혔으면) null</summary>
+    private static Window? AnswerableOver(IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero || IsWindowEnabled(hwnd) || Application.Current == null) return null;
         foreach (Window w in Application.Current.Windows)
         {
             var h = new System.Windows.Interop.WindowInteropHelper(w).Handle;
-            if (h == IntPtr.Zero || h == hwnd || !w.IsVisible || !IsWindowEnabled(h)) continue;   // 지금 답할 수 있는 창은 모달 창뿐이다
-            SetWindowPos(hwnd, h, 0, 0, 0, 0, KeepPlace);
-            return;
+            if (h != IntPtr.Zero && h != hwnd && w.IsVisible && IsWindowEnabled(h)) return w;   // 막히지 않은 창은 모달 창뿐이다
         }
+        return null;
     }
 
     [System.Runtime.InteropServices.DllImport("user32.dll")]
@@ -252,8 +267,13 @@ public partial class ApprovalDialog : Window
             dlg.MarkRisky();
         }
         if (owner.WindowState == WindowState.Minimized) owner.WindowState = WindowState.Normal;
+        var ownerHwnd = new System.Windows.Interop.WindowInteropHelper(owner).Handle;
         if (owner.IsActive || owner.OwnedWindows.Cast<Window>().Any(w => w.IsActive))
-            owner.Activate();
+        {
+            // 계정 · OTP 창 같은 모달 창에 답하던 중이면 그 창을 활성인 채로 둔다 — WPF 는 이 창이 닫힐 때 지금의 활성 창으로 돌려주는데,
+            // 막혀 있는 메인 창을 활성화해 두면 이어 친 비밀번호가 메인 창의 칸에 그대로 보였다
+            if (AnswerableOver(ownerHwnd) == null) owner.Activate();
+        }
         else
         {
             // 사용자가 다른 프로그램에서 입력 중이면 키 입력을 빼앗지 않는다 — 창은 위에 띄우되 활성화하지 않고 작업 표시줄을 깜박인다
@@ -261,7 +281,13 @@ public partial class ApprovalDialog : Window
             Flash(owner);
         }
         opened?.Invoke(dlg);
-        return dlg.ShowDialog() == true;
+        var active = false;
+        dlg.Closing += (_, _) => active = dlg.IsActive;
+        var ok = dlg.ShowDialog() == true;
+        // 다른 프로그램을 쓰는 동안 떴던 창은 닫힐 때 돌려줄 활성 창이 없고 메인 창은 막혀 있어, 답할 창이 남아 있어도 포커스가 사라진다 — 그 창으로 넘긴다.
+        // 이 창(또는 메인 창)이 활성이었을 때만: 사용자가 다른 프로그램에 있으면(요청 취소로 닫힘 등) 앞으로 끌어오지 않는다
+        if ((active || owner.IsActive) && owner.IsVisible) AnswerableOver(ownerHwnd)?.Activate();
+        return ok;
     }
 
     /// <summary>
