@@ -1,5 +1,3 @@
-using System.IO;
-using System.Runtime.CompilerServices;
 using Nubis;
 using Xunit;
 
@@ -54,14 +52,17 @@ public class Loop10SessionsTests
     [InlineData("u@web:~$ \n", false)]
     public void SSH_상태_줄(string screen, bool expected) => Assert.Equal(expected, TerminalCwd.IsShellWaiting(screen));
 
-    private static string Here([CallerFilePath] string path = "") => path;
-
-    [Fact]
-    public void SSH_탭은_상태_줄만_넓힌다()
+    [Theory]
+    [InlineData("root@web(prod):~# ")]
+    [InlineData("u@web ~/x (main)> ")]
+    [InlineData("PS HKLM:\\> ")]
+    public void SSH_탭은_상태_줄만_넓힌다(string screen)
     {
-        var info = File.ReadAllText(Path.Combine(Path.GetDirectoryName(Here())!, "..", "..", "RemoteClient", "Sessions", "SshSessionView.Info.cs"));
-        Assert.Contains("var atPrompt = TerminalCwd.IsShellWaiting(screen);", info);
-        Assert.Matches(@"IsAtIdentifiedPromptAsync\(\) =>[^;]*TerminalCwd\.IsRemoteShellPrompt\(", info);
+        Assert.Equal((true, Waiting), SshSessionView.PromptState(screen));
+        Assert.False(TerminalCwd.IsRemoteShellPrompt(screen));   // 자동 승인 조건 (IsAtIdentifiedPromptAsync)
+        var (atPrompt, line) = SshSessionView.PromptState(screen + "make");
+        Assert.False(atPrompt);
+        Assert.DoesNotContain(Waiting, line);
     }
 
     // ---------- f-02: 명령이 git 꼬리를 바꿔도 앞 명령의 출력을 이번 결과로 보지 않는다 ----------

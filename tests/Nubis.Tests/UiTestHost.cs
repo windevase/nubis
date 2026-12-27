@@ -29,6 +29,7 @@ internal static class UiTestHost
     [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern IntPtr CreateDesktop(string name, IntPtr device, IntPtr devmode, int flags, uint access, IntPtr sa);
     [DllImport("user32.dll", SetLastError = true)] private static extern bool SetThreadDesktop(IntPtr desktop);
+    [DllImport("user32.dll")] private static extern IntPtr GetActiveWindow();
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern IntPtr CreateThread(IntPtr sa, nuint stack, ThreadProc start, IntPtr arg, uint flags, out uint id);
@@ -75,13 +76,14 @@ internal static class UiTestHost
     public static void Run(Action<Clock> body) => Ui.Value.Invoke(() =>
     {
         var clock = new Clock();
-        var saved = TypingActivity.Now;
+        var (saved, front) = (TypingActivity.Now, ApprovalDialog.ForegroundWindow);
+        ApprovalDialog.ForegroundWindow = GetActiveWindow;   // 따로 만든 데스크톱에는 전면 창이 없다 — 이 스레드의 활성 창을 전면으로 본다
         TypingActivity.Now = () => clock.Now;
         TypingActivity.EndFlow();
         // 앞 테스트가 Enter 로 창을 닫았으면 그 KEYUP 이 닫힌 창과 함께 사라져, WPF 가 다음 테스트의 첫 Enter 를 누르고 있던 키의 반복으로 본다
         typeof(KeyboardDevice).GetField("_previousKey", Any)!.SetValue(Keyboard.PrimaryDevice, Key.None);
         try { body(clock); }
-        finally { TypingActivity.EndFlow(); TypingActivity.Now = saved; }
+        finally { TypingActivity.EndFlow(); (TypingActivity.Now, ApprovalDialog.ForegroundWindow) = (saved, front); }
     });
 
     public sealed class Clock

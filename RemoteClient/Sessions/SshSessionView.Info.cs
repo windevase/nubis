@@ -23,7 +23,7 @@ public sealed partial class SshSessionView
         var screen = await _term.ReadPromptScreenAsync(8);
         var onCursor = TerminalCwd.CursorLineHasText(screen);
         var promptUser = onCursor ? TerminalCwd.PromptUser(screen) : null;
-        var atPrompt = TerminalCwd.IsShellWaiting(screen);
+        var (atPrompt, state) = PromptState(screen);
         lines.Add($"로그인 계정: {_authUser ?? _host.Username}");
         // 터미널에서 ssh 로 다른 서버에(docker exec 로 컨테이너에) 들어간 상태 — 보이는 폴더·사용자는 이 탭의 서버 것이 아니다
         if (CheckOtherHost(screen))
@@ -38,7 +38,7 @@ public sealed partial class SshSessionView
             var there = onCursor ? TerminalCwd.Resolve(screen, "~", null) : null;
             lines.Add(there != null ? $"현재 폴더: {there} ({where} 의 폴더, 프롬프트에서 읽은 값)" : MaybeBack ? "현재 폴더: 알 수 없음" : "현재 폴더: 알 수 없음 (다른 서버·컨테이너)");
             if (promptUser != null) lines.Add($"현재 셸 사용자: {promptUser}");
-            lines.Add(atPrompt ? "상태: 셸 프롬프트 (명령 입력 대기)" : "상태: 프롬프트가 보이지 않음 — 명령 실행 중이거나 프로그램·질문 화면일 수 있음");
+            lines.Add(state);
             return Finish();
         }
         var otherUser = OtherShellUser(screen);   // 셸의 사용자가 SFTP 패널의 사용자와 다름 (SshSessionView.User.cs)
@@ -70,13 +70,18 @@ public sealed partial class SshSessionView
         }
         lines.Add(cwd != null ? $"현재 폴더: {cwd} ({how})" : "현재 폴더: 알 수 없음 (프롬프트에 경로가 없고 셸이 알려주지 않음 — read_terminal 로 화면을 보거나 사용자 승인 후 pwd)");
 
-        lines.Add(atPrompt ? "상태: 셸 프롬프트 (명령 입력 대기)" : "상태: 프롬프트가 보이지 않음 — 명령 실행 중이거나 프로그램(vim·mysql 등)·질문(비밀번호 등) 화면일 수 있음");
+        lines.Add(state);
         if (_sftp is { IsOpen: true } panel)
             lines.Add($"SFTP 패널: {(panel.RunAs != null ? $"{panel.RunAs} 권한 (sudo)" : "로그인 계정")} · 홈 {panel.Home}");
         return Finish();
 
         string Finish() => string.Join("\n", lines.Select(McpHelpers.OneLine));   // 폴더·사용자 이름은 서버가 보낸 값 — 다른 줄을 꾸미지 못하게
     }
+
+    /// <summary>상태 줄 — 끝남 판정과 같은 답 (자동 승인 조건 <see cref="IsAtIdentifiedPromptAsync"/> 보다 넓다)</summary>
+    internal static (bool AtPrompt, string Line) PromptState(string screen) => TerminalCwd.IsShellWaiting(screen)
+        ? (true, "상태: 셸 프롬프트 (명령 입력 대기)")
+        : (false, "상태: 프롬프트가 보이지 않음 — 명령 실행 중이거나 프로그램(vim·mysql 등)·질문(비밀번호 등) 화면일 수 있음");
 
     /// <summary>
     /// 터미널이 지금 다른 서버·컨테이너 안에 있으면 그 이름 (한 줄로 정리, 60자까지), 아니면 null — send_to_terminal 의 승인 창·감사 로그용.
