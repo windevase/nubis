@@ -262,7 +262,6 @@ public class ReadOnlyLoop20Tests
     [InlineData("free -m | awk '/^Mem/ {printf \"%.1f%%\\n\", $3/$2*100}'")]
     [InlineData("df -h | awk '!seen[$1]++ {print substr($1,1,5), toupper($2), $NF, $(NF-1)}'")]
     [InlineData("jq '.a*100' /var/log/app.log")]
-    [InlineData("jq '.mem*1048576' /var/log/app.log")]
     [InlineData("jq 'select(.msg|test(\"^a.*\"))' /var/log/app.log")]
     [InlineData("jq '.msg|gsub(\"a\";\"b\")' /var/log/app.log")]
     public void 정상_awk_jq_printf_kubectl_은_자동(string cmd) => Assert.True(Sh(cmd), cmd);
@@ -314,6 +313,7 @@ public class ReadOnlyLoop20Tests
     [InlineData("jq -n '\"x\"|ascii_downcase*99999999'")]
     [InlineData("jq -n '\"x\"|.*9999999|.*9999999'")]
     [InlineData("jq '.a*.b' /var/log/app.log")]
+    [InlineData("jq '.mem*1048576' /var/log/app.log")]   // .mem 이 문자열이면 백만 번 되풀이한다 (26라운드: 네 자리까지만)
     public void 끝을_알_수_없는_awk_반복과_변수로_넘긴_곱은_승인_창(string cmd) => Assert.False(Sh(cmd), cmd);
 
     // 끝나고 안전하지만 좁은 문법 밖이라 승인 창으로 보낸다 (24라운드 결정: 문법을 넓히기보다 묻는다)

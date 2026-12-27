@@ -171,7 +171,7 @@ public static partial class ReadOnlyCommands
         return true;
     }
 
-    // ================================================================ 끝나지 않거나 메모리를 크게 잡는 jq 프로그램 (awk 는 .ShAwk)
+    // ================================================================ 끝나지 않거나 메모리를 크게 잡는 jq 프로그램 (배수를 세는 문법 검사는 .ShJq, awk 는 .ShAwk)
 
     /// <summary>끝나지 않을 수 있는 jq 함수: def(재귀) · repeat · while · until · range · 인자 있는 recurse. 필드 이름(.while)은 해당 없다</summary>
     private static readonly Regex JqEndlessRx = new(@"(?<![\w.$])(?:def|repeat|while|until|range)(?!\w)|(?<![\w.$])recurse\s*\(", RegexOptions.CultureInvariant | RegexOptions.Compiled);
@@ -184,30 +184,8 @@ public static partial class ReadOnlyCommands
 
     private static readonly Regex JqStringRx = new(@"""(?:[^""\\]|\\.)*""", RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
-    /// <summary>곱하는 한쪽이 짧은 수다 (.a * 100 · 1024 * .b). 1e9 · $n · .[1] 의 끝 숫자는 아니다</summary>
-    private static readonly Regex JqTimesRightRx = new(@"\G\*=?\s*(?<n>[0-9]{1,7})(?:\.[0-9]{1,6})?(?![\w.])", RegexOptions.CultureInvariant | RegexOptions.Compiled);
-    private static readonly Regex JqTimesLeftRx = new(@"(?<![\w.$])(?<n>[0-9]{1,7})(?:\.[0-9]{1,6})?\s*\z", RegexOptions.CultureInvariant | RegexOptions.Compiled);
-
-    /// <summary>
-    /// 되풀이 수를 알 수 없는 곱셈: 문자열은 변수 · 함수 결과로도 오므로("x" as $s|$s*$n · "x"|ascii_downcase*99999999) 모든 * 의 한쪽이
-    /// 짧은 수이고, 이어 곱한 수의 자릿수 합이 7 이하일 때만 통과한다
-    /// </summary>
-    private static bool JqUnknownRepeat(string x)
-    {
-        var digits = 0;
-        for (var i = x.IndexOf('*'); i >= 0; i = x.IndexOf('*', i + 1))
-        {
-            var m = JqTimesRightRx.Match(x, i);
-            if (!m.Success) m = JqTimesLeftRx.Match(x[..i]);
-            if (!m.Success || (digits += m.Groups["n"].Length) > 7) return true;
-        }
-        return false;
-    }
-
-    private static bool JqHugeProduct(string x) => JqHugeRepeatRx.IsMatch(x) || JqUnknownRepeat(x);
-
     private static bool JqHuge(string x) =>
         JqHugeCallRx.IsMatch(x) ||
-        JqHugeProduct(JqStringRx.Replace(x, "\"\"")) ||               // 문자열 안의 * 는 글자다 (test("^a.*"))
-        (x.Contains("\\(", StringComparison.Ordinal) && JqHugeProduct(x));   // "\(…)" 안은 다시 식이라 원문도 본다
+        JqHugeRepeatRx.IsMatch(JqStringRx.Replace(x, "\"\"")) ||               // 문자열 안의 * 는 글자다 (test("^a.*"))
+        (x.Contains("\\(", StringComparison.Ordinal) && JqHugeRepeatRx.IsMatch(x));   // "\(…)" 안은 다시 식이라 원문도 본다
 }
