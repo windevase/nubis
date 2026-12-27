@@ -234,6 +234,7 @@ internal sealed class TypingGuard
         var guard = new TypingGuard(TypingActivity.Now(), TypingActivity.Recent());
         var timer = new DispatcherTimer(DispatcherPriority.Input, window.Dispatcher) { Interval = TimeSpan.FromMilliseconds(100) };
         var pressed = new HashSet<Key>();
+        var earlyTouches = new HashSet<StylusDevice>();
         // 포커스가 창 자체에 있는 동안(잠긴 동안)에는 한글 조합이 시작되지 않게 — 조합 중이던 글자가 나중에 입력 칸으로 들어간다
         InputMethod.SetIsInputMethodEnabled(window, false);
         long Elsewhere() => TypingActivity.Recent(new WindowInteropHelper(window).Handle);
@@ -270,11 +271,17 @@ internal sealed class TypingGuard
             else if (wasLocked) Unlock();
         };
         window.PreviewTextInput += (_, e) => { if (guard.Locked) e.Handled = true; };
+        // 터치 · 펜의 탭은 뗄 때 마우스 누름이 되고 시각도 뗀 때다 — 닿은 때가 창을 보기 전이면 그 접촉에서 나온 누름을 버린다
+        window.PreviewStylusDown += (_, e) =>
+        {
+            if (guard.JustShown(TypingActivity.TypedAt(e.Timestamp))) earlyTouches.Add(e.StylusDevice);
+            else earlyTouches.Remove(e.StylusDevice);
+        };
         window.PreviewMouseDown += (_, e) =>
         {
             var clicked = TypingActivity.TypedAt(e.Timestamp);
             // 창을 보기 전에 누른 클릭은 버튼까지 가지 않게 한다 — 버튼의 Click 에서 막으면 IsCancel 버튼은 그래도 창을 닫는다
-            if (guard.JustShown(clicked)) { e.Handled = true; return; }
+            if (guard.JustShown(clicked) || (e.StylusDevice is { } touch && earlyTouches.Contains(touch))) { e.Handled = true; return; }
             if (!guard.Locked) return;
             guard.OnClick(clicked, Elsewhere());
             if (!guard.Locked) Unlock();
