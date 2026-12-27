@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using Xunit.Sdk;
 
 namespace Nubis.Tests;
@@ -14,6 +15,21 @@ internal static class TestEnvironment
     /// <summary>건너뛰어도 되는 환경이면 반환 (호출한 쪽은 바로 return). 건너뛸 수 없는 환경이면 예외</summary>
     internal static void CannotRun(string reason) =>
         CannotRun(reason, Environment.GetEnvironmentVariable(RequireVariable) == "1");
+
+    /// <summary>
+    /// RemoteClient 아래의 소스 파일 내용 — 화면 · 연결이 있어야 불리는 코드가 어떤 판정을 쓰는지 볼 때만 (동작으로 볼 수 있으면 그렇게 한다).
+    /// 빌드한 것만 옮겨 와 소스가 없으면 <see cref="CannotRun(string)"/> 뒤 null (부른 쪽은 바로 return). 소스는 있는데 그 파일만 없으면 예외
+    /// </summary>
+    internal static string? Source(params string[] parts) => Source(AppContext.BaseDirectory, Environment.GetEnvironmentVariable(RequireVariable) == "1", parts);
+
+    internal static string? Source(string from, bool required, params string[] parts)
+    {
+        for (var dir = new DirectoryInfo(from); dir != null; dir = dir.Parent)
+            if (File.Exists(Path.Combine(dir.FullName, "RemoteClient", "Nubis.csproj")))
+                return File.ReadAllText(Path.Combine([dir.FullName, "RemoteClient", .. parts]));
+        CannotRun("소스 트리가 없습니다: " + string.Join('/', parts), required);
+        return null;
+    }
 
     /// <summary>필수 여부를 인자로 받는 형태 — 프로세스 전체 환경 변수를 바꾸지 않고도 시험할 수 있다</summary>
     internal static void CannotRun(string reason, bool required)

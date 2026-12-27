@@ -25,6 +25,8 @@ internal sealed class KubeOutputMask
 
     private static readonly Regex UrlUser = new(@"://[^\s""'/?#]*@", RegexOptions.CultureInvariant);
     private static readonly Regex UrlAccount = new(@"://([^\s""'/?#]*)@[A-Za-z0-9.\-_:\[\]%\u0080-\uFFFF]*", RegexOptions.CultureInvariant);
+    // 계정에 ' 가 든 주소. 따옴표로 감싼 주소의 경계를 넘어 읽으므로, 저장된 계정에 ' 가 있을 때만 쓰고 저장된 것과 맞는 데까지만 가린다 (AccountEnd)
+    private static readonly Regex UrlQuotedAccount = new(@"://([^\s""/?#]*)@[A-Za-z0-9.\-_:\[\]%\u0080-\uFFFF]*", RegexOptions.CultureInvariant);
     // Go 의 주소 해석 오류는 비밀번호의 일부만 따로 찍기도 한다: invalid port ":S3r" after host · invalid URL escape "%xy"
     private static readonly Regex GoParts = new(@"(invalid port|invalid URL escape) (?:""(?:[^""\\]|\\.)*""|\S+)", RegexOptions.CultureInvariant);
     // 잘린 자리에 걸친 줄이 이보다 짧으면 줄째 버린다. 길면(한 줄짜리 출력) 비밀번호 조각이 있을 수 있는 만큼만
@@ -40,6 +42,8 @@ internal sealed class KubeOutputMask
     // 위 두 곳에 든 계정의 길이 — 출력의 계정을 그 길이까지만 풀어 본다
     private readonly HashSet<int> _accountLengths = new();
     private int _longestAccount;
+    // 저장된 계정에 ' 가 있는가
+    private bool _quoteInAccount;
     // 이미 본 노드 (참조 기준 — YamlNode 의 Equals 는 값을 재귀로 비교한다). 별칭을 겹쳐 쓰면 같은 노드를 지수로 다시 만난다.
     // 스칼라는 어느 키의 값인지에 따라 주소로 볼지가 달라져 (x: &u "a:pw@h" … server: *u) 두 경우를 따로 센다
     private readonly HashSet<YamlNode> _seenNodes = new(ReferenceEqualityComparer.Instance), _seenServers = new(ReferenceEqualityComparer.Instance);
@@ -66,10 +70,14 @@ internal sealed class KubeOutputMask
     public string Output(string text)
     {
         if (_tooMany) return text.Contains('@') ? TooManyText : text;
-        text = Replace(text, _urls);
-        return _accountLengths.Count == 0 ? text : UrlAccount.Replace(text, m =>
-            AccountEnd(m.Value, 3, 3 + m.Groups[1].Length) is var end and > 0 ? $"://{Hidden}{m.Value[end..]}" : m.Value);
+        text = MaskQuoted(Replace(text, _urls));
+        return _accountLengths.Count == 0 ? text : UrlAccount.Replace(text, MaskAccount);
     }
+
+    private string MaskQuoted(string text) => _quoteInAccount ? UrlQuotedAccount.Replace(text, MaskAccount) : text;
+
+    private string MaskAccount(Match m) =>
+        AccountEnd(m.Value, 3, 3 + m.Groups[1].Length) is var end and > 0 ? $"://{Hidden}{m.Value[end..]}" : m.Value;
 
     /// <summary>
     /// 저장된 계정이 끝나는 @ 의 자리 (없으면 -1). 주소 뒤에 @ 가 든 글자가 공백 없이 이어지면(<c>http://토큰@호스트,admin@corp.com</c>) 마지막 @ 가
@@ -180,7 +188,7 @@ internal sealed class KubeOutputMask
     {
         if (text.Length == 0) return text;
         if (_tooMany) return TooManyText;
-        if (_urls.Count > 0) text = GoParts.Replace(Replace(Replace(text, _urls), _pieces), $"$1 \"{Hidden}\"");
+        if (_urls.Count > 0) text = GoParts.Replace(Replace(MaskQuoted(Replace(text, _urls)), _pieces), $"$1 \"{Hidden}\"");
         return UrlUser.Replace(text, $"://{Hidden}@");
     }
 
@@ -311,6 +319,7 @@ internal sealed class KubeOutputMask
     private string Remember(string account)
     {
         _accountLengths.Add(account.Length);
+        _quoteInAccount |= account.Contains("%27");   // Encode 가 ' 를 쓰는 모양
         _longestAccount = Math.Max(_longestAccount, account.Length);
         return account;
     }

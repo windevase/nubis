@@ -1,7 +1,5 @@
 using System;
-using System.IO;
 using System.Linq;
-using System.Runtime.CompilerServices;
 using Nubis;
 using Xunit;
 
@@ -59,16 +57,14 @@ public class Loop9SessionsTests
         Assert.False(TerminalCwd.IsPromptLine(prompt));
     }
 
-    private static string Here([CallerFilePath] string path = "") => path;
-
     /// <summary>로컬 · Kubernetes 탭: 끝남 판정만 넓히고, 자동 승인에 넘기는 값은 전과 같은 좁은 판정이다</summary>
     [Fact]
     public void 로컬_탭은_끝남_판정만_넓힌다()
     {
-        var sessions = Path.Combine(Path.GetDirectoryName(Here())!, "..", "..", "RemoteClient", "Sessions");
-        var local = File.ReadAllText(Path.Combine(sessions, "LocalTerminalView.cs"));
+        if (TestEnvironment.Source("Sessions", "LocalTerminalView.cs") is not { } local
+            || TestEnvironment.Source("Sessions", "K8sSessionView.cs") is not { } k8s) return;
         Assert.Matches(@"IsAtPromptAsync\(\) =>[^;]*TerminalCwd\.IsPowerShellPromptLine\(", local);
         Assert.Matches(@"IsAtIdentifiedPromptAsync\(\) =>[^;]*TerminalCwd\.PowerShellCwdAtCursor\(", local);
-        Assert.Contains("IsAtIdentifiedPromptAsync() => _term.IsAtIdentifiedPromptAsync()", File.ReadAllText(Path.Combine(sessions, "K8sSessionView.cs")));
+        Assert.Contains("IsAtIdentifiedPromptAsync() => _term.IsAtIdentifiedPromptAsync()", k8s);
     }
 }
