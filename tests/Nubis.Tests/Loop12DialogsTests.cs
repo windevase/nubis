@@ -37,6 +37,7 @@ public class Loop12DialogsTests
 
         /// <summary>앱의 창이 스레드 안에서 활성이어도 전면은 다른 프로그램</summary>
         public bool InFront;
+        public IntPtr Handle => _w.Handle;
         public bool Active => GetActiveWindow() == _w.Handle;
         public void Pick() { SetActiveWindow(_w.Handle); Pump(); Assert.True(Active); }
         /// <summary>
@@ -76,6 +77,71 @@ public class Loop12DialogsTests
         from input in new[] { "없음", "아래에 남음", "아래에서 닫힘", "위에 떠 있음" }
         from how in input == "위에 떠 있음" ? new[] { "취소" } : new[] { "거부", "실행", "취소" }
         select new object[] { at, input, how };
+
+    // ---------- 앱의 WPF 가 아닌 창 (RDP 전체 화면) ----------
+
+    /// <summary>
+    /// 23라운드 a-01: RDP 컨트롤의 전체 화면 창(UIMainClass)은 이 프로세스의 것이지만 WPF 창 목록에 없다. 답한 뒤 그 창으로 돌아가야 하고 뒤에 있던 다른 프로그램이 덮으면 안 된다
+    /// </summary>
+    [Theory]
+    [InlineData("없음", "거부")]
+    [InlineData("없음", "실행")]
+    [InlineData("없음", "취소")]
+    [InlineData("위에 떠 있음", "취소")]
+    public void RDP_전체_화면에서_답하면_전체_화면으로_돌아간다(string input, string how) => Run(clock => WithOwner(clock, (owner, other) =>
+    {
+        using var full = new HwndSource(new HwndSourceParameters("전체 화면") { Width = 1200, Height = 800, WindowStyle = unchecked((int)0x90000000) });
+        for (var i = 0; i < 2; i++)   // 잇달아 온 승인 요청도 같다
+        {
+            SetActiveWindow(full.Handle);
+            Pump();
+            Assert.False(owner.IsActive);
+            Ask(owner, other, d =>
+            {
+                Assert.False(d.ShowActivated);   // 원격 화면에 치던 키를 빼앗지 않는다
+                Assert.Equal(full.Handle, GetActiveWindow());
+                Assert.True(Above(full.Handle, H(owner)), "메인 창이 전체 화면을 덮었습니다");
+                if (input == "위에 떠 있음")
+                {
+                    SetActiveWindow(H(d));
+                    WithDialog<AuthPromptDialog, string[]?>(() => AuthPromptDialog.Ask(owner, "root@db-01", Otp), otp =>
+                    {
+                        other.Behind(otp);
+                        SetActiveWindow(H(otp));
+                        d.Close();
+                        Pump();
+                        otp.Close();
+                    });
+                    return;
+                }
+                if (how != "취소") SetActiveWindow(H(d));
+                Pump();
+                if (how == "거부") Click(Descendants(d).OfType<Button>().First(b => b.IsCancel));
+                else if (how == "실행") Click(Field<Button>(d, "OkButton"));
+                else d.Close();
+            });
+            Assert.False(other.Active, "뒤에 있던 다른 프로그램이 앞으로 나왔습니다");
+            Assert.Equal(full.Handle, GetActiveWindow());
+            Assert.True(Above(full.Handle, H(owner)), "메인 창이 전체 화면을 덮었습니다");
+        }
+    }, _ => { }));
+
+    [Fact]
+    public void 승인_창이_떠_있는_동안_전체_화면이_끝났으면_메인_창으로_간다() => Run(clock => WithOwner(clock, (owner, other) =>
+    {
+        var full = new HwndSource(new HwndSourceParameters("전체 화면") { Width = 1200, Height = 800, WindowStyle = unchecked((int)0x90000000) });
+        SetActiveWindow(full.Handle);
+        Pump();
+        Ask(owner, other, d =>
+        {
+            SetActiveWindow(H(d));
+            full.Dispose();
+            Pump();
+            Click(Descendants(d).OfType<Button>().First(b => b.IsCancel));
+        });
+        Assert.False(other.Active, "뒤에 있던 다른 프로그램이 앞으로 나왔습니다");
+        Assert.True(owner.IsActive);
+    }, _ => { }));
 
     [Theory]
     [MemberData(nameof(Table))]
@@ -199,8 +265,22 @@ public class Loop12DialogsTests
             Assert.Equal(WindowState.Normal, owner.WindowState);
             Assert.False(d.ShowActivated);
             Assert.True(other.Active);
+            Assert.True(Above(other.Handle, H(owner)), "되살아난 메인 창이 쓰던 프로그램을 덮었습니다");   // 23라운드 j-03
         });
     }, other => Assert.True(other.Active)));
+
+    [DllImport("user32.dll")] private static extern IntPtr GetTopWindow(IntPtr h);
+    [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr h, int cmd);
+    /// <summary>a 가 b 보다 위에 있나 (Z 순서)</summary>
+    private static bool Above(IntPtr a, IntPtr b)
+    {
+        for (var h = GetTopWindow(IntPtr.Zero); h != IntPtr.Zero; h = GetWindow(h, 2 /* GW_HWNDNEXT */))
+        {
+            if (h == a) return true;
+            if (h == b) return false;
+        }
+        throw new InvalidOperationException("창이 없습니다");
+    }
 
     private static void WithOwner(Clock clock, Action<Window, Other> act, Action<Other> after)
     {
