@@ -36,6 +36,23 @@ public static partial class ReadOnlyCommands
     };
 
     /// <summary>
+    /// lsof -D 는 장치 캐시 파일을 만들거나 고친다 (-Db경로 · -Du경로, 묶음 -nDb경로 포함). 값의 글자(-iUDP · -uDOMAIN · -FpcD · -sUDP:Idle)는 옵션이 아니다.
+    /// -o · -s · -L 등은 뒤가 숫자 등이 아니면 값 없이 묶음이 이어지므로(-oDb경로) 계속 본다
+    /// </summary>
+    private static bool LsofDeviceCache(string x)
+    {
+        if (!IsShortOpt(x)) return false;
+        for (var k = 1; k < x.Length; k++)
+        {
+            if (x[k] == 'D') return true;
+            var rest = x[(k + 1)..];
+            if ("cdFipu".Contains(x[k]) && rest.Length > 0 && rest[0] is not ('-' or '+')) return false;
+            if (x[k] == 's' && (rest.StartsWith("TCP:", StringComparison.Ordinal) || rest.StartsWith("UDP:", StringComparison.Ordinal))) return false;
+        }
+        return false;
+    }
+
+    /// <summary>
     /// systemd 도구(systemctl·hostnamectl·timedatectl·localectl·loginctl)의 원격 대상 지정: -H/--host 는 이 서버의 ssh 키로
     /// 다른 서버에 접속하고, -M/--machine 은 다른 컨테이너를 대상으로 한다. getopt 라 하위 명령 뒤에 와도 적용되므로 위치와 관계없이 거부
     /// </summary>
