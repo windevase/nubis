@@ -18,6 +18,7 @@ public class Loop10DialogsTests
     [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr h, int cmd);
     [DllImport("user32.dll")] private static extern IntPtr GetFocus();
     [DllImport("user32.dll")] private static extern IntPtr SetActiveWindow(IntPtr h);
+    [DllImport("user32.dll")] private static extern IntPtr GetActiveWindow();
     [DllImport("user32.dll")] private static extern bool IsWindowEnabled(IntPtr h);
     [DllImport("user32.dll")] private static extern bool PostMessage(IntPtr h, int msg, IntPtr w, IntPtr l);
 
@@ -33,6 +34,16 @@ public class Loop10DialogsTests
             if (h == H(lower)) return false;
         }
         throw new InvalidOperationException("창을 찾지 못했습니다");
+    }
+
+    /// <summary>
+    /// 사용자가 창을 골라 활성이 된 상태를 만든다. Window.Activate(SetForegroundWindow)는 포그라운드 잠금에 걸리면 아무 일도 하지 않아 PC 상태에 따라 결과가 다르다 —
+    /// SetActiveWindow 는 같은 스레드의 창이면 늘 된다
+    /// </summary>
+    private static void Pick(IntPtr h)
+    {
+        SetActiveWindow(h);
+        Assert.Equal(h, GetActiveWindow());
     }
 
     /// <summary>실제로 포커스를 가진 창에 키를 넣는다 (사용자가 이어서 친 키가 가는 곳)</summary>
@@ -117,13 +128,13 @@ public class Loop10DialogsTests
     {
         // 앱의 창이 아닌 창이 활성 — 승인 창은 활성화하지 않고 뜬다
         var other = new HwndSource(new HwndSourceParameters("다른 프로그램") { Width = 100, Height = 100, WindowStyle = unchecked((int)0x90000000) });
-        SetActiveWindow(other.Handle);
+        Pick(other.Handle);
         Pump();
         Assert.False(otp.IsActive);
         Approve(owner, d =>
         {
             Assert.False(d.IsActive);
-            d.Activate();
+            Pick(H(d));
             other.Dispose();
             Pump();
             Assert.True(d.IsActive);
@@ -135,7 +146,7 @@ public class Loop10DialogsTests
     public void 다른_프로그램을_쓰는_동안_승인_창이_취소로_닫히면_입력_창을_앞으로_끌어오지_않는다() => Run(clock => WithOtp(clock, (owner, search, otp, box) =>
     {
         using var other = new HwndSource(new HwndSourceParameters("다른 프로그램") { Width = 100, Height = 100, WindowStyle = unchecked((int)0x90000000) });
-        SetActiveWindow(other.Handle);
+        Pick(other.Handle);
         Pump();
         Approve(owner, d => { Assert.False(d.IsActive); d.Close(); });
         Assert.False(otp.IsActive);
@@ -176,7 +187,9 @@ public class Loop10DialogsTests
             {
                 WithDialog<AuthPromptDialog, string[]?>(() => AuthPromptDialog.Ask(owner, "root@db-01", Otp), otp =>
                 {
-                    approval.Activate();   // 작업 표시줄 단추 · Alt+Tab 으로 승인 창을 고름
+                    Pick(H(approval));   // 작업 표시줄 단추 · Alt+Tab 으로 승인 창을 고름
+                    Assert.True(approval.IsActive);
+                    Assert.True(IsAbove(approval, otp));
                     Pump();
                     Assert.True(IsAbove(otp, approval), "입력 창이 승인 창 뒤에 있습니다");
                     Assert.True(otp.IsActive);
