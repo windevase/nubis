@@ -20,12 +20,14 @@ internal static class NetworkLinkGuard
     /// linkTarget = 그 경로 자체가 링크면 대상, 아니면 null (테스트에서 바꿔 끼움)
     /// </summary>
     /// <param name="links">지나온 링크의 경로를 넣을 목록 (볼륨 마운트 지점은 빼고)</param>
-    public static string? NetworkTarget(string fullPath, Func<string, string?>? linkTarget = null, ICollection<string>? links = null)
+    /// <param name="enter">적힌 경로와 링크를 하나 푼 경로마다, 그 안을 보기 전에 부른다. false 면 멈추고 그 경로를 돌려준다. 마지막으로 받은 것이 링크를 모두 푼 경로다</param>
+    public static string? NetworkTarget(string fullPath, Func<string, string?>? linkTarget = null, ICollection<string>? links = null, Func<string, bool>? enter = null)
     {
         linkTarget ??= LinkTargetOf;
         var path = fullPath;
         for (var hop = 0; hop <= MaxHops; hop++)
         {
+            if (enter?.Invoke(path) == false) return path;
             if (!IsDrivePath(path)) return null;
             string? next = null;
             for (var end = path.IndexOf('\\', 3); ; end = path.IndexOf('\\', end + 1))
@@ -36,7 +38,12 @@ internal static class NetworkLinkGuard
                 {
                     links?.Add(part);
                     var rest = end < 0 ? "" : path[end..];
-                    if (!IsDrivePath(target)) return target.TrimEnd('\\') + rest;
+                    if (!IsDrivePath(target))
+                    {
+                        var network = target.TrimEnd('\\') + rest;
+                        enter?.Invoke(network);
+                        return network;
+                    }
                     next = Path.GetFullPath(target.TrimEnd('\\') + "\\" + rest.TrimStart('\\'));
                     break;
                 }

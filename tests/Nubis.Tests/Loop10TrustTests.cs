@@ -121,12 +121,15 @@ public sealed class Loop10TrustTests : IDisposable
         Assert.False(DataDirGuard.CanOthersWrite(closed));
         Assert.True(DataDirGuard.CanOthersWrite(through));
 
-        // 가리키는 곳이 없으면 다른 사용자가 만들 수 있다
+        // 가리키는 곳이 없으면 그 자리에 다른 사용자가 만들 수 있는지로 판단한다
         var gone = Path.Combine(_dir, "gone");
         var dangling = Link("dangling", gone);
         Assert.False(DataDirGuard.CanOthersWrite(dangling));
         Directory.Delete(gone);
-        Assert.True(DataDirGuard.CanOthersWrite(dangling));
+        Assert.False(DataDirGuard.CanOthersWrite(dangling));
+        var goneShared = Link("danglingShared", Path.Combine(open, "gone"));
+        Directory.Delete(Path.Combine(open, "gone"));
+        Assert.True(DataDirGuard.CanOthersWrite(goneShared));
     }
 
     [Fact]
