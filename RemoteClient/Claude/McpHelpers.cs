@@ -84,17 +84,30 @@ public static partial class McpHelpers
     /// 지금 프롬프트와 사용자·호스트가 같은 프롬프트에서 친 마지막 명령 줄 뒤의 출력 + 지금 프롬프트 줄. 없으면 null.
     /// 명령이 git 상태나 폴더를 바꾸면 꼬리가 "(main)" → "(main *)" 로 달라져 글자 비교로는 그 줄을 놓치고 더 앞 명령의 출력까지 '이번 결과' 로 본다.
     /// 사용자·호스트가 다른 줄(출력에 섞인 남의 프롬프트)과 명령 없이 Enter 만 친 줄은 세지 않는다.
+    /// PowerShell 과 호스트를 읽지 못하는 프롬프트("root@(none):/#")는 폴더 앞의 글자(PromptHead)가 같은 줄을 찾는다.
     /// </summary>
     private static string? OutputAfterSameHostCommand(string screen)
     {
         var lines = ScreenLines(screen).Select(l => l.TrimEnd()).ToList();
         while (lines.Count > 0 && lines[^1].Length == 0) lines.RemoveAt(lines.Count - 1);
-        if (lines.Count < 2 || TerminalCwd.LeadingPrompt(lines[^1]) is not { } now) return null;
+        if (lines.Count < 2) return null;
+        int idx;
+        if (TerminalCwd.LeadingPrompt(lines[^1]) is not { } now)
+        {
+            if (!TerminalCwd.IsCommandDone(lines[^1]) || PromptHead.Match(lines[^1]) is not { Success: true } head) return null;
+            idx = lines.FindLastIndex(lines.Count - 2, l => PromptHead.Match(l) is { Success: true } m
+                && m.Groups["k"].Value == head.Groups["k"].Value && PromptCommandLine.IsMatch(l));
+            return idx < 0 ? null : string.Join("\n", lines.Skip(idx + 1)) + " ";
+        }
         var name = now.User + "@" + now.Host;
-        var idx = lines.FindLastIndex(lines.Count - 2, l => l.Contains(name, StringComparison.Ordinal) && TerminalCwd.LeadingPrompt(l) == now
+        idx = lines.FindLastIndex(lines.Count - 2, l => l.Contains(name, StringComparison.Ordinal) && TerminalCwd.LeadingPrompt(l) == now
             && !TerminalCwd.IsPromptLine(l) && TerminalCwd.PromptUser(l) == null);
         return idx < 0 ? null : string.Join("\n", lines.Skip(idx + 1)) + " ";
     }
+
+    // 프롬프트에서 폴더 앞까지: "PS " · "root@web(prod):" · "[root@(none) "
+    private static readonly Regex PromptHead = new(
+        @"^(?:\([^)]*\)\s*)?(?<k>PS (?=" + TerminalCwd.PowerShellPath + @">)|[^@\s\[]+@[^:\s]+:(?=[~/])|\[[^@\s\]]+@[^:\s\]]+[ :])", RegexOptions.Compiled);
 
     /// <summary>
     /// 앞 화면(previous) 뒤에 새로 붙은 부분에서 패턴이 나온 횟수 — 화면을 마지막 N 줄씩 읽어 오래된 줄이 창 밖으로 밀려날 때 쓴다

@@ -62,7 +62,7 @@ internal sealed record ShellPrompt(string User, string Host, string? Folder, boo
     private static readonly string[] WarmSamples =
     [
         "u@web:~/x (main)$", "u@web:x (main)$", "[u@web ~] (main)$", "[u@web:ORCL ~]$", "[u@web:~]$", "u@web x (main) %", " u@web \uE0B0 ~ \uE0B0",
-        "└─$", "$", "┌──(u㉿web)-[~]", "u@web:~/x", "u@web ~", "u in web in ~", "➜  x", "~/x (main)",
+        "└─$", "$", "┌──(u㉿web)-[~]", "u@web:~/x", "u@web ~", "u in web in ~", "➜  x", "~/x (main)", "[u@web:5432 x]#",
     ];
 
     /// <summary>
@@ -102,6 +102,17 @@ internal sealed record ShellPrompt(string User, string Host, string? Folder, boo
     /// </summary>
     private static readonly Regex Bracket =
         Make($@"{Pre}{NotDbBracket}\[{User_}@{Host_}(?:{HostValue}(?=.*[$#%]$))? (?<n>[^\]]+)\]{LineTails}\s*{End}$");
+    /// <summary>psql 관리자의 "[postgres@db:5432 mydb]#" — NotDbBracket 이 빼는 모양 중 셸로도 읽힐 수 있는 # 로 끝나는 것</summary>
+    private static readonly Regex DbBracket = Make($@"{Pre}(?!{NotDbBracket})\[[^\]]+\]#$");
+
+    /// <summary>커서 줄이 대괄호로 두른 DB 프롬프트인가</summary>
+    internal static bool IsDbBracket(string screen)
+    {
+        var last = screen.Replace("\r", "").Split('\n')[^1].TrimEnd();
+        try { return last.Length is > 0 and <= MaxLine && DbBracket.IsMatch(last); }
+        catch (RegexMatchTimeoutException) { return false; }
+    }
+
     /// <summary>"[user@host:경로]$"</summary>
     private static readonly Regex BracketColon = Make($@"{Pre}\[{User_}@{Host_}:(?<p>[~/][^\]]*)\]{LineTails}\s*{End}$");
     /// <summary>공백 뒤의 폴더 이름. 괄호로 시작하면 폴더가 아니다 (MySQL 의 "root@localhost [(none)]&gt;")</summary>
