@@ -270,13 +270,12 @@ public static partial class ImportMerge
                 notes.Insert(0, match.IsCloud
                     ? L.F("클라우드 동기화 호스트 '{0}' 와 같아 바꾸지 않습니다.", match.DisplayName)
                     : L.F("목록의 '{0}' 와 같습니다.", match.DisplayName));
-                // 다른 지점의 배스천일 수 있는 호스트 · 점프 서버가 어느 지점의 것인지 모르는데 이름도 다른 호스트는 이름 · 사용자를 바꾸지 않는다
-                var keep = !match.IsCloud && (onlyAddress.Contains(match) || (line.OtherSites && !IsNamed(match, host.Label)));
-                if (keep) notes.Insert(1, L.T("이름이 다르고 주소만 같아 다른 지점의 서버일 수 있으므로 갱신하지 않습니다."));
+                var keep = KeepNote(line, match, jumpPlans[line], onlyAddress);
+                if (keep != null) notes.Insert(1, keep);
                 rows.Add(new ImportRow(h, ImportStatus.Existing, host, match, string.Join(" ", notes))
                 {
                     JumpTarget = target,
-                    Update = match.IsCloud ? null : keep ? KeepAsIs(match) : PlanUpdate(match, h, d),
+                    Update = match.IsCloud ? null : keep != null ? KeepAsIs(match) : PlanUpdate(match, h, d),
                 });
                 continue;
             }
@@ -308,7 +307,7 @@ public static partial class ImportMerge
         for (var i = 0; i < rows.Count; i++)
         {
             rows[i].Origin = origins[i];
-            var via = jumpPlans.GetValueOrDefault(lines[i])?.Via ?? rows[i].JumpTarget;
+            var via = (rows[i].Status == ImportStatus.New ? jumpPlans[lines[i]].Via : null) ?? rows[i].JumpTarget;
             rows[i].JumpHost = via as HostEntry;
             if (via is ImportedHost) rows[i].JumpRow = rowOf.GetValueOrDefault(via);
         }

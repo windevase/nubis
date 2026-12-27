@@ -74,6 +74,7 @@ public static partial class ImportMerge
         private readonly HashSet<string> _nats;
         private readonly Func<ImportedHost, HostEntry?> _findListed;
         private readonly Dictionary<object, int> _rowOf = new(ReferenceEqualityComparer.Instance);
+        private readonly Dictionary<string, HostEntry?> _listedOf = new(StringComparer.Ordinal);   // 배스천 줄의 키(R…) → 그 키를 쓰는 줄 가운데 하나가 맞은 목록의 호스트 (서로 다른 호스트가 둘이면 null)
         private readonly int[] _runs;   // 줄 → 이름이 같은 줄이 이어지는 묶음의 번호
         private readonly HashSet<string> _doubled = new(StringComparer.Ordinal);   // 이름 · 사설 IP 가 같고 공인 IP 만 다른 서버가 둘 이상인 공인 대역
         private bool _placesMatter;
@@ -96,6 +97,8 @@ public static partial class ImportMerge
             for (var i = 0; i < rows.Count; i++)
             {
                 _rowOf[rows[i]] = i;
+                if (InferProtocol(rows[i]) == Protocol.Ssh && AddressError(rows[i]) == null && OwnListed(rows[i]) is { } known)
+                    _listedOf[RowKey(rows[i])] = !_listedOf.TryGetValue(RowKey(rows[i]), out var before) || ReferenceEquals(before, known) ? known : null;
                 if (i > 0) _runs[i] = _runs[i - 1] + (CleanText(rows[i].Name).Trim().Equals(CleanText(rows[i - 1].Name).Trim(), StringComparison.OrdinalIgnoreCase) ? 0 : 1);
             }
             foreach (var e in existing)
@@ -171,17 +174,29 @@ public static partial class ImportMerge
         private string SiteOfRow(int row) => KnownSite(_rows[row]).Ip;
         private static string ListedKey(Guid id) => "L" + id.ToString("N");
 
-        /// <summary>점프 서버의 키 — 표의 줄과 목록의 호스트가 같은 서버면 같은 값</summary>
+        /// <summary>
+        /// 점프 서버의 키 — 표의 줄과 목록의 호스트가 같은 서버면 같은 값. 사설 · 공인 IP 가 같은 배스천 줄들은 한 줄만 등록되므로(나머지는 중복) 언제나 같은 키다:
+        /// 그 가운데 하나가 이미 목록에 있으면 모두 그 호스트의 키를 쓴다 — 갈라지면 처음 가져올 때 보인 겹침 · 고객사 차이가 같은 표를 다시 가져올 때 보이지 않는다.
+        /// 저마다 다른 목록의 호스트와 맞은 줄은 이름으로 가려 연결하므로 다른 키다
+        /// </summary>
         private string KeyOf(ImportedHost h, out HostEntry? listed)
         {
-            listed = _findListed(h);
-            // 주소만 같고 이름이 다른 목록의 호스트는 다른 지점의 것일 수 있어, 이름이나 공인 IP 까지 같을 때만 같은 배스천으로 본다
-            var name = CleanText(h.Name).Trim();
-            if (listed != null && (listed.Label.Trim().Equals(name, StringComparison.OrdinalIgnoreCase) || IsAddressName(name, h.Address)
-                || (KnownSite(listed).Ip is { Length: > 0 } ip && ip == KnownSite(h).Ip))) return ListedKey(listed.Id);
-            listed = null;
+            listed = OwnListed(h) ?? _listedOf.GetValueOrDefault(RowKey(h));
+            return listed != null ? ListedKey(listed.Id) : RowKey(h);
+        }
+
+        private static string RowKey(ImportedHost h)
+        {
             var p = PairOf(h);
             return "R" + IpKey(h.PrivateAddress ?? p.Private ?? p.Public) + "|" + KnownSite(h).Ip;
+        }
+
+        /// <summary>이 배스천 줄과 같은 목록의 호스트. 주소만 같고 이름이 다른 호스트는 다른 지점의 것일 수 있어, 이름이나 공인 IP 까지 같을 때만 같은 배스천으로 본다</summary>
+        private HostEntry? OwnListed(ImportedHost h)
+        {
+            var name = CleanText(h.Name).Trim();
+            return _findListed(h) is { } listed && (listed.Label.Trim().Equals(name, StringComparison.OrdinalIgnoreCase) || IsAddressName(name, h.Address)
+                || (KnownSite(listed).Ip is { Length: > 0 } ip && ip == KnownSite(h).Ip)) ? listed : null;
         }
 
         private Target TargetOf(object pick)

@@ -33,8 +33,11 @@ public class Loop16ImportTests
         var mcp = McpImport.SelectRows(plan.Rows, Array.Empty<string>(), true).Selected;
         var window = plan.Rows.Where(r => r.IsSelected).ToList();
         Assert.Equal(window.Where(r => r.Status == ImportStatus.New), mcp.Where(r => r.Status == ImportStatus.New));
+        // Apply 는 미리보기를 만든 바로 그 호스트만 갱신한다 — 복제한 목록에는 미리보기도 다시 만들어야 갱신이 실제로 시도된다
         var copy = hosts.Select(h => h.Clone()).ToList();
-        ImportMerge.Apply(plan, window, copy, true);
+        var again = ImportMerge.Plan(plan.Rows.Select(r => r.Origin!), copy, D);
+        Assert.Equal(plan.Rows.Select(r => (r.Status, r.IsSelected, r.Message)), again.Rows.Select(r => (r.Status, r.IsSelected, r.Message)));
+        ImportMerge.Apply(again, again.Rows.Where(r => r.IsSelected), copy, true);
         Assert.Equal(before, Show(copy.Take(count)));
 
         var news = mcp.Where(r => r.Status == ImportStatus.New).ToList();
