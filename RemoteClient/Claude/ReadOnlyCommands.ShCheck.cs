@@ -53,6 +53,7 @@ public static partial class ReadOnlyCommands
         _shCwd = null;
         _shInDev = false;
         _shCdBases = null;
+        _shCwdRaw = null;
         try
         {
             foreach (var (seg, sep) in SplitShSegments(command))
@@ -105,7 +106,7 @@ public static partial class ReadOnlyCommands
                 if (cmd == "cd") chainCwd = !wrapped && sep is "" or "&&" ? _shCwd : null;
             }
         }
-        finally { _shCwd = null; _shInDev = false; _shCdBases = null; }
+        finally { _shCwd = null; _shInDev = false; _shCdBases = null; _shCwdRaw = null; }
         return true;
     }
 
