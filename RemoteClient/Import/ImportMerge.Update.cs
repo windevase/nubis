@@ -8,14 +8,29 @@ public static partial class ImportMerge
 {
     /// <summary>
     /// "이미 있음" 으로 짝지은 호스트(match)를 갱신하지 않을 이유 (갱신해도 되면 null). 다른 지점의 호스트일 수 있으면 이름 · 그룹 · 사용자를 바꾸지 않는다:
-    /// 이름이 다르면 — 다른 지점의 배스천일 수 있는 호스트(otherBastions)이거나, 이 줄에 적은 점프 서버가 어느 지점의 것인지 모를 때(Sure 가 아님).
+    /// 같은 서버인지 모르면(IsSameServer 가 아님) — 다른 지점의 배스천일 수 있는 호스트(otherBastions)이거나, 이 줄에 적은 점프 서버가 이 호스트의 지점 것인지 모를 때(Sure 가 아님).
     /// 이름이 같아도 — 다른 지점의 배스천일 수 있는 호스트를 거친다고 적었을 때
     /// </summary>
-    private static string? KeepNote(PlanLine line, HostEntry match, JumpProof proof, IReadOnlySet<HostEntry> otherBastions) =>
-        match.IsCloud ? null
-        : !IsNamed(match, line.Host!.Label) && (otherBastions.Contains(match) || proof is JumpProof.Unknown or JumpProof.OtherBastion)
-            ? L.F("표의 '{0}' 는 이름이 다르고 주소만 같아 다른 지점의 서버일 수 있으므로 갱신하지 않습니다.", TruncateSpec(line.Host.Label))
-        : proof == JumpProof.OtherBastion ? L.T("점프 서버가 다른 지점의 것일 수 있으므로 갱신하지 않습니다.") : null;
+    private static string? KeepNote(PlanLine line, HostEntry match, JumpProof proof, IReadOnlySet<HostEntry> otherBastions)
+    {
+        if (match.IsCloud) return null;
+        var unproven = proof is JumpProof.Unknown or JumpProof.OtherBastion;
+        if (IsSameServer(line.Source, match) || !(unproven || otherBastions.Contains(match)))
+            return proof == JumpProof.OtherBastion ? L.T("점프 서버가 다른 지점의 것일 수 있으므로 갱신하지 않습니다.") : null;
+        var label = TruncateSpec(line.Host!.Label);
+        var note = IsUnnamed(line.Source) ? L.F("표의 '{0}' 줄은 이름이 없고 주소만 같아 다른 지점의 서버일 수 있으므로 갱신하지 않습니다.", label)
+            : L.F("표의 '{0}' 는 이름이 다르고 주소만 같아 다른 지점의 서버일 수 있으므로 갱신하지 않습니다.", label);
+        if (!unproven) return note;
+        // 갱신을 막은 것이 점프 서버 칸이면 무엇을 고치면 되는지 알린다 (찾지 못한 SSH 줄에는 이미 그 안내가 있다)
+        var spec = TruncateSpec(CapMetadata(line.Source.JumpHost).Trim());
+        return line.Picked != null || line.OtherSites ? note + " " + L.F("표에 적은 점프 서버 '{0}' 가 이 서버와 같은 지점의 것인지 확인할 수 없습니다.", spec)
+            : line.Host.Protocol == Protocol.Ssh ? note
+            : note + " " + L.F("표에 적은 점프 서버 '{0}' 를 찾지 못했습니다 (RDP 연결에는 쓰지 않고 어느 지점의 서버인지 볼 때만 씁니다).", spec);
+    }
+
+    /// <summary>주소가 같은 표의 줄과 목록의 호스트가 같은 서버임이 분명한가: 이름이 같거나(이름을 모르는 줄은 아님) 공인 IP 까지 같음</summary>
+    private static bool IsSameServer(ImportedHost row, HostEntry match) =>
+        HasSameName(row, match.Label) || (KnownSite(row).Ip is { Length: > 0 } ip && ip == KnownSite(match).Ip);
 
     /// <summary>기존 호스트를 갱신하면 바뀔 값 (미리보기 · 승인 창과 Apply 가 같이 쓴다. 호스트는 건드리지 않음)</summary>
     private static ImportUpdate PlanUpdate(HostEntry target, ImportedHost source, ImportDefaults d)
@@ -23,7 +38,7 @@ public static partial class ImportMerge
         var (label, group, username) = (target.Label, target.Group, target.Username);
         var name = CleanText(source.Name).Trim();
         // 이름 칸이 없어 파서가 주소를 이름으로 채운 줄("10.0.0.1")이면 사용자가 붙여 둔 이름을 주소로 덮지 않는다
-        if (name.Length > 0 && !IsAddressName(name, source.Address) && !IsAddressName(name, source.PrivateAddress ?? "")) label = name;
+        if (!IsUnnamed(source)) label = name;
         // 가져온 그룹 정보가 없으면 기존 그룹을 지우거나 "앞에 붙일 이름" 만으로 바꾸지 않는다
         // ("모두 이 그룹으로" 를 고른 경우만 그 값으로). 파서가 붙인 기본 그룹("SSH config" · "ungrouped")도 그룹 정보가 아니다
         if (d.GroupOverride != null) group = CleanText(d.GroupOverride).Trim();

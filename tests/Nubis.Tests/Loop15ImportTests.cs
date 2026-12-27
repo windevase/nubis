@@ -107,11 +107,13 @@ public class Loop15ImportTests
     }
 
     [Fact]
-    public void 이름_칸이_없는_배스천_줄과는_이름이_다르다고_보지_않는다()
+    public void 이름_칸이_없는_배스천_줄이_대신_등록되면_연결하되_체크를_끄고_이름이_없다고_알린다()   // 루프19: 이름을 모르는 것은 같은 서버라는 근거가 아니다
     {
         var plan = Plan(new List<HostEntry>(), "서버명|사설 IP|공인 IP|점프 서버", "|10.0.0.10|1.1.1.9|", "bastion|10.0.0.10||", "web01|10.0.0.11|1.1.1.21|bastion");
         var row = Row(plan, "web01");
-        Assert.True(row.IsSelected && row.JumpLabel is { Length: > 0 }, row.DetailText);
+        Assert.True(!row.IsSelected && row.JumpLabel is { Length: > 0 }, row.DetailText);
+        Assert.Contains("이름이 없는 줄이 있습니다", row.Message);
+        Assert.DoesNotContain("이름이 다르고", row.Message);
     }
 
     // ───────── e-04 ─────────

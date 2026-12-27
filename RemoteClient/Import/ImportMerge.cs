@@ -123,7 +123,7 @@ public static partial class ImportMerge
             // 주소가 잘못돼 등록되지 않을 줄도 점프 서버가 될 수 없다
             if (InferProtocol(h) != Protocol.Ssh || AddressError(h) != null) continue;
             var cleanName = CapMetadata(h.Name).Trim();
-            if (cleanName.Length > 0) { names.Add(cleanName); importedJump.Add("n:" + cleanName, KnownSite(h), h, ServerId.Of(h, origins[i], d)); }
+            if (cleanName.Length > 0 && !IsOwnIp(cleanName, h.Address, h.PrivateAddress, h.PrivateIp, h.PublicIp, h.SharedPublicIp)) { names.Add(cleanName); importedJump.Add("n:" + cleanName, KnownSite(h), h, ServerId.Of(h, origins[i], d)); }
             if (!string.IsNullOrWhiteSpace(h.Address))
             {
                 var (ha, hp) = SplitHostPort(h.Address);
@@ -166,7 +166,7 @@ public static partial class ImportMerge
         var existingSsh = new SshLookup(existing, sharedIps);
         foreach (var e in existing.Where(x => x.Protocol == Protocol.Ssh))
         {
-            if (!string.IsNullOrWhiteSpace(e.Label)) names.Add(e.Label.Trim());
+            if (!string.IsNullOrWhiteSpace(e.Label) && !IsOwnIp(e.Label, e.Address, e.PrivateIp, e.PublicIp, e.SharedPublicIp)) names.Add(e.Label.Trim());
             foreach (var a in Addresses(e, sharedIps)) addrs.Add(a, e.Port);
         }
         // 기존 목록 대조용 색인 (줄마다 목록 전체를 훑지 않게 — 수백~수천 대 가져오기)
@@ -184,10 +184,12 @@ public static partial class ImportMerge
             if (InferProtocol(list[i]) == Protocol.Ssh) picks[i] = pick;
             else rdpPicks[i] = pick;
         }
-        JumpSites SitesOf(JumpPick[] p) => new(origins, list, p, existing, sharedIps, h => FindListed(h, index, d) is { } e && !IsOtherJumpSite(h, e) ? e : null);
+        var listedOf = new Dictionary<ImportedHost, HostEntry?>(ReferenceEqualityComparer.Instance);   // 두 JumpSites 가 함께 쓴다
+        HostEntry? ListedOf(ImportedHost h) => listedOf.TryGetValue(h, out var known) ? known : listedOf[h] = FindListed(h, index, d) is { } e && !IsOtherJumpSite(h, e) ? e : null;
+        JumpSites SitesOf(JumpPick[] p) => new(origins, list, p, existing, sharedIps, ListedOf);
         var jumpSites = SitesOf(picks);
         var allPicks = rdpPicks.Count == 0 ? picks : picks.Select((p, i) => rdpPicks.GetValueOrDefault(i, p)).ToArray();
-        var rdpSites = rdpPicks.Count == 0 ? jumpSites : SitesOf(allPicks);
+        JumpSites? rdpSites = null;   // 목록에 같은 주소의 호스트가 있는 RDP 줄(갱신할 수 있는 줄)이 있을 때만 만든다
 
         // 1) 줄마다 오류 · 점프 서버 · 앞 줄과의 중복을 먼저 정하고
         var lines = new List<PlanLine>(list.Count);
@@ -208,11 +210,10 @@ public static partial class ImportMerge
             if (jumpSpec.Length > 0)
             {
                 jumpCandidate = CanResolveJump(jumpSpec, names, addrs);
-                if (!ssh) notes.Add(L.T("RDP 는 점프 서버를 쓰지 않아 무시합니다."));
-                else if (!jumpCandidate) notes.Add(L.F("점프 서버 '{0}' 를 찾지 못해 비워 둡니다.", TruncateSpec(jumpSpec)));
+                if (ssh && !jumpCandidate) notes.Add(L.F("점프 서버 '{0}' 를 찾지 못해 비워 둡니다.", TruncateSpec(jumpSpec)));
             }
 
-            var sites = ssh ? jumpSites : rdpSites;
+            var sites = ssh || !jumpCandidate || index.Candidates(host, samePublic: false).Count == 0 ? jumpSites : rdpSites ??= SitesOf(allPicks);
             var target = jumpCandidate ? allPicks[i].Target : null;
             var trust = jumpCandidate ? sites.Judge(i) : JumpTrust.Exact;
             var otherSites = trust == JumpTrust.Other;
@@ -225,7 +226,7 @@ public static partial class ImportMerge
                 var same = new[] { targetKey, targetKey + SiteOf(t).Ip }.Where(firstByKey.ContainsKey).Select(k => firstByKey[k]).ToList();
                 if (same.Count > 0) target = same.MinBy(x => x.Order).Host;
                 // 대신 등록되는 줄의 이름이 다르면 다른 지점의 배스천일 수 있다 — 적은 줄과 이름까지 같은 호스트가 목록에 있으면 그 호스트를 거치는 서버로 본다 (PlanJumps 의 연결과 같게)
-                if (target is ImportedHost stand && !ReferenceEquals(stand, t) && HasOtherName(t, CleanText(stand.Name), stand) && FindNamed(t, index, d) is { } named) target = named;
+                if (target is ImportedHost stand && !ReferenceEquals(stand, t) && !HasSameName(t, CleanText(stand.Name)) && FindNamed(t, index, d) is { } named) target = named;
             }
             var jumpId = ssh ? JumpId(target, index, d) : null;
 
@@ -260,6 +261,7 @@ public static partial class ImportMerge
         foreach (var line in lines)
         {
             var (h, target, notes) = (line.Source, line.LinkTarget, line.Notes);
+            var rdpJump = line.JumpWritten && line.Host is { Protocol: not Protocol.Ssh };
             if (line.Host is not { } host)
             {
                 rows.Add(new ImportRow(h, ImportStatus.Invalid, null, null, line.Error!));
@@ -282,6 +284,7 @@ public static partial class ImportMerge
                     : L.F("목록의 '{0}' 와 같습니다.", match.DisplayName));
                 var keep = KeepNote(line, match, jumpPlans[line].Proof, otherBastions);
                 if (keep != null) notes.Insert(1, keep);
+                else if (rdpJump) notes.Add(L.T("RDP 는 점프 서버를 쓰지 않아 무시합니다."));   // 갱신을 막은 줄에서는 무시한 것이 아니다
                 rows.Add(new ImportRow(h, ImportStatus.Existing, host, match, string.Join(" ", notes))
                 {
                     JumpTarget = target,
@@ -289,6 +292,7 @@ public static partial class ImportMerge
                 });
                 continue;
             }
+            if (rdpJump) notes.Add(L.T("RDP 는 점프 서버를 쓰지 않아 무시합니다."));
             if (line.SharedIpNote != null) notes.Add(line.SharedIpNote);
             var jump = jumpPlans[line];
             var unclear = pairOf[line].Unclear;
