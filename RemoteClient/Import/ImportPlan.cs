@@ -83,7 +83,7 @@ public sealed class ImportRow : INotifyPropertyChanged
     public string Message { get; }
     /// <summary>점프 서버로 연결될 호스트 (ImportedHost · HostEntry, 찾지 못했으면 null)</summary>
     internal object? JumpTarget { get; init; }
-    /// <summary>JumpTarget 이 목록의 사설 IP 가 같은 배스천 가운데 하나라 목록의 호스트와 짝지을 때 쓰지 않음 — 등록할 때도 미리보기와 같게</summary>
+    /// <summary>JumpTarget 이 사설 IP 가 같은 배스천 가운데 하나라 목록의 호스트와 짝지을 때 쓰지 않음 — 등록할 때도 미리보기와 같게</summary>
     internal bool JumpTwins { get; init; }
     /// <summary>점프 서버가 될 표의 줄 (목록에서 찾았거나 없으면 null). 표기가 가리키는 줄이 중복 줄이면 그 대신 등록되는 줄</summary>
     internal ImportRow? JumpRow { get; set; }
@@ -113,7 +113,7 @@ public sealed class ImportRow : INotifyPropertyChanged
     internal bool MatchUnclear { get; init; }
 
     private bool _likelySame;
-    /// <summary>앞 줄이나 목록의 호스트와 공인 IP 만 다르거나 맞는 호스트가 여럿이라(MatchUnclear) 같은 서버일 수 있는 새 호스트 — 기본으로 고르지 않는다 (미리보기를 만들 때만 정함)</summary>
+    /// <summary>앞 줄이나 목록의 호스트와 공인 IP 만(이름이 없으면 점프 서버만) 다르거나 맞는 호스트가 여럿이라(MatchUnclear) 같은 서버일 수 있는 새 호스트 — 기본으로 고르지 않는다 (미리보기를 만들 때만 정함)</summary>
     internal bool LikelySame
     {
         get => _likelySame;

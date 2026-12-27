@@ -7,17 +7,18 @@ namespace Nubis;
 /// <summary>
 /// ImportMerge: 줄마다 점프 서버를 실제로 연결할지(새 호스트) · 짝지은 호스트를 갱신해도 되는지(이미 있음)를 미리보기에서 한 번만, 같은 판정(JumpPlan)으로 정한다. 미리보기 · 가져오기 창 · MCP 승인 · Apply 가 모두 이 결과(ImportRow)를 쓴다 —
 /// 고른 줄만으로 다시 계산하면 비운다고 보인 줄이 연결된다.
-/// <para>지키는 규칙 (Loop18ImportTests · Loop19ImportTests · Loop20ImportTests 가 무작위 표로 확인한다. 새 갈래가 나오면 예외를 더하지 말고 이 규칙 가운데 무엇이 깨졌는지 본다):</para>
+/// <para>지키는 규칙 (Loop18ImportTests · Loop19ImportTests · Loop20ImportTests · Loop21ImportTests 가 무작위 표로 확인한다. 새 갈래가 나오면 예외를 더하지 말고 이 규칙 가운데 무엇이 깨졌는지 본다):</para>
 /// <list type="number">
 /// <item>신원: 목록의 호스트를 갱신하려면 이름이 같거나, 이름이 달라도 다른 지점이라는 의심이 없어야 한다. 점프 서버를 적은 줄은 그 점프 서버가 목록의 이 호스트가 있는 지점의 것이라고 볼 수 있을 때(JumpProof.Sure)만 의심이 없다 — 찾지 못함 · 여러 곳 · 확인 필요는 물론, 어느 서버인지는 알아도 주소가 같은 다른 지점의 배스천이 목록에 따로 있거나(근거가 확실해졌다고 풀리지 않는다) 점프 서버 줄 자신이 모름이면 "모름" 이다. 공인 IP 까지 같으면 이름이 달라도 같은 서버다(IsSameServer)</item>
 /// <item>이름: IP 는 이름이 아니다. 이름 · 주소 칸의 값은 ImportMerge.Identity.cs 의 함수로만 가리고, 짝짓기 · 점프 서버 찾기 · 갱신 판정이 아래 표를 똑같이 따른다. 이름을 모르는 줄 · 호스트는 이름이 같다는 근거로도, 이름으로 적은 점프 서버로도 쓰지 않는다 — 사설 IP 로 적은 점프 서버는 무엇으로 찾았든 다른 지점의 것인지 본다</item>
 /// <item>근거의 단조성: 표에서 배스천 줄을 빼거나 그 주소가 틀려 점프 서버를 찾지 못하게 됐다고 이름이 다른 호스트의 갱신이 풀리지 않는다 (이름으로 적은 점프 서버가 목록에 그 이름으로 있으면 그것을 적은 것으로 본다)</item>
 /// <item>종류 무관: 점프 서버를 쓰지 않는 RDP 줄도 적은 점프 서버를 SSH 줄과 같은 방법으로 판정한다 (근거로만 쓰고 연결 · 중복 판정에는 쓰지 않는다)</item>
-/// <item>다른 지점일 수 있는 배스천(IsMaybeOtherBastion): 이름이 다르거나 없는 줄은 그 배스천을 갱신하지 않고, 그 배스천을 거친다고 적은 줄은 이름이 같아도 갱신하지 않는다. 연결할 때는 체크를 끈다</item>
+/// <item>다른 지점일 수 있는 배스천(IsMaybeOtherBastion): 이름이 다르거나 없는 줄은 그 배스천을 갱신하지 않고, 그 배스천을 거친다고 적은 줄은 이름이 같아도 갱신하지 않는다. 연결할 때는 체크를 끈다. 사설 IP 로 적은 점프 서버가 여러 곳이라 어느 배스천인지 몰라도 그 사설 IP 의 그런 배스천은 모두 갱신하지 않는다 — 다른 지점이라는 근거가 늘었다고 풀리지 않는다</item>
 /// <item>키(JumpSites.KeyOf): 사설 · 공인 IP 가 같은 배스천 줄들은 등록 여부와 관계없이 한 키를 쓰되, 위의 배스천끼리는 키를 나눠 쓰지 않는다 — 나눠 쓰면 주소로 적은 점프 서버가 하나로 가려진 것처럼 보인다</item>
 /// <item>한 판정: 갱신은 KeepNote, 연결은 PlanJumps 한 곳에서만 정한다</item>
-/// <item>점프 서버의 포트: 적지 않으면 SSH 기본 포트(22 · 설정의 기본 포트)의 서버다. 그런 서버가 없는데 포트가 다른 서버가 둘 이상이면 비운다 (AddressMap — 표와 목록이 같은 규칙)</item>
-/// <item>순서 무관: 여럿이 맞으면 첫 줄 · 목록의 첫 호스트를 고르지 않는다. 같은 서버를 두 줄에 적었으면 중복으로 빠지는 줄의 "모름" 도 등록되는 줄의 것이고, 사설 IP 가 같은 배스천이 목록에 또 있으면(Twins) 그 점프 서버로 짝을 고르지 않는다</item>
+/// <item>점프 서버의 포트: 적었으면 그 포트의 서버만이다. 적지 않으면 SSH 기본 포트(설정의 기본 포트, 없으면 22)의 서버다. 그런 서버가 없는데 포트가 다른 서버가 둘 이상이면 비운다 (AddressMap — 표와 목록이 같은 규칙). 표에는 하나뿐이어도 목록에 그 주소의 다른 포트가 있으면 연결하되 체크를 끈다(OtherPort). IP 든 호스트명이든 같다 — 이름이 자기 주소인 서버는 이름으로 찾지 않는다(IsOwnAddress)</item>
+/// <item>순서 무관: 여럿이 맞으면 첫 줄 · 목록의 첫 호스트를 고르지 않는다. 같은 서버를 두 줄에 적었으면 중복으로 빠지는 줄의 "모름" 도 등록되는 줄의 것이고, 사설 IP 가 같은 배스천이 또 있으면(Twins — 포트를 적지 않았으면 포트가 다른 것도) 그 점프 서버로 짝을 고르지 않고 지점의 근거로도 쓰지 않는다. 기본 포트의 서버에 연결하는 것과 그 서버의 지점이라고 믿는 것은 다르다</item>
+/// <item>중복 등록: 줄과 목록의 호스트가 둘 다 이름이 없고 주소 · 포트가 같은데 공인 IP 나 점프 서버가 달라 짝짓지 못했으면, 새 호스트로 두되 체크를 끄고 알린다. 자기 자신을 적은 점프 서버는 적지 않은 것이다</item>
 /// </list>
 /// <para>이름 칸의 값 (Classify) — 이름의 근거: 글자가 같으면 같은 서버로 보는가(SameName), 라벨: 갱신할 때 붙여 둔 이름을 이 값으로 바꾸는가(IsAddressOnly 가 아님):</para>
 /// <code>
@@ -25,7 +26,7 @@ namespace Nubis;
 /// (빈 칸)               Empty      아님         그대로  -
 /// 10.0.0.10 · 1.1.1.1   Ipv4       아님         그대로  주소(·포트)로. 사설 IP 면 다른 지점의 것인지 본다(ByPrivateIp)
 /// fd00::a               Ipv6       아님         그대로  〃 (줄인 표기로 견준다 — IpKey)
-/// web1.corp.com         HostName   맞음         그대로  이름 → 주소(·포트)로. 자기 주소와 같은 글자일 때만 HostName 이다
+/// web1.corp.com         HostName   맞음         그대로  주소(·포트)로. 자기 주소와 같은 글자일 때만 HostName 이다
 /// web1 · 7              Name       맞음         바꿈    이름 → 주소로. 숫자뿐인 값은 IP 가 아니다
 /// </code>
 /// <para>사설 IP 를 주소로 적지 않은 줄 · 호스트(공인 IP · 호스트명만 있는 NAT)의 이름이 사설 IP 면 그 서버의 사설 IP 다 (WithNamedPrivateIp · NamedPrivateIp) —
@@ -61,12 +62,17 @@ public static partial class ImportMerge
         var plans = new Dictionary<PlanLine, JumpPlan>(ReferenceEqualityComparer.Instance);
         var suspects = new HashSet<HostEntry>(ReferenceEqualityComparer.Instance);
         otherBastions = suspects;
+        var looked = new HashSet<string>(StringComparer.Ordinal);
+        ILookup<string, HostEntry>? maybeOthers = null;
         var doubted = new List<PlanLine>();   // 자신과 같은 서버인 중복 줄이 모르는 점프 서버를 적은 줄
         var vias = new List<(JumpPlan Plan, PlanLine Via)>();   // 표의 줄을 거치는 줄
         foreach (var line in lines)
         {
             if (line.Host is not { } host) continue;
             var r = Follow(line);
+            // 사설 IP 로 적었는데 어느 배스천인지 모르면(여러 곳 · 포트만 다른 배스천이 또 있음) 그 사설 IP 의 다른 지점일 수 있는 배스천을 모두 의심한다
+            if (line.JumpWritten && !r.Self && (r.Via == null || r.OtherSites || line.JumpTwins)
+                && IpKey(ParseJumpSpec(CleanText(line.Source.JumpHost)).Host) is var lan && IsPrivateIp(lan) && looked.Add(lan)) suspects.UnionWith(MaybeOthersAt(lan));
             if (r.OtherBastion) suspects.UnionWith(r.Listed != null ? new[] { r.Listed } : stands.UnclearOf((ImportedHost)r.Via!)!);   // 등록되지 않는 중복 줄이 적은 점프 서버도 근거다
             if (line.Duplicate)
             {
@@ -78,6 +84,9 @@ public static partial class ImportMerge
             var linked = host.Protocol == Protocol.Ssh ? r : default;   // RDP 줄은 연결하지 않는다
             var note = OtherSiteNote(host, index, linked.OtherSites, out var sameAsList);
             var otherSites = linked.OtherSites || (host.Protocol == Protocol.Ssh && sameAsList && line.SameTrust == JumpTrust.Other);
+            // 점프 서버만 달라 짝짓지 못한 이름 없는 서버 — 배스천의 주소 표기를 바꾼 같은 표일 수 있다. 다른 서버라면 적은 점프 서버가 맞으므로 비우지는 않는다
+            if (!sameAsList && pairOf[line].Match == null && UnnamedTwin(host) is { } twin)
+                (sameAsList, note) = (true, L.F("목록의 '{0}' 와 주소가 같고 점프 서버가 다른데 둘 다 이름이 없습니다. 같은 서버일 수 있으니 다른 서버일 때만 등록하세요.", twin.DisplayName));
             var proof = ProofOf(line, r, otherSites, pairOf[line].Match);
             var plan = plans[line] = new JumpPlan(linked.Via, linked.Listed, note, sameAsList, otherSites, linked.Unsure, linked.Reason) { Proof = proof };
             if (proof == JumpProof.Sure && r.Via is ImportedHost jump && stands.LineOf(jump) is { } jumpLine) vias.Add((plan, jumpLine));
@@ -114,7 +123,17 @@ public static partial class ImportMerge
         return plans;
 
         JumpProof ProofOf(PlanLine line, JumpRoute r, bool otherSites, HostEntry? match) => !line.JumpWritten || r.Self ? JumpProof.None : r.OtherBastion ? JumpProof.OtherBastion
-            : line.Target == null || r.OtherSites || otherSites || r.Unsure || IsListedElsewhere(r, match) ? JumpProof.Unknown : JumpProof.Sure;
+            : line.Target == null || r.OtherSites || otherSites || r.Unsure || line.JumpTwins || IsListedElsewhere(r, match) ? JumpProof.Unknown : JumpProof.Sure;
+
+        // 이 사설 IP 를 쓰는 목록의 배스천 가운데, 이름이 다르거나 없는 표의 줄과 맞은 다른 지점일 수 있는 것
+        IEnumerable<HostEntry> MaybeOthersAt(string ip) => (maybeOthers ??= pairOf
+            .Where(x => x.Value.Match is { Protocol: Protocol.Ssh } m && IsMaybeOtherBastion(x.Key.Source, m))
+            .SelectMany(x => Addresses(x.Value.Match!).Append(NamedPrivateIp(x.Value.Match!)).Append(x.Key.Source.PrivateAddress).Select(IpKey).Distinct().Select(a => (Ip: a, Host: x.Value.Match!)))
+            .ToLookup(x => x.Ip, x => x.Host, StringComparer.Ordinal))[ip];
+
+        // 이 줄과 주소 · 포트 · 종류가 같고 둘 다 이름이 없는 목록의 호스트 (표의 다른 줄과 맞은 호스트는 이 줄의 서버가 아니다)
+        HostEntry? UnnamedTwin(HostEntry host) => !IsUnnamed(host.Label) ? null
+            : index.Candidates(host, samePublic: false).FirstOrDefault(e => IsUnnamed(e.Label) && !inTable.Contains(e));
 
         // 점프 서버와 주소가 같은 다른 서버(다른 지점의 배스천)가 목록에 따로 있는가 — 있으면 짝지은 호스트(match)가 어느 배스천의 지점에 있는지 모른다. 목록에서 이미 바로 그 점프 서버를 거치는 호스트는 분명하다
         bool IsListedElsewhere(JumpRoute r, HostEntry? match)
@@ -157,6 +176,7 @@ public static partial class ImportMerge
                 else if (stands.UnclearOf(jump) != null)   // 기본으로 고르면 가져올 때마다 같은 배스천이 하나씩 늘어난다
                     (onlyIp, onlyAddress, reason) = (true, IsUnnamed(jump) && stands.UnclearOf(jump)!.Any(e => IsUnnamed(e.Label) && IsMaybeOtherBastion(jump, e)), ManyListed(jump));
             }
+            if (line.JumpOtherPort && !onlyIp) reason = L.T("목록에 주소가 같고 포트가 다른 SSH 서버가 또 있습니다. 점프 서버의 포트를 적으면 그 서버로 연결합니다.");
             return new JumpRoute(via, listed, otherSites, onlyIp || line.Trust == JumpTrust.Unsure, reason, onlyAddress, self);
         }
 

@@ -484,7 +484,25 @@ public static class SshConfigImport
             var host = Resolve(alias, st, index, ref patternBudget);
             if (host != null) result.Hosts.Add(host);
         }
+        AddJumpPorts(result.Hosts);
         return result;
+    }
+
+    /// <summary>
+    /// ProxyJump 에 포트를 적지 않으면 OpenSSH 는 그 별칭의 Host 블록에 있는 Port 로 접속한다. 별칭이 곧 주소면(HostName 없음) 가져올 때 주소 · 포트로 찾으므로
+    /// (이름으로 찾지 않음 — ImportMerge.IsOwnAddress) 그 포트를 적어 준다. 적지 않으면 같은 주소의 22번 서버로 연결된다
+    /// </summary>
+    private static void AddJumpPorts(List<ImportedHost> hosts)
+    {
+        var ports = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        foreach (var h in hosts)
+            if (h.Port is { } p && h.Name.Equals(h.Address, StringComparison.OrdinalIgnoreCase)) ports[h.Name] = p;
+        for (var i = 0; i < hosts.Count && ports.Count > 0; i++)
+        {
+            if (hosts[i].JumpHost is not { } jump || ImportMerge.ParseJumpSpec(jump) is not { Port: null } spec || !ports.TryGetValue(spec.Host, out var port)) continue;
+            var user = jump[..(jump.LastIndexOf('@') + 1)];
+            hosts[i] = hosts[i] with { JumpHost = user + (spec.Host.Contains(':') ? $"[{spec.Host}]:{port}" : $"{spec.Host}:{port}") };
+        }
     }
 
     /// <summary>
