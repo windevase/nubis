@@ -100,7 +100,7 @@ public partial class ApprovalDialog : Window
             {
                 var hwnd = new System.Windows.Interop.WindowInteropHelper(this).Handle;
                 if (!IsActive || AnswerableOver(hwnd) is not { } modal) return;
-                modal.Activate();
+                Give(modal);
                 PlaceBelowModal(hwnd);
             });
         };
@@ -153,6 +153,18 @@ public partial class ApprovalDialog : Window
         }
         return null;
     }
+
+    /// <summary>
+    /// 키보드를 이 창에 넘긴다. Activate(SetForegroundWindow)는 Windows 의 포그라운드 잠금에 걸리면 아무 일도 하지 않으므로, 그때는 앱 안의 활성 창만 바꾼다
+    /// (다른 프로그램을 쓰는 중이면 그 프로그램에서 포커스를 빼앗지 않는다)
+    /// </summary>
+    private static void Give(Window modal)
+    {
+        if (!modal.Activate()) SetActiveWindow(new System.Windows.Interop.WindowInteropHelper(modal).Handle);
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern IntPtr SetActiveWindow(IntPtr hwnd);
 
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     private static extern bool IsWindowEnabled(IntPtr hwnd);
@@ -286,7 +298,7 @@ public partial class ApprovalDialog : Window
         var ok = dlg.ShowDialog() == true;
         // 다른 프로그램을 쓰는 동안 떴던 창은 닫힐 때 돌려줄 활성 창이 없고 메인 창은 막혀 있어, 답할 창이 남아 있어도 포커스가 사라진다 — 그 창으로 넘긴다.
         // 이 창(또는 메인 창)이 활성이었을 때만: 사용자가 다른 프로그램에 있으면(요청 취소로 닫힘 등) 앞으로 끌어오지 않는다
-        if ((active || owner.IsActive) && owner.IsVisible) AnswerableOver(ownerHwnd)?.Activate();
+        if ((active || owner.IsActive) && owner.IsVisible && AnswerableOver(ownerHwnd) is { } modal) Give(modal);
         return ok;
     }
 
