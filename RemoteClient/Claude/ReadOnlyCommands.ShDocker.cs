@@ -51,19 +51,36 @@ public static partial class ReadOnlyCommands
     /// <summary>printf "형식" 의 인자가 값이나 (json 값) 뿐이면 json 은 한 겹이라 거듭 커지지 않는다</summary>
     private static readonly Regex DockerFlatPrintfRx = new(@"^pt(?:[fv]|\(o[fv]\))+\z", RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
-    /// <summary>range split .Names "," — 도커가 이름 규칙을 검사해 길게 만들 수 없는 값만 (라벨은 만드는 사람이 정한다)</summary>
-    private static readonly Regex DockerRangeSplitRx = new(@"^(?:\$[A-Za-z_]\w*(?:,\$[A-Za-z_]\w*)?:=)?split\.(?:Names|Networks|Mounts|Ports)""[^""]+""\z",
+    /// <summary>
+    /// range split .Names "," — 쉼표로 이은 목록인 값을 그 쉼표로 나눌 때만 (라벨은 만드는 사람이 정한다). 도커는 이름의 글자만 검사하고 길이는 보지 않으므로
+    /// 다른 글자로 나누면("a") 조각 수가 이름 길이만큼 된다. 마운트 경로에는 쉼표가 들 수 있어, 이 안에서는 너비도 쓸 수 없다
+    /// </summary>
+    private static readonly Regex DockerRangeSplitRx = new(@"^(?:\$[A-Za-z_]\w*(?:,\$[A-Za-z_]\w*)?:=)?split\.(?:Names|Networks|Mounts|Ports)"", ?""\z",
         RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
+    /// <summary>템플릿 하나에 적은 너비 · 정밀도의 합의 상한. 명령 길이 상한과 같아서, 칸마다 붙어도 글자를 그대로 적은 것보다 크게 늘지 않는다</summary>
+    private const int MaxDockerWidths = MaxAutoApproveLength;
+
+    /// <summary>% 뒤의 너비 · 정밀도 자리 (변환 글자 앞까지). 인자 번호 [1] 은 너비가 아니다</summary>
+    private static readonly Regex DockerWidthRx = new("%[^A-Za-z%]*", RegexOptions.CultureInvariant | RegexOptions.Compiled);
+    private static readonly Regex DockerArgNumberRx = new(@"\[[0-9]+\]", RegexOptions.CultureInvariant | RegexOptions.Compiled);
+    private static readonly Regex DockerDigitsRx = new("[0-9]+", RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
+    /// <summary>문자열에 적힌 너비 · 정밀도의 합: "%-30s %[1]8.3f" 는 41</summary>
+    private static int DockerWidths(string text) =>
+        DockerWidthRx.Matches(text).SelectMany(m => DockerDigitsRx.Matches(DockerArgNumberRx.Replace(m.Value, "")))
+            .Sum(d => d.Length > 3 ? MaxDockerWidths + 1 : int.Parse(d.Value, System.Globalization.CultureInfo.InvariantCulture));
 
     private static char DockerShape(Match t) =>
         t.Groups["text"].Success ? 't' : t.Groups["num"].Success ? 'n' : t.Groups["field"].Success ? 'f' : t.Groups["root"].Success || t.Groups["var"].Success ? 'v' :
         t.Groups["op"].Success ? t.Groups["op"].Value[0] :
         t.Groups["word"].Value switch { "range" => 'r', "with" => 'w', "printf" => 'p', "join" => 'j', "json" => 'o', "split" => 's', "index" => 'i', _ => 'x' };
 
-    /// <summary>{{ }} 가 든 낱말이 단순한 템플릿인지. 모르는 함수(pad 등) · 변수 대입 · 글자 그대로가 아닌 printf 형식과 join 구분자 · 두 겹이 넘는 range 는 false</summary>
+    /// <summary>{{ }} 가 든 낱말이 단순한 템플릿인지. 모르는 함수(pad 등) · 변수 대입 · 글자 그대로가 아닌 printf 형식과 join 구분자 · 두 겹이 넘는 range · 합이 큰 너비는 false</summary>
     private static bool DockerTemplateOk(string template)
     {
-        int ranges = 0, at = 0;
+        int ranges = 0, at = 0, widths = 0;
+        var loopVars = new List<string>();   // 마지막으로 연 range 가 만든 변수
         var blocks = new Stack<int>();   // 열린 블록이 range 몇 겹인지 (0 = range 가 아님)
         while ((at = template.IndexOf("{{", at, StringComparison.Ordinal)) >= 0)
         {
@@ -84,6 +101,10 @@ public static partial class ReadOnlyCommands
                 shape += DockerShape(t);
                 // podman 은 템플릿을 목록의 range 로 감싸므로 거기서 $ 는 목록 전체지만, 목록에는 이름이 없어 $.이름 은 오류로 끝난다
                 if (t.Groups["root"].Success && ranges > 0) return false;
+                // 안쪽 range 에서 바깥 range 의 변수를 쓰면 그 값 전체가 안쪽 칸마다 나온다($c 안의 라벨 수 × $c 의 크기 = 제곱). 안쪽 range 의 대상으로 쓰는 것($v.Labels)은 여기 오지 않는다
+                if (t.Groups["var"].Success && ranges > 1 && !loopVars.Contains(text.Split('.')[0])) return false;
+                // 너비는 목록 · 맵의 칸마다 붙는데 값이 목록인지는 이름으로 알 수 없으므로(라벨은 ps 에서 글자, inspect 에서 맵) 템플릿 전체의 합을 본다. 나눈 것을 도는 range 안에서는 하나도 받지 않는다
+                if (t.Groups["text"].Success && DockerWidths(text) is > 0 and var width && ((widths += width) > MaxDockerWidths || blocks.Contains(2))) return false;
                 // printf "%*d" 의 너비는 인자에서 온다
                 if (t.Groups["text"].Success && text.Contains('%') && text.Contains('*')) return false;
                 if (!t.Groups["word"].Success) continue;
@@ -107,6 +128,7 @@ public static partial class ReadOnlyCommands
                 depth = DockerRangeSplitRx.IsMatch(list) ? 2 : 1;   // 나눈 것을 도는 range 는 다른 range 와 겹치지 않는다
                 if (depth == 1 && !(list == "." && blocks.Count == 0) && !(DockerRangeRx.Match(list) is { Success: true } m && DockerLists.Contains(m.Groups["last"].Value))) return false;
                 if ((ranges += depth) > 2) return false;
+                loopVars = tokens.Contains(":=") ? tokens.TakeWhile(x => x != ":=").Where(x => x[0] == '$').ToList() : new List<string>();
             }
             else if (tokens.Contains(":=") || words.Contains("range")) return false;
             if (first is "range" or "with" or "if") blocks.Push(depth);
