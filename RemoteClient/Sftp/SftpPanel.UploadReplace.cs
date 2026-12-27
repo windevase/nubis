@@ -88,7 +88,8 @@ public partial class SftpPanel
                                 c, local, remote,
                                 uploaded => ReportUploadProgress(progress, uploaded),
                                 ct,
-                                onCreated: () => remoteCreated = true);
+                                onCreated: () => remoteCreated = true,
+                                onSlowClose: trace?.OnFinishing);
                             return;
                         }
                         catch (SftpException ex) when (!remoteCreated && !rawReplace && allowFallbackOverwrite && ex is not SftpPermissionDeniedException and not SftpPathNotFoundException && ex.StatusCode == Renci.SshNet.Sftp.StatusCode.Failure)
@@ -204,7 +205,7 @@ public partial class SftpPanel
                 created = false;
                 await Task.Run(() => { RemoveQuietly(c, temp); });
             }
-            if (created) await UploadToAsync(c, open, temp, progress, ct, trace?.OnStage);
+            if (created) await UploadToAsync(c, open, temp, progress, ct, trace);
         }
         catch (OperationCanceledException)
         {
@@ -310,11 +311,11 @@ public partial class SftpPanel
     }
 
     /// <summary>임시 파일에 올린다. 서버가 모두 성공으로 답했어도 크기가 올린 양과 다르면 예외 — 원본을 그런 파일로 바꾸지 않는다</summary>
-    private static async Task UploadToAsync(SftpClient c, Func<Stream> open, string path, IProgress<Renci.SshNet.UploadFileProgressReport> progress, CancellationToken ct, Action<long>? onStage)
+    private static async Task UploadToAsync(SftpClient c, Func<Stream> open, string path, IProgress<Renci.SshNet.UploadFileProgressReport> progress, CancellationToken ct, OverwriteTrace? trace)
     {
         await using var fs = open();
-        onStage?.Invoke(fs.CanSeek ? fs.Length : 0);
-        var sent = await WriteOverAsync(c, fs, path, progress, ct, null);
+        trace?.OnStage?.Invoke(fs.CanSeek ? fs.Length : 0);
+        var sent = await WriteOverAsync(c, fs, path, progress, ct, null, onSlowClose: trace?.OnFinishing);
         long size;
         try { size = await Task.Run(() => c.GetAttributes(path).Size, ct); }
         catch (SftpException) { return; }   // 속성을 못 읽으면 권한도 못 맞춰 교체하지 않는다 (ApplyOriginalMode)

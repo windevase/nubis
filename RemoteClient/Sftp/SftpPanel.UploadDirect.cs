@@ -30,18 +30,26 @@ public partial class SftpPanel
     }
 
     private static Task OverwriteDirectAsync(SftpClient c, Stream fs, string remote, long oldSize, IProgress<Renci.SshNet.UploadFileProgressReport> progress,
-        CancellationToken ct, Action? onRestoring, OverwriteTrace? trace) =>
-        OverwriteWithRestoreAsync(
-            () =>
+        CancellationToken ct, Action? onRestoring, OverwriteTrace? trace)
+    {
+        var restorable = false;
+        return OverwriteWithRestoreAsync(
+            async () =>
             {
-                if (trace?.KnownOriginal is { } known) return Task.FromResult<byte[]?>(known);
-                trace?.OnStage?.Invoke(oldSize > OverwriteBackupMax ? 0 : oldSize);
-                return ReadOriginalAsync(c, remote, oldSize, ct);
+                var original = trace?.KnownOriginal;
+                if (original == null)
+                {
+                    trace?.OnStage?.Invoke(oldSize > OverwriteBackupMax ? 0 : oldSize);
+                    original = await ReadOriginalAsync(c, remote, oldSize, ct);
+                }
+                restorable = original != null;
+                return original;
             },
             onTruncated =>
             {
                 trace?.OnStage?.Invoke(fs.CanSeek ? fs.Length : 0);
-                return WriteOverAsync(c, fs, remote, progress, ct, onTruncated, trace?.OnMoved);
+                return WriteOverAsync(c, fs, remote, progress, ct, onTruncated, trace?.OnMoved, trace?.OnFinishing,
+                    beforeRestore: restorable ? () => onRestoring?.Invoke() : null);   // 닫기를 기다리는 것부터 되돌리기의 일부다
             },
             async original =>
             {
@@ -54,6 +62,7 @@ public partial class SftpPanel
                 if (size != original.Length) throw new IOException($"restored size {size} != {original.Length}");
             },
             remote, onRestoring, ct, trace, c);
+    }
 
     /// <summary>되돌리기의 처음 시간 제한 — 30초 + 64KB/s. 한 조각이라도 나아가면 그때부터는 멈춘 시간으로 잰다 (<see cref="ServerWriteGuard.StallLimit"/>)</summary>
     internal static TimeSpan RestoreTimeout(long bytes) => TimeSpan.FromSeconds(30 + Math.Max(0, bytes) / (64 * 1024));
@@ -61,7 +70,7 @@ public partial class SftpPanel
     /// <summary>
     /// 바로 덮어쓰기의 순서만 (UI·연결 독립): 원래 내용 받기 → 쓰기 → 원본을 건드린 뒤 실패하면 되돌리기.
     /// 원본을 건드리기 전의 실패·취소, 그리고 되돌리기에 성공한 경우는 원래 예외를 그대로 던진다 (원래 파일은 그대로).
-    /// 다 쓴 뒤 서버가 닫기에 답하지 않으면 되돌리지 않는다 (<see cref="SftpRaw.IsCloseUnanswered"/>).
+    /// 서버가 닫기에 끝내 답하지 않으면 되돌리지 않는다 (다 쓴 뒤: <see cref="SftpRaw.IsCloseUnanswered"/>, 쓰다 멈춘 뒤: <see cref="SftpStoppedCloseUnansweredException"/>).
     /// 원래 내용을 받아 두지 못했으면 닫기 · 요청 취소로는 멈추지 않는다 (<see cref="OverwriteTrace.EnterNoReturn"/> — 사용자가 누른 취소는 멈춘다).
     /// 쓰기부터 되돌리기까지는 앱이 끝나지 않게 <see cref="ServerWriteGuard"/> 에 알린다 — 앱이 이미 끝나는 중이면 쓰기를 시작하지 않는다
     /// </summary>
@@ -84,6 +93,7 @@ public partial class SftpPanel
         }
         catch (Exception ex) when (truncated)
         {
+            if (ex is SftpStoppedCloseUnansweredException { InnerException: { } cause }) throw new SftpPartialOverwriteException(remote, cause);
             if (original == null || SftpRaw.IsCloseUnanswered(ex)) throw new SftpPartialOverwriteException(remote, ex);
             try
             {
@@ -114,7 +124,8 @@ public partial class SftpPanel
 
     /// <summary>있는 파일(임시 파일·원본)을 잘라 쓴다. onTruncated 는 원래 내용이 사라졌을 수 있는 순간에, onMoved 는 한 조각을 서버가 받을 때마다 (다 쓴 뒤 닫기의 답을 기다리는 동안에도 가끔) 부른다</summary>
     /// <returns>올린 바이트 수 (알 수 없으면 -1)</returns>
-    private static async Task<long> WriteOverAsync(SftpClient c, Stream fs, string path, IProgress<Renci.SshNet.UploadFileProgressReport> progress, CancellationToken ct, Action? onTruncated, Action? onMoved = null)
+    private static async Task<long> WriteOverAsync(SftpClient c, Stream fs, string path, IProgress<Renci.SshNet.UploadFileProgressReport> progress, CancellationToken ct,
+        Action? onTruncated, Action? onMoved = null, Action? onSlowClose = null, Action? beforeRestore = null)
     {
         if (SftpRaw.UploadOverwriteSupported && path.StartsWith('/'))
         {
@@ -124,7 +135,7 @@ public partial class SftpPanel
                 sent = (long)uploaded;
                 onMoved?.Invoke();
                 ReportUploadProgress(progress, uploaded);
-            }, ct, onTruncated, onMoved);
+            }, ct, onTruncated, onMoved, onSlowClose, beforeRestore);
             return sent;
         }
         var from = fs.CanSeek ? fs.Position : -1;

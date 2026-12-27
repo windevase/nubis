@@ -100,7 +100,12 @@ public partial class SftpPanel
         if (!_busy && seq == _statusSeq) TransferBar.Visibility = Visibility.Collapsed;
     }
 
-    private void OnCancelTransfer(object sender, RoutedEventArgs e) => _cts?.Cancel();
+    private void OnCancelTransfer(object sender, RoutedEventArgs e)
+    {
+        if (_cts is not { IsCancellationRequested: false } cts) return;   // 다시 눌러도 '되돌리는 중' 같은 뒤의 문구를 덮지 않게
+        TransferText.Text = L.T("취소하는 중...");   // 서버의 답을 기다리느라 바로 끝나지 않을 수 있다. Cancel 이 끝내는 결과 문구를 덮지 않게 먼저
+        cts.Cancel();
+    }
 
     /// <summary>
     /// 아래 상태 줄에 잠깐 알림. 전송 중이면 기본은 버리고(진행 표시를 가리지 않게),

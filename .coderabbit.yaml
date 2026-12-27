@@ -63,6 +63,7 @@ reviews:
         - 서버의 원본에 바로 덮어쓰거나 새 파일을 만드는 쓰기는 `ServerWriteGuard.Begin` 안에서(되돌리기·지우기까지) 해야 한다. 앱이 끝나는 경로는 `TryStop` 으로 새 쓰기를 막고 하던 쓰기를 기다린 뒤에만 끝내야 한다 — 이를 건너뛰면 서버 파일이 잘린 채 남는다.
         - SSH·SFTP 연결을 닫을 때는 먼저 `ServerWriteGuard.FinishAsync` 로 그 연결의 쓰기(Claude 의 `session_id` 채널 포함)를 끝내야 한다. 되돌릴 수 없는 덮어쓰기(32MB 초과)는 닫기·요청 취소로 멈추면 안 된다(`OverwriteTrace.Stop` 을 거친다).
         - 다 쓴 뒤의 SFTP 닫기(SSH_FXP_CLOSE) 실패를 버리면 안 된다 — 업로드 실패로 처리하고, 임시 파일은 크기를 확인한 뒤에만 원본과 바꾼다. 다만 답이 늦는 것(시간 초과)은 거절이 아니다 — 다 쓴 파일은 `SftpRaw.CloseWrittenAsync` 로 닫아 더 기다린 뒤 크기로 판단한다.
+        - 서버의 파일을 만들거나 자르는 열기(SSH_FXP_OPEN) 요청에 사용자의 취소 토큰을 넘기면 안 된다 — 서버가 이미 만든 빈 파일이 남는다. 원본에 쓰다 멈췄을 때는 닫기의 답이 온 뒤에만 되돌리려고 다시 연다.
         - `UploadOneAsync` 는 UI 스레드에 기대지 않아야 한다(로그오프·다시 시작 때 UI 스레드가 기다린다). `Dispatcher.Invoke` 를 넣으면 지적한다.
         - 올리지 못한 편집 사본은 지우면 안 된다(내용이 받은 그대로여도 서버에 없으면 남긴다).
     - path: "RemoteClient/Core/Storage.cs"

@@ -16,6 +16,8 @@ internal sealed class OverwriteTrace
     public Action<long>? OnStage { get; init; }
     /// <summary>원본에 바로 쓰는 중에 한 조각을 서버가 받을 때마다 — 나아가고 있으면 시간 제한으로 끊지 않게 (임시 파일에 올릴 때는 부르지 않는다: 끊겨도 원본은 그대로)</summary>
     public Action? OnMoved { get; init; }
+    /// <summary>내용을 다 보냈는데 서버의 닫기 답이 바로 오지 않을 때 (느린 NFS · EFS — 길면 수 분) 한 번. 백그라운드 스레드에서 불린다</summary>
+    public Action? OnFinishing { get; init; }
     /// <summary>덮어쓰기 전의 내용 (너무 크거나 못 읽었으면 null)</summary>
     public byte[]? Original { get; set; }
     /// <summary>원본을 잘랐거나 잘랐을 수 있음 — 없던 파일을 만들다 멈췄고 지우지 못한 것도 (그때 <see cref="Original"/> 은 null)</summary>

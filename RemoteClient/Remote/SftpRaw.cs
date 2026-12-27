@@ -88,7 +88,13 @@ public static partial class SftpRaw
     /// </summary>
     /// <param name="onTruncated">원래 내용이 사라졌거나 사라졌을 수 있는 순간 (열기 성공, 또는 응답을 못 받음). 서버가 열기를 거절하면 부르지 않는다</param>
     /// <param name="onWaiting">다 쓴 뒤 닫기의 답을 오래 기다리는 동안 가끔</param>
-    internal static async Task UploadOverwriteAsync(SftpClient client, Stream input, string path, Action<ulong>? onProgress, CancellationToken ct, Action? onTruncated = null, Action? onWaiting = null)
+    /// <param name="onSlowClose">다 썼는데 닫기의 답이 바로 오지 않을 때 한 번 (화면 안내)</param>
+    /// <param name="beforeRestore">
+    /// 쓰다 멈추면 부르는 쪽이 원래 내용으로 되돌리는 쓰기일 때만 — 그 닫기를 기다리기 전에 한 번 부르고, 닫기는 <see cref="CloseWaitMax"/> 까지 기다린다.
+    /// 그래도 답이 없으면 <see cref="SftpStoppedCloseUnansweredException"/> (<see cref="CloseStoppedAsync"/>)
+    /// </param>
+    internal static async Task UploadOverwriteAsync(SftpClient client, Stream input, string path, Action<ulong>? onProgress, CancellationToken ct,
+        Action? onTruncated = null, Action? onWaiting = null, Action? onSlowClose = null, Action? beforeRestore = null)
     {
         if (!UploadOverwriteSupported)
             throw new NotSupportedException("ISftpSession async pipelined write methods are not available in this SSH.NET version.");
@@ -96,7 +102,7 @@ public static partial class SftpRaw
         var opened = false;
         try
         {
-            await UploadCoreAsync(client, input, path, WriteTruncateFlags!, CancellationToken.None, onProgress, ct, () => { opened = true; onTruncated?.Invoke(); }, onWaiting).ConfigureAwait(false);
+            await UploadCoreAsync(client, input, path, WriteTruncateFlags!, onProgress, ct, () => { opened = true; onTruncated?.Invoke(); }, onWaiting, onSlowClose, beforeRestore).ConfigureAwait(false);
         }
         catch (Exception ex) when (!opened && ex is not SftpException)
         {
@@ -109,6 +115,7 @@ public static partial class SftpRaw
     /// 경로를 REALPATH 로 풀지 않고 SSH_FXP_OPEN(CREAT|EXCL|WRITE) 으로 새 파일을 연 뒤,
     /// 최대 <see cref="MaxConcurrentWrites"/>개의 동시 RequestWriteAsync 요청을 파이프라인으로 보낸다.
     /// 파일이 생성되기 전(RequestOpenAsync 실패)에는 <paramref name="onCreated"/> 가 호출되지 않는다.
+    /// 여는 요청은 취소하지 않고 응답까지(최대 OperationTimeout) 기다린다: 취소하면 서버가 이미 만든 빈 파일을 만들지 않은 것으로 알고 지우지 못한다.
     /// </summary>
     internal static Task UploadCreateNewAsync(
         SftpClient client,
@@ -116,19 +123,24 @@ public static partial class SftpRaw
         string path,
         Action<ulong>? onProgress,
         CancellationToken ct,
-        Action? onCreated = null) =>
-        UploadCoreAsync(client, input, path, WriteCreateNewFlags, ct, onProgress, ct, onCreated);
+        Action? onCreated = null,
+        Action? onSlowClose = null)
+    {
+        ct.ThrowIfCancellationRequested();
+        return UploadCoreAsync(client, input, path, WriteCreateNewFlags, onProgress, ct, onCreated, onSlowClose: onSlowClose);
+    }
 
     private static async Task UploadCoreAsync(
         SftpClient client,
         Stream input,
         string path,
         object? flags,
-        CancellationToken openCt,
         Action<ulong>? onProgress,
         CancellationToken ct,
         Action? onCreated,
-        Action? onWaiting = null)
+        Action? onWaiting = null,
+        Action? onSlowClose = null,
+        Action? beforeRestore = null)
     {
         RequireAbsolute(path);
         ArgumentNullException.ThrowIfNull(client);
@@ -139,14 +151,22 @@ public static partial class SftpRaw
                       ?? throw new SshConnectionException("Client not connected.");
 
         byte[]? handle = null;
-        var written = false;
         long sent = 0;
+        Task RequestClose()
+        {
+            try { return (Task)CloseAsyncMethod!.Invoke(session, new object[] { handle!, CancellationToken.None })!; }
+            catch (TargetInvocationException ex) when (ex.InnerException != null)
+            {
+                ExceptionDispatchInfo.Capture(ex.InnerException).Throw();
+                throw;
+            }
+        }
         try
         {
             Task<byte[]> openTask;
             try
             {
-                openTask = (Task<byte[]>)OpenAsyncMethod!.Invoke(session, new object[] { path, flags!, openCt })!;
+                openTask = (Task<byte[]>)OpenAsyncMethod!.Invoke(session, new object[] { path, flags!, CancellationToken.None })!;
             }
             catch (TargetInvocationException ex) when (ex.InnerException != null)
             {
@@ -154,6 +174,7 @@ public static partial class SftpRaw
                 throw;
             }
             handle = await openTask.ConfigureAwait(false);
+            ServerWriteGuard.App.Moved(client);
             onCreated?.Invoke();
 
             uint optimal;
@@ -192,28 +213,14 @@ public static partial class SftpRaw
                     onProgress?.Invoke(uploaded);
                 },
                 ct).ConfigureAwait(false);
-            written = true;
         }
-        finally
+        catch (Exception ex) when (handle != null)
         {
-            if (handle != null)
-            {
-                Task RequestClose()
-                {
-                    try { return (Task)CloseAsyncMethod!.Invoke(session, new object[] { handle, CancellationToken.None })!; }
-                    catch (TargetInvocationException ex) when (ex.InnerException != null)
-                    {
-                        ExceptionDispatchInfo.Capture(ex.InnerException).Throw();
-                        throw;
-                    }
-                }
-                // 쓰다 실패했으면 그 예외가 먼저다. 다 썼으면 닫기 실패도 실패 — 서버는 미뤄 둔 쓰기의 오류를 닫을 때에야 알리기도 한다
-                if (written) await CloseWrittenAsync(client, RequestClose, path, sent, onWaiting, ct).ConfigureAwait(false);
-                else
-                    try { await RequestClose().ConfigureAwait(false); }
-                    catch { }
-            }
+            await CloseStoppedAsync(client, RequestClose, path, ex, beforeRestore).ConfigureAwait(false);
+            throw;
         }
+        // 닫기 실패도 실패 — 서버는 미뤄 둔 쓰기의 오류를 닫을 때에야 알리기도 한다
+        await CloseWrittenAsync(client, RequestClose, path, sent, onWaiting, ct, onSlow: onSlowClose).ConfigureAwait(false);
     }
 
     /// <summary>
