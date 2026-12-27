@@ -61,20 +61,28 @@ public static class ClaudeGuard
     private static extern uint GetShortPathNameW(string longPath, StringBuilder shortPath, uint size);
 
     /// <summary>
-    /// 같은 폴더의 다른 표기 — 긴 이름과 8.3 짧은 이름. 폴더가 없거나 변환에 실패하면 그 표기는 빠진다.
+    /// 같은 폴더의 다른 표기 — 긴 이름과 8.3 짧은 이름, 링크·정션을 거친 경로면 실제 경로(claude 는 작업 폴더를 실제 경로로 바꿔 쓴다). 폴더가 없거나 변환에 실패하면 그 표기는 빠진다.
     /// </summary>
     internal static IEnumerable<string> PathVariants(string path)
     {
         var list = new List<string>();
-        foreach (var f in new Func<string, StringBuilder, uint, uint>[] { GetLongPathNameW, GetShortPathNameW })
+        void Add(Func<string, StringBuilder, uint, uint> f, string p)
         {
             try
             {
                 var sb = new StringBuilder(1024);
-                var n = f(path, sb, (uint)sb.Capacity);
+                var n = f(p, sb, (uint)sb.Capacity);
                 if (n > 0 && n < sb.Capacity) list.Add(sb.ToString());
             }
             catch { }
+        }
+        Add(GetLongPathNameW, path);
+        Add(GetShortPathNameW, path);
+        var real = McpHelpers.FinalPath(path);
+        if (!real.Equals(path, StringComparison.OrdinalIgnoreCase) && !list.Contains(real, StringComparer.OrdinalIgnoreCase))
+        {
+            list.Add(real);
+            if (!real.StartsWith(@"\\", StringComparison.Ordinal)) Add(GetShortPathNameW, real);
         }
         return list;
     }
@@ -146,8 +154,16 @@ public static class ClaudeGuard
             if (ToRulePath(Path.Combine(localBase, SecureTempFile.K8sDirName)) is { } k8sRun)
                 foreach (var tool in new[] { "Read", "Edit" })
                     if (!rules.Contains($"{tool}({k8sRun}/**)")) rules.Add($"{tool}({k8sRun}/**)");
-        // 작업 폴더의 모든 상위 폴더에서도 지침을 읽는다 (C:\Users\나\CLAUDE.md 등) — 데이터 폴더와 그 위
-        foreach (var dir in new[] { dataDir, rootDir }.OfType<string>().SelectMany(d => PathVariants(d).Prepend(Path.GetFullPath(d))))
+        // 작업 폴더 자체가 다른 곳으로 가는 링크면 위의 규칙(데이터 폴더 아래)이 닿지 않는다
+        var typedWork = Path.Combine(Path.GetFullPath(dataDir), "claude");
+        var realWork = ClaudeWorkFolder.RealPath(typedWork);
+        if (ToRulePath(realWork) is { } work && !bases.Contains(work[..work.LastIndexOf('/')], StringComparer.OrdinalIgnoreCase))
+        {
+            rules.Add($"Edit({work}/.claude/**)");
+            AddParentInstructions(rules, work);
+        }
+        // 작업 폴더의 모든 상위 폴더에서도 지침을 읽는다 (C:\Users\나\CLAUDE.md 등) — 데이터 폴더와 그 위. 링크를 거치면 실제 경로 쪽도 (PathVariants)
+        foreach (var dir in new[] { dataDir, rootDir }.OfType<string>().SelectMany(d => PathVariants(d).Prepend(Path.GetFullPath(d))).Append(realWork))
             for (var d = Path.GetDirectoryName(dir.TrimEnd('\\')); !string.IsNullOrEmpty(d); d = Path.GetDirectoryName(d))
                 if (ToRulePath(d) is { } above) AddParentInstructions(rules, above);
         // 데이터 폴더가 열려 있었다는 기록 — 지우면 심어 둔 설정·지침을 다음 실행이 의심하지 않는다. 폴더가 아직 없을 수 있어 8.3 짧은 이름은 상위 폴더로 구한다
@@ -214,7 +230,7 @@ public static class ClaudeGuard
     }
 
     /// <summary>path 자신이나 있는 가장 가까운 상위 폴더와, 거기서부터의 나머지 경로</summary>
-    private static string ExistingParent(string path, out string below)
+    internal static string ExistingParent(string path, out string below)
     {
         var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
         var d = full;

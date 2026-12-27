@@ -72,11 +72,17 @@ internal static class ClaudeWorkFolder
         open.AddRange(files.Where(OthersCanChange));
         var profile = profileDir ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         bool InProfile(string path) => profile.Length > 0 && (DataDirTrust.KeyOf(path) + "\\").StartsWith(profile.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase);
-        var workInProfile = InProfile(workDir);
-        var parents = new List<ParentItems>();
-        for (var d = Path.GetDirectoryName(DataDirTrust.KeyOf(workDir)); !string.IsNullOrEmpty(d); d = Path.GetDirectoryName(d))
-            parents.Add(LoadedFromParent(d, aboveHome: workInProfile && !InProfile(d)));
-        foreach (var p in parents) open.AddRange(p.Unreadable.Concat(p.Found.Where(OthersCanChange)));
+        List<(string Dir, bool AboveHome)> Above(string work)
+        {
+            var workInProfile = InProfile(work);
+            var above = new List<(string, bool)>();
+            for (var d = Path.GetDirectoryName(work); !string.IsNullOrEmpty(d); d = Path.GetDirectoryName(d)) above.Add((d, workInProfile && !InProfile(d)));
+            return above;
+        }
+        var (typed, realOnly) = MergeReal(Above(DataDirTrust.KeyOf(workDir)), workDir, Above);
+        var parents = typed.Select(d => LoadedFromParent(d.Dir, d.AboveHome)).ToList();
+        foreach (var p in parents.Concat(realOnly.Select(d => LoadedFromParent(d.Dir, d.AboveHome))))
+            open.AddRange(p.Unreadable.Concat(p.Found.Where(OthersCanChange)));
 
         var inProfile = InProfile(dataDir);
         // 프로필 밖 데이터 폴더는 열려 있었다는 기록이 없어도 한 번은 확인한다 — 기록이 생기기 전에 사용자가 직접 권한을 좁혔을 수 있다.
@@ -86,17 +92,40 @@ internal static class ClaudeWorkFolder
         var unverified = new List<string>();
         if (strict)
         {
-            unverified.AddRange(files.Where(f => !IsHarmless(workDir, f)));
-            if (tooMany) unverified.Add(Path.Combine(workDir, ".claude"));
+            // 상위 폴더의 것을 앞에 둔다 — 사용자가 잘 모르는 곳이라, 작업 폴더의 긴 목록 뒤에 있으면 못 보고 지나친다.
             // 데이터 폴더 밖의 상위 폴더는 넣지 않는다 — 옮겨 온 것이 아니라 사용자가 그 자리에 둔 지침이다 (지금 열려 있으면 위의 Open 이 알린다)
             var top = ReviewTop(dataDir, workDir);
             foreach (var p in parents.Where(p => p.Dir.Length >= top.Length))
                 unverified.AddRange(p.Unreadable.Concat(p.Found.Where(f => !IsHarmless(p.Dir, f))));
+            if (tooMany) unverified.Add(Path.Combine(workDir, ".claude"));
+            unverified.AddRange(files.Where(f => !IsHarmless(workDir, f)));
         }
         else if (unknown)
             unverified.AddRange(files.Where(f => IsProjectSettings(workDir, f) && RunsCode(f)));   // 폴더 리디렉션된 기본 위치
         return new Result(Unique(open), Unique(unverified.Except(open, StringComparer.OrdinalIgnoreCase)), UserConfigConcerns(userConfigDir), strict || unknown);
     }
+
+    /// <summary>
+    /// 링크·정션을 거친 작업 폴더면 실제 상위 폴더도 볼 것에 더한다: claude 는 작업 폴더를 실제 경로로 바꾼 뒤 그 상위 폴더를 읽는다 (CLI 2.1.331 로 확인).
+    /// 실제 상위 폴더 중 적힌 경로의 상위 폴더와 같은 곳은 한 번만 보되, 어느 한쪽이라도 홈 안이면(= 스킬도 읽으면) 그렇게 본다.
+    /// 홈 폴더 자체가 정션이면(C:\Users → D:\Users) claude 는 실제 경로를 홈 밖으로 보고 모든 상위 폴더의 스킬까지 읽는다 — 그래서 홈은 풀지 않고 비교한다
+    /// </summary>
+    /// <returns>적힌 경로의 상위 폴더, 실제 경로에만 있는 상위 폴더</returns>
+    private static (List<(string Dir, bool AboveHome)> Typed, List<(string Dir, bool AboveHome)> RealOnly) MergeReal(
+        List<(string Dir, bool AboveHome)> typed, string workDir, Func<string, List<(string Dir, bool AboveHome)>> above)
+    {
+        var realWork = RealPath(workDir);
+        if (realWork.Equals(DataDirTrust.KeyOf(workDir), StringComparison.OrdinalIgnoreCase)) return (typed, new());
+        var real = above(realWork);
+        var typedReal = typed.Select(t => RealPath(t.Dir)).ToList();
+        bool Same(string a, string b) => a.Equals(b, StringComparison.OrdinalIgnoreCase);
+        return (typed.Select((t, i) => (t.Dir, t.AboveHome && !real.Any(r => !r.AboveHome && Same(r.Dir, typedReal[i])))).ToList(),
+            real.Where(r => !typedReal.Any(t => Same(t, r.Dir))).ToList());
+    }
+
+    /// <summary>링크·정션·subst 드라이브를 푼 실제 경로. 아직 없는 폴더면 있는 상위 폴더까지만 푼다</summary>
+    internal static string RealPath(string path) =>
+        DataDirTrust.KeyOf(Path.Combine(McpHelpers.FinalPath(ClaudeGuard.ExistingParent(path, out var below)), below));
 
     /// <summary>
     /// 내용을 확인할 상위 폴더의 끝: 이 데이터 폴더, 이번에 준비한 공통 폴더, 의심 기록이 남은 데이터 폴더 중 가장 위.
@@ -118,7 +147,7 @@ internal static class ClaudeWorkFolder
     {
         var claude = Path.Combine(dir, ".claude");
         // 홈 폴더의 .claude 는 사용자 전체 설정이다 — 작업 폴더를 읽지 않게 해도 읽히므로 여기 넣지 않고 UserConfig 가 따로 알린다
-        var userConfig = string.Equals(DataDirTrust.KeyOf(claude), DataDirTrust.KeyOf(UserConfigDir), StringComparison.OrdinalIgnoreCase);
+        var userConfig = Exists(claude) && string.Equals(RealPath(claude), RealPath(UserConfigDir), StringComparison.OrdinalIgnoreCase);
         List<string> Present(IEnumerable<string> names) =>
             names.Select(n => Path.Combine(dir, n)).Where(p => Exists(p) && !(userConfig && p.StartsWith(claude + "\\", StringComparison.OrdinalIgnoreCase))).ToList();
         var found = Present(ParentFiles);
