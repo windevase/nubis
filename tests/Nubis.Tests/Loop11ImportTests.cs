@@ -111,7 +111,10 @@ public class Loop11ImportTests
     public void 배스천과_공인_대역이_같은_NAT_가_둘이면_한_지점으로_본다()
     {
         var hosts = new List<HostEntry>();
-        Import(hosts, "서버명|공인 IP|사설 IP|점프 서버", "bastion|1.1.1.9|10.0.0.10|", "a1|1.1.1.1|10.0.1.1|10.0.0.10", "a2|1.1.1.1|10.0.1.2|10.0.0.10", "c1|1.1.1.2|10.0.2.1|10.0.0.10", "c2|1.1.1.2|10.0.2.2|10.0.0.10");
+        var table = new[] { "서버명|공인 IP|사설 IP|점프 서버", "bastion|1.1.1.9|10.0.0.10|", "a1|1.1.1.1|10.0.1.1|10.0.0.10", "a2|1.1.1.1|10.0.1.2|10.0.0.10", "c1|1.1.1.2|10.0.2.1|10.0.0.10", "c2|1.1.1.2|10.0.2.2|10.0.0.10" };
+        // 두 지점일 수도 있어 체크는 꺼 두지만(Loop12), 고르면 그대로 연결한다
+        var plan = ImportMerge.Plan(TableImport.Parse(string.Join("\r\n", table.Select(l => l.Replace("|", "\t"))) + "\r\n").Hosts, hosts, D);
+        ImportMerge.Apply(plan, plan.Rows.ToList(), hosts, updateExisting: true);
         AssertJump(hosts, "bastion", "a1", "a2", "c1", "c2");
     }
 

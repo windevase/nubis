@@ -67,7 +67,7 @@ internal static partial class McpImport
         if (r.Status != ImportStatus.New || r.Host is not { Protocol: Protocol.Ssh }) return "";
         if ((r.JumpLabel ?? r.Source.JumpHost) is not { Length: > 0 } jump) return "";
         var clean = TextSanitizer.OneLine(jump);
-        return "  · " + (translate ? L.F("점프 서버 {0}", clean) : $"점프 서버 {clean}");
+        return "  · " + (translate ? L.F("점프 서버 {0}", clean) : $"점프 서버 {clean}") + (!r.JumpUnsure ? "" : " — " + (translate ? L.T("다른 지점의 것일 수 있음") : "다른 지점의 것일 수 있음"));
     }
 
     /// <summary>등록할 줄 중 RD 게이트웨이를 거치는 새 호스트가 있는지 (승인 창 경고용)</summary>

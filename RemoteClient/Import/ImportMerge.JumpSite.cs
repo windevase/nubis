@@ -6,7 +6,9 @@ namespace Nubis;
 
 /// <summary>
 /// ImportMerge: 표에 적힌 점프 서버를 어느 서버로 연결할지. 사설 IP 가 겹치는 다른 지점의 배스천에 연결하면 그 지점의 서버에 로그인하게 되므로,
-/// 같은 지점의 것인지 확신할 수 없으면 연결하지 않고 "여러 곳" 으로 알린다
+/// 같은 지점의 것인지 확신할 수 없으면 연결하지 않고 "여러 곳" 으로 알린다.
+/// 원칙: 공인 IP 까지 같은 점프 서버만 그대로 믿는다. 다른 지점이라는 근거(사설 IP 겹침 · 다른 NAT)가 있으면 비우고(Other), 겹치지는 않지만 한 지점이라는 근거가
+/// 약하면(같은 대역의 NAT 가 둘 · 고객사 열의 값이 다름 · 이름으로 적은 점프 서버를 거치는 서버끼리 겹침) 연결하되 체크를 끄고 같은 줄에 알린다(Unsure). 모든 경로(이름 · 사설 IP · 공인 IP:포트 · 목록의 배스천)를 JumpSites.Judge 하나로 판정한다
 /// </summary>
 public static partial class ImportMerge
 {
@@ -29,6 +31,9 @@ public static partial class ImportMerge
         return !found || listed is { SameSite: true, Target: not null } ? listed : new JumpPick(t, false, byPrivateIp);
     }
 
+    /// <summary>고른 점프 서버를 얼마나 믿을 수 있는가: Exact = 같은 지점임이 확실함, Sure = 다른 지점이라는 근거가 없음, Unsure = 연결하되 체크를 끄고 알림, Other = 비움</summary>
+    private enum JumpTrust { Exact, Sure, Unsure, Other }
+
     private static bool IsPrivateIp(string address) => System.Net.IPAddress.TryParse(address, out _) && !IsPublicIp(address);
 
     /// <summary>
@@ -40,20 +45,26 @@ public static partial class ImportMerge
     /// </summary>
     private sealed class JumpSites
     {
-        /// <summary>표의 줄이나 목록의 호스트 하나. Ip = 사설 IP · 호스트명, Site = 공인 IP ("" = 모름), Via = 거치는 점프 서버의 키 (null = 없거나 모름), Row = 줄 번호 (-1 = 목록), Group = 그룹</summary>
-        private sealed record Server(string Ip, string Site, string Name, string? Via, int Row, HostEntry? Listed, Protocol Protocol = Protocol.Ssh, string Group = "");
+        /// <summary>표의 줄이나 목록의 호스트 하나. Ip = 사설 IP · 호스트명, Site = 공인 IP ("" = 모름), Via = 거치는 점프 서버의 키 (null = 없거나 모름), Row = 줄 번호 (-1 = 목록), Group = 그룹, Place = 고객사 · 지점 열의 값</summary>
+        private sealed record Server(string Ip, string Site, string Name, string? Via, int Row, HostEntry? Listed, Protocol Protocol = Protocol.Ssh, string Group = "", string Place = "");
 
         /// <summary>점프 서버 하나와 그것을 거칠 줄들</summary>
         private sealed class Target
         {
             public required string Key, Ip, Site, Name;
             public HostEntry? Listed;
+            public int Row = -1;            // 표에서 고른 줄 (-1 = 목록에서만 찾음)
+            public string Place = "";       // 고객사 · 지점 열의 값
             public string Network => Ip.Length > 0 ? Ip : Key;   // 사설 IP 가 같은 배스천들은 표만으로 구별되지 않아 한 망처럼 본다
             public readonly HashSet<string> Nats = new(StringComparer.Ordinal);     // 배스천과 거칠 서버들의 NAT 공인 IP
             public readonly HashSet<string> Linked = new(StringComparer.Ordinal);   // 목록에서 이미 이 배스천을 거치는 서버들의 NAT 공인 IP
             public readonly HashSet<string> Ips = new(StringComparer.Ordinal);      // 거칠 줄들의 사설 IP
             public readonly HashSet<int> OverlapRows = new();                       // 사설 IP 가 같은 다른 이름의 서버가 있는데 한쪽의 공인 IP 를 모르는 줄
             public readonly Dictionary<string, bool> NameOverlaps = new(StringComparer.Ordinal);   // 지점 → 이 배스천의 다른 지점과 사설 IP 가 겹치는가
+            public readonly HashSet<string> NameIps = new(StringComparer.Ordinal);  // 이름 · 공인 주소로 적은 줄들의 사설 IP
+            public readonly HashSet<int> UnsureRows = new();   // 같은 서버를 한 번 더 적은 것인지 다른 지점의 서버인지 모르는 줄
+            public bool ListedTwin;    // 목록에서만 찾았는데 사설 IP 가 같고 이름 · 공인 IP 가 다른 호스트가 목록에 더 있음
+            public bool NameOverlap;   // 그 줄들 가운데 사설 IP 가 같은 다른 서버가 있음
             public bool Mixed, Far, Overlap;   // Mixed = 사설 IP 로 적은 줄 가운데 다른 NAT 의 것이 있음, Far = 이 망에 있을 수 있는 서버 가운데 공인 대역이 배스천과 다르거나(배스천의 것을 몰라도) 다른 NAT 뒤에 있는 것이 있음, Overlap = 사설 IP 가 같은 두 지점의 서버가 이 배스천을 거침
         }
 
@@ -63,6 +74,11 @@ public static partial class ImportMerge
         private readonly JumpPick[] _picks;
         private readonly HashSet<string> _nats;
         private readonly Func<ImportedHost, HostEntry?> _findListed;
+        private readonly Dictionary<object, int> _rowOf = new(ReferenceEqualityComparer.Instance);
+        private readonly int[] _runs;   // 줄 → 이름이 같은 줄이 이어지는 묶음의 번호
+        private readonly HashSet<string> _doubled = new(StringComparer.Ordinal);   // 이름 · 사설 IP 가 같고 공인 IP 만 다른 서버가 둘 이상인 공인 대역
+        private bool _placesMatter;
+        private readonly HashSet<string> _places = new(StringComparer.OrdinalIgnoreCase);   // 점프 서버가 아닌 줄의 고객사 · 지점 값
         private readonly Dictionary<string, List<string>> _blocks = new(StringComparer.Ordinal);   // Target.Network ("" = 점프 서버가 없거나 모르는 줄) → 그 줄들의 공인 IP (대역이 다른 것 둘까지만)
         private readonly Dictionary<string, HashSet<string>> _bastionSites = new(StringComparer.Ordinal);   // Target.Network → 그 사설 IP 를 쓰는 배스천들의 공인 IP
         private bool _twoNetworks, _nearNetworks, _maybeTwoNetworks;   // 점프 서버가 없는 줄들 사이에 사설 IP 가 겹침 (near = 공인 대역이 같음, maybe = 한쪽의 공인 IP 를 모름)
@@ -77,6 +93,12 @@ public static partial class ImportMerge
         {
             (_rows, _picks, _findListed) = (rows, picks, findListed);
             _nats = shared.ToHashSet(StringComparer.Ordinal);
+            _runs = new int[rows.Count];
+            for (var i = 0; i < rows.Count; i++)
+            {
+                _rowOf[rows[i]] = i;
+                if (i > 0) _runs[i] = _runs[i - 1] + (CleanText(rows[i].Name).Trim().Equals(CleanText(rows[i - 1].Name).Trim(), StringComparison.OrdinalIgnoreCase) ? 0 : 1);
+            }
             foreach (var e in existing)
                 if (SiteOf(e) is { Shared: true } site) _nats.Add(site.Ip);   // 앞서 가져올 때 NAT 로 본 공인 IP
 
@@ -85,15 +107,19 @@ public static partial class ImportMerge
                 var target = picks[i].Target is { } t ? TargetOf(t) : null;
                 var p = PairOf(origins[i]);
                 var (ip, site) = (p.Private ?? p.Public, p.Private == null ? "" : p.Public);
-                if (ip.Length > 0 && !IsPublicIp(ip)) AddServer(new Server(ip, site, CleanText(origins[i].Name).Trim(), target?.Key, i, null, InferProtocol(rows[i]), CleanText(rows[i].Group).Trim()));
+                if (ip.Length > 0 && !IsPublicIp(ip)) AddServer(new Server(ip, site, CleanText(origins[i].Name).Trim(), target?.Key, i, null, InferProtocol(rows[i]), CleanText(rows[i].Group).Trim(), rows[i].Place ?? ""));
                 var own = SiteOfRow(i);
                 if (own.Length > 0) AddBlock(target?.Network ?? "", own);
                 if (target == null) continue;
-                if (ip.Length > 0 && picks[i].ByPrivateIp) target.Ips.Add(ip);
+                if (ip.Length > 0) (picks[i].ByPrivateIp ? target.Ips : target.NameIps).Add(ip);
                 if (picks[i].SameSite) continue;
                 if (IsNat(own)) target.Nats.Add(own);
                 target.Mixed |= picks[i].ByPrivateIp && IsOtherNat(target, own);
             }
+            var bastions = _targets.Values.Where(t => t.Row >= 0).Select(t => t.Row).ToHashSet();
+            for (var i = 0; i < rows.Count; i++)
+                if (rows[i].Place is { Length: > 0 } place && !bastions.Contains(i)) _places.Add(place);
+            _placesMatter = _targets.Values.Any(t => _places.Contains(t.Place));
             foreach (var t in _targets.Values)
             {
                 if (!_bastionSites.TryGetValue(t.Network, out var sites)) _bastionSites[t.Network] = sites = new HashSet<string>(StringComparer.Ordinal);
@@ -107,9 +133,12 @@ public static partial class ImportMerge
                 if (IpKey(e.PrimaryAddress) is { Length: > 0 } ip && !IsPublicIp(ip))
                     AddServer(new Server(ip, site, e.Label.Trim(), e.JumpHostId is { } jump ? ListedKey(jump) : null, -1, e));
             }
+            FindDoubled();
             var free = _byIp.Where(x => x.Value.Count(s => s.Via == null && s.Listed == null) > 1).Select(x => x.Key).ToList();
             foreach (var t in _targets.Values)
             {
+                foreach (var ip in t.NameIps) FindNameOverlaps(t, ip);
+                foreach (var ip in t.NameIps.Union(t.Ips)) FindUnsure(t, ip);
                 if (t.Ips.Count == 0) continue;
                 t.Far = new[] { "", t.Network }.Any(n => _blocks.GetValueOrDefault(n)?.Exists(x => !SameBlock(x, t.Site)) == true) || t.Nats.Any(n => n != t.Site);
                 foreach (var ip in t.Ips) FindOverlaps(t, ip);
@@ -161,30 +190,44 @@ public static partial class ImportMerge
             var listed = pick as HostEntry;
             var row = pick as ImportedHost;
             var key = row != null ? KeyOf(row, out listed) : ListedKey(listed!.Id);
-            if (_targets.TryGetValue(key, out var t)) return t;
+            if (_targets.TryGetValue(key, out var t))
+            {
+                if (row != null && t.Row < 0) SetRow(t, row);
+                return t;
+            }
             var site = row != null && KnownSite(row).Ip is { Length: > 0 } own ? own : listed != null ? KnownSite(listed).Ip : "";
             var ip = row == null ? IpKey(listed!.PrimaryAddress) : PairOf(row) is var p ? IpKey(row.PrivateAddress ?? (p.PublicFirst ? p.Private : SplitHostPort(row.Address).Host)) : "";
             t = _targets[key] = new Target { Key = key, Ip = IsPublicIp(ip) ? "" : ip, Site = site, Name = row != null ? CleanText(row.Name).Trim() : listed!.Label.Trim(), Listed = listed };
             if (IsNat(site)) t.Nats.Add(site);
+            if (row != null) SetRow(t, row);
             return t;
+
+            void SetRow(Target x, ImportedHost h) => (x.Row, x.Place) = (_rowOf.GetValueOrDefault(h, -1), h.Place ?? "");
         }
 
         /// <summary>
-        /// 이 배스천의 망에 있을 수 있는 서버인가: 이 배스천(사설 IP 가 같은 배스천 포함)을 거치거나, 표에서 점프 서버가 없거나 모르는 줄. 다른 배스천을 거치는 서버는 다른 망이라 사설 IP 가 같아도 된다.
-        /// 목록에서 점프 서버가 없는 호스트는 목록의 배스천과 공인 IP 가 같은 대역일 때만 (무관한 지점의 호스트가 새 표의 판정을 바꾸지 않게)
+        /// 이 배스천의 망에 있을 수 있는 서버인가: 이 배스천(사설 IP 가 같은 배스천 포함)을 거치거나, 표에서 점프 서버가 없거나 모르는 줄.
+        /// 표에서 다른 배스천을 거치는 서버는 대개 다른 망이라 사설 IP 가 같아도 되지만, 거칠 줄의 공인 대역이 배스천과 다르거나(far) 그 서버가 배스천과 공인 · 사설 대역이 모두 같으면 이 망의 서버일 수 있다.
+        /// 목록에서 점프 서버가 없는 호스트는 배스천을 목록에서만 찾았고 공인 IP 가 같은 대역일 때만 (무관한 지점의 호스트가 새 표의 판정을 바꾸지 않게, 배스천 줄이 있는 표는 처음 가져올 때와 판정이 같게)
         /// </summary>
-        private bool Belongs(Server s, Target t) =>
-            s.Via != null ? s.Via == t.Key || (s.Listed == null && _targets[s.Via].Network == t.Network)
-            : s.Listed == null || (t.Listed != null && s.Site.Length > 0 && t.Site.Length > 0 && SameBlock(s.Site, t.Site));
+        private bool Belongs(Server s, Target t, bool far)
+        {
+            var known = s.Site.Length > 0 && t.Site.Length > 0;
+            if (s.Via == null) return s.Listed == null || (t.Row < 0 && known && SameBlock(s.Site, t.Site));
+            if (s.Via == t.Key) return true;
+            return s.Listed == null && (_targets[s.Via].Network == t.Network || (known && (far || (SameBlock(s.Site, t.Site) && SameBlock(s.Ip, t.Ip)))));
+        }
 
         /// <summary>배스천을 거칠 줄과 사설 IP 가 같은 다른 서버를 찾는다</summary>
         private void FindOverlaps(Target t, string ip)
         {
+            var all = _byIp.GetValueOrDefault(ip) ?? new List<Server>();
+            var far = t.Site.Length > 0 && all.Exists(s => s.Via == t.Key && s.Site.Length > 0 && !SameBlock(s.Site, t.Site));
             // 이름 · 공인 IP 가 같은 줄은 한 번만 본다
             var servers = new Dictionary<(string, string, bool), List<Server>>();
-            foreach (var s in _byIp.GetValueOrDefault(ip) ?? new List<Server>())
+            foreach (var s in all)
             {
-                if (!Belongs(s, t)) continue;
+                if (!Belongs(s, t, far)) continue;
                 var id = (s.Name.ToLowerInvariant(), s.Site, s.Listed != null);
                 if (!servers.TryGetValue(id, out var same)) servers[id] = same = new List<Server>(1);
                 same.Add(s);
@@ -201,6 +244,42 @@ public static partial class ImportMerge
                     foreach (var s in groups[i].Concat(groups[j])) if (s.Row >= 0) t.OverlapRows.Add(s.Row);
                 }
         }
+
+        /// <summary>이름 · 공인 주소로 적은 점프 서버를 함께 거치는 서버들의 사설 IP 가 겹치는가 (한 점프 서버로는 둘 중 하나에만 닿는다)</summary>
+        private void FindNameOverlaps(Target t, string ip)
+        {
+            var via = _byIp.GetValueOrDefault(ip)?.Where(s => s.Via == t.Key).DistinctBy(s => (s.Name.ToLowerInvariant(), s.Site, s.Listed != null)).Take(MaxSameIp + 1).ToList();
+            if (via == null) return;
+            t.NameOverlap |= via.Count > MaxSameIp;
+            for (var i = 0; i < via.Count && !t.NameOverlap; i++)
+                for (var j = i + 1; j < via.Count; j++) t.NameOverlap |= via[i].Site.Length > 0 && via[j].Site.Length > 0 && AreDifferent(via[i], via[j]);
+        }
+
+        /// <summary>
+        /// 이 배스천을 거치는 앞 줄 · 목록의 호스트와 사설 IP 가 같은데 다른 서버라고 볼 근거는 없는 줄: 이름이 같고 공인 IP 만 다르거나(VIP), 목록의 호스트가 이름이 다르고 공인 IP 를 모름
+        /// </summary>
+        private void FindUnsure(Target t, string ip)
+        {
+            var via = _byIp.GetValueOrDefault(ip)?.Where(s => s.Via == t.Key).Take(MaxSameIp + 1).ToList();
+            if (via is not { Count: > 1 and <= MaxSameIp }) return;
+            foreach (var s in via.Where(s => s.Row >= 0 && s.Site.Length > 0))
+                if (via.Exists(o => (o.Listed != null || o.Row < s.Row) && o.Site != s.Site && (o.Listed != null || o.Site.Length > 0)
+                    && s.Name.Equals(o.Name, StringComparison.OrdinalIgnoreCase) == (o.Site.Length > 0) && !AreDifferent(s, o))) t.UnsureRows.Add(s.Row);
+        }
+
+        /// <summary>공인 대역마다 이름 · 사설 IP 가 같고 공인 IP 만 다른 서버를 센다. 하나면 한 서버를 VIP 마다 적은 것이지만, 여럿이면 이름 규칙 · 사설 대역이 같은 두 지점의 표일 수 있다</summary>
+        private void FindDoubled()
+        {
+            var one = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var (ip, servers) in _byIp)
+            {
+                if (servers.Count < 2) continue;
+                foreach (var g in servers.Where(s => s.Site.Length > 0 && !s.Site.Contains(':')).GroupBy(s => (s.Name.ToLowerInvariant(), Block(s.Site))))
+                    if (g.Select(s => s.Site).Distinct().Skip(1).Any() && !one.TryAdd(g.Key.Item2, ip) && one[g.Key.Item2] != ip) _doubled.Add(g.Key.Item2);
+            }
+        }
+
+        private static string Block(string ip) => ip[..(ip.LastIndexOf('.') + 1)];
 
         /// <summary>점프 서버가 없는 줄들 사이에 사설 IP 가 겹치면 어느 배스천의 망인지는 몰라도 표에 두 망이 있다</summary>
         private void FindFreeOverlaps(List<Server> servers)
@@ -220,38 +299,53 @@ public static partial class ImportMerge
         /// <summary>배스천과 사설 IP 가 같은 다른 서버가 표에 있으면 어느 쪽이 배스천인지 모른다</summary>
         private void FindTwin(Target t)
         {
-            var self = new Server(t.Ip, t.Site, t.Name, t.Key, -1, null);
+            t.ListedTwin = t.Row < 0 && _byIp.GetValueOrDefault(t.Ip)?.Exists(s => s.Listed is { Protocol: Protocol.Ssh } e && e != t.Listed && s.Site != t.Site && !s.Name.Equals(t.Name, StringComparison.OrdinalIgnoreCase)) == true;
+            var self = new Server(t.Ip, t.Site, t.Name, t.Key, t.Row, null, Place: t.Place);
             foreach (var s in _byIp.GetValueOrDefault(t.Ip) ?? new List<Server>())
                 if (s.Listed == null && (s.Via == null || s.Via == t.Key) && AreDifferent(self, s) && KeyOf(_rows[s.Row], out _) != t.Key) { t.Overlap = true; return; }
         }
 
         /// <summary>
-        /// 사설 IP 가 같은 두 서버가 다른 지점의 서버인가. 이름 · 그룹이 같고 공인 IP 가 같은 대역이면 서비스마다 VIP 를 적은 한 서버이고,
+        /// 사설 IP 가 같은 두 서버가 다른 지점의 서버인가. 이름 · 그룹이 같고 공인 IP 가 같은 대역이면 서비스마다 VIP 를 적은 한 서버일 수 있다(MayBeOneServer),
         /// 이름이 같고 한쪽만 공인 IP 를 모르면 같은 서버를 두 번 적은 것일 수 있다. 목록의 호스트와는 등록할 때와 같은 기준(IsOtherSite)으로 본다
         /// </summary>
         private bool AreDifferent(Server a, Server b)
         {
             if (a.Site == b.Site) return false;
             var sameName = a.Name.Equals(b.Name, StringComparison.OrdinalIgnoreCase);
-            if (a.Site.Length > 0 && b.Site.Length > 0 && sameName && a.Name.Length > 0 && !IsAddressName(a.Name, a.Ip)
-                && (a.Group == b.Group || a.Listed != null || b.Listed != null) && IsOneServer(a.Site, b.Site)) return false;
+            if (a.Site.Length > 0 && b.Site.Length > 0 && sameName && a.Name.Length > 0 && !IsAddressName(a.Name, a.Ip) && MayBeOneServer(a, b)) return false;
             if (a.Listed != null && b.Listed != null) return false;
             if ((a.Listed ?? b.Listed) is { } e)
             {
                 var row = a.Listed == null ? a : b;
                 return row.Site.Length > 0 && IsOtherSite(new Site(row.Site, IsNat(row.Site)), row.Name, row.Ip, e);
             }
-            return (a.Site.Length > 0 && b.Site.Length > 0) || !sameName;
+            return (a.Site.Length > 0 && b.Site.Length > 0) || !sameName || OtherPlace(a.Place, b.Place);
         }
 
-        /// <summary>이 지점의 사설 IP 가 이 배스천을 쓰는 다른 지점과 겹치는가. 이름까지 같으면 서비스마다 VIP 를 적은 표일 수 있어 세지 않는다 (배스천과 같은 지점이면 공인 대역이 다를 때는 센다)</summary>
+        /// <summary>
+        /// 이름 · 사설 IP 가 같고 공인 IP 만 다른 두 줄이 한 서버(VIP 여러 개)일 수 있는가. 같은 대역의 두 지점이 이름 규칙 · 사설 대역까지 같을 수 있어, 그 반대 근거가 하나라도 있으면 아니다:
+        /// 그룹이나 고객사 · 지점 열의 값이 다름, 두 공인 IP 를 모두 여러 서버가 함께 씀(NAT = 지점), 표에서 떨어져 있음(VIP 를 나눠 적은 줄은 붙어 있다), 그런 서버가 둘 이상
+        /// </summary>
+        private bool MayBeOneServer(Server a, Server b)
+        {
+            if (!IsOneServer(a.Site, b.Site)) return false;
+            if (a.Listed == null && b.Listed == null && (a.Group != b.Group || OtherPlace(a.Place, b.Place))) return false;
+            if (a.Site.Contains(':') != b.Site.Contains(':')) return true;   // IPv4 · IPv6 짝
+            return !(IsNat(a.Site) && IsNat(b.Site)) && !_doubled.Contains(Block(a.Site)) && (a.Row < 0 || b.Row < 0 || _runs[a.Row] == _runs[b.Row]);
+        }
+
+        /// <summary>고객사 · 지점 열의 값이 다른가. 표의 점프 서버들이 자기 값을 다른 줄과 함께 쓰지 않으면("공통") 여러 고객이 함께 쓰는 점프 서버라 보지 않는다</summary>
+        private bool OtherPlace(string a, string b) => a.Length > 0 && b.Length > 0 && !a.Equals(b, StringComparison.OrdinalIgnoreCase) && _placesMatter;
+
+        /// <summary>이 지점(NAT)의 사설 IP 가 이 배스천을 쓰는 다른 지점과 겹치는가. 이름까지 같으면 서비스마다 VIP 를 적은 표일 수 있어 세지 않는다 (공인 대역이 같은 NAT 둘이거나, 배스천과 같은 지점인데 공인 대역이 다를 때는 센다)</summary>
         private bool OverlapsByName(Target t, string site)
         {
             if (t.NameOverlaps.TryGetValue(site, out var yes)) return yes;
             foreach (var (ip, name) in _bySite.GetValueOrDefault(site) ?? new Dictionary<string, string>())
             {
                 yes = _sitesOfIp[ip].Exists(o => o.Site != site && t.Nats.Contains(o.Site)
-                    && (!o.Name.Equals(name, StringComparison.OrdinalIgnoreCase) || (o.Site == t.Site && !IsOneServer(o.Site, site))));
+                    && (!o.Name.Equals(name, StringComparison.OrdinalIgnoreCase) || (o.Site == t.Site && !IsOneServer(o.Site, site)) || (IsNat(site) && IsNat(o.Site) && SameBlock(o.Site, site))));
                 if (yes) break;
             }
             return t.NameOverlaps[site] = yes;
@@ -260,19 +354,29 @@ public static partial class ImportMerge
         /// <summary>이름 · 사설 IP 가 같은 서버의 두 공인 IP 가 한 서버의 것인가 (같은 대역이거나 IPv4 · IPv6 짝)</summary>
         private static bool IsOneServer(string a, string b) => a.Contains(':') != b.Contains(':') || SameBlock(a, b);
 
-        /// <summary>이 줄이 고른 점프 서버가 다른 지점의 것일 수 있는가</summary>
-        public bool IsDoubtful(int row)
+        /// <summary>
+        /// 이 줄이 고른 점프 서버를 얼마나 믿을 수 있는가 — 점프 서버를 적은 방법과 관계없이 이 함수 하나로 정한다.
+        /// maybeSame = 앞 줄이나 목록의 호스트와 이름 · 주소가 같고 공인 IP 만 다른 줄: 같은 서버면 등록하지 않으므로, 등록한다면 다른 지점의 서버다
+        /// </summary>
+        public JumpTrust Judge(int row, bool maybeSame = false)
         {
             var pick = _picks[row];
-            if (pick is not { Target: { } target, SameSite: false }) return false;
+            if (pick.Target is not { } target) return JumpTrust.Other;
+            if (pick.SameSite) return JumpTrust.Exact;
             var (t, site) = (TargetOf(target), SiteOfRow(row));
-            if (t.Linked.Count == 1 && t.Linked.Contains(site)) return false;   // 이 지점의 다른 서버가 목록에서 이미 이 배스천을 거친다 (그런 지점이 하나뿐일 때만)
-            if (!pick.ByPrivateIp) return site.Length > 0 && OverlapsByName(t, site);
-            if (t.Overlap || t.OverlapRows.Contains(row)) return true;
+            if (t.Linked.Count == 1 && t.Linked.Contains(site)) return JumpTrust.Exact;   // 이 지점의 다른 서버가 목록에서 이미 이 배스천을 거친다 (그런 지점이 하나뿐일 때만)
+            if (maybeSame) return JumpTrust.Other;
+            if (!pick.ByPrivateIp)
+                return site.Length > 0 && OverlapsByName(t, site) ? JumpTrust.Other : t.NameOverlap || t.UnsureRows.Contains(row) ? JumpTrust.Unsure : JumpTrust.Sure;
+            if (t.Overlap || t.OverlapRows.Contains(row)) return JumpTrust.Other;
             // 표에 두 망이 있어도, 배스천과 공인 대역이 같은 줄은 그 대역 안에서 겹치지 않았으면 믿는다
-            if (_nearNetworks || ((_twoNetworks || (_maybeTwoNetworks && t.Far)) && !SameBlock(site, t.Site))) return true;
+            if (_nearNetworks || ((_twoNetworks || (_maybeTwoNetworks && t.Far)) && !SameBlock(site, t.Site))) return JumpTrust.Other;
             // 공인 IP 를 모르는 줄은 같은 점프 서버를 적은 다른 줄의 지점이 어긋나면 함께 비운다
-            return IsOtherNat(t, site) || (site.Length == 0 && (t.Mixed || _bastionSites[t.Network].Count > 1)) || (t.Nats.Count > 1 && (IsNat(t.Site) || !t.Nats.All(n => SameBlock(n, t.Site))));
+            if (IsOtherNat(t, site) || (site.Length == 0 && (t.Mixed || _bastionSites[t.Network].Count > 1))) return JumpTrust.Other;
+            var place = _rows[row].Place ?? "";
+            if (t.Nats.Count > 1 && (IsNat(t.Site) || !t.Nats.All(n => SameBlock(n, t.Site)))) return JumpTrust.Other;
+            // 같은 대역의 NAT 가 둘이면 한 지점인지 두 지점인지 모른다 — 고객사 · 지점 열의 값이 배스천과 같으면 한 지점으로 본다
+            return OtherPlace(place, t.Place) || t.ListedTwin || t.UnsureRows.Contains(row) || (t.Nats.Count > 1 && (place.Length == 0 || !place.Equals(t.Place, StringComparison.OrdinalIgnoreCase))) ? JumpTrust.Unsure : JumpTrust.Sure;
         }
     }
 

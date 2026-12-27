@@ -114,13 +114,14 @@ public static partial class TableImport
         // 병합 셀은 붙어 있는 줄에만 걸치므로 빈 줄을 만나면 끊는다 (빈 줄로 나눈 다음 묶음은 그룹이 없는 게 의도일 수 있음).
         // 주소가 없어 건너뛴 줄이라도 그룹 칸에 값이 있으면 그 값부터 아래로 채운다
         string? lastGroup = null;
+        var lastPlace = new Dictionary<int, string>();   // 고객사 · 지점 열 → 위 줄의 값
         int filledGroups = 0;
         bool hostLimitHit = false;
         int sectionIndex = -1;
         for (int i = first; i < rows.Count; i++)
         {
-            if (sectionIndex + 1 < sections.Count && i == sections[sectionIndex + 1].FirstRow) { i = sections[++sectionIndex].HeaderRow; lastGroup = null; continue; }
-            if (IsBlank(rows[i])) { lastGroup = null; continue; }
+            if (sectionIndex + 1 < sections.Count && i == sections[sectionIndex + 1].FirstRow) { i = sections[++sectionIndex].HeaderRow; lastGroup = null; lastPlace.Clear(); continue; }
+            if (IsBlank(rows[i])) { lastGroup = null; lastPlace.Clear(); continue; }
             var cells = rows[i].Select(c => Narrow(c).Trim()).ToList();
             int rowNo = i + 1;   // 표의 행 번호 (머리글 · 빈 줄 포함, 1부터)
             var notes = new RowNotes();
@@ -145,10 +146,11 @@ public static partial class TableImport
                 // "-" 처럼 그룹이 없다고 적은 줄은 위 줄의 그룹으로 채우지 않는다 (빈 칸 = 병합된 셀일 때만)
                 else if (section.Map[Field.Group].Any(g => g < cells.Count && cells[g].Length > 0)) lastGroup = null;
             }
+            var place = section != null ? PlaceOf(cells, section, lastPlace) : null;
             if (host == null) { missing.Add(rowNo); continue; }
             if (result.Hosts.Count >= MaxHosts) { hostLimitHit = true; break; }
             if (fillGroups && host.Group == null && lastGroup != null) { host = host with { Group = lastGroup }; filledGroups++; }
-            result.Hosts.Add(host);
+            result.Hosts.Add(place == null ? host : host with { Place = place });
         }
         var droppedAddress = sections.SelectMany(s => Enumerable.Range(0, s.Header.Count).Where(c => s.DroppedAddress[c]).Select(c => ShownHeader(s, c))).OfType<string>().Distinct().ToList();
         if (droppedAddress.Count > 0)

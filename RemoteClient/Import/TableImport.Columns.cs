@@ -74,6 +74,28 @@ public static partial class TableImport
         return null;
     }
 
+    /// <summary>지점을 밝힌 열 이름 (정규화한 형태). 값은 저장하지 않고 점프 서버가 같은 지점의 것인지 볼 때만 쓴다 (ImportedHost.Place)</summary>
+    private static readonly HashSet<string> PlaceHeaders = new(StringComparer.Ordinal)
+    {
+        "고객사", "고객사명", "고객", "고객명", "지점", "지점명", "사이트", "사이트명", "센터", "센터명", "데이터센터", "idc", "거점", "거점명", "사업장", "지역",
+        "customer", "customername", "client", "tenant", "branch", "site", "sitename", "datacenter", "region",
+    };
+
+    /// <summary>고객사 · 지점 열의 값 (여러 열이면 이어서). 병합된 칸은 위 줄의 값으로 채운다 — above = 열마다의 위 줄 값, "-" 는 값이 없다는 뜻이라 채우지 않는다</summary>
+    private static string? PlaceOf(List<string> cells, Section section, Dictionary<int, string> above)
+    {
+        List<string>? parts = null;
+        for (int i = 0; i < section.Header.Count; i++)
+        {
+            if (!PlaceHeaders.Contains(NormHeader(Narrow(section.Header[i])))) continue;
+            if (Value(cells, i) is { } v) above[i] = OneLine(CapMeta(v)) ?? "";
+            else if (i < cells.Count && cells[i].Length > 0) above.Remove(i);
+            // "www.example.com" 같은 값은 지점이 아니라 웹 사이트다
+            if (above.TryGetValue(i, out var place) && place.Length > 0 && !LooksLikeAddress(place) && !place.Contains("://", StringComparison.Ordinal)) (parts ??= new List<string>(1)).Add(place);
+        }
+        return parts == null ? null : string.Join(" / ", parts);
+    }
+
     /// <summary>
     /// 머리글 없는 행: IP → 호스트명 순으로 주소를 고르고, 포트 숫자 → 포트, ssh/rdp → 프로토콜, OS 이름 → OS, 주소 앞 글자 칸 → 이름.
     /// serial = 줄마다 1씩 늘어나는 열(순번) — 포트로 보지 않는다

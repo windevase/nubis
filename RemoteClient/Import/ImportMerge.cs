@@ -208,7 +208,8 @@ public static partial class ImportMerge
             }
 
             var target = jumpCandidate ? picks[i].Target : null;
-            var otherSites = jumpCandidate && (target == null || jumpSites.IsDoubtful(i));
+            var trust = jumpCandidate ? jumpSites.Judge(i) : JumpTrust.Exact;
+            var otherSites = trust == JumpTrust.Other;
             if (target is ImportedHost t)
             {
                 otherSites |= IsOtherJumpSite(t, FindListed(t, index, d));
@@ -225,7 +226,10 @@ public static partial class ImportMerge
             var sameName = !duplicate && seen.SameNameBefore(Key(host), host.Label, jumpId);
             // 점프 서버까지 공인 IP 만 다른 줄 (VIP 마다 배스천도 적은 표) — 다른 지점의 표와 구별할 수 없어 체크는 두고 알리기만 한다
             var maybeSame = !duplicate && seen.SameNameBefore("vip:" + Key(host), host.Label, WithoutSite(jumpId)) && SiteOf(h).Ip.Length > 0;
-            lines.Add(new PlanLine(h, host, null, notes, target, jumpId, duplicate, sameName, sameName || maybeSame, otherSites, sharedNotes[i]));
+            // 체크를 끈 "같은 서버일 수 있는" 줄을 사용자가 고르면 다른 서버라는 뜻이다 — 점프 서버도 다른 지점의 것일 수 있다
+            var sameTrust = jumpCandidate ? jumpSites.Judge(i, maybeSame: true) : JumpTrust.Exact;
+            if (sameName) (trust, otherSites) = (sameTrust, otherSites || sameTrust == JumpTrust.Other);
+            lines.Add(new PlanLine(h, host, null, notes, target, jumpId, duplicate, sameName, sameName || maybeSame, otherSites, sharedNotes[i], trust, sameTrust));
         }
 
         // 2) 새로 넣거나 갱신할 줄만 목록의 호스트와 짝지은 뒤 (한 호스트는 한 줄에만)
@@ -273,9 +277,11 @@ public static partial class ImportMerge
             if (line.SharedIpNote != null) notes.Add(line.SharedIpNote);
             // 점프 한 단계 규칙을 Apply 와 같은 순서(줄 순서, 먼저 연결한 쪽이 남음)로 미리 계산한다 — 새로 추가될 줄만
             var jumpLabel = "";
+            var jumpUnsure = false;
             var listed = target is ImportedHost jumpRow ? existingOf.GetValueOrDefault(jumpRow) : null;   // 점프 서버가 이미 목록에 있으면 실제로 연결될 호스트
             var otherSites = line.OtherSites || (target is ImportedHost own && IsOtherJumpSite(own, listed));
             if (OtherSiteNote(host, index, otherSites, out var sameAsList) is { } siteNote) notes.Add(siteNote);
+            otherSites |= sameAsList && line.SameTrust == JumpTrust.Other;
             if (line.MaybeSame && !sameAsList) notes.Add(L.T("앞 줄과 이름·주소·포트가 같고 공인 IP 만 다릅니다. 같은 서버일 수 있으니 다른 서버일 때만 등록하세요."));
             if (otherSites)
             {
@@ -296,9 +302,14 @@ public static partial class ImportMerge
                     keptJump.Add(h);
                     usedAsJump.Add(target);
                     jumpLabel = JumpLabel(listed ?? target, d);
+                    if (line.Trust == JumpTrust.Unsure)
+                    {
+                        jumpUnsure = true;
+                        notes.Insert(0, L.F("점프 서버 '{0}' 가 다른 지점의 것일 수 있습니다. 같은 지점의 점프 서버가 맞을 때만 등록하세요.", TruncateSpec(CapMetadata(h.JumpHost).Trim())));
+                    }
                 }
             }
-            rows.Add(new ImportRow(h, ImportStatus.New, host, null, string.Join(" ", notes)) { JumpTarget = target, JumpLabel = jumpLabel, JumpAmbiguous = otherSites });
+            rows.Add(new ImportRow(h, ImportStatus.New, host, null, string.Join(" ", notes)) { JumpTarget = target, JumpLabel = jumpLabel, JumpAmbiguous = otherSites, JumpUnsure = jumpUnsure });
             if (line.SameName || sameAsList) likelySame.Add(rows[^1]);
         }
         // 고른 줄의 점프 서버가 되는 줄은 고른 채로 둔다 (빼면 그 줄의 점프 설정이 비게 된다)
@@ -311,7 +322,7 @@ public static partial class ImportMerge
     }
 
     /// <summary>미리보기를 만드는 동안의 한 줄 (Host 가 null 이면 오류 줄)</summary>
-    private sealed record PlanLine(ImportedHost Source, HostEntry? Host, string? Error, List<string> Notes, object? Target, string? JumpId, bool Duplicate, bool SameName, bool MaybeSame, bool OtherSites, string? SharedIpNote);
+    private sealed record PlanLine(ImportedHost Source, HostEntry? Host, string? Error, List<string> Notes, object? Target, string? JumpId, bool Duplicate, bool SameName, bool MaybeSame, bool OtherSites, string? SharedIpNote, JumpTrust Trust = JumpTrust.Exact, JumpTrust SameTrust = JumpTrust.Exact);
 
     /// <summary>
     /// 고른 줄을 호스트 목록에 반영한다 (목록을 바꾼다 — 저장은 호출한 쪽에서).

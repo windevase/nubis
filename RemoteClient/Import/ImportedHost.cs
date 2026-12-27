@@ -106,6 +106,8 @@ public sealed record ImportedHost
     public string? Os { get; init; }
     /// <summary>설명 · 출처 메모 (미리보기에 표시)</summary>
     public string? Note { get; init; }
+    /// <summary>표의 고객사 · 지점 열에 적힌 값 — 저장하지 않고, 점프 서버가 같은 지점의 것인지 판정할 때만 쓴다</summary>
+    public string? Place { get; init; }
     /// <summary>RDP 전용: RD 게이트웨이 주소 (.rdp 의 gatewayhostname). SSH 호스트에는 넣지 않는다</summary>
     public string? RdpGateway { get; init; }
     /// <summary>RDP 전용: NLA(CredSSP) 끄기 (.rdp 의 enablecredsspsupport:i:0 — Entra ID 가입 PC)</summary>

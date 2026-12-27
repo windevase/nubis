@@ -80,11 +80,14 @@ public static partial class TableImport
     }
 
     private static readonly System.Text.RegularExpressions.Regex RoleRx = new(
-        @"^(web|was|ap|app|api|db|rdb|dbms|database|dmz|batch|cache|redis|mq|kafka|lb|l4|proxy|nginx|bastion|gateway|gw|mgmt|management|admin|monitoring|log|file|nas|backup|웹|디비|데이터베이스|배치|관리|운영 ?관리|배스천|게이트웨이|모니터링|로그|파일|백업|캐시|프록시)[\s_-]*(서버|server|zone|tier|망|영역|용)?[\s_-]*\d*$",
+        @"^(web|was|ap|app|api|db|rdb|dbms|database|dmz|batch|cache|redis|mq|kafka|lb|l4|proxy|nginx|bastion|gateway|gw|mgmt|management|admin|monitoring|log|file|nas|backup|front ?end|front|back ?end|back|auth|dev|stg|staging|prod|웹|디비|데이터베이스|배치|인증|운영|개발|스테이징|관리|운영 ?관리|배스천|게이트웨이|모니터링|로그|파일|백업|캐시|프록시)[\s_-]*(서버|server|zone|tier|망|영역|용)?[\s_-]*\d*$",
         System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
 
-    /// <summary>지점이 아니라 서버의 역할을 적은 그룹인가 ("WEB" · "DB 서버") — 역할마다 서브넷을 나눈 한 지점의 표는 /16 까지 같은 대역으로 본다</summary>
-    private static bool IsRole(string? group) => group != null && RoleRx.IsMatch(group.Trim());
+    private static readonly System.Text.RegularExpressions.Regex RoleSplitRx = new(@"[/,+&·()\[\]]", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+    /// <summary>지점이 아니라 서버의 역할을 적은 그룹인가 ("WEB" · "DB 서버" · "WEB/WAS" · "DB(운영)") — 역할마다 서브넷을 나눈 한 지점의 표는 /16 까지 같은 대역으로 본다. 여러 낱말이면 모두 역할일 때만 ("WEB(부산)" 은 아니다)</summary>
+    private static bool IsRole(string? group) =>
+        group != null && RoleSplitRx.Split(group).Select(x => x.Trim()).Where(x => x.Length > 0).ToList() is { Count: > 0 } parts && parts.All(x => RoleRx.IsMatch(x));
 
     /// <summary>병합된 공인 IP 칸이면 위 줄의 값을 넣고 true</summary>
     private static bool FillPublicIp(List<string> cells, Section s, int row)
