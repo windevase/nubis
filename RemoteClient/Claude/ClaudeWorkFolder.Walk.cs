@@ -18,9 +18,10 @@ internal static partial class ClaudeWorkFolder
     /// <param name="Cost">같은 묶음에서 작을수록 먼저 본다</param>
     /// <param name="Depth">roots = 0</param>
     /// <param name="Bulky">도구가 만든 큰 폴더 안의 몇 단계째인지 (0 = 밖)</param>
-    private readonly record struct Item(string Path, int Cost, int Depth, int Bulky);
+    /// <param name="Direct">roots 바로 아래의 파일 (<see cref="MaxDirect"/> 로 센다)</param>
+    private readonly record struct Item(string Path, int Cost, int Depth, int Bulky, bool Direct = false);
 
-    /// <summary>한도를 고르게 나누는 단위: 스킬 하나, 또는 스킬 하나의 큰 폴더들 (한도를 따로 세므로 묶음도 따로)</summary>
+    /// <summary>한도를 고르게 나누는 단위: 스킬 하나, 스킬 하나의 큰 폴더들, 또는 root 하나의 바로 아래 파일들 (한도를 따로 세므로 묶음도 따로)</summary>
     private sealed class Group
     {
         internal readonly PriorityQueue<Item, (int Cost, int Order)> Items = new();
@@ -34,8 +35,8 @@ internal static partial class ClaudeWorkFolder
     /// <summary>도구가 만든 큰 폴더들 안에서 볼 항목 수 (<see cref="MaxFiles"/> 와 따로 센다 — 스킬 자신의 파일을 볼 몫을 쓰지 않게)</summary>
     private const int MaxBulky = 1000;
 
-    /// <summary>roots 바로 아래의 파일 가운데 하나하나를 묶음으로 세는 수 (링크 · 지침과 실행 파일 · 나머지를 따로 셈)</summary>
-    private const int MaxOwnFiles = 100;
+    /// <summary>roots 바로 아래의 파일(rules · commands · agents)을 볼 수 (<see cref="MaxFiles"/> 와 따로 센다 — 스킬과 서로 볼 몫을 쓰지 않게)</summary>
+    private const int MaxDirect = 2000;
 
     /// <summary>한 폴더에서 · 모두 합쳐 읽는 이름 수</summary>
     private const int MaxNames = 20_000, MaxAllNames = 100_000;
@@ -65,7 +66,7 @@ internal static partial class ClaudeWorkFolder
         var unreadable = new List<string>();
         // 묶음은 볼 항목이 있는 동안 꼭 한 번 들어 있다. 지침도 실행 파일도 아닌 것(Later)만 남은 묶음은 다른 묶음을 모두 본 뒤에
         var queue = new PriorityQueue<Group, (bool Later, int Taken, int Order)>();
-        int order = 0, seen = 0, seenBulky = 0, names = 0;
+        int order = 0, seen = 0, seenBulky = 0, seenDirect = 0, names = 0;
         void Wait(Group group)
         {
             if (group.Waiting || !group.Items.TryPeek(out var next, out _)) return;
@@ -96,12 +97,12 @@ internal static partial class ClaudeWorkFolder
         void Visit(Group group, Item item)
         {
             var path = item.Path;
-            if (item.Bulky > 0 ? seenBulky >= MaxBulky : seen >= MaxFiles) { tooMany = true; return; }
+            if (item.Direct ? seenDirect >= MaxDirect : item.Bulky > 0 ? seenBulky >= MaxBulky : seen >= MaxFiles) { tooMany = true; return; }
             FileAttributes attributes;
             try { attributes = File.GetAttributes(path); }
             catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException) { return; }   // 그 사이 지워짐 · 없는 root
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { found.Add(path); return; }   // 권한도 읽을 수 없어 알리게 된다
-            if (item.Bulky > 0) seenBulky++; else seen++;
+            if (item.Direct) seenDirect++; else if (item.Bulky > 0) seenBulky++; else seen++;
             found.Add(path);
             if ((attributes & FileAttributes.Directory) == 0 || item.Bulky > 1) return;
             var link = (attributes & FileAttributes.ReparsePoint) != 0;
@@ -129,15 +130,18 @@ internal static partial class ClaudeWorkFolder
                 else if (RiskyExtensions.Contains(e.Extension)) place = nRisky++;
                 else if (bulky > 0) continue;
                 else place = Later + nOther++;
-                var added = new Item(child, item.Depth == 0 ? place / Later * Later : item.Cost + 1 + place, item.Depth + 1, bulky);
-                // roots 바로 아래는 하나하나가 스킬 · 명령이다. 그보다 아래에서는 폴더만 새 묶음이다 — 파일이 많은 rules 가 스킬의 몫을 쓰지 않게
-                // roots 바로 아래에 파일이 아주 많으면(rules · commands) 앞의 것만 따로, 나머지는 한 묶음으로
                 var isDir = (e.Attributes & FileAttributes.Directory) != 0;
-                var own = item.Depth == 0 ? isDir || place % Later < MaxOwnFiles : item.Depth < skillDepth && isDir;
-                var to = own ? new Group() : item.Depth == 0 ? rest ??= new Group() : bulky > 0 && item.Bulky == 0 ? group.Bulky ??= new Group() : group;
+                var direct = item.Depth == 0 && !isDir;
+                var added = new Item(child, item.Depth == 0 && isDir ? 0 : item.Cost + 1 + place, item.Depth + 1, bulky, direct);
+                // 폴더 하나하나가 스킬이다. roots 바로 아래의 파일은 root 마다 한 묶음으로 따로 센다 — 파일이 많은 rules 와 스킬이 서로의 몫을 쓰지 않게
+                if (direct) { Add(rest ??= new Group(), added); continue; }
+                var own = item.Depth < skillDepth && isDir;
+                var to = own ? new Group() : bulky > 0 && item.Bulky == 0 ? group.Bulky ??= new Group() : group;
                 Add(to, added);
                 if (to != group) Wait(to);
             }
+            // 다 모은 뒤에 — 묶음의 순위는 줄에 넣을 때 맨 앞 항목으로 정한다 (먼저 넣은 .txt 때문에 실행 파일까지 뒤로 밀렸다)
+            if (rest != null) Wait(rest);
             DataDirGuard.StartProbes(links);
         }
     }
