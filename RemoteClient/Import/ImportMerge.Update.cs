@@ -22,7 +22,7 @@ public static partial class ImportMerge
             : L.F("표의 '{0}' 는 이름이 다르고 주소만 같아 다른 지점의 서버일 수 있으므로 갱신하지 않습니다.", label);
         if (!unproven) return note;
         // 갱신을 막은 것이 점프 서버 칸이면 무엇을 고치면 되는지 알린다 (찾지 못한 SSH 줄에는 이미 그 안내가 있다)
-        var spec = TruncateSpec(CapMetadata(line.Source.JumpHost).Trim());
+        var spec = TruncateSpec(CleanText(line.Source.JumpHost).Trim());
         return line.Picked != null || line.OtherSites ? note + " " + L.F("표에 적은 점프 서버 '{0}' 가 이 서버와 같은 지점의 것인지 확인할 수 없습니다.", spec)
             : line.Host.Protocol == Protocol.Ssh ? note
             : note + " " + L.F("표에 적은 점프 서버 '{0}' 를 찾지 못했습니다 (RDP 연결에는 쓰지 않고 어느 지점의 서버인지 볼 때만 씁니다).", spec);
@@ -38,7 +38,7 @@ public static partial class ImportMerge
         var (label, group, username) = (target.Label, target.Group, target.Username);
         var name = CleanText(source.Name).Trim();
         // 이름 칸이 없어 파서가 주소를 이름으로 채운 줄("10.0.0.1")이면 사용자가 붙여 둔 이름을 주소로 덮지 않는다
-        if (!IsUnnamed(source)) label = name;
+        if (!IsAddressOnly(source)) label = name;
         // 가져온 그룹 정보가 없으면 기존 그룹을 지우거나 "앞에 붙일 이름" 만으로 바꾸지 않는다
         // ("모두 이 그룹으로" 를 고른 경우만 그 값으로). 파서가 붙인 기본 그룹("SSH config" · "ungrouped")도 그룹 정보가 아니다
         if (d.GroupOverride != null) group = CleanText(d.GroupOverride).Trim();

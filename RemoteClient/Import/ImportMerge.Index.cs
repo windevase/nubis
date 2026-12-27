@@ -15,15 +15,15 @@ public static partial class ImportMerge
 
         public void Add(string address, int port)
         {
-            _hosts.Add(address);
+            _hosts.Add(IpKey(address));
             AddPort(address, port);
         }
 
         /// <summary>포트까지 적은 점프 서버만 찾게 (여러 서버가 함께 쓰는 주소)</summary>
-        public void AddPort(string address, int port) => _hostPorts.Add(address + "|" + port.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        public void AddPort(string address, int port) => _hostPorts.Add(PortKey(IpKey(address), port));
 
         public bool Contains(string host, int? port) =>
-            port == null ? _hosts.Contains(host) : _hostPorts.Contains(host + "|" + port.Value.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            port == null ? _hosts.Contains(IpKey(host)) : _hostPorts.Contains(PortKey(IpKey(host), port.Value));
     }
 
     /// <summary>
@@ -68,35 +68,36 @@ public static partial class ImportMerge
         /// </summary>
         public HostEntry? Find(Protocol protocol, string address, int port, Site site, string name)
         {
-            var key = IndexKey(protocol, address.Trim(), port);
+            var key = IndexKey(protocol, address, port);
             if (!_map.TryGetValue(key, out var list)) return null;
             if (site.Ip.Length > 0) list = _bySite.TryGetValue(SiteKey(key, site), out var same) ? same : list.FindAll(e => !IsOtherSite(site, name, address, e));
             if (list.Count > 1) list = list.FindAll(e => IsNamed(e, name));
             return list.Count == 1 ? list[0] : null;
         }
 
-        /// <summary>사설 IP 가 같은 SSH 호스트 모두 — 포트는 보지 않는다 (외부 포트로 등록한 배스천도 사설 IP 가 같으면 한 서버이거나 다른 지점의 서버다)</summary>
-        public IEnumerable<HostEntry> SshAt(string address)
+        /// <summary>
+        /// 이 주소를 쓰는 SSH 호스트 모두. 사설 IP 면 포트는 보지 않는다 (외부 포트로 등록한 배스천도 사설 IP 가 같으면 한 서버이거나 다른 지점의 서버다).
+        /// 호스트명은 지점마다 겹치지 않으므로 포트까지 같은 호스트만 — 같은 도메인의 다른 포트는 한 NAT 뒤의 다른 서버다. 공인 IP 는 지점을 가리므로 넣지 않는다
+        /// </summary>
+        public IEnumerable<HostEntry> SshAt(string address, int port)
         {
-            _sshAt ??= _hosts.Where(h => h.Protocol == Protocol.Ssh).SelectMany(h => Addresses(h, _sharedIps).Select(IpKey).Distinct().Where(a => !IsPublicIp(a)).Select(a => (Ip: a, Host: h))).ToLookup(x => x.Ip, x => x.Host, StringComparer.Ordinal);
-            return _sshAt[IpKey(address)];
+            _sshAt ??= _hosts.Where(h => h.Protocol == Protocol.Ssh).SelectMany(h => Addresses(h, _sharedIps).Append(NamedPrivateIp(h) ?? "").Select(IpKey).Distinct().Where(a => a.Length > 0 && !IsPublicIp(a)).Select(a => (Ip: a, Host: h))).ToLookup(x => x.Ip, x => x.Host, StringComparer.Ordinal);
+            var key = IpKey(address);
+            return IsIpLiteral(key) ? _sshAt[key] : _sshAt[key].Where(h => h.Port == port);
         }
 
         /// <summary>종류 · 포트 · 주소가 같은 호스트 모두 (목록 순서). samePublic 이면 공인 IP 까지 같은 호스트만</summary>
         public IReadOnlyList<HostEntry> Candidates(HostEntry h, bool samePublic)
         {
-            var key = IndexKey(h.Protocol, h.EffectiveAddress.Trim(), h.Port);
+            var key = IndexKey(h.Protocol, h.EffectiveAddress, h.Port);
             return (samePublic ? _bySite.TryGetValue(SiteKey(key, SiteOf(h)), out var list) : _map.TryGetValue(key, out list)) ? list! : Array.Empty<HostEntry>();
         }
 
         private static string SiteKey(string key, Site site) => key + "|" + site.Ip;
 
         private static string IndexKey(Protocol p, string address, int port) =>
-            ((int)p).ToString(System.Globalization.CultureInfo.InvariantCulture) + "|" + port.ToString(System.Globalization.CultureInfo.InvariantCulture) + "|" + address;
+            ((int)p).ToString(System.Globalization.CultureInfo.InvariantCulture) + "|" + port.ToString(System.Globalization.CultureInfo.InvariantCulture) + "|" + IpKey(address);
     }
-
-    /// <summary>목록의 호스트 이름이 이 이름과 같은가 (앞뒤 공백 · 대소문자 무시, 빈 이름은 같지 않음)</summary>
-    private static bool IsNamed(HostEntry e, string name) => name.Trim() is { Length: > 0 } n && e.Label.Trim().Equals(n, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>목록의 호스트와 짝지은 결과. TakenBy = 맞는 호스트가 있지만 (다른 주소로 적힌) 앞 줄이 이미 차지함, Unclear = 맞을 수 있는 호스트가 여럿인데 이름으로도 가릴 수 없어 짝짓지 않음 (그 호스트들)</summary>
     private readonly record struct ExistingMatch(HostEntry? Match, HostEntry? TakenBy, IReadOnlyList<HostEntry>? Unclear = null);
@@ -105,6 +106,7 @@ public static partial class ImportMerge
     /// 가져온 줄들을 목록의 같은 호스트와 짝짓는다 (미리보기와 Apply 가 같이 쓴다). 사이트마다 사설 IP 가 겹칠 수 있으므로
     /// 점프 서버와 이름이 모두 같은 것 → 점프 서버가 같은 것 → 이름이 같은 것 → 둘 중 한쪽에 점프 서버가 없는 것 순으로 고르고,
     /// 공인 IP 까지 같은 호스트를 먼저 보고, 다른 곳의 서버(IsOtherSite)는 맞추지 않는다.
+    /// 맞는 호스트가 하나인데 줄이 여럿이면 이름 없는 호스트는 이름 없는 줄이 먼저 차지한다 (단계 3 — IP 는 이름이 아니므로 여러 호스트 가운데 고르는 데는 쓰지 않는다).
     /// 같은 단계에 맞는 호스트가 여럿이면 어느 것인지 모르므로 짝짓지 않는다(Unclear) — 목록의 첫 호스트를 고르면 다른 지점의 호스트가 갱신된다.
     /// 한 호스트는 한 줄에만 맞춘다 — 두 줄이 같은 호스트를 갱신해 다른 서버의 이름으로 바꾸지 않게.
     /// 점프 서버가 서로 다른 같은 주소의 앞 줄이 차지했으면 남은 줄은 새 서버다
@@ -114,7 +116,7 @@ public static partial class ImportMerge
         var result = new ExistingMatch[rows.Count];
         var claimed = new Dictionary<HostEntry, string>(ReferenceEqualityComparer.Instance);   // 호스트 → 차지한 줄의 키
         foreach (var samePublic in new[] { true, false })
-        for (var tier = 0; tier < 4; tier++)
+        for (var tier = 0; tier < 5; tier++)
             for (var i = 0; i < rows.Count; i++)
             {
                 if (result[i].Match != null || result[i].Unclear != null) continue;
@@ -123,6 +125,7 @@ public static partial class ImportMerge
                 if (samePublic && site.Ip.Length == 0) continue;
                 var fits = index.Candidates(host, samePublic).Where(Fits).ToList();
                 if (fits.Count == 0) continue;
+                if (tier == 3 && (fits.Count > 1 || !IsUnnamed(fits[0].Label) || !IsUnnamed(host.Label))) continue;
                 if (fits.Count > 1)
                 {
                     result[i] = new ExistingMatch(null, null, fits);
@@ -149,14 +152,14 @@ public static partial class ImportMerge
         return result;
     }
 
-    /// <summary>점프 서버 찾기: 목록의 이름 → 주소(·포트), IP 로 적었으면 주소 → 이름. SSH 호스트만. site = 이 점프 서버를 거칠 줄의 공인 IP ("" = 모름)</summary>
+    /// <summary>점프 서버 찾기: 목록의 이름 → 주소(·포트), IP 로 적었으면 주소 → 이름 (ResolveJumpTarget 과 같은 규칙). SSH 호스트만. site = 이 점프 서버를 거칠 줄의 공인 IP ("" = 모름)</summary>
     private static JumpPick ResolveJump(string spec, string site, SshLookup ssh)
     {
         var (host, port) = ParseJumpSpec(spec);
-        // IP 로 적은 점프 서버는 주소로 먼저 찾는다 (ResolveJumpTarget 과 같은 규칙)
-        if (IsIpLiteral(host) && ssh.ByAddress(host, port, site, out var found, out var here)) return new JumpPick(found, here, IsPrivateIp(host));
-        return ssh.ByLabel(spec, site, out found, out here) || (host.Length > 0 && (ssh.ByLabel(host, site, out found, out here) || ssh.ByAddress(host, port, site, out found, out here)))
-            ? new JumpPick(found, here, IsPrivateIp(host)) : default;
+        var address = ssh.Addresses.Find(host, port, site);
+        if (!(IsIpLiteral(host) && address != null) && (ssh.ByLabel(spec, site, out var found, out var here) || (host.Length > 0 && ssh.ByLabel(host, site, out found, out here))))
+            return new JumpPick(found, here, IsPrivateIp(host));
+        return address is { } a ? new JumpPick(a.Value, a.SameSite, IsPrivateIp(host)) { Standard = a.Standard, Twins = a.Twins } : default;
     }
 
     /// <summary>
@@ -225,32 +228,91 @@ public static partial class ImportMerge
     }
 
     /// <summary>
+    /// 주소(·포트) → SSH 서버. 표의 줄과 목록의 호스트가 같은 규칙을 쓴다: 포트를 적지 않으면 SSH 기본 포트(22 · 설정의 기본 포트)의 서버이고, 그런 서버가 없는데 포트가 다른 서버가 둘 이상이면 고르지 않는다 —
+    /// 한 주소의 포트를 나눠 쓰는 다른 서버(NAT · 컨테이너)에 로그인하지 않게
+    /// </summary>
+    private sealed class AddressMap<T> where T : class
+    {
+        private readonly SiteMap<T> _map = new();
+        private readonly Dictionary<string, (int Port, string Name, string Site)> _firstOf = new(StringComparer.Ordinal);
+        private readonly HashSet<string> _several = new(StringComparer.Ordinal);   // 포트가 다른 서버가 둘 이상인 주소
+        private readonly HashSet<string> _twins = new(StringComparer.Ordinal);     // 사설 IP · 포트는 같고 이름이 다른 서버가 둘 이상인 주소|포트 (공인 IP 까지 같으면 한 서버다)
+        private readonly Dictionary<string, (string Server, string Site)> _hidden = new(StringComparer.Ordinal);
+        private readonly HashSet<string> _unclear = new(StringComparer.Ordinal);   // AddHidden 으로만 넣은 서로 다른 서버가 둘 이상인데 공인 IP 로 가릴 수 없는 주소
+        private readonly int[] _standard;
+
+        public AddressMap(int sshPort) => _standard = new[] { 22, sshPort }.Distinct().ToArray();
+
+        public void Add(string address, int port, Site site, T value, string name)
+        {
+            var ip = IpKey(address);
+            _map.Add(ip, site, value);
+            AddPort(ip, port, site, value);
+            if (Differs(ip, f => port != f.Port)) _several.Add(ip);
+            if (site.Ip.Length > 0 && Differs(ip + "\n" + site.Ip, f => port != f.Port)) _several.Add(ip + "\n" + site.Ip);
+            if (IsPrivateIp(ip) && Differs(PortKey(ip, port), f => site.Ip.Length == 0 || site.Ip != f.Site)) _twins.Add(PortKey(ip, port));
+
+            bool Differs(string key, Func<(int Port, string Name, string Site), bool> other) =>
+                !_firstOf.TryAdd(key, (port, name, site.Ip)) && _firstOf[key] is var f && !SameName(f.Name, name) && other(f);
+        }
+
+        /// <summary>
+        /// 접속에 쓰지 않는 주소(고르지 않은 쪽의 IP · 이름으로 적힌 사설 IP). 접속 주소를 모두 넣은 뒤에 부른다 — 그쪽이 먼저이고, 공인 IP 가 어긋날 때만 여러 곳이 된다.
+        /// server = 그 서버의 접속 주소: 접속 주소로 쓰는 서버가 없는데 서로 다른 서버가 둘 이상이면 고르지 않는다
+        /// </summary>
+        public void AddHidden(string address, IEnumerable<int> ports, Site site, T value, string server)
+        {
+            var ip = IpKey(address);
+            if (!_firstOf.ContainsKey(ip) && !_hidden.TryAdd(ip, (server, site.Ip)) && _hidden[ip] is var f && f.Server != server && (site.Ip.Length == 0 || f.Site.Length == 0)) _unclear.Add(ip);
+            _map.Add(ip, site, value);
+            foreach (var p in ports) AddPort(address, p, site, value);
+        }
+
+        /// <summary>포트까지 적은 점프 서버만 찾게</summary>
+        public void AddPort(string address, int port, Site site, T value) => _map.Add(PortKey(IpKey(address), port), site, value);
+
+        /// <summary>이 주소(·포트)의 서버 (없으면 null)</summary>
+        public Found<T>? Find(string host, int? port, string site)
+        {
+            var ip = IpKey(host);
+            if (_unclear.Contains(ip) && _map.TryFind(ip, site, out _, out var exact) && !exact) return new(null, false, true, false);
+            if (port is { } p) return At(PortKey(ip, p), site);
+            if (!_map.TryFind(ip, site, out var value, out var sameSite)) return null;
+            if (value == null) return new(null, sameSite, true, false);
+            foreach (var std in _standard)
+                if (At(PortKey(ip, std), site) is { } s && (s.SameSite || !sameSite)) return s;
+            return new(_several.Contains(sameSite ? ip + "\n" + site : ip) ? null : value, sameSite, false, false);
+        }
+
+        private Found<T>? At(string key, string site) => _map.TryFind(key, site, out var value, out var sameSite) ? new(value, sameSite, true, !sameSite && _twins.Contains(key)) : null;
+    }
+
+    /// <summary>AddressMap 에서 찾은 서버. Value = null 이면 어느 서버인지 모름, SameSite = 찾는 쪽과 공인 IP 까지 같음, Standard = 포트를 적었거나 SSH 기본 포트의 서버임, Twins = 사설 IP · 포트가 같은 다른 이름의 서버가 또 있음</summary>
+    private readonly record struct Found<T>(T? Value, bool SameSite, bool Standard, bool Twins) where T : class;
+
+    /// <summary>
     /// 목록의 SSH 호스트 색인 — 이름(앞뒤 공백 무시) · 주소 · 주소+포트 → 목록에서 처음 나오는 호스트 (FirstOrDefault 와 같은 우선순위)
     /// </summary>
     private sealed class SshLookup
     {
-        private readonly SiteMap<HostEntry> _label = new(), _addr = new();
+        private readonly SiteMap<HostEntry> _label = new();
 
-        public SshLookup(IEnumerable<HostEntry> hosts, IReadOnlySet<string> sharedIps)
+        public AddressMap<HostEntry> Addresses { get; }
+
+        public SshLookup(IEnumerable<HostEntry> hosts, IReadOnlySet<string> sharedIps, ImportDefaults d)
         {
-            foreach (var e in hosts)
+            Addresses = new AddressMap<HostEntry>(d.SshPort);
+            var ssh = hosts.Where(e => e.Protocol == Protocol.Ssh).ToList();
+            foreach (var e in ssh)
             {
-                if (e.Protocol != Protocol.Ssh) continue;
                 var site = KnownSite(e);
-                if (!IsOwnIp(e.Label, e.Address, e.PrivateIp, e.PublicIp, e.SharedPublicIp)) _label.Add(e.Label.Trim(), site, e, ServerId.Of(e));
-                foreach (var a in Addresses(e, sharedIps))
-                {
-                    _addr.Add(a, site, e);
-                    _addr.Add(PortKey(a, e.Port), site, e);
-                }
+                if (NamedPrivateIp(e) == null && !IsOwnIp(e.Label, e.Address, e.PrivateIp, e.PublicIp, e.SharedPublicIp)) _label.Add(e.Label.Trim(), site, e, ServerId.Of(e));
+                foreach (var a in ImportMerge.Addresses(e, sharedIps).Select(IpKey).Distinct()) Addresses.Add(a, e.Port, site, e, e.Label);
             }
+            foreach (var e in ssh)
+                if (NamedPrivateIp(e) is { } ip) Addresses.AddHidden(ip, new[] { d.SshPort, e.Port }.Distinct(), KnownSite(e), e, IpKey(e.EffectiveAddress));
         }
 
         public bool ByLabel(string label, string site, out HostEntry? host, out bool sameSite) => _label.TryFind(label.Trim(), site, out host, out sameSite);
-
-        public HostEntry? ByAddress(string host, int? port, string site) => ByAddress(host, port, site, out var h, out _) ? h : null;
-
-        public bool ByAddress(string host, int? port, string site, out HostEntry? found, out bool sameSite) =>
-            _addr.TryFind(port is { } p ? PortKey(host, p) : host, site, out found, out sameSite);
     }
 }

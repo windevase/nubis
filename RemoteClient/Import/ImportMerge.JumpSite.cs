@@ -13,35 +13,39 @@ namespace Nubis;
 public static partial class ImportMerge
 {
     /// <summary>찾은 점프 서버 (가져온 ImportedHost · 목록의 HostEntry). null = 없거나 어느 것인지 모름. SameSite = 거칠 줄과 공인 IP 까지 같음, ByPrivateIp = 이름 · 공인 주소가 아니라 사설 IP 로 적음 (이름이 그 IP 인 서버를 찾았어도)</summary>
-    private readonly record struct JumpPick(object? Target, bool SameSite, bool ByPrivateIp);
+    private readonly record struct JumpPick(object? Target, bool SameSite, bool ByPrivateIp)
+    {
+        /// <summary>주소로 찾았고, 포트를 적었거나 SSH 기본 포트의 서버다</summary>
+        public bool Standard { get; init; }
+        /// <summary>목록에 사설 IP · 포트가 같은 다른 이름의 배스천이 또 있다 — 연결하더라도(확인 필요) 어느 배스천을 거치는 서버인지 견줄 때 쓰지 않는다</summary>
+        public bool Twins { get; init; }
+    }
 
     /// <summary>
     /// 점프 서버로 쓸 호스트를 찾는다: 표에서 공인 IP 까지 같은 것 → 목록에서 공인 IP 까지 같은 것 → 표 → 목록.
     /// site = 이 점프 서버를 거칠 줄의 공인 IP ("" = 모름). 이름 · 주소가 같은 서버가 여러 곳에 있으면 같은 곳의 것만 고른다
     /// </summary>
-    private static JumpPick ResolveJumpTarget(string spec, string site, SiteMap<ImportedHost> imported, SshLookup existingSsh)
+    private static JumpPick ResolveJumpTarget(string spec, string site, SiteMap<ImportedHost> names, AddressMap<ImportedHost> addresses, SshLookup existingSsh)
     {
         spec = spec.Trim();
         var (host, port) = ParseJumpSpec(spec);
-        // IP 로 적은 점프 서버는 주소로 먼저 찾는다. 이름이 그 IP 인 다른 서버(사설 IP 를 모르는 NAT 줄 등)로 찾아도 사설 IP 로 적은 것이다
-        var found = IsIpLiteral(host) ? ByAddress(out var t, out var here) || ByName(out t, out here) : ByName(out t, out here) || ByAddress(out t, out here);
         var byPrivateIp = IsPrivateIp(host);
+        // IP 로 적은 점프 서버는 주소로 먼저 찾는다. 이름이 그 IP 인 다른 서버로 찾아도 사설 IP 로 적은 것이다
+        var address = addresses.Find(host, port, site);
+        ImportedHost? t = null;
+        var here = false;
+        var byName = !(IsIpLiteral(host) && address != null) && (names.TryFind(spec, site, out t, out here) || (host.Length > 0 && names.TryFind(host, site, out t, out here)));
+        if (!byName && address is { } a) (t, here) = (a.Value, a.SameSite);
+        var found = byName || address != null;
         if (found && here) return new JumpPick(t, true, byPrivateIp);
         var listed = ResolveJump(spec, site, existingSsh);
-        return !found || listed is { SameSite: true, Target: not null } ? listed : new JumpPick(t, false, byPrivateIp);
-
-        bool ByName(out ImportedHost? x, out bool same) => imported.TryFind("n:" + spec, site, out x, out same) || (host.Length > 0 && imported.TryFind("n:" + host, site, out x, out same));
-        bool ByAddress(out ImportedHost? x, out bool same)
-        {
-            (x, same) = (null, false);
-            return host.Length > 0 && imported.TryFind("a:" + (port is { } p ? PortKey(host, p) : host), site, out x, out same);
-        }
+        // 공인 IP · 호스트명을 포트 없이 적었는데 표에는 다른 포트의 서버만 있고 목록에 SSH 기본 포트의 서버가 있으면 그것이다 (사설 IP 는 다른 지점의 것일 수 있어 표가 먼저다)
+        var otherPort = !byName && !byPrivateIp && address is { Standard: false } && listed is { Standard: true, Target: not null };
+        return !found || otherPort || listed is { SameSite: true, Target: not null } ? listed : new JumpPick(t, false, byPrivateIp);
     }
 
     /// <summary>고른 점프 서버를 얼마나 믿을 수 있는가: Exact = 같은 지점임이 확실함, Sure = 다른 지점이라는 근거가 없음, Unsure = 연결하되 체크를 끄고 알림, Other = 비움</summary>
     private enum JumpTrust { Exact, Sure, Unsure, Other }
-
-    private static bool IsPrivateIp(string address) => IsIpLiteral(address) && !IsPublicIp(address);
 
     /// <summary>
     /// 표의 줄마다 고른 점프 서버를 모아 보고, 다른 지점의 것일 수 있는 연결을 가려낸다. 표의 줄과 목록의 호스트를 똑같이 본다
@@ -106,7 +110,7 @@ public static partial class ImportMerge
                 _rowOf[rows[i]] = i;
                 if (InferProtocol(rows[i]) == Protocol.Ssh && AddressError(rows[i]) == null && OwnListed(rows[i]) is { } known)
                     _listedOf[RowKey(rows[i])] = !_listedOf.TryGetValue(RowKey(rows[i]), out var before) || ReferenceEquals(before, known) ? known : null;
-                if (i > 0) _runs[i] = _runs[i - 1] + (CleanText(rows[i].Name).Trim().Equals(CleanText(rows[i - 1].Name).Trim(), StringComparison.OrdinalIgnoreCase) ? 0 : 1);
+                if (i > 0) _runs[i] = _runs[i - 1] + (SameLabel(CleanText(rows[i].Name), CleanText(rows[i - 1].Name)) ? 0 : 1);
             }
             foreach (var e in existing)
                 if (SiteOf(e) is { Shared: true } site) _nats.Add(site.Ip);   // 앞서 가져올 때 NAT 로 본 공인 IP
@@ -203,7 +207,7 @@ public static partial class ImportMerge
         private HostEntry? OwnListed(ImportedHost h)
         {
             var name = CleanText(h.Name).Trim();
-            return _findListed(h) is { } listed && ((!IsMaybeOtherBastion(h, listed) && (IsNamed(listed, name) || IsUnnamed(h)))
+            return _findListed(h) is { } listed && ((!IsMaybeOtherBastion(h, listed) && (IsNamed(listed, name) || IsAddressOnly(h)))
                 || (KnownSite(listed).Ip is { Length: > 0 } ip && ip == KnownSite(h).Ip)) ? listed : null;
         }
 
@@ -286,7 +290,7 @@ public static partial class ImportMerge
             if (via is not { Count: > 1 and <= MaxSameIp }) return;
             foreach (var s in via.Where(s => s.Row >= 0 && s.Site.Length > 0))
                 if (via.Exists(o => (o.Listed != null || o.Row < s.Row) && o.Site != s.Site && (o.Listed != null || o.Site.Length > 0)
-                    && s.Name.Equals(o.Name, StringComparison.OrdinalIgnoreCase) == (o.Site.Length > 0) && !AreDifferent(s, o))) t.UnsureRows.Add(s.Row);
+                    && SameLabel(s.Name, o.Name) == (o.Site.Length > 0) && !AreDifferent(s, o))) t.UnsureRows.Add(s.Row);
         }
 
         /// <summary>공인 대역마다 이름 · 사설 IP 가 같고 공인 IP 만 다른 서버를 센다. 하나면 한 서버를 VIP 마다 적은 것이지만, 여럿이면 이름 규칙 · 사설 대역이 같은 두 지점의 표일 수 있다</summary>
@@ -333,8 +337,8 @@ public static partial class ImportMerge
         private bool AreDifferent(Server a, Server b)
         {
             if (a.Site == b.Site) return false;
-            var sameName = a.Name.Equals(b.Name, StringComparison.OrdinalIgnoreCase);
-            if (a.Site.Length > 0 && b.Site.Length > 0 && sameName && a.Name.Length > 0 && !IsAddressName(a.Name, a.Ip) && MayBeOneServer(a, b)) return false;
+            var sameName = SameLabel(a.Name, b.Name);
+            if (a.Site.Length > 0 && b.Site.Length > 0 && sameName && !IsUnnamed(a.Name) && MayBeOneServer(a, b)) return false;
             if (a.Listed != null && b.Listed != null) return false;
             if ((a.Listed ?? b.Listed) is { } e)
             {
@@ -370,7 +374,7 @@ public static partial class ImportMerge
             foreach (var (ip, name) in _bySite.GetValueOrDefault(site) ?? new Dictionary<string, string>())
             {
                 yes = _sitesOfIp[ip].Exists(o => o.Site != site && t.Nats.Contains(o.Site)
-                    && (!o.Name.Equals(name, StringComparison.OrdinalIgnoreCase) || (o.Site == t.Site && !IsOneServer(o.Site, site)) || (IsNat(site) && IsNat(o.Site) && SameBlock(o.Site, site))));
+                    && (!SameName(o.Name, name) || (o.Site == t.Site && !IsOneServer(o.Site, site)) || (IsNat(site) && IsNat(o.Site) && SameBlock(o.Site, site))));
                 if (yes) break;
             }
             return t.NameOverlaps[site] = yes;
