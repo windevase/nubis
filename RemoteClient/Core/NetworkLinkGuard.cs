@@ -46,6 +46,7 @@ internal static class NetworkLinkGuard
                 {
                     links?.Add(part);
                     var relative = IsRelative(raw);
+                    if (!IsResolvable(raw, relative) || HasDots(rest)) raw = ReparsePoint.Unknown(part);
                     // 정션 아래의 상대 링크는 정션이 가리키는 곳이 아니라 정션을 거쳐 적은 경로를 기준으로 푼다
                     var link = relative ? Typed(crossed, part, rest) : part;
                     // 볼륨의 맨 위로 가는 마운트 지점(Normalize 가 null)은 이 PC 의 디스크라 그대로 지나간다
@@ -70,6 +71,13 @@ internal static class NetworkLinkGuard
             path = next;
         }
         return null;
+    }
+
+    /// <summary><see cref="NetworkTarget"/> 와 같되 확인하다가 실패하면 로컬(null)이 아니라 어디인지 모르는 장치 경로 — 부른 쪽이 그 경로를 그대로 열지 않게</summary>
+    internal static string? TargetOrUnknown(string fullPath)
+    {
+        try { return NetworkTarget(fullPath); }
+        catch { return Slashed(ReparsePoint.Unknown(fullPath)); }
     }
 
     /// <summary>경로를 Windows 가 여는 대로 정리한 뒤, 어느 조각에서 잘라 물어도 같은 이름을 가리키는 표기로 바꾼다 (보통 이름만 있으면 접두어를 붙이지 않는다). 드라이브 경로가 아니면 그대로</summary>
@@ -107,6 +115,16 @@ internal static class NetworkLinkGuard
     /// <summary>링크 대상의 표기를 맞춘다: 구분자는 \, NT 접두어(\??\)는 \\?\</summary>
     private static string Slashed(string raw) => raw.Replace('/', '\\') is var t && t.StartsWith(@"\??\", StringComparison.Ordinal) ? @"\\?\" + t[4..] : t;
 
+    /// <summary>
+    /// 링크 대상을 Windows 와 같게 풀 수 있는 모양인지. 아니면 어디로 가는지 모르는 링크로 다룬다 — 고쳐 읽으면 Windows 가 지나가는 링크를 놓친다 (Windows 11 에서 확인):
+    /// 절대 대상의 . · .. 는 접지 않고 앞에서부터 지나가므로 "C:\d\T\..\f" 는 링크 T 를 따라 접속하고, / 는 구분자가 아니라 이름의 일부라 "T\a/../../f" 도 T 를 따라간다.
+    /// NUL 이 있으면 경로를 정리하다가 예외가 난다. 이런 대상은 Windows 도 끝까지 열지 못하므로 쓸 수 있는 링크는 막히지 않는다. 상대 대상의 . · .. 는 Windows 도 글자로 접는다
+    /// </summary>
+    private static bool IsResolvable(string raw, bool relative) => raw.IndexOfAny(['\0', '/']) < 0 && (relative || !HasDots(raw));
+
+    /// <summary>. 이나 .. 인 조각이 있는지 (장치 접두어 \\.\ 의 점은 빼고)</summary>
+    private static bool HasDots(string path) => (IsDevice(path) ? path[4..] : path).Split('\\').Any(p => p is "." or "..");
+
     private static bool IsRelative(string raw) => Slashed(raw) is var t && !IsDrivePath(t) && !t.StartsWith(@"\\", StringComparison.Ordinal);
 
     private static bool IsVolume(string path) => path.StartsWith(@"\\?\Volume{", StringComparison.OrdinalIgnoreCase);
@@ -121,7 +139,7 @@ internal static class NetworkLinkGuard
 
     /// <summary>
     /// 링크 대상 → 절대 경로 (장치 접두어를 떼고, 상대 대상은 링크가 있는 폴더 기준). 볼륨의 맨 위로 가는 마운트 지점이면 null.
-    /// 볼륨 안쪽으로 가는 링크는 드라이브 경로로 바꿔 그 안의 링크도 보게 한다. 알 수 없는 장치 경로 · 연결된 곳이 없는 볼륨은 네트워크로 본다
+    /// 볼륨 안쪽으로 가는 링크는 드라이브 경로로 바꿔 그 안의 링크도 보게 한다. 알 수 없는 장치 경로 · 연결된 곳이 없는 볼륨은 네트워크로 본다. raw 는 <see cref="IsResolvable"/> 를 거친 것
     /// </summary>
     private static string? Normalize(string raw, string link)
     {
@@ -168,7 +186,8 @@ internal static class NetworkLinkGuard
     internal static bool StaysLocal(string fullPath)
     {
         var local = true;
-        return NetworkTarget(fullPath, enter: p => local = !DataDirGuard.OnNetwork(p)) == null && local;
+        try { return NetworkTarget(fullPath, enter: p => local = !DataDirGuard.OnNetwork(p)) == null && local; }
+        catch (ArgumentException) { return false; }   // 확인하지 못한 것은 로컬이 아니다
     }
 
     /// <summary>절대 대상의 링크가 정션이 아니라 심볼릭 링크인지 (테스트에서 바꿔 끼움)</summary>

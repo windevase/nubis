@@ -2,7 +2,6 @@ using System;
 using System.Buffers.Binary;
 using System.IO;
 using System.Runtime.InteropServices;
-using System.Text;
 using Microsoft.Win32.SafeHandles;
 
 namespace Nubis;
@@ -46,7 +45,8 @@ internal static class ReparsePoint
         var tag = BinaryPrimitives.ReadUInt32LittleEndian(data);
         if (tag is not (SymbolicLink or MountPoint)) return null;
         var names = data[(tag == SymbolicLink ? 20 : 16)..];
-        var target = Encoding.Unicode.GetString(names.Slice(BinaryPrimitives.ReadUInt16LittleEndian(data[8..]), BinaryPrimitives.ReadUInt16LittleEndian(data[10..])));
+        // 글자를 그대로 옮긴다: Encoding.Unicode 는 짝 없는 대리 글자(NTFS 는 이름에 허용한다)를 U+FFFD 로 바꿔, 그 이름의 링크가 없는 것으로 보인다
+        var target = MemoryMarshal.Cast<byte, char>(names.Slice(BinaryPrimitives.ReadUInt16LittleEndian(data[8..]), BinaryPrimitives.ReadUInt16LittleEndian(data[10..]))).ToString();
         if (tag == SymbolicLink && (BinaryPrimitives.ReadUInt32LittleEndian(data[16..]) & 1) != 0) return target;
         // 절대 대상은 NT 경로다: \??\C:\… . \Device\… 처럼 \??\ 를 거치지 않는 것은 GLOBALROOT 로 적은 것과 같다
         return target.StartsWith(@"\??\", StringComparison.Ordinal) ? target : @"\??\GLOBALROOT\" + target.TrimStart('\\');

@@ -660,7 +660,7 @@ Claude 는 `capture_screen` 으로 화면을 보고 사람처럼 조작합니다
 | 도구 | 기능 |
 |---|---|
 | `list_k8s_clusters` | 등록된 클러스터 목록 (인증 정보는 포함하지 않음)과 이 PC 에서 찾은 `kubectl` 경로 |
-| `run_kubectl` | 클러스터를 지정해 이 PC 의 `kubectl` 로 실행 (셸을 거치지 않음). 클러스터와 인증은 저장된 값으로 고정 (`--kubeconfig`·`--context`·`--server`·`--token`·`--as` 등은 거부). 대화형이거나 끝나지 않는 명령(`exec -it`, `logs -f`, `-w`, `port-forward`, `attach`, `edit`, `proxy`)은 받지 않음 — 대신 `open_k8s_session` (포트 포워딩은 `k8s_port_forward`). `kubectl config view`(모든 형태), 로컬 파일을 읽고 쓰는 옵션(`-o *-file`, `--profile-output`, `--log-file`, `--kuberc` 등), `-f`·`--patch-file` 경로의 와일드카드(`[`·`*`·`?`), kubectl 플러그인 실행도 거부 |
+| `run_kubectl` | 클러스터를 지정해 이 PC 의 `kubectl` 로 실행 (셸을 거치지 않음). 클러스터와 인증은 저장된 값으로 고정 (`--kubeconfig`·`--context`·`--server`·`--token`·`--as` 등은 거부). 대화형이거나 끝나지 않는 명령(`exec -it`, `logs -f`, `-w`, `port-forward`, `attach`, `edit`, `proxy`)은 받지 않음 — 대신 `open_k8s_session` (포트 포워딩은 `k8s_port_forward`). `kubectl config view`(모든 형태), 로컬 파일을 읽고 쓰는 옵션(`-o *-file`, `--profile-output`, `--log-file`, `--kuberc` 등), `-f` 경로의 와일드카드(`[`·`*`·`?` — 이름에 `[` 가 실제로 든 파일도), kubectl 플러그인 실행도 거부 |
 | `open_k8s_session` | 클러스터 탭 · 파드 셸 탭 · 파드 로그 탭 열기 ([16.6](#166-클러스터-탭)) |
 | `k8s_port_forward` | 클러스터 탭의 포트 포워딩 목록 · 시작 · 중지 (`kubectl port-forward`, 127.0.0.1 에만, `start` 는 승인 필요) ([16.6](#166-클러스터-탭)) |
 | `update_k8s_cluster` · `delete_k8s_cluster` | 클러스터 이름 · 기본 네임스페이스 · 그룹 변경, Nubis 에서 삭제 (클러스터 자체는 그대로) |
@@ -686,7 +686,7 @@ Claude 는 `capture_screen` 으로 화면을 보고 사람처럼 조작합니다
 
 | 구분 | 승인 없이 실행 (예) | 승인 창이 뜸 (예) |
 |---|---|---|
-| Linux | `ls` `cat` (로그 위치) `grep` `df` `ps` `ss` `journalctl` `systemctl status` `docker ps` `kubectl get` | `systemctl restart`, `find -delete`, 파일 리디렉션 `>`, 명령 치환 `$( )`·백틱, 비ASCII/제어 문자, Secret 조회(`kubectl get secret -o yaml`), `kubectl config view --raw`, 응답 본문을 찍는 `kubectl -v=7` 이상, `test -v`·`[ -v ]`, `ss -i`·`-m`·`-e`, 리눅스로 확인되지 않은 서버의 `ps -e`·`ps -ef` (BSD 에서는 환경 변수까지 보임 — 터미널 탭으로 한 번 접속해 배포판이 확인되면 자동, `ps aux`·`ps -A` 는 늘 자동) |
+| Linux | `ls` `cat` (로그 위치) `grep` `df` `ps` `ss` `journalctl` `systemctl status` `docker ps` `kubectl get` | `systemctl restart`, `find -delete`, 파일 리디렉션 `>`, 명령 치환 `$( )`·백틱, 비ASCII/제어 문자, Secret 조회(`kubectl get secret -o yaml`), `kubectl config view --raw`, 응답 본문을 찍는 `kubectl -v=7` 이상, `test -v`·`[ -v ]`, `ss -i`·`-m`·`-e`, 리눅스로 확인되지 않은 서버의 `ps -e`·`ps -ef` (BSD 에서는 환경 변수까지 보임 — 터미널 탭으로 한 번 접속해 앱이 아는 배포판(Ubuntu·Debian·RHEL 계열·Fedora·Amazon Linux·SUSE·Arch·Alpine 등)으로 확인되면 자동이고, 모르는 배포판이면 접속한 뒤에도 승인 창이 뜸. `ps aux`·`ps -A` 는 배포판 확인 없이도 자동) |
 | PowerShell | `Get-Service`, `Get-Process`, `Get-EventLog`, `Test-Path` 같은 조회 cmdlet, 파이프 뒤의 `Select-/Where-/Sort-/Format-*` | `Invoke-*`, 메서드·.NET 호출, 모르는 명령 — 그리고 `Test-NetConnection`, `Test-Connection`, 파일 읽기(`Get-Content`), 레지스트리(`HKLM:`), `Env:`, `Get-Credential` |
 | cmd · 공통 | `ipconfig` `sc query` `netstat` `tasklist` | `reg query` (레지스트리 조회는 항상 승인), `ipconfig /release` 같은 쓰기 옵션 |
 

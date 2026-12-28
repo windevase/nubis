@@ -52,15 +52,14 @@ public partial class MainWindow : Window
         {
             var h = _hosts.FirstOrDefault(x => x.Id == id);
             if (!SshServerOs.ShouldApplyBanner(h, address, port, jumpHostId, generation)) return;
-            if (h!.SshBannerOs == kind) return;
-            h.SshBannerOs = kind;   // Windows 로고는 HostEntry 가 화면에 알린다. 알 수 없는 배너(null)면 예전 판정을 지운다 — 자동 승인은 알려진 sh 일 때만
-            SaveHostsSoon();   // 접속할 때마다 오는 자동 판별 — 디바운스 (종료 때는 FlushPendingHostSave 가 씀)
+            // Windows 로고는 HostEntry 가 화면에 알린다. 자동 승인은 알려진 sh 일 때만
+            if (SshServerOs.ApplyBanner(h!, kind)) SaveHostsSoon();   // 접속할 때마다 오는 자동 판별 — 디바운스 (종료 때는 FlushPendingHostSave 가 씀)
         });
-        // 접속해 알아낸 Linux 배포판 (OS 로고). 판별하는 사이에 주소를 바꿨거나 저장된 배포판을 지웠으면(OS 재설치) 버린다 — 다른 서버 · 옛 OS 의 값일 수 있음
-        SshServerOs.DistroDetected += (id, address, port, distro, fromOsRelease, generation) => Dispatcher.BeginInvoke(() =>
+        // 접속해 알아낸 배포판 (OS 로고 · ps -e 자동 승인의 근거). 접속하고 판별하는 사이에 주소 · 포트 · 점프 서버를 바꿨거나 저장된 배포판을 지웠으면(OS 재설치) 버린다 — 다른 서버 · 옛 OS 의 값일 수 있음
+        SshServerOs.DistroDetected += (id, address, port, jumpHostId, distro, fromOsRelease, generation) => Dispatcher.BeginInvoke(() =>
         {
             var h = _hosts.FirstOrDefault(x => x.Id == id);
-            if (!SshServerOs.ShouldApplyDistro(h, address, port, distro, fromOsRelease, generation)) return;
+            if (!SshServerOs.ShouldApplyDistro(h, address, port, jumpHostId, distro, fromOsRelease, generation)) return;
             h!.OsDistro = distro;
             SaveHostsSoon();
         });

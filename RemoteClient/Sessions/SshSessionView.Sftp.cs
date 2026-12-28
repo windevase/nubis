@@ -226,14 +226,15 @@ public sealed partial class SshSessionView
     /// OS 로고용 배포판 읽기 (SshServerOs.ProbeDistro — 같은 연결에 SFTP 채널을 잠깐 열어 /etc/os-release 만). 패널이 채널을 먼저 연 뒤에 —
     /// 세션 수 제한(MaxSessions)이 작은 서버에서 잠깐 여는 채널 때문에 패널이 별도 연결(OTP 재입력 · 점프 서버 호스트는 실패)로 밀려나지 않게
     /// </summary>
-    private async Task ProbeDistroAfterSftpAsync(SshClient client, string address, int gen)
+    /// <param name="probeGen">접속을 시작할 때의 SshServerOs.ProbeGeneration (주소 · 포트 · 점프 서버도 그때의 것)</param>
+    private async Task ProbeDistroAfterSftpAsync(SshClient client, string address, int port, Guid? jumpHostId, int probeGen, int gen)
     {
         if (_sftpOpening is { } opening)
         {
             try { await opening; } catch { }
         }
         if (_closed || gen != _gen) return;
-        _distroProbe = SshServerOs.ProbeDistro(_host.Id, address, _host.Port, client);
+        _distroProbe = SshServerOs.ProbeDistro(_host.Id, address, port, jumpHostId, probeGen, client);
     }
 
     /// <param name="focusTerminal">닫을 때 터미널에 포커스를 줄지 (Claude 가 고르지 않은 탭의 패널을 닫을 때는 false)</param>

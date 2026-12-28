@@ -134,9 +134,9 @@ public sealed partial class SshSessionView
         var buildInfo = new AuthBuildInfo();
         var jumpBuildInfo = new AuthBuildInfo();   // 점프 서버 쪽 (점프 서버의 비밀번호가 키 암호로 쓰였는지)
         var authenticated = false;
-        // OS 로고용 배포판을 읽을 연결 · 접속한 주소 (SFTP 패널이 채널을 연 뒤에 읽는다 — 아래)
+        // 배포판을 읽을 연결 (SFTP 패널이 채널을 연 뒤에 읽는다 — 아래)
         SshClient? connected = null;
-        var connectedAddress = _host.Address;
+        // 배너 · 배포판이 어느 서버의 것인지: 접속을 시작할 때 정한다 — 로그인하는 동안 호스트의 대상이 바뀌면 결과를 버리게
         var bannerGen = SshServerOs.ProbeGeneration(_host.Id);
         var bannerAddr = _host.Address;
         var bannerPort = _host.Port;
@@ -231,7 +231,6 @@ public sealed partial class SshSessionView
                 if (!string.IsNullOrEmpty(banner)) _host.SshBannerOs = SshServerOs.Classify(banner);
                 SshServerOs.Report(_host, client, bannerGen, bannerAddr, bannerPort, bannerJump);
                 connected = client;
-                connectedAddress = _host.Address;
             });
             authenticated = true;
             _skipRemembered = false;
@@ -281,7 +280,7 @@ public sealed partial class SshSessionView
                 else if (_sftp is { Visibility: not Visibility.Visible } hidden)
                     _sftpOpening = hidden.ResumePendingEditsAsync();
                 if (IsVisible) _term.FocusTerminal();
-                if (connected != null) _ = ProbeDistroAfterSftpAsync(connected, connectedAddress, gen);
+                if (connected != null) _ = ProbeDistroAfterSftpAsync(connected, bannerAddr, bannerPort, bannerJump, bannerGen, gen);
             });
         }
         catch (OperationCanceledException) when (_closed || gen != _gen)

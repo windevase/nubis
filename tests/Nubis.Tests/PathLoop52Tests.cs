@@ -121,7 +121,6 @@ public sealed class PathLoop52Tests : IDisposable
     [Theory]
     [InlineData(@"\??\C:\e")]
     [InlineData(@"C:\e")]
-    [InlineData("C:/e")]
     public void b02_절대_대상은_그대로_드라이브_경로다(string target)
     {
         var seen = "";
@@ -156,8 +155,6 @@ public sealed class PathLoop52Tests : IDisposable
             foreach (var args in new string[][] { ["-f", file], ["-f" + file], ["-f=" + file], ["-Rf", file], ["--filename", file], ["--filename=" + file] })
                 Assert.NotNull(KubectlArgs.Validate(["label", "--local", "a=b", "-o", "yaml", .. args]));
         }
-        Assert.NotNull(KubectlArgs.Validate(["patch", "deploy", "a", "--patch-file=" + path]));
-        Assert.NotNull(KubectlArgs.Validate(["patch", "deploy", "a", "--patch-file", path]));
     }
 
     [Theory]

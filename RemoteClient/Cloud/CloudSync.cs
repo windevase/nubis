@@ -211,7 +211,8 @@ public static class CloudSync
             h.CloudName = inst.Name;
             // 새 호스트: 프로필 기본 Vault 는 접속 때 적용되므로 여기서 따로 넣지 않는다
             if (h.Address != address) h.SshBannerOs = null;   // 주소가 바뀌면 다음 접속 때 다시 판별
-            // OsDistro(접속해 알아낸 배포판)는 동기화가 덮어쓰지 않는다 — 같은 인스턴스라 주소가 바뀌어도 OS 는 같다 (로고에만 쓰는 값).
+            // OsDistro(접속해 알아낸 배포판)는 동기화가 덮어쓰지 않는다 — 같은 인스턴스라 주소가 바뀌어도 OS 는 같다.
+            // 로고뿐 아니라 ps -e 자동 승인의 근거이기도 하므로(ServerOsKind.IsConfirmedLinux) 지우는 조건을 느슨하게 하지 않는다.
             // 다만 클라우드가 주는 OS 가 다른 종류로 바뀌었으면(Tencent "시스템 재설치" 등 같은 인스턴스에 OS 를 새로 깜) 지워 다음 접속 때 다시 읽는다
             if (ServerOsKind.CloudOsReplaced(h.Os, inst.Os))
             {
