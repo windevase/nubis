@@ -87,6 +87,12 @@ internal static class RawPath
         && final.StartsWith(UncPrefix, StringComparison.OrdinalIgnoreCase) ? @"\\" + final[UncPrefix.Length..]
         : final.StartsWith(Prefix, StringComparison.Ordinal) && final.Length > 5 && final[5] == ':' ? final[Prefix.Length..] : final;
 
+    /// <summary>
+    /// 사람이 적은 폴더 자체를 검사하거나 열 때: 끝 이름이 점 · 공백으로 끝나면 구분자를 붙여, 그 안의 파일을 열 때와 같은 폴더를 보게 한다
+    /// ("C:\p " 를 그냥 물으면 옆의 "p"). 접두어를 붙이지 않으므로 장치 경로를 막는 검사도 그대로 거칠 수 있다
+    /// </summary>
+    internal static string AsFolder(string dir) => dir.Length > 0 && dir[^1] is '.' or ' ' && IsOddName(dir[(dir.LastIndexOfAny(['\\', '/']) + 1)..]) ? dir + "\\" : dir;
+
     /// <summary>폴더를 훑어 얻은 항목의 경로</summary>
     internal static string Child(string dir, string name) => Path.Combine(dir, name) is var path && IsOddName(name) ? WithPrefix(path) : path;
 

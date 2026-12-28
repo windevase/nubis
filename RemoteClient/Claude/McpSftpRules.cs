@@ -20,7 +20,7 @@ public static class McpSftpRules
     public static string? ValidateRemotePath(string? path, out string normalized)
     {
         normalized = "";
-        var p = (path ?? "").Trim();
+        var p = RawPath.Trim(path ?? "");   // CollectPaths(받기 · 삭제 목록)와 같은 이름을 가리키게
         if (p.Length == 0) return "경로가 필요합니다.";
         if (HasBadChars(p)) return "경로에 제어 문자(줄바꿈 등)나 보이지 않는 문자(양방향 제어 등)가 있습니다.";
         if (!p.StartsWith('/')) return $"절대 경로('/' 로 시작)를 쓰세요: {p}";

@@ -38,6 +38,8 @@ internal static class ImportPathGuard
             var t = path.Trim();   // 앞부분의 모양을 볼 때만 쓴다 — 링크는 실제로 여는 path 로 본다
             if (t.StartsWith(@"\??\", StringComparison.Ordinal) || t.StartsWith("/??/", StringComparison.Ordinal))
                 return L.T("네트워크·장치 경로는 따라 읽지 않습니다.");
+            // 대체 데이터 스트림(파일:이름)은 따라 읽을 일이 없다 — 드라이브 문자 뒤의 : 는 모두 거부 (MCP 의 경로 검사와 같다)
+            if (t.IndexOf(':', Math.Min(t.Length, NetworkLinkGuard.IsDevice(t) ? 6 : 2)) >= 0) return L.T("잘못된 경로입니다.");
             // 여는 것(FinalPath)만으로도, ~ 가 있으면 Path.GetFullPath 만으로도 접속이 일어나므로 적힌 글자부터 본다
             if (McpImport.IsUncLike(t) && !(McpImport.IsUncLike(baseDir ?? "") && FullOrNull(path) is { } unc && IsSameOrUnder(unc, FullOrNull(baseDir, folder: true))))
                 return L.T("네트워크·장치 경로는 따라 읽지 않습니다.");

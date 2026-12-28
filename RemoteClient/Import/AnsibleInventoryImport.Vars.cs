@@ -30,7 +30,7 @@ public static partial class AnsibleInventoryImport
                 inv.Warn(L.F("변수 폴더를 읽지 않았습니다: {0} ({1})", dir, why));
                 return false;
             }
-            if (!Allowed(varsDir)) return;
+            if (!Allowed(RawPath.AsFolder(varsDir))) return;
             hasGroupDir = Allowed(groupDir) && Directory.Exists(groupDir);
             hasHostDir = Allowed(hostDir) && Directory.Exists(hostDir);
         }

@@ -38,10 +38,12 @@ internal static class NetworkLinkGuard
             for (var end = path.IndexOf('\\', root); ; end = path.IndexOf('\\', end + 1))
             {
                 var part = end < 0 ? path : path[..end];
+                var rest = end < 0 ? "" : path[end..];
+                // 스트림 표기(T:x)는 T 에 묻는다 — 없는 스트림이면 T:x 는 "없음" 이지만, 여는 순간 Windows 는 스트림을 찾기 전에 링크 T 를 따라간다
+                if (part.IndexOf(':', Math.Max(root, part.LastIndexOf('\\') + 1)) is var stream and >= 0) (part, rest) = (RawPath.Exact(part[..stream]), part[stream..] + rest);
                 if (part.Length > root && linkTarget(part) is { Length: > 0 } raw)
                 {
                     links?.Add(part);
-                    var rest = end < 0 ? "" : path[end..];
                     var relative = IsRelative(raw);
                     // 정션 아래의 상대 링크는 정션이 가리키는 곳이 아니라 정션을 거쳐 적은 경로를 기준으로 푼다
                     var link = relative ? Typed(crossed, part, rest) : part;

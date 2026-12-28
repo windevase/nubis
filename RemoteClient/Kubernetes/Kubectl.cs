@@ -211,7 +211,7 @@ public static class KubectlArgs
         {
             var raw = args[i];
             if (raw.Any(c => c == '\0' || c == '\r' || c == '\n')) return L.T("kubectl 인자에 줄바꿈·NUL 문자를 넣을 수 없습니다.");
-            var a = raw.Trim();
+            var a = RawPath.Trim(raw);   // 붙여 쓴 경로(--filename=… · -f…)도 kubectl 이 여는 이름으로 검사하게
             var next = i + 1 < args.Count ? args[i + 1] : null;
             if (a.StartsWith("--", StringComparison.Ordinal))
             {
@@ -466,13 +466,13 @@ public static class KubectlArgs
 
     internal static string? FileArgReason(string value, IReadOnlyList<string> protectedDirs)
     {
-        var v = value.Trim();
+        var v = RawPath.Trim(value);
         if (v.Length == 0 || v == "-") return null;
         var bad = L.F("파일 경로 '{0}' 은(는) 쓸 수 없습니다 — Nubis 데이터 폴더·자격 증명 폴더(~/.ssh · ~/.kube · ~/.aws 등, 또는 그 위 폴더)의 파일은 kubectl 로 읽지 않습니다.", v);
         if (v.Contains('"')) return bad;   // CSV 따옴표 묶음은 해석이 엇갈릴 수 있다
         foreach (var p in value.Split(','))   // kubectl 은 공백을 떼지 않고 연다
         {
-            if (p.Trim().Length == 0 || p == "-") continue;
+            if (RawPath.Trim(p).Length == 0 || p == "-") continue;
             if (p.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || p.StartsWith("https://", StringComparison.OrdinalIgnoreCase)) continue;
             if (IsProtectedPath(p, protectedDirs)) return bad;
         }
@@ -732,10 +732,13 @@ public static class Kubectl
         // 절대 경로: 그대로 있거나, 확장자가 없으면(C:\tools\kubelogin — 실제 파일은 kubelogin.exe) 같은 확장자로도 찾는다
         if (Path.IsPathRooted(command))
         {
-            // 네트워크로 가는 링크도 확인하지 않는다 (위와 같은 이유)
-            try { return NetworkLinkGuard.NetworkTarget(RawPath.Full(command)) == null && (File.Exists(command) || (!Path.HasExtension(command) && CommandExts.Any(ext => File.Exists(command + ext)))); }
+            // 네트워크로 가는 링크도 확인하지 않는다 (위와 같은 이유). 확장자를 붙인 이름마다 따로 본다 — 링크는 x 가 아니라 x.exe 일 수 있다
+            static bool Exists(string file) => NetworkLinkGuard.NetworkTarget(RawPath.Full(file)) == null && File.Exists(file);
+            try { return Exists(command) || (!Path.HasExtension(command) && CommandExts.Any(ext => Exists(command + ext))); }
             catch { return false; }
         }
+        // 구분자가 든 상대 경로는 PATH 에서 찾는 명령이 아니다 (kubectl 도 PATH 를 쓰지 않는다) — 이어 붙이면 ~\..\.. 로 올라가 아무 링크나 지나간다
+        if (command.IndexOfAny(['\\', '/']) >= 0) return false;
         foreach (var dir in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(';', StringSplitOptions.RemoveEmptyEntries))
         {
             var d = RawPath.Trim(RawPath.Trim(dir).Trim('"'));
