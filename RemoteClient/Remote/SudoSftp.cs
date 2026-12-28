@@ -99,6 +99,7 @@ public static class SudoSftp
     private static bool SaysWrongPassword(string stderr) =>
         stderr.Contains("incorrect password", StringComparison.OrdinalIgnoreCase) ||
         stderr.Contains("authentication failed", StringComparison.OrdinalIgnoreCase) ||
+        stderr.Contains("incorrect authentication attempt", StringComparison.OrdinalIgnoreCase) ||   // sudo-rs 의 passwd_tries=1 은 이 글만 쓴다
         stderr.Contains("try again", StringComparison.OrdinalIgnoreCase) ||
         stderr.Contains("no password was provided", StringComparison.OrdinalIgnoreCase) ||
         stderr.Contains("다시 시도", StringComparison.Ordinal) ||

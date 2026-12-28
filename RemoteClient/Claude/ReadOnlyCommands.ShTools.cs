@@ -228,23 +228,43 @@ public static partial class ReadOnlyCommands
     /// <summary>input · inputs 는 -n 이어도 입력을 읽는다 (파일이 없으면 표준 입력을 기다린다)</summary>
     private static readonly Regex JqInputRx = new(@"(?<![\w.$])inputs?(?!\w)", RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
-    private static readonly HashSet<string> PsLongValue = new(StringComparer.Ordinal)
-    {
-        "user", "User", "group", "Group", "pid", "ppid", "tty", "sid", "format", "sort", "cols", "columns", "lines", "rows", "width",
-    };
-
     /// <summary>ps 출력 형식 지정(-o · -O · --format · BSD o)에 환경 변수 항목(environ · env)이 있다</summary>
     private static bool PsFormatHasEnv(string val) =>
         val.Contains("environ", StringComparison.OrdinalIgnoreCase) ||
         val.Split(',', ' ').Any(p => p.Split('=', 2)[0].Trim().Equals("env", StringComparison.OrdinalIgnoreCase));
 
+    /// <summary>netstat -I · -A 의 값: 인터페이스 · 주소군 이름. 간격은 atoi 로 읽으므로 +5 · " 5" 도 간격이다</summary>
+    private static readonly Regex NetstatNameRx = new(@"^=?[A-Za-z][A-Za-z0-9_.:,@-]*\z", RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
+    private const string PsBsdFlags = "aHSTVLXZMcfghjlmnrsuvwx", PsValueUnix = "CgGpqstuUoO", PsValueBsd = "oOpqktU";
+
+    /// <summary>-e 와 같이 써도 첫 해석이 실패하지 않는 짧은 · 긴 옵션 (서로 부딪치는 조합은 PsRereadSafe 가 본다)</summary>
+    private const string PsSureFlags = "AadefFlLTmHwcjMZPNy";
+    private static readonly HashSet<string> PsSureLong = new(StringComparer.Ordinal) { "forest", "deselect", "cumulative" };
+    private static readonly HashSet<string> PsHeadings = new(StringComparer.Ordinal)
+    {
+        "headers", "headings", "no-headers", "no-heading", "no-headings", "no-header", "noheader", "noheaders", "noheading", "noheadings",
+    };
+
+    /// <summary>번호는 strtoul(…, 0) 으로 읽는다: 0 과 08 은 오류다</summary>
+    private static readonly Regex PsPidsRx = new(@"^[1-9][0-9]{0,8}(?:,[1-9][0-9]{0,8})*\z", RegexOptions.CultureInvariant | RegexOptions.Compiled);
+    private static readonly Regex PsNamesRx = new(@"^[A-Za-z0-9_.-]+(?:,[A-Za-z0-9_.-]+)*\z", RegexOptions.CultureInvariant | RegexOptions.Compiled);
+    private static readonly Regex PsSpecRx = new(@"^[A-Za-z0-9_%:=,+~. -]+\z", RegexOptions.CultureInvariant | RegexOptions.Compiled);
+    private static readonly Regex PsSureUserRx = new(@"^(?:root|0|[1-9][0-9]{0,8})\z", RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
+    /// <summary>ps 의 옵션 하나: 짧은 옵션은 글자, 긴 옵션은 이름, 뒤에 적은 번호는 "" · 값 (없으면 null)</summary>
+    private readonly record struct PsOpt(string Name, string? Value);
+
     /// <summary>
-    /// ps: 환경 변수는 BSD 형식 e (ps e · auxe · ps a ue · ps ax we · ps -A ue · ps x wwe — 값을 받는 옵션의 값이 아닌 '-' 없는 글자 묶음 어디에든)와
-    /// -o/-O/--format 의 environ · env 로 나온다. 값을 받는 옵션(-C -u -p …)의 값은 건너뛴다
+    /// ps: 환경 변수는 BSD 형식 e (ps e · auxe · a ue · e1234 · axeopid,args — 값을 받는 글자나 숫자가 나오기 전 어디에든)와 -o/-O/--format 의 environ · env 로 나온다.
+    /// '-' 를 붙인 -e 는 모든 프로세스지만, 첫 해석(UNIX 식)이 오류로 끝나면 procps 는 같은 낱말을 BSD 식으로 다시 읽어 환경 변수 표시로 바꾼다
+    /// (-efx · -auxe · -ef -o pid,args · -ef -u 없는계정) → '-' 낱말에 e 가 있으면 첫 해석이 실패할 수 없는 꼴만 받는다
     /// </summary>
     private static bool ShPsOk(List<string> a)
     {
-        if (a.Count > 0 && Regex.IsMatch(a[0], @"^[A-Za-z]*e[A-Za-z]*$")) return false;
+        var opts = new List<PsOpt>();
+        var reread = false;   // BSD 식으로 다시 읽으면 e 가 켜지는 낱말이 있다
+        var bsd = false;
         for (var i = 0; i < a.Count; i++)
         {
             var x = a[i];
@@ -252,25 +272,82 @@ public static partial class ReadOnlyCommands
             {
                 var eq = x.IndexOf('=');
                 var name = eq < 0 ? x[2..] : x[2..eq];
-                if (LongPrefix(x, "format") && PsFormatHasEnv(eq >= 0 ? x[(eq + 1)..] : At(a, i + 1))) return false;
-                if (eq < 0 && PsLongValue.Contains(name)) i++;   // --user root (값은 BSD 글자 묶음이 아니다)
+                if (name.Length == 0) return false;
+                string? val = null;
+                if (eq >= 0) val = x[(eq + 1)..];
+                else if (Array.IndexOf(ShOptions["ps"].LongValues, name) >= 0) { if (++i >= a.Count) return false; val = a[i]; }
+                if (LongPrefix(x, "format") && PsFormatHasEnv(val ?? "")) return false;
+                opts.Add(new(name, val));
                 continue;
             }
             if (IsShortOpt(x))
             {
+                reread |= x.Skip(1).TakeWhile(c => PsValueBsd.IndexOf(c) < 0 && !char.IsAsciiDigit(c)).Contains('e');
                 for (var k = 1; k < x.Length; k++)
                 {
-                    if ("CgGpqstuUoO".IndexOf(x[k]) < 0) continue;
-                    var val = k + 1 < x.Length ? x[(k + 1)..] : (i + 1 < a.Count ? a[++i] : "");
+                    if (PsValueUnix.IndexOf(x[k]) < 0) { opts.Add(new(x[k].ToString(), null)); continue; }
+                    var glued = k + 1 < x.Length;
+                    if (!glued && ++i >= a.Count) return false;
+                    var val = glued ? x[(k + 1)..] : a[i];
+                    if (!glued && val.Length > 1 && val[0] == '-') return false;   // 다시 읽을 때 값이 아니라 옵션이 될 수 있다
                     if (x[k] is 'o' or 'O' && PsFormatHasEnv(val)) return false;
+                    opts.Add(new(x[k].ToString(), val));
                     break;
                 }
                 continue;
             }
-            // '-' 없는 인자: BSD 글자 묶음(e 포함 거부) · BSD o 형식 · 번호 목록
-            if (Regex.IsMatch(x, @"^[A-Za-z]*e[A-Za-z]*$") || PsFormatHasEnv(x)) return false;
+            if (PsPidsRx.IsMatch(x)) { opts.Add(new("", x)); continue; }
+            bsd = true;
+            if (!PsBsdWordOk(a, ref i)) return false;
         }
-        return true;
+        return !reread || (!bsd && PsRereadSafe(opts));
+    }
+
+    /// <summary>'-' 없는 BSD 글자 묶음: 아는 글자만(e 는 환경 변수라 없다), 값을 받는 글자나 숫자부터는 나머지(없으면 다음 낱말)가 값이다</summary>
+    private static bool PsBsdWordOk(List<string> a, ref int i)
+    {
+        var x = a[i];
+        var k = 0;
+        while (k < x.Length && PsBsdFlags.IndexOf(x[k]) >= 0) k++;
+        if (k == x.Length) return true;
+        if (k > 0 && char.IsAsciiDigit(x[k])) return PsPidsRx.IsMatch(x[k..]);
+        if (PsValueBsd.IndexOf(x[k]) < 0) return false;
+        var format = x[k] is 'o' or 'O';
+        if (k + 1 < x.Length) return !(format && PsFormatHasEnv(x[(k + 1)..]));
+        if (++i >= a.Count) return x[k] == 't';   // t 만 적으면 지금 터미널
+        // 떼어 쓴 값이 글자 묶음처럼 보이면 값으로 읽지 않는 ps 에서 e 가 켜진다 (ps axo etime 처럼 형식 이름은 어디서나 값이다)
+        return format ? !PsFormatHasEnv(a[i]) && a[i] != "e" : !Regex.IsMatch(a[i], @"^[A-Za-z]*e[A-Za-z]*\z");
+    }
+
+    /// <summary>
+    /// 첫 해석이 실패할 수 없는 옵션 조합이다 (procps parser.c · sortformat.c 의 오류 조건). 형식 · 정렬 이름이 틀린 것은 다시 읽어도 똑같이 틀리므로 보지 않는다.
+    /// 모르는 옵션 · 서버에 있는지 알 수 없는 이름(계정 · 터미널)은 거부
+    /// </summary>
+    private static bool PsRereadSafe(List<PsOpt> opts)
+    {
+        foreach (var (name, value) in opts)
+        {
+            var ok = name switch
+            {
+                "o" or "format" or "sort" => value != null && PsSpecRx.IsMatch(value),
+                "" or "p" or "pid" or "ppid" => value != null && PsPidsRx.IsMatch(value),
+                "C" => value != null && PsNamesRx.IsMatch(value),   // 없는 이름이어도 오류가 아니다
+                "u" or "U" or "user" or "User" => value != null && PsSureUserRx.IsMatch(value),
+                "cols" or "columns" or "width" or "rows" or "lines" => value != null && Regex.IsMatch(value, @"^[1-9][0-9]{0,8}\z"),
+                _ => value == null && (name.Length == 1 ? PsSureFlags.Contains(name[0]) : PsSureLong.Contains(name) || PsHeadings.Contains(name)),
+            };
+            if (!ok) return false;
+        }
+        bool Has(params string[] names) => opts.Any(o => names.Contains(o.Name));
+        // 정해진 출력 꼴과 -o 는 같이 쓸 수 없다 · -y 는 -l 이 있어야 한다
+        if (Has("o", "format") && Has("f", "F", "l", "j", "c", "y", "M", "Z", "P")) return false;
+        if (Has("y") && !Has("l")) return false;
+        // 스레드 표시는 하나만, 트리와 같이 쓸 수 없다
+        var threads = opts.Where(o => o.Name is "L" or "T" or "m").Select(o => o.Name).Distinct().Count();
+        if (threads > 1 || (threads == 1 && Has("H", "forest"))) return false;
+        // 뒤에 적은 번호는 기본 고르기를 BSD 식으로 바꿔 -a · -d 와 부딪친다
+        if (Has("") && Has("a", "d")) return false;
+        return opts.Count(o => o.Name == "sort") <= 1 && opts.Count(o => PsHeadings.Contains(o.Name)) <= 1;
     }
 
     // journalctl 은 조회 옵션 허용 목록 방식 (--cursor-file=경로 는 커서를 파일로 쓰고, --flush·--rotate·--vacuum-*·--sync·

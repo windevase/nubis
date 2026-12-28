@@ -260,9 +260,11 @@ public static partial class ReadOnlyCommands
     /// <summary>프로세스의 root · cwd · fd 는 /dev 의 장치로 이어질 수 있다 (/proc/self/root/dev/zero · /proc/self/fd/0)</summary>
     private static readonly Regex ProcLinkRx = new(@"^/proc/[^/]+/(?:root|cwd|exe|fd|task|map_files)(?:/|$)", ReadOpts);
 
-    /// <summary>df · blkid 의 대상으로 받는 블록 장치 · /dev/shm (오래된 df 는 대상을 열어 본다 — /dev/watchdog 은 열기만 해도 재부팅된다)</summary>
+    /// <summary>df · blkid 의 대상으로 받는 블록 장치 · /dev/shm (오래된 df 는 대상을 열어 본다 — /dev/watchdog 은 열기만 해도 재부팅된다).
+    /// /dev/볼륨그룹/논리볼륨 은 이름만으로 문자 장치(/dev/input/event0 · /dev/char/10:130)와 가릴 수 없어, 커널 · udev 가 폴더 이름으로 쓰지 않는 vg… · …-vg · 배포판 설치 기본 이름만 받는다</summary>
     private static readonly Regex DfDeviceRx = new(
-        @"^/dev/(?:(?:s|v|xv|h)d[a-z]{1,3}[0-9]{0,3}|nvme[0-9]+n[0-9]+(?:p[0-9]+)?|mmcblk[0-9]+(?:p[0-9]+)?|md[0-9]+(?:p[0-9]+)?|loop[0-9]+(?:p[0-9]+)?|dm-[0-9]+|root|shm|mapper/[A-Za-z0-9_.+-]+|disk/by-[a-z]+/[A-Za-z0-9_.:+-]+)$", ReadOpts);
+        @"^/dev/(?:(?:s|v|xv|h)d[a-z]{1,3}[0-9]{0,3}|nvme[0-9]+n[0-9]+(?:p[0-9]+)?|mmcblk[0-9]+(?:p[0-9]+)?|md[0-9]+(?:p[0-9]+)?|loop[0-9]+(?:p[0-9]+)?|dm-[0-9]+|sr[0-9]+|(?:zram|nbd|rbd|bcache)[0-9]+(?:p[0-9]+)?|root|shm|(?:mapper|md)/[A-Za-z0-9_.+-]+|disk/(?:by-[a-z]+|azure)/[A-Za-z0-9_.:+-]+" +
+        @"|(?:vg[0-9]*|vg[_-][A-Za-z0-9_.+-]+|[A-Za-z0-9_.+]+-vg|rhel|centos|rocky|almalinux|fedora|ol)/[A-Za-z0-9_.+-]+)$", ReadOpts);
 
     private static bool UnderDev(string n) => n.StartsWith("/dev/", StringComparison.Ordinal);
 

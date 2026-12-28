@@ -391,16 +391,16 @@ public static partial class ReadOnlyCommands
 
     /// <summary>
     /// 내용을 읽는 명령이 아니어도 "이 옵션의 값은 파일" 인 것 (last -f · dmesg -F · ss -F) 과, 메타 명령이라도 파일 내용을 읽는 옵션
-    /// (file -f · wc/du --files0-from · find -files0-from)
+    /// (file -f · wc/du --files0-from · du -X/--exclude-from · find -files0-from). du 는 제외 목록을 끝까지 메모리에 읽는다 (cd /dev 뒤의 du -Xzero)
     /// </summary>
     private static List<string> ShExtraPathOptions(string cmd, List<string> a)
     {
         var res = new List<string>();
-        var shortLetters = cmd switch { "last" or "lastb" => "f", "file" => "f", "dmesg" or "ss" => "F", _ => "" };
+        var shortLetters = cmd switch { "last" or "lastb" => "f", "file" => "f", "dmesg" or "ss" => "F", "du" => "X", _ => "" };
         var longNames = cmd switch
         {
             "last" or "lastb" or "dmesg" => new[] { "file" }, "file" => new[] { "files-from" }, "ss" => new[] { "filter" },
-            "wc" or "du" or "sort" => new[] { "files0-from" }, _ => Array.Empty<string>(),
+            "wc" or "sort" => new[] { "files0-from" }, "du" => new[] { "files0-from", "exclude-from" }, _ => Array.Empty<string>(),
         };
         for (var i = 0; i < a.Count; i++)
         {
@@ -412,7 +412,7 @@ public static partial class ReadOnlyCommands
                 var body = x[2..];
                 var eq = body.IndexOf('=');
                 var name = eq >= 0 ? body[..eq] : body;
-                if (name.Length == 0 || !longNames.Any(n => n.StartsWith(name, StringComparison.Ordinal))) continue;
+                if (name.Length == 0 || (cmd == "du" && name == "exclude") || !longNames.Any(n => n.StartsWith(name, StringComparison.Ordinal))) continue;
                 if (eq >= 0) res.Add(body[(eq + 1)..]); else res.Add(i + 1 < a.Count ? a[++i] : "");
                 continue;
             }
