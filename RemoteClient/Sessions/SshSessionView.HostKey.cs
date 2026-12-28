@@ -88,6 +88,7 @@ public sealed partial class SshSessionView
         }
         // 사용자가 전에 거부한 키는 "아직 신뢰 안 함" 으로 보고 다시 묻는다
         if (known != null && KnownHostStore.IsRejected(known)) known = null;
+        var replaces = ReplacesTrustedKey(known, otherType, openSsh);
 
         var (title, msg, detail, icon) = openSsh == OpenSshKnownHosts.Verdict.Mismatch
             ? (L.T("호스트키가 바뀌었습니다"),
@@ -117,6 +118,8 @@ public sealed partial class SshSessionView
         });
         if (ok == true)
         {
+            // 이 주소에 저장된 값이 없어도(다른 주소 · OpenSSH 에 신뢰한 키와 다름, 저장 파일을 읽지 못함) 서버를 다시 깔았을 수 있다 — Set 은 이 주소의 값이 바뀔 때만 안다
+            if (replaces) SshServerOs.ForgetSeen();
             KnownHostStore.Set(key, fp);
             return HostKeyDecision.AcceptedAfterPrompt;
         }
@@ -125,6 +128,10 @@ public sealed partial class SshSessionView
         if (ShouldRecordRejectedHostKey(ok, KnownHostStore.Get(key))) KnownHostStore.Set(key, KnownHostStore.RejectedMark(fp));
         return HostKeyDecision.Rejected;
     }
+
+    /// <summary>지금 받아들이는 키가 전에 신뢰한 키(이 주소 · 같은 서버의 다른 주소 · OpenSSH)와 다른가 — 처음 보는 서버와 거부했던 키만 있는 서버는 아니다</summary>
+    internal static bool ReplacesTrustedKey(string? known, bool otherType, OpenSshKnownHosts.Verdict openSsh) =>
+        known != null || otherType || openSsh == OpenSshKnownHosts.Verdict.Mismatch;
 
     /// <summary>호스트키를 REJECTED 로 기록할지: 사용자가 명시적으로 거부(false)했고 기존 저장값이 없을 때만</summary>
     internal static bool ShouldRecordRejectedHostKey(bool? accepted, string? existingKnown) =>

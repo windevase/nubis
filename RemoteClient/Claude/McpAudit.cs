@@ -8,7 +8,8 @@ namespace Nubis;
 /// <summary>
 /// MCP 도구 실행 하나의 감사 기록 — 시작 한 줄과 끝(성공 · 취소 · 시간 초과 · 실패) 한 줄이 모두 같은 승인 방법으로 시작하게 한다.
 /// 도구마다 문구를 따로 적으면 자동 승인한 것을 "승인" 으로 적거나, 승인만 남고 실패가 남지 않는 경로가 생긴다.
-/// 실행 단계가 있는 도구(명령 · 원격 파일 · 접속)는 <see cref="AuditLog"/> 를 직접 부르지 말고 이것을 쓴다
+/// 실행 단계가 있는 새 도구는 <see cref="AuditLog"/> 를 직접 부르지 말고 이것을 쓴다. run_command 는 같은 형식을 직접 적고,
+/// open_session · connect_hosts · test_connection 도 <see cref="AuditLog"/> 를 직접 부른다
 /// </summary>
 internal sealed class McpAudit(string tool, IReadOnlyList<string> targets, string command, bool autoApproved)
 {

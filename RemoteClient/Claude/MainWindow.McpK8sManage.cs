@@ -239,8 +239,7 @@ public partial class MainWindow
         AuditLog.Write("find_k8s_clusters", auditTargets, command, $"{how}·조회 시작 (동기화 끔 {plan.Disable.Count} · 제거 {plan.Remove.Count})");
         FlashHostStatus(L.F("클라우드 프로필 {0}개에서 클러스터를 찾는 중...", plan.Fetch.Count), ToastKind.Info);
         var r = await FindClustersAsync(plan.Fetch, McpRequest.Token);
-        var outcome = McpRequest.Token.IsCancellationRequested ? $"요청 취소로 중단 (끝난 프로필은 반영, 클러스터 {r.Total}개)" : r.Error != null ? "오류: " + McpHelpers.OneLine(r.Error) : r.SaveError != null ? "목록 저장 실패: " + McpHelpers.OneLine(r.SaveError) : $"클러스터 {r.Total}개 (새로 {r.Added}개)";
-        AuditLog.Write("find_k8s_clusters", auditTargets, command, $"{how}·조회·반영 {outcome}");
+        AuditLog.Write("find_k8s_clusters", auditTargets, command, $"{how}·조회·반영 {FindOutcome(r, McpRequest.Token.IsCancellationRequested)}");
         if (r.Error != null) throw new McpToolException($"클러스터 찾기 실패: {McpHelpers.OneLine(r.Error)}" + (sb.Length > 0 ? "\n" + sb.ToString().TrimEnd() : ""));
         if (r.SaveError != null) sb.AppendLine($"클러스터 목록을 저장하지 못했습니다: {r.SaveError}");
         else sb.AppendLine(r.Total == 0
@@ -250,4 +249,11 @@ public partial class MainWindow
         sb.Append("목록은 list_k8s_clusters 로 확인하세요.");
         return sb.ToString();
     }
+
+    /// <summary>찾기의 끝 기록 — 취소됐어도 오류 · 저장 실패를 먼저 본다 (반영되지 않은 결과를 "반영" 으로 적지 않게)</summary>
+    internal static string FindOutcome(K8sFindResult r, bool cancelled) =>
+        r.Error != null ? (cancelled ? "요청 취소·" : "") + "오류: " + McpHelpers.OneLine(r.Error)
+        : r.SaveError != null ? (cancelled ? "요청 취소·" : "") + "목록 저장 실패: " + McpHelpers.OneLine(r.SaveError)
+        : cancelled ? $"요청 취소로 중단 (끝난 프로필은 반영, 클러스터 {r.Total}개)"
+        : $"클러스터 {r.Total}개 (새로 {r.Added}개)";
 }

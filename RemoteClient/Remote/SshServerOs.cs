@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Concurrent;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using Renci.SshNet;
 
@@ -92,45 +94,61 @@ public static class SshServerOs
     {
         foreach (var key in Probed.Keys)
             if (key.Item1 == hostId) Probed.TryRemove(key, out _);
+        foreach (var key in ProbeRetries.Keys)
+            if (key.Item1 == hostId) ProbeRetries.TryRemove(key, out _);
     }
 
     // 이번 실행에서 그 호스트에 마지막으로 접속해 본 것: 접속한 곳 · 배너 원문 · 리눅스임을 직접 봤는가(배너의 배포판 이름 또는 os-release).
-    // 파일에 저장하지 않는다 — 저장한 값은 앱이 꺼진 사이 다시 깐 서버에서 낡는다
-    private sealed record Sighting(string Address, int Port, Guid? JumpHostId, string Banner, bool Linux);
+    // 파일에 저장하지 않는다 — 저장한 값은 앱이 꺼진 사이 다시 깐 서버에서 낡는다. Epoch 는 접속했을 때의 SeenEpoch
+    private sealed record Sighting(string Address, int Port, Guid? JumpHostId, string Banner, bool Linux, int Epoch);
     private static readonly ConcurrentDictionary<Guid, Sighting> Seen = new();
+
+    // ForgetSeen(호스트키가 바뀜)마다 올리는 세대 — 그 전에 맺은 연결에서 늦게 온 결과가 새 서버의 확인으로 들어가지 않게
+    private static int _seenEpoch;
+    internal static int SeenEpoch => Volatile.Read(ref _seenEpoch);
+    // 연결 → 배너를 적었을 때의 세대. os-release 는 SFTP 패널이 열린 뒤에 읽으므로, 읽기 시작할 때의 세대로는 그사이의 ForgetSeen 을 모른다
+    private static readonly ConditionalWeakTable<BaseClient, object> ClientEpochs = new();
 
     /// <summary>
     /// 이번 실행에서 이 호스트의 지금 설정(주소 · 포트 · 점프 서버)으로 접속해 리눅스임을 직접 봤는가. 저장된 배포판(<see cref="HostEntry.OsDistro"/>)은
     /// 그 뒤로 서버를 다시 깔았을 수 있어 이것만으로는 자동 승인의 근거가 되지 않는다 (<see cref="ServerOsKind.IsConfirmedLinux"/>)
     /// </summary>
     internal static bool LinuxSeen(HostEntry? h) =>
-        h != null && Seen.TryGetValue(h.Id, out var s) && s.Linux && SameEndpoint(h, s.Address, s.Port, s.JumpHostId);
+        h != null && Seen.TryGetValue(h.Id, out var s) && s.Linux && s.Epoch == SeenEpoch && SameEndpoint(h, s.Address, s.Port, s.JumpHostId);
 
     /// <summary>접속해 받은 배너를 기억한다. 배너가 전과 다르면 서버가 바뀐 것이다 — 전에 본 것을 버리고 os-release 도 다시 읽게 한다</summary>
     internal static void NoteBanner(Guid hostId, string address, int port, Guid? jumpHostId, string banner)
     {
         var linux = ServerOsKind.IsKnownLinux(ServerOsKind.FromBanner(banner));
+        var epoch = SeenEpoch;
         var changed = false;
-        Seen.AddOrUpdate(hostId, _ => new(address, port, jumpHostId, banner, linux), (_, old) =>
+        Seen.AddOrUpdate(hostId, _ => new(address, port, jumpHostId, banner, linux, epoch), (_, old) =>
         {
-            changed = old.Banner != banner || old.Port != port || old.JumpHostId != jumpHostId;
-            return new(address, port, jumpHostId, banner, linux || !changed && old.Linux);
+            changed = old.Banner != banner || old.Port != port || old.JumpHostId != jumpHostId || old.Epoch != epoch;
+            return new(address, port, jumpHostId, banner, linux || !changed && old.Linux, epoch);
         });
         if (changed) ForgetProbed(hostId);
     }
 
-    /// <summary>os-release 에서 배포판을 읽었다 — 그사이 다른 배너를 받았으면(다시 깐 서버) 옛 연결의 결과라 버린다</summary>
-    internal static void NoteOsRelease(Guid hostId, int port, Guid? jumpHostId, string banner, string distro)
+    /// <summary>
+    /// os-release 에서 배포판을 읽었다 — 그사이 다른 배너를 받았거나(다시 깐 서버) 호스트키가 바뀌었으면 옛 연결의 결과라 버리고 false.
+    /// epoch 는 그 연결의 배너를 적었을 때의 <see cref="SeenEpoch"/> (없으면 지금)
+    /// </summary>
+    internal static bool NoteOsRelease(Guid hostId, int port, Guid? jumpHostId, string banner, string distro, int? epoch = null)
     {
-        while (Seen.TryGetValue(hostId, out var s) && s.Banner == banner && s.Port == port && s.JumpHostId == jumpHostId)
-            if (Seen.TryUpdate(hostId, s with { Linux = ServerOsKind.IsKnownLinux(distro) }, s)) return;
+        var at = epoch ?? SeenEpoch;
+        while (Seen.TryGetValue(hostId, out var s) && s.Epoch == at && s.Banner == banner && s.Port == port && s.JumpHostId == jumpHostId)
+            if (Seen.TryUpdate(hostId, s with { Linux = ServerOsKind.IsKnownLinux(distro) }, s)) return true;
+        return false;
     }
 
     /// <summary>신뢰하던 호스트키가 바뀌거나 지워졌다(서버를 다시 깔았을 수 있음) — 이번 실행에서 본 것을 모두 버린다. 드문 일이라 어느 호스트의 키인지 가리지 않는다</summary>
     internal static void ForgetSeen()
     {
+        Interlocked.Increment(ref _seenEpoch);   // 비우기 전에 — 옛 연결이 비운 뒤에 다시 적지 못하게
         Seen.Clear();
         Probed.Clear();
+        ProbeRetries.Clear();
     }
 
     /// <summary>배너 판별 결과(Detected · 배너 기반 DistroDetected)를 현재 호스트에 적용해도 되는가</summary>
@@ -162,6 +180,7 @@ public static class SshServerOs
         {
             if (!ShouldApplyBanner(host, address, port, jumpHostId, generation)) return;
             var banner = client.ConnectionInfo?.ServerVersion;
+            ClientEpochs.AddOrUpdate(client, SeenEpoch);
             if (!string.IsNullOrEmpty(banner)) NoteBanner(host.Id, address, port, jumpHostId, banner);
             if (!string.IsNullOrEmpty(banner)) Detected?.Invoke(host.Id, Classify(banner), address, port, jumpHostId, generation);
             if (ServerOsKind.FromBanner(banner) is { } distro) DistroDetected?.Invoke(host.Id, address, port, jumpHostId, distro, false, generation);
@@ -169,12 +188,22 @@ public static class SshServerOs
         catch { }
     }
 
-    // 이번 실행에서 배포판을 읽어 본 호스트·주소·포트 — 접속할 때마다 읽지 않는다 (성공·실패 모두 한 번. 주소·포트가 바뀌면 다시
+    // 이번 실행에서 배포판을 읽어 본 호스트·주소·포트 — 접속할 때마다 읽지 않는다 (끝까지 읽었으면 한 번, 읽지 못했으면 MaxProbeTries 번까지. 주소·포트가 바뀌면 다시
     // (같은 주소의 다른 포트는 NAT 뒤 다른 서버일 수 있음), 다음 실행 때도 다시: OS 업그레이드 반영)
     private static readonly ConcurrentDictionary<(Guid, string, int), byte> Probed = new();
+    // 끝내지 못한 읽기 횟수 — SFTP 가 늘 막힌 서버에 접속할 때마다 채널을 더 열지 않게 상한을 둔다
+    private static readonly ConcurrentDictionary<(Guid, string, int), int> ProbeRetries = new();
+    internal const int MaxProbeTries = 3;
 
     /// <summary>이번 실행에서 처음 읽는 호스트·주소·포트면 기록하고 true</summary>
     internal static bool MarkProbed(Guid hostId, string address, int port) => Probed.TryAdd((hostId, address.ToLowerInvariant(), port), 0);
+
+    /// <summary>읽기를 끝내지 못했거나 결과를 적지 못했다 — 다음 접속 때 다시 읽게 기록을 지운다 (<see cref="MaxProbeTries"/> 번까지)</summary>
+    private static void UnmarkProbed(Guid hostId, string address, int port)
+    {
+        var key = (hostId, address.ToLowerInvariant(), port);
+        if (ProbeRetries.AddOrUpdate(key, 1, (_, n) => n + 1) < MaxProbeTries) Probed.TryRemove(key, out _);
+    }
 
     /// <summary>
     /// 배포판을 읽어 볼 서버인가 — 배너가 OpenSSH · Dropbear 인 Unix 서버만. Windows 와 네트워크 장비(Cisco · HUAWEI 등,
@@ -197,17 +226,30 @@ public static class SshServerOs
         if (!ShouldProbe(banner)) return null;
         if (ProbeGeneration(hostId) != generation) return null;   // 어차피 버릴 결과 — "읽어 봄" 으로 적어 새 서버를 못 읽게 하지 않는다
         if (!MarkProbed(hostId, address, port)) return null;
-        return Task.Run(() =>
+        var epoch = ClientEpochs.TryGetValue(client, out var e) ? (int)e : SeenEpoch;
+        return Task.Run(() => RunProbe(hostId, address, port, jumpHostId, generation, epoch, banner!, () => ReadOsRelease(client)));
+    }
+
+    /// <summary>os-release 를 읽어 적고 알린다. 읽지 못했거나(null · 예외) 이번 실행에서 본 것으로 적지 못했으면 다음 접속 때 다시 읽는다</summary>
+    internal static void RunProbe(Guid hostId, string address, int port, Guid? jumpHostId, int generation, int epoch, string banner, Func<string?> read)
+    {
+        var done = false;
+        try
         {
-            try
+            if (read() is not { } text) return;
+            if (ServerOsKind.ParseOsRelease(text) is not { } distro || !ServerOsKind.AgreesWithBanner(distro, banner))
             {
-                if (ReadOsRelease(client) is not { } text) return;
-                if (ServerOsKind.ParseOsRelease(text) is not { } distro || !ServerOsKind.AgreesWithBanner(distro, banner)) return;
-                if (ProbeGeneration(hostId) == generation) NoteOsRelease(hostId, port, jumpHostId, banner!, distro);
-                DistroDetected?.Invoke(hostId, address, port, jumpHostId, distro, true, generation);
+                done = true;   // 읽었지만 쓸 수 없는 내용 — 다시 읽어도 같다
+                return;
             }
-            catch { }
-        });
+            done = ProbeGeneration(hostId) == generation && NoteOsRelease(hostId, port, jumpHostId, banner, distro, epoch);
+            DistroDetected?.Invoke(hostId, address, port, jumpHostId, distro, true, generation);
+        }
+        catch { }
+        finally
+        {
+            if (!done) UnmarkProbed(hostId, address, port);
+        }
     }
 
     private static string? ReadOsRelease(SshClient client)
