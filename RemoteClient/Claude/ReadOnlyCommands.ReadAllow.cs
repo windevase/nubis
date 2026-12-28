@@ -29,7 +29,11 @@ public static partial class ReadOnlyCommands
         @"^(?:.*\.log(?:\.[0-9]+)?(?:\.gz)?|.*\.log-[0-9]{8}(?:\.gz)?|.*\.log\.[0-9]{4}-[0-9]{2}-[0-9]{2}(?:\.gz)?|catalina\.out|nohup\.out)$",
         ReadOpts | RegexOptions.IgnoreCase);
 
-    /// <summary>Linux 에서 정확히 이 경로(또는 이 모양)만 허용하는 목록 (대소문자 구분)</summary>
+    /// <summary>
+    /// Linux 에서 정확히 이 경로(또는 이 모양)만 허용하는 목록 (대소문자 구분). 본문에 비밀이 적힐 수 있는 설정 파일은 넣지 않는다:
+    /// apt/sources.list · yum.repos.d(주소 속 계정 · 토큰) · nginx · httpd(Authorization 헤더 · LDAP 비밀번호 · SetEnv) · logrotate.d · cron(스크립트) ·
+    /// sysctl.conf(stable_secret · tcp_fastopen_key) · ssh_config(ProxyCommand · SetEnv) · environment · default · sysconfig · fstab · pip.conf · npmrc · wgetrc · curlrc
+    /// </summary>
     private static readonly Regex LinuxFixedRx = new("^(?:" + string.Join("|", new[]
     {
         @"/proc/(?:cpuinfo|meminfo|loadavg|uptime|version|mounts|partitions|stat|vmstat|diskstats|swaps|filesystems|mdstat|interrupts|softirqs)",
@@ -40,11 +44,9 @@ public static partial class ReadOnlyCommands
         @"/proc/self/(?:status|limits)",
         @"/proc/[0-9]+/(?:status|limits|cmdline|stat|io)",
         @"/etc/(?:os-release|[a-z][a-z0-9-]*-release|debian_version|issue|issue\.net|hostname|hosts|resolv\.conf|" +
-            @"nsswitch\.conf|timezone|passwd|group|services|protocols|shells|motd|machine-id|sysctl\.conf|selinux/config|apt/sources\.list)",
+            @"nsswitch\.conf|timezone|passwd|group|services|protocols|shells|motd|machine-id|selinux/config)",
         @"/etc/\*-?release",   // 이 글롭 글자 그대로만: cat /etc/*release · /etc/*-release (배포판 정보 파일들)
-        @"/etc/ssh/(?:sshd_config|ssh_config)",
-        @"/etc/nginx/(?:nginx\.conf|conf\.d/[^/]*\.conf|sites-enabled/[^/]+|sites-available/[^/]+)",
-        @"/etc/httpd/conf/httpd\.conf", @"/etc/security/limits\.conf", @"/etc/logrotate\.d/[^/]+",
+        @"/etc/ssh/sshd_config", @"/etc/security/limits\.conf",
     }) + ")$", ReadOpts);
 
     /// <summary>/proc/sys 의 메모리 · 네트워크 · 파일 시스템 설정값 (와일드카드 없이, 비밀 키 제외 — SysctlNameOk)</summary>

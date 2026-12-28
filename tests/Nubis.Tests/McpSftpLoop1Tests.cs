@@ -256,6 +256,8 @@ public class McpSftpLoop1Tests
     [InlineData("config.yml")]
     [InlineData("-")]
     [InlineData("/etc/shadow")]
+    [InlineData("/etc/nginx/nginx.conf")]
+    [InlineData("/etc/apt/sources.list")]
     [InlineData("/var/log/.env")]
     public void 허용_위치가_아니면_자동_승인하지_않는다(string path)
     {
@@ -267,7 +269,7 @@ public class McpSftpLoop1Tests
     [InlineData("/var/log/syslog")]
     [InlineData("/var/log/nginx/access.log.1")]
     [InlineData("/opt/app/logs/app.log")]
-    [InlineData("/etc/nginx/nginx.conf")]
+    [InlineData("/etc/ssh/sshd_config")]
     [InlineData("/etc/hosts")]
     [InlineData("/proc/meminfo")]
     [InlineData("app.log")]

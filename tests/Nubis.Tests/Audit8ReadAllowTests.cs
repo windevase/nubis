@@ -115,11 +115,7 @@ public class Audit8ReadAllowTests
     [InlineData("cat /etc/hostname")]
     [InlineData("cat /etc/hosts")]
     [InlineData("cat /etc/resolv.conf")]
-    [InlineData("cat /etc/nginx/nginx.conf")]
-    [InlineData("cat /etc/nginx/conf.d/default.conf")]
-    [InlineData("cat /etc/nginx/conf.d/*.conf")]
     [InlineData("cat /etc/ssh/sshd_config")]
-    [InlineData("cat /etc/sysctl.conf")]
     [InlineData("cat /etc/security/limits.conf")]
     [InlineData("tail -n 100 /var/log/syslog")]
     [InlineData("tail -n 100 /var/log/nginx/error.log")]
@@ -159,7 +155,7 @@ public class Audit8ReadAllowTests
     [InlineData("cat /etc/ssl/certs/ca.pem")]
     [InlineData("cat /etc/ssl/certs/ca-certificates.crt")]
     [InlineData("cat /usr/share/doc/bash/copyright")]
-    [InlineData("grep -v '^#' /etc/nginx/nginx.conf")]
+    [InlineData("grep -v '^#' /etc/ssh/sshd_config")]
     [InlineData("cat /var/log/syslog | grep error")]
     [InlineData("ps aux | grep nginx")]
     [InlineData("dmesg | tail -n 20")]
@@ -339,8 +335,8 @@ public class Audit8ReadAllowTests
     [InlineData("/dev/zero", null, false)]
     [InlineData("/sys/class/net/eth0/speed", null, true)]
     [InlineData("/sys/firmware/x", null, false)]
-    [InlineData("/etc/nginx/sites-enabled/default", null, true)]
-    [InlineData("/etc/nginx/sites-enabled/../sites-available/x", null, true)]
+    [InlineData("/etc/nginx/sites-enabled/default", null, false)]
+    [InlineData("/etc/ssh/../security/limits.conf", null, true)]
     public void ReadAllowedLinux_Cases(string path, string? cwd, bool expected) =>
         Assert.Equal(expected, ReadOnlyCommands.ReadAllowedLinux(path, cwd));
 
