@@ -198,9 +198,10 @@ public partial class MainWindow
                     var distro = tab.View is SshSessionView { ConnectedEndpoint: var at } ? McpHelpers.DistroForSession(at.Address, at.Port, at.JumpHostId, storedHost) : null;
                     // 기록에서 가리는 입력과 비밀번호 질문에 넣는 입력은 절대 자동 승인하지 않는다
                     var auto = McpHelpers.CanAutoApproveTerminalInput(SettingsStore.Current.AutoApproveReadOnly, text, enter,
-                        identifiedPrompt, t => McpHelpers.IsReadOnlyInSession(t, shell, distro, McpHelpers.EffectiveOsForShellCheck(isCloud, sessionOs), bannerOs, McpHelpers.HostAddresses(_hosts)), localTerminal: tab.Protocol == Protocol.Local,
+                        identifiedPrompt, t => McpHelpers.IsReadOnlyInSession(t, shell, distro, SshServerOs.LinuxSeen(storedHost), McpHelpers.EffectiveOsForShellCheck(isCloud, sessionOs), bannerOs, McpHelpers.HostAddresses(_hosts)), localTerminal: tab.Protocol == Protocol.Local,
                         windowsHost: McpHelpers.ShellNotKnownSh(McpHelpers.EffectiveOsForShellCheck(isCloud, sessionOs), bannerOs),
                         mustAsk: secret || atSecretPrompt || otherHost != null || placeUnsure);
+                    var audit = new McpAudit("send_to_terminal", new[] { target }, logged, auto);
                     // 승인 창은 제어 문자를 \xNN 으로 보여 준다 (ApprovalDialog). 탭은 창에서 공백처럼 보이므로 설명에 따로 알린다
                     var description = McpHelpers.TerminalInputNotice(text, enter);
                     if (text.Contains('\t'))
@@ -213,7 +214,7 @@ public partial class MainWindow
                     if (!auto && !await AskApprovalAsync("send_to_terminal", L.T("Claude 가 터미널 입력을 요청합니다"),
                             description, new[] { SessionTargetForUser(tab) }, text, logged, auditTargets: new[] { target }))
                     {
-                        AuditLog.Write("send_to_terminal", new[] { target }, logged, "거부");
+                        audit.Denied();
                         throw new McpToolException("사용자가 입력을 거부했습니다.");
                     }
                     // 탭이 닫혔거나 끊겼으면 보내지 않는다 (화면을 다시 읽기 전과 보내기 바로 앞에서 두 번 본다)
@@ -221,12 +222,12 @@ public partial class MainWindow
                     {
                         if (!_tabs.Contains(tab))
                         {
-                            if (!auto) AuditLog.Write("send_to_terminal", new[] { target }, logged, "승인 후 취소 (대기 중 탭 닫힘)");
+                            audit.Stopped("대기 중 탭 닫힘");
                             throw new McpToolException("승인을 기다리는 동안 탭이 닫혀 입력하지 않았습니다.");
                         }
                         if (tab.Status != SessionStatus.Connected)
                         {
-                            if (!auto) AuditLog.Write("send_to_terminal", new[] { target }, logged, "승인 후 취소 (대기 중 연결 끊김)");
+                            audit.Stopped("대기 중 연결 끊김");
                             throw new McpToolException("승인을 기다리는 동안 연결이 끊겨 입력하지 않았습니다.");
                         }
                     }
@@ -240,32 +241,31 @@ public partial class MainWindow
                     // 그사이 끊겼다 다시 연결됐으면 폴더·사용자가 다른 새 셸이다 — 승인한 명령을 거기서 실행하지 않는다
                     if (tab.Session.SessionGeneration != generation)
                     {
-                        AuditLog.Write("send_to_terminal", new[] { target }, logged, (auto ? "취소" : "승인 후 취소") + " (대기 중 다시 연결됨)");
+                        audit.Stopped("대기 중 다시 연결됨");
                         throw new McpToolException("기다리는 동안 세션이 다시 연결되어 입력하지 않았습니다 (새 셸이라 현재 폴더·사용자가 다를 수 있음). get_terminal_info 로 확인한 뒤 다시 요청하세요.");
                     }
                     // 승인을 기다리는 사이 앞서 친 ssh 로그인이 끝났거나(또는 빠져나왔거나) 하면 사용자가 승인한 서버가 아닌 곳에서 실행된다
                     if (McpHelpers.TerminalMovedReason(McpHelpers.TerminalPlaceMark(otherHost, placeUnsure), otherHostNow) is { } moved)
                     {
-                        AuditLog.Write("send_to_terminal", new[] { target }, logged, (auto ? "취소" : "승인 후 취소") + $" ({moved})");
+                        audit.Stopped(moved);
                         throw new McpToolException($"기다리는 동안 터미널이 있는 곳이 바뀌어 입력하지 않았습니다 ({moved}). get_terminal_info 로 확인한 뒤 다시 요청하세요.");
                     }
                     // 승인을 기다리는 사이 비밀번호 질문이 나타났으면 보내지 않는다 — 사용자는 그 안내 없이 승인했고, 질문의 답이었다면 원문이 로그에 남는다.
                     // 보내지 않은 입력이라 원문을 가려도 실행된 명령이 숨지 않는다
                     if (!secret && !atSecretPrompt && atSecretPromptNow)
                     {
-                        AuditLog.Write("send_to_terminal", new[] { target }, McpHelpers.SecretForAudit(text, "그사이 화면에 비밀번호 질문이 나타나 보내지 않은 입력"), auto ? "취소" : "승인 후 취소");
+                        new McpAudit("send_to_terminal", new[] { target }, McpHelpers.SecretForAudit(text, "그사이 화면에 비밀번호 질문이 나타나 보내지 않은 입력"), auto).Stopped("비밀번호 질문이 나타남");
                         throw new McpToolException(McpHelpers.TerminalSecretProblem(text, null, true)!);
                     }
                     // 반대로 답하려던 비밀번호 질문이 사라졌으면(시간 초과 등) 비밀번호가 셸 프롬프트에 명령으로 들어간다 — 보내지 않는다
                     if (McpHelpers.SecretPromptGoneReason(secret, atSecretPrompt, atSecretPromptNow) is { } gone)
                     {
-                        AuditLog.Write("send_to_terminal", new[] { target }, logged, $"승인 후 취소 ({gone})");
+                        audit.Stopped(gone);
                         throw new McpToolException("승인을 기다리는 동안 화면의 비밀번호 질문이 사라져 입력하지 않았습니다 (시간 초과 등 — 그대로 보내면 비밀번호가 명령으로 실행됨). read_terminal 로 화면을 확인하고, 질문이 다시 나온 뒤 요청하세요.");
                     }
                     // 자동 승인은 끝 줄바꿈을 뗀 줄만 판정했다 → 그 줄만 보내고 Enter 는 한 번 (원문 + \r 이면 Enter 두 번)
                     var ok = tab.Session.SendText((auto ? McpHelpers.StripOneTrailingNewline(text) : text) + (enter ? "\r" : ""));
-                    AuditLog.Write("send_to_terminal", new[] { target }, logged,
-                        ok ? (auto ? "자동 승인(읽기 전용)·입력" : "승인·입력") : "실패(세션 끊김)");
+                    audit.Write(ok ? "입력" : "실패(세션 끊김)");
                     if (!ok) throw new McpToolException("세션이 연결되어 있지 않아 입력하지 못했습니다.");
                     var head = auto ? "읽기 전용 명령이라 승인 없이 입력했습니다." : "입력했습니다.";
                     // 탭 표시는 진행 중인 RDP 입력이 끝난 뒤 (입력 중 탭을 바꿔 끊지 않게). 여기서 취소돼도 명령은 이미 입력됐다

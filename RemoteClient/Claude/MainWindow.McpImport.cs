@@ -176,6 +176,8 @@ public partial class MainWindow
         var sshDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".ssh");
         Func<string, string?> includeGuard = p => McpImport.BlockedFollowPathReason(p, AppPaths.DataDir, AppPaths.RootDir, sshDir,
             allowSshDir: args.Source == McpImportSource.SshConfig);
+        // 읽기를 승인받았는데 읽지 못했으면 "파일 읽기 승인" 만 남지 않게 (Include · group_vars 로 따라 읽는 파일도)
+        void AuditReadFailure(Exception ex) => AuditLog.Write("import_hosts", new[] { args.Path ?? name }, $"import_hosts source={name} read", "읽기 실패: " + ex.Message);
         try
         {
             // 파서는 파일 읽기 · 큰 입력 처리로 오래 걸릴 수 있어 백그라운드에서
@@ -227,7 +229,13 @@ public partial class MainWindow
         }
         catch (Exception ex) when (ex is not McpToolException and not OperationCanceledException)
         {
+            AuditReadFailure(ex);
             throw new McpToolException($"{name} 을 읽지 못했습니다: {ex.Message}");
+        }
+        catch (McpToolException ex)
+        {
+            AuditReadFailure(ex);
+            throw;
         }
     }
 
@@ -363,8 +371,8 @@ public partial class MainWindow
                     AuditLog.Write("import_hosts", auditTargets, command, "AD 조회 거부");
                     throw new McpToolException("사용자가 Vault 계정으로 AD 조회하는 것을 거부했습니다.");
                 }
-                if (reused) AuditLog.Write("import_hosts", auditTargets, command, "AD 조회 승인 (미리보기 때 승인 재사용)");
-                else if (!args.Apply) RememberAdApproval(approvalKey);
+                AuditLog.Write("import_hosts", auditTargets, command, reused ? "AD 조회 승인 (미리보기 때 승인 재사용)" : "AD 조회 승인");
+                if (!reused && !args.Apply) RememberAdApproval(approvalKey);
                 // 승인 창을 기다리는 동안 계정이 지워졌거나 비밀번호가 바뀌었을 수 있어 승인 뒤에 읽는다
                 if (VaultStore.Get(v.Id) is not { } now || !Secret.TryUnprotect(now.ProtectedPassword, out var plain) || plain.Length == 0)
                 {

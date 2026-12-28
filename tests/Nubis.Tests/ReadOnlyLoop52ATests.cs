@@ -79,7 +79,7 @@ public class ReadOnlyLoop52ATests
     [InlineData("", "", false)]
     [InlineData(null, null, false)]
     public void 리눅스로_확인된_서버인가(string? distro, string? cloudOs, bool expected) =>
-        Assert.Equal(expected, ServerOsKind.IsConfirmedLinux(distro, cloudOs));
+        Assert.Equal(expected, ServerOsKind.IsConfirmedLinux(distro, cloudOs, bannerOs: null, seen: true));
 
     /// <summary>주소가 바뀐 호스트의 배포판은 열린 탭에 빌려오지 않는다</summary>
     [Fact]

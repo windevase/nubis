@@ -70,25 +70,26 @@ public partial class MainWindow
                 if (rule == null) throw new McpToolException("잘못된 인자: " + err);
                 var target = SessionAuditTarget(tab);
                 var what = PortForwards.Describe(rule) + (rule.Name != null ? $" ({rule.Name})" : "");
+                var audit = new McpAudit("add_port_forward", new[] { target }, what, autoApproved: false);
                 var ok = await AskApprovalAsync("add_port_forward", L.T("Claude 가 포트 포워딩 열기를 요청합니다"),
                     L.F("이 PC 의 {0} 으로 들어오는 연결을 SSH 서버를 거쳐 {1} 로 보냅니다 (이 탭에서만, 탭을 닫으면 닫힘). 이 PC 의 다른 프로그램도 이 포트를 쓸 수 있습니다.",
                         PortForwards.LocalAddress(rule.LocalPort), PortForwards.TargetAddress(rule.TargetHost, rule.TargetPort)),
                     new[] { SessionTargetForUser(tab) }, what, auditTargets: new[] { target });
                 if (!ok)
                 {
-                    AuditLog.Write("add_port_forward", new[] { target }, what, "거부");
+                    audit.Denied();
                     throw new McpToolException("사용자가 거부했습니다.");
                 }
                 // 승인 창을 보는 사이 탭이 닫혔을 수 있다
                 if (!_tabs.Contains(tab) || tab.View is not SshSessionView view)
                 {
-                    AuditLog.Write("add_port_forward", new[] { target }, what, "승인 후 취소 (탭이 닫힘)");
+                    audit.Stopped("탭이 닫힘");
                     throw new McpToolException($"session {tab.Id} 은 기다리는 사이 닫혔습니다.");
                 }
                 var (f, addErr) = view.Forwards.AddTemporary(rule);
                 if (f == null)
                 {
-                    AuditLog.Write("add_port_forward", new[] { target }, what, "승인 · 실패: " + addErr);
+                    audit.Write("실패: " + addErr);
                     throw new McpToolException("포워딩을 추가하지 못했습니다: " + addErr);
                 }
                 var state = f.State switch
@@ -98,7 +99,7 @@ public partial class MainWindow
                     ForwardState.Failed => "실패: " + f.Error,
                     _ => "꺼짐",
                 };
-                AuditLog.Write("add_port_forward", new[] { target }, what, "승인 · " + state);
+                audit.Write(state);
                 return $"포워딩 id {f.Id}: {f.Describe} — {state}";
             }));
 

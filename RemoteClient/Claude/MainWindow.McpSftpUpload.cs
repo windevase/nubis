@@ -88,6 +88,7 @@ public partial class MainWindow
         // 네트워크 경로(UNC, 그리로 가는 로컬 링크 아래)는 존재 확인만으로도 그 서버에 Windows 자격 증명(NTLM)을 보낼 수 있다.
         // 외부 공유는 BlockedUploadReason 이 허용하지만, 파일 시스템에 닿기 전에 먼저 사용자 승인을 받는다
         var networks = await Task.Run(() => locals.Select(l => (Local: l, Target: McpSftpRules.UploadNetworkTarget(l) ?? "")).Where(n => n.Target.Length > 0).ToList(), McpRequest.Token);
+        McpAudit? uncApproved = null;   // 네트워크 접근을 승인받았으면 그 확인의 끝도 남긴다
         if (networks.Count > 0)
         {
             foreach (var (u, to) in networks)
@@ -111,11 +112,13 @@ public partial class MainWindow
                 new[] { conn.Label }, string.Join("\n", shown), auditCommand: uncAudit));
             AuditLog.Write("sftp_upload", new[] { conn.Label }, uncAudit, uncOk ? "승인" : "거부");
             if (!uncOk) throw new McpToolException("사용자가 네트워크 경로(UNC) 접근을 거부했습니다.");
+            uncApproved = new McpAudit("sftp_upload", new[] { conn.Label }, uncAudit, autoApproved: false);
         }
 
         // 로컬 폴더 훑기·파일마다 검사는 디스크를 오래 읽을 수 있어 UI 스레드에서 돌지 않게 (앞의 await 가 UI 스레드에서 이어질 수 있음)
         var approvedNetworks = networks.Select(n => n.Target).ToList();
-        var tops = await Task.Run(() => ScanUploadLocals(locals, approvedNetworks, McpRequest.Token), McpRequest.Token);
+        Task<List<UploadTop>> Scan() => Task.Run(() => ScanUploadLocals(locals, approvedNetworks, McpRequest.Token), McpRequest.Token);
+        var tops = uncApproved == null ? await Scan() : await uncApproved.RunAsync(Scan, _ => "확인함");
         var fileCount = tops.Sum(t => t.Files.Count);
         var total = tops.Sum(t => t.Files.Sum(f => f.Size));
 
@@ -146,6 +149,7 @@ public partial class MainWindow
             (localSkipped > 0 ? L.F("\n정션·심볼릭 링크 폴더·파일이나 열 수 없는 항목 {0}개는 건너뜁니다 (링크는 따라가지 않음).", localSkipped) : "") + conn.Note, new[] { target }, what));
         AuditLog.Write("sftp_upload", new[] { target }, what, ok ? "승인" : "거부");
         if (!ok) throw new McpToolException("사용자가 거부했습니다.");
+        var audit = new McpAudit("sftp_upload", new[] { target }, auditLocal, autoApproved: false);
 
         var done = 0;
         var planned = 0;
@@ -158,20 +162,12 @@ public partial class MainWindow
         {
             return await WithSftp(conn, (c, ct) => UploadCore(c, ct), () => Done() + ", 올리던 파일은 원격에 일부만 남았을 수 있음");
         }
-        catch (McpToolException ex)
-        {
-            AuditLog.Write("sftp_upload", new[] { target }, auditLocal, $"실패 ({Done()}): {ex.Message}");
-            throw;
-        }
-        catch (OperationCanceledException)
-        {
-            AuditLog.Write("sftp_upload", new[] { target }, auditLocal, $"요청 취소로 중단 ({Done()})");
-            throw new McpToolException($"요청이 취소되어 중단했습니다 ({Done()}).");
-        }
         catch (Exception ex)
         {
-            AuditLog.Write("sftp_upload", new[] { target }, auditLocal, $"실패 ({Done()}): {ex.Message}");
-            throw;
+            // 접속·인증 실패도, 접속 전 취소(Task.Run 의 토큰 — McpToolException 으로 바뀌지 않는다)도 '승인' 기록만 남지 않게 결과를 적는다
+            audit.Failed(ex, Done());
+            if (ex is not OperationCanceledException) throw;
+            throw new McpToolException($"요청이 취소되어 중단했습니다 ({Done()}).");
         }
 
         string UploadCore(Renci.SshNet.SftpClient c, CancellationToken ct)
@@ -298,8 +294,7 @@ public partial class MainWindow
                 if (overwrite) overwritten++;
             }
             var skipCount = skipped.Count + skippedInside;
-            AuditLog.Write("sftp_upload", new[] { target }, auditLocal,
-                $"완료 {done}개 {SftpPanel.HumanSize(sent)} (on_conflict={mode}{(overwritten > 0 ? $", 덮어씀 {overwritten}개" : "")}{(skipCount > 0 ? $", 건너뜀 {skipCount}개" : "")}{(localSkipped > 0 ? $", 로컬 링크·열 수 없는 항목 {localSkipped}개 건너뜀" : "")})");
+            audit.Write($"완료 {done}개 {SftpPanel.HumanSize(sent)} (on_conflict={mode}{(overwritten > 0 ? $", 덮어씀 {overwritten}개" : "")}{(skipCount > 0 ? $", 건너뜀 {skipCount}개" : "")}{(localSkipped > 0 ? $", 로컬 링크·열 수 없는 항목 {localSkipped}개 건너뜀" : "")})");
             return $"올렸습니다: {done}개 ({SftpPanel.HumanSize(sent)})" +
                    (multi ? ":" + McpSftpRules.ListText(roots, McpSftpRules.MaxMultiPaths) : $" → {roots[0][(tops[0].Local.Length + 3)..]}") +
                    (overwritten > 0 ? $"\n덮어쓴 파일 {overwritten}개" : "") +
