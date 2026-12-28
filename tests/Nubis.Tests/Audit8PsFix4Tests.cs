@@ -194,7 +194,7 @@ public class Audit8PsFix4Tests
     [InlineData("Get-CimInstance Win32_OperatingSystem | Select-Object Caption, Version")]
     [InlineData("Get-CimInstance -Query 'select * from Win32_Service where State=\"Running\"'")]
     [InlineData("Get-CimInstance -Query 'select Name, State from Win32_Service where State=\"Running\"'")]
-    [InlineData("Get-WmiObject -Query \"SELECT * FROM Win32_Process WHERE Name='svchost.exe'\"")]
+    [InlineData("Get-WmiObject -Query \"SELECT * FROM Win32_Service WHERE Name='w32time'\"")]
     [InlineData("Get-CimInstance Win32_PerfFormattedData_PerfOS_Processor")]
     [InlineData("Get-CimInstance Win32_PerfRawData_PerfOS_Processor")]
     [InlineData("Get-CimInstance -ClassName Win32_Processor -Property Name,NumberOfCores")]

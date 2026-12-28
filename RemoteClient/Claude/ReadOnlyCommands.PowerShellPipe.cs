@@ -20,7 +20,7 @@ public static partial class ReadOnlyCommands
     /// <summary>레지스트리 드라이브 · 공급자 드라이브(IIS: · Variable: · Function: · Alias:(ResolvedCommand 로 함수 본문) · WSMan:). 앞이 영숫자·_ 가 아닐 때의 `이름:` (따옴표 안 · -Path:HKLM:\x 포함)</summary>
     private static readonly Regex PsProviderDriveRx = new(@"(?<![A-Za-z0-9_])(?:hklm|hkcu|hkcr|hku|hkcc|iis|variable|function|alias|wsman):", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
-    /// <summary>속성 이름 안에 이게 들어 있으면 비밀(프로세스 환경 변수 · 암호 · 토큰 · IIS 앱 풀 계정 …)을 펼칠 수 있어 거부. key 는 KeyName 등에 흔해 제외 (apikey · accesskey · secretkey 만)</summary>
+    /// <summary>둘째 방어선 — 판정의 기준은 이름 허용 목록(PsCommonProps · PsNamedPropSources)이다. 속성 이름 안에 이게 들어 있으면 비밀(프로세스 환경 변수 · 암호 · 토큰 · IIS 앱 풀 계정 …)을 펼칠 수 있어 거부. key 는 KeyName 등에 흔해 제외 (apikey · accesskey · secretkey 만)</summary>
     private static readonly string[] PsSecretPropParts =
     {
         "startinfo", "environment", "password", "secret", "token", "credential", "privatekey", "connectionstring",
@@ -64,11 +64,12 @@ public static partial class ReadOnlyCommands
             if (k > 0 && cmdlet == "Select-String" && src != null && PsFileObjectSources.Contains(src))
             { reason = $"파일 객체를 Select-String 으로 파이프하면 파일 내용을 읽는다 ({src})"; return false; }
             if (k == 0 && !PsSourceExtraOk(cmdlet, args, out reason)) return false;
+            if (k == 0 && cmdlet == "Get-Help" && !PsHelpOk(args, pipeline.Count == 1, out reason)) return false;
             if (k > 0 && !PsSinkPropsOk(cmdlet, src, args, out reason)) return false;
             if (k > 0 && !PsNamedPropsOk(pipeline, cmdlets, k, args, out reason)) return false;
             if (k > 0 && cmdlet is "ConvertTo-Json" or "ConvertTo-Xml" && !PsConvertDeepOk(pipeline, cmdlets, k, args, out reason)) return false;
         }
-        return true;
+        return PsWmiCommandLineOk(pipeline, cmdlets, out reason);
     }
 
     /// <summary>구간의 cmdlet 정식 이름 (별칭 해석). cmdlet 이 아니면 null</summary>
@@ -162,11 +163,15 @@ public static partial class ReadOnlyCommands
     /// Get-CimInstance · Get-WmiObject: 클래스는 허용 목록(PsWmiClasses · 성능 카운터 접두)만, -Query 는 위 WQL 형태만(클래스 추출), -Namespace 는 root\cimv2 만.
     /// 알 수 없는 매개변수는 거부 (-List · -EnableAllPrivileges · -QueryDialect …)
     /// </summary>
-    private static bool PsWmiOk(string cmdlet, List<PsTok> args, out string reason)
+    private static bool PsWmiOk(string cmdlet, List<PsTok> args, out string reason) => PsWmiOk(cmdlet, args, out _, out reason);
+
+    /// <summary>위와 같고, 조회하는 클래스 이름을 함께 돌려준다</summary>
+    private static bool PsWmiOk(string cmdlet, List<PsTok> args, out string? cls, out string reason)
     {
         reason = "";
+        cls = null;
         var names = cmdlet.Equals("Get-CimInstance", StringComparison.OrdinalIgnoreCase) ? PsWmiCimParams : PsWmiWmiParams;
-        string? cls = null, query = null, ns = null;
+        string? query = null, ns = null;
         var positional = 0;
         for (var k = 0; k < args.Count; k++)
         {
@@ -342,10 +347,11 @@ public static partial class ReadOnlyCommands
                 foreach (var w in b.Inner.Where(t => t.Kind == PsKind.Word && PsBlockPropRx.IsMatch(t.Text)))
                     names.AddRange(w.Text.Split('.').Skip(1));
             if (cmdlet.Equals("Where-Object", StringComparison.OrdinalIgnoreCase) && !args.Any(a => a.Kind == PsKind.Block)) names.AddRange(PsWhereSimpleNames(args));
-            return PsPropNamesOk(names, src, wildcards: false, out reason);
+            return PsPropNamesOk(names, src, wildcards: false, out reason) && PsCommonPropsOk(names.Where(n => !n.StartsWith('-')), src, out reason);
         }
         if (!PsPropSinks.Contains(cmdlet)) return true;
-        return PsPropNamesOk(PsPropNameTokens(args), src, wildcards: true, out reason);
+        if (PsExpandsStar(args)) { reason = "-ExpandProperty 의 와일드카드"; return false; }
+        return PsPropNamesOk(PsPropNameTokens(args), src, wildcards: true, out reason) && PsCommonPropsOk(PsPropNameValues(cmdlet, src, args), src, out reason);
     }
 
     /// <summary>인자 중 속성 이름이 될 수 있는 낱말들 (-이름 낱말은 제외, -Property:값 의 값은 포함)</summary>
