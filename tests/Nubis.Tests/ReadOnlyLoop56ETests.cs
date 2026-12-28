@@ -7,7 +7,7 @@ public class ReadOnlyLoop56ETests
 {
     private static readonly string[] Hosts = { "10.0.0.5" };
     private static bool Sh(string c, bool linux = true) => ReadOnlyCommands.IsReadOnly(c, CommandShell.Sh, Hosts, linux);
-    private static bool Terminal(string c) => McpHelpers.IsReadOnlyInSession(c, CommandShell.Sh, "ubuntu", null, "unix-sh", Hosts);
+    private static bool Terminal(string c) => McpHelpers.IsReadOnlyInSession(c, CommandShell.Sh, "ubuntu", true, null, "unix-sh", Hosts);
     private static bool RunCommand(string c) =>
         McpHelpers.IsReadOnlyOnAll(c, new[] { new HostEntry { Address = "10.0.0.5", OsDistro = "ubuntu", SshBannerOs = "unix-sh" } }, System.Array.Empty<HostEntry>(), false, Hosts);
 
