@@ -290,7 +290,6 @@ public class Audit8PsGrammar2Tests
     [InlineData("tracert -d -h 30 -w 5000 example.com")]
     [InlineData("klist")]
     [InlineData("klist tickets")]
-    [InlineData("klist tgt")]
     [InlineData("klist sessions")]
     [InlineData("netstat -ano")]
     [InlineData("netstat -an | findstr LISTENING")]
@@ -309,7 +308,6 @@ public class Audit8PsGrammar2Tests
     [InlineData("nslookup example.com")]
     [InlineData("ping -n 4 8.8.8.8")]
     [InlineData("tracert -h 30 example.com")]
-    [InlineData("klist tgt")]
     [InlineData("netstat -ano | findstr /C:\"ESTABLISHED\"")]
     [InlineData("findstr /C:\"TIME WAIT\" C:\\x\\a.log")]
     public void 완화한_것과_정상_사례는_자동_승인_cmd(string c) => Assert.True(Cmd(c), c);

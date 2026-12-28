@@ -245,9 +245,9 @@ public static partial class ReadOnlyCommands
             case "route": return A(0) == "print" && a.Skip(1).All(x => Regex.IsMatch(x, @"^(?:[-/][46]|[0-9.*]+)\z", RegexOptions.CultureInvariant));   // 이름은 풀 수 있다
             case "arp": return A(0) is "-a" or "-g" or "/a" && a.Skip(1).All(x => Regex.IsMatch(x, @"^(?:[-/][nvag]|[0-9.]+)\z", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant));
             case "w32tm": return (A(0).StartsWith("/query") || A(0) == "/tz") && !HasRx(@"^/(config|resync|register|unregister|debug)(:|$)");   // /query /configuration 은 조회 (/stripchart 는 /samples 없이 끝나지 않아 제외)
-            case "bcdedit": return a.All(x => !(x.StartsWith('/') || x.StartsWith('-')) || x.Equals("/enum", StringComparison.OrdinalIgnoreCase) || x.Equals("/v", StringComparison.OrdinalIgnoreCase));
+            case "bcdedit": return BcdeditOk(a);
             case "cmdkey": return a.Count > 0 && a.All(x => x.StartsWith("/list", StringComparison.OrdinalIgnoreCase));
-            case "klist": return a.Count == 0 || (a.Count == 1 && A(0) is "tickets" or "tgt" or "sessions");   // get · purge 등은 티켓을 요청·삭제 (get 은 KDC 로 네트워크 요청)
+            case "klist": return a.Count == 0 || (a.Count == 1 && A(0) is "tickets" or "sessions");   // tgt 는 세션 키와 티켓 본문을 찍는다 (SYSTEM 이면 그대로 쓸 수 있는 값). get · purge 등은 티켓을 요청·삭제 (get 은 KDC 로 네트워크 요청)
             case "manage-bde": return A(0) is "-status" or "/status" && a.Skip(1).All(x => !x.StartsWith('-') && !x.StartsWith('/'));
             case "net":
                 if (a.Any(x => x.StartsWith('/') || x.StartsWith('-') || x.Contains('*') || x.IndexOfAny(new[] { ',', ';', '=' }) >= 0)) return false;
@@ -262,6 +262,17 @@ public static partial class ReadOnlyCommands
             case "sort": return !HasRx(@"^[-/][ot]");   // /o 출력 파일 · /t 임시 파일을 만들 폴더 (긴 형태 /output · /temporary 포함)
             default: return true;   // hostname, whoami, systeminfo, quser, tasklist, getmac ...
         }
+    }
+
+    /// <summary>
+    /// bcdedit: 인자 없음 · /v · /enum [종류]만. 종류 all · inherit · {dbgsettings} 는 네트워크 커널 디버깅의 연결 키(key)가 든 묶음까지 내므로 받지 않는다
+    /// </summary>
+    private static bool BcdeditOk(IReadOnlyList<string> a)
+    {
+        var rest = a.Where(x => !x.Equals("/v", StringComparison.OrdinalIgnoreCase)).ToList();
+        if (rest.Count == 0) return true;
+        if (!rest[0].Equals("/enum", StringComparison.OrdinalIgnoreCase) || rest.Count > 2) return false;
+        return rest.Count == 1 || rest[1].ToLowerInvariant() is "active" or "firmware" or "bootapp" or "bootmgr" or "osloader" or "resume" or "{current}" or "{default}" or "{bootmgr}";
     }
 
     private static bool WinIsOption(string x) => x.Length > 1 && (x[0] == '/' || x[0] == '-');
