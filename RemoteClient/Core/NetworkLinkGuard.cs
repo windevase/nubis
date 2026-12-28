@@ -39,8 +39,9 @@ internal static class NetworkLinkGuard
             {
                 var part = end < 0 ? path : path[..end];
                 var rest = end < 0 ? "" : path[end..];
-                // 스트림 표기(T:x)는 T 에 묻는다 — 없는 스트림이면 T:x 는 "없음" 이지만, 여는 순간 Windows 는 스트림을 찾기 전에 링크 T 를 따라간다
-                if (part.IndexOf(':', Math.Max(root, part.LastIndexOf('\\') + 1)) is var stream and >= 0) (part, rest) = (RawPath.Exact(part[..stream]), part[stream..] + rest);
+                // 스트림 표기(T:x)는 T 에 묻는다 — 없는 스트림이면 T:x 는 "없음" 이지만, 여는 순간 Windows 는 스트림을 찾기 전에 링크 T 를 따라간다.
+                // 스트림 표기는 대상에 이어 붙이지 않고 버린다: 드라이브 루트로 가는 정션이면 "C:" + ":…" 가 드라이브 상대 경로가 되어 현재 폴더 아래의 엉뚱한 곳을 보게 된다
+                if (part.IndexOf(':', Math.Max(root, part.LastIndexOf('\\') + 1)) is var stream and >= 0) part = RawPath.Exact(part[..stream]);
                 if (part.Length > root && linkTarget(part) is { Length: > 0 } raw)
                 {
                     links?.Add(part);
@@ -134,6 +135,8 @@ internal static class NetworkLinkGuard
         if (t.StartsWith(@"\\?\", StringComparison.Ordinal) && IsDrivePath(t[4..])) return RawPath.Exact(t[4..]);
         if (t.StartsWith(@"\\", StringComparison.Ordinal)) return Unc(t) ?? t;   // UNC · 그 밖의 장치 경로
         if (IsDrivePath(t)) return RawPath.Full(RawPath.Exact(t));
+        // 상대 대상 "T:x" 는 T 드라이브가 아니라 옆에 있는 T 의 스트림이다 (Windows 는 T 가 링크면 따라간다) — .NET 이 드라이브로 읽지 않게 한다
+        if (t.Length > 1 && t[1] == ':') t = @".\" + t;
         var dir = Path.GetDirectoryName(link) ?? link;
         // 이름을 그대로 여는 경로를 기준으로 하면 끝의 점 · 공백을 떼지 않고 .. 만 푼다
         if (!t.Split('\\').Any(RawPath.IsOddName)) return RawPath.Full(t, dir);
