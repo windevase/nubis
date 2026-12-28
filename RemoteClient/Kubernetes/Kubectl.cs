@@ -221,7 +221,7 @@ public static class KubectlArgs
                 var value = eq < 0 ? next : a[(eq + 1)..];
                 if (fixedCluster && FixedLocalLong.Contains(name))
                     return L.F("{0} 은(는) 쓸 수 없습니다 — 이 PC 의 파일을 읽거나 쓰거나 프로그램을 실행할 수 있습니다.", name);
-                if (fixedCluster && FileLong.Contains(name) && FileArgReason(value ?? "") is { } fileWhy) return fileWhy;
+                if (fixedCluster && FileLong.Contains(name) && FileArgReason(value ?? "", ProtectedDirs(), list: name == "--filename") is { } fileWhy) return fileWhy;
                 if (fixedCluster && !FileLong.Contains(name) && FileLikeLong(name))
                     return L.F("{0} 은(는) 쓸 수 없습니다 — 이 PC 의 파일을 읽거나 쓰거나 프로그램을 실행할 수 있습니다.", name);
                 if (name == "--profile")
@@ -459,22 +459,26 @@ public static class KubectlArgs
     /// -f/--filename · --patch-file 값 검사 (run_kubectl). 이 값은 이 PC 의 파일·폴더(-R 이면 하위까지)를 읽어
     /// label/set env --local -f ... -o yaml 처럼 내용이 그대로 출력되거나 클러스터로 간다. 그래서
     /// Nubis 데이터 폴더(복호화한 임시 kubeconfig 가 있는 k8s-run 포함)·~/.ssh 와 그 위 폴더(-f C:\Users\나 -R)는 받지 않는다.
-    /// 쉼표 목록(pflag StringSlice — CSV)은 하나씩, URL(http·https)·- (표준 입력 — 앱이 닫아 둔다)은 허용.
+    /// 쉼표 목록(pflag StringSlice — CSV)은 하나씩, URL(http·https — kubectl 처럼 소문자만)·- (표준 입력 — 앱이 닫아 둔다)은 허용.
+    /// 와일드카드는 받지 않는다: kubectl 은 그 이름의 파일이 없으면 펼쳐서 읽으므로 .[k]ube\config 가 ~/.kube/config 가 된다 (검사 뒤에 파일을 지울 수 있어 있는지는 보지 않는다).
     /// 링크는 지금 가리키는 실제 경로로 비교하지만 하드 링크·실행 직전에 바뀐 링크까지 막지는 못한다 (2차 안전장치 — 1차는 승인 창)
     /// </summary>
     internal static string? FileArgReason(string value) => FileArgReason(value, ProtectedDirs());
 
-    internal static string? FileArgReason(string value, IReadOnlyList<string> protectedDirs)
+    /// <param name="list">쉼표 목록 · URL 을 받는 옵션인지 (-f/--filename). --patch-file 은 값 전체를 파일 이름 하나로 연다 — http://x/../../.kube/config 도 이 PC 의 파일이다</param>
+    internal static string? FileArgReason(string value, IReadOnlyList<string> protectedDirs, bool list = true)
     {
         var v = RawPath.Trim(value);
         if (v.Length == 0 || v == "-") return null;
         var bad = L.F("파일 경로 '{0}' 은(는) 쓸 수 없습니다 — Nubis 데이터 폴더·자격 증명 폴더(~/.ssh · ~/.kube · ~/.aws 등, 또는 그 위 폴더)의 파일은 kubectl 로 읽지 않습니다.", v);
         if (v.Contains('"')) return bad;   // CSV 따옴표 묶음은 해석이 엇갈릴 수 있다
-        foreach (var p in value.Split(','))   // kubectl 은 공백을 떼지 않고 연다
+        foreach (var p in list ? value.Split(',') : [value])   // kubectl 은 공백을 떼지 않고 연다
         {
             if (RawPath.Trim(p).Length == 0 || p == "-") continue;
-            if (p.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || p.StartsWith("https://", StringComparison.OrdinalIgnoreCase)) continue;
+            if (list && (p.StartsWith("http://", StringComparison.Ordinal) || p.StartsWith("https://", StringComparison.Ordinal))) continue;
             if (IsProtectedPath(p, protectedDirs)) return bad;
+            if (p.IndexOfAny(['[', '*', '?']) >= 0)
+                return L.F("파일 경로 '{0}' 은(는) 쓸 수 없습니다 — kubectl 이 와일드카드([ · * · ?)를 펼쳐 다른 파일을 읽을 수 있습니다. 파일이나 폴더의 이름을 그대로 적으세요.", v);
         }
         return null;
     }
@@ -718,6 +722,7 @@ public static class Kubectl
         if (t.Length == 0 || McpImport.IsUncLike(t) || McpHelpers.IsDevicePathPrefix(t) || t.StartsWith("file:", StringComparison.OrdinalIgnoreCase))
             return false;
         t = RawPath.Trim(command);
+        if (t.LastIndexOf(':') is not (-1 or 1)) return false;   // 드라이브 문자 뒤의 : 는 스트림 표기 — 플러그인 경로에는 없다
         var now = Environment.TickCount64;
         if (CommandCache.TryGetValue(t, out var hit) && now - hit.At < CommandCacheMs) return hit.Exists;
         var exists = CommandExistsUncached(t);

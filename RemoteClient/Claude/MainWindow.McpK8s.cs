@@ -25,7 +25,7 @@ public partial class MainWindow
         yield return new McpTool("run_kubectl",
             "등록된 클러스터 하나에 kubectl 을 실행하고 출력을 돌려준다 (이 PC 의 kubectl, 셸을 거치지 않음). 클러스터·인증은 앱이 고정하므로 " +
             "--kubeconfig · --context · --cluster · --user · -s/--server · --token · --as 는 쓸 수 없고, config view(--raw · --flatten 포함)도 저장된 인증이 나오므로 쓸 수 없다(주소·네임스페이스는 list_k8s_clusters). " +
-            "이 PC 의 파일·프로그램을 쓰는 cp · kustomize · diff · edit · -k/--kustomize · --from-file · --from-env-file · --cert/--key 도 안 되고, -f 는 Nubis 데이터 폴더·~/.ssh 밖의 파일만. " +
+            "이 PC 의 파일·프로그램을 쓰는 cp · kustomize · diff · edit · -k/--kustomize · --from-file · --from-env-file · --cert/--key 도 안 되고, -f 는 Nubis 데이터 폴더·~/.ssh 밖의 파일만(와일드카드 [ * ? 없이). " +
             "대화형·끝나지 않는 명령(exec -it, attach, port-forward, proxy, debug, logs -f, --watch)은 안 된다 — 포트 포워딩은 k8s_port_forward, " +
             "파드 셸·로그는 open_k8s_session 으로 탭을 연다. 실행 전에 앱이 사용자 승인을 받는다 (사용자가 읽기 전용 자동 승인을 켰고 get·describe·logs·top 등 읽기 전용이면 승인 생략, 감사 로그는 항상). " +
             "Secret 값 조회(get secret -o yaml 등)는 꼭 필요할 때만.",

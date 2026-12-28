@@ -69,6 +69,7 @@ public static class SudoSftp
     public static bool NeedsPassword(string stderr) =>
         stderr.Contains("password is required", StringComparison.OrdinalIgnoreCase) ||
         stderr.Contains("interactive authentication is required", StringComparison.OrdinalIgnoreCase) ||
+        stderr.Contains("interaction is required", StringComparison.OrdinalIgnoreCase) ||   // sudo-rs 0.2.11+ 의 noninteractive_auth
         stderr.Contains("terminal is required", StringComparison.OrdinalIgnoreCase) ||
         stderr.Contains("비밀번호가 필요", StringComparison.Ordinal) || stderr.Contains("암호가 필요", StringComparison.Ordinal);
 
@@ -133,7 +134,8 @@ public static class SudoSftp
     }
 
     /// <summary>sudo 오류(stderr)를 사용자에게 보일 원인으로. stdout 은 계정 잠금 안내를 찾는 데만 쓴다</summary>
-    public static string Explain(string stderr, string stdout = "")
+    /// <param name="passwordSent">비밀번호를 보낸 명령의 결과인지. sudo -n 은 보내지 않으므로 틀렸다는 글(예전 sudo-rs 의 passwd_tries=1)이 나와도 원문을 보인다</param>
+    public static string Explain(string stderr, string stdout = "", bool passwordSent = true)
     {
         var s = stderr.Trim();
         if (s.Contains("not in the sudoers", StringComparison.OrdinalIgnoreCase) || s.Contains("may not run sudo", StringComparison.OrdinalIgnoreCase))
@@ -144,7 +146,7 @@ public static class SudoSftp
             return L.T("서버의 sudo 설정(requiretty)이 터미널 없는 실행을 막고 있습니다.");
         if (IsLocked(s, stdout)) return L.T("서버가 계정을 잠가 두어 sudo 비밀번호를 확인하지 못했습니다.");
         if (IsExpired(s)) return L.T("서버의 계정이나 비밀번호가 만료되었거나 서버의 sudo PAM 설정에 문제가 있어 sudo 를 쓸 수 없습니다. 터미널에서 비밀번호를 바꿨으면 다시 연결하세요. 그래도 안 되면 서버 관리자에게 문의하세요.");
-        if (IsWrongPassword(s)) return L.T("sudo 비밀번호가 틀렸습니다.");
+        if (passwordSent && IsWrongPassword(s)) return L.T("sudo 비밀번호가 틀렸습니다.");
         if (s.Contains("unknown user", StringComparison.OrdinalIgnoreCase))
             return L.T("서버에 없는 사용자입니다.");
         var first = s.Split('\n')[0].Trim();
@@ -280,7 +282,7 @@ public static class SudoSftp
             RequireQuiet(probe.Output);
             return (Start(ServerCommand(server, user, false), null), home, null);
         }
-        if (!NeedsPassword(probe.Error)) throw new SudoException(Explain(probe.Error));
+        if (!NeedsPassword(probe.Error)) throw new SudoException(Explain(probe.Error, passwordSent: false));
 
         // 2) 비밀번호 확인: 저장해 둔 것 → 로그인 비밀번호 → 사용자 입력 (각각 한 번씩만)
         string? password = null;
@@ -332,7 +334,7 @@ public static class SudoSftp
         catch (SharedSftpClient.ServerCommandException ex)
         {
             throw ex.ServerError is not { Length: > 0 } && ex.InnerException is SshOperationTimeoutException ? NoAnswer()
-                : new SudoException(ex.ServerError is { Length: > 0 } err ? Explain(err) : L.F("sudo 실패: {0}", ex.Message));
+                : new SudoException(ex.ServerError is { Length: > 0 } err ? Explain(err, passwordSent: preamble != null) : L.F("sudo 실패: {0}", ex.Message));
         }
     }
 
