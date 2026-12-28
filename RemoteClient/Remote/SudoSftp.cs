@@ -333,10 +333,14 @@ public static class SudoSftp
         }
         catch (SharedSftpClient.ServerCommandException ex)
         {
-            throw ex.ServerError is not { Length: > 0 } && ex.InnerException is SshOperationTimeoutException ? NoAnswer()
-                : new SudoException(ex.ServerError is { Length: > 0 } err ? Explain(err, passwordSent: preamble != null) : L.F("sudo 실패: {0}", ex.Message));
+            throw StartFailure(ex, preamble);
         }
     }
+
+    /// <summary>sudo sftp-server 를 시작하지 못한 이유. preamble 이 없으면 비밀번호를 보내지 않은 것이다</summary>
+    internal static Exception StartFailure(SharedSftpClient.ServerCommandException ex, byte[]? preamble) =>
+        ex.ServerError is not { Length: > 0 } && ex.InnerException is SshOperationTimeoutException ? NoAnswer()
+            : new SudoException(ex.ServerError is { Length: > 0 } err ? Explain(err, passwordSent: preamble != null) : L.F("sudo 실패: {0}", ex.Message));
 
     /// <summary>EOF 직전의 마지막 비어 있지 않은 줄만 태그로 파싱해 배너 스푸핑을 막는다</summary>
     internal static string? ParseTaggedLine(int exit, string output, string tag)

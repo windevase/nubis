@@ -52,10 +52,10 @@ public static class SshServerOs
     public static event Action<Guid, string?, string, int, Guid?, int>? Detected;
 
     /// <summary>
-    /// 배포판 판별 알림 (호스트 Id, 접속한 주소, 포트, 배포판 낱말, os-release 에서 읽었는가, 판별을 시작할 때의 <see cref="ProbeGeneration"/>).
-    /// 배너 짐작(false)은 저장된 값이 없을 때만 쓴다. 받는 쪽은 <see cref="ShouldApplyDistro"/> 로 저장할지 정한다. 아무 스레드에서나 올 수 있다
+    /// 배포판 판별 알림 (호스트 Id, 접속한 주소, 포트, 점프 호스트 Id, 배포판 낱말, os-release 에서 읽었는가, 접속을 시작할 때의 <see cref="ProbeGeneration"/>).
+    /// 배너 짐작(false)은 저장된 값이 없거나 Linux 가 아니라고 할 때만 쓴다. 받는 쪽은 <see cref="ShouldApplyDistro"/> 로 저장할지 정한다. 아무 스레드에서나 올 수 있다
     /// </summary>
-    public static event Action<Guid, string, int, string, bool, int>? DistroDetected;
+    public static event Action<Guid, string, int, Guid?, string, bool, int>? DistroDetected;
 
     // 호스트별 무효화 세대 — ForgetProbes(저장된 배포판을 지움: OS 재설치 · 주소·포트 변경)마다 올린다.
     // 그 전에 시작한 판별(옛 OS 의 os-release)이 뒤늦게 끝나도 새로 지운 값을 덮어쓰지 않게
@@ -66,15 +66,15 @@ public static class SshServerOs
 
     /// <summary>
     /// 판별 결과를 저장된 호스트에 쓸 것인가 — 판별을 시작한 뒤 무효화되지 않았고(<paramref name="generation"/>),
-    /// 저장 규칙(<see cref="ServerOsKind.ShouldStore"/>)에 맞고, 그사이 주소·포트가 바뀌지 않았을 때만(<see cref="SameEndpoint"/>)
+    /// 저장 규칙(<see cref="ServerOsKind.ShouldStore"/>)에 맞고, 그사이 주소·포트·점프 서버가 바뀌지 않았을 때만(<see cref="SameEndpoint"/>)
     /// </summary>
-    public static bool ShouldApplyDistro(HostEntry? h, string address, int port, string distro, bool fromOsRelease, int generation) =>
+    public static bool ShouldApplyDistro(HostEntry? h, string address, int port, Guid? jumpHostId, string distro, bool fromOsRelease, int generation) =>
         h != null && ProbeGeneration(h.Id) == generation &&
-        ServerOsKind.ShouldStore(h.OsDistro, distro, fromOsRelease) && SameEndpoint(h, address, port);
+        ServerOsKind.ShouldStore(h.OsDistro, distro, fromOsRelease) && SameEndpoint(h, address, port, jumpHostId);
 
-    /// <summary>판별한 연결(주소 · 포트)이 지금 호스트 설정의 서버인가 — 읽는 사이에 주소나 포트를 바꿨으면 그 결과는 다른 서버의 것일 수 있다</summary>
-    public static bool SameEndpoint(HostEntry h, string address, int port) =>
-        h.Port == port &&
+    /// <summary>판별한 연결(주소 · 포트 · 점프 서버)이 지금 호스트 설정의 서버인가 — 읽는 사이에 바꿨으면 그 결과는 다른 서버의 것일 수 있다 (점프 서버가 다르면 같은 사설 주소도 다른 서버다)</summary>
+    public static bool SameEndpoint(HostEntry h, string address, int port, Guid? jumpHostId) =>
+        h.Port == port && h.JumpHostId == jumpHostId &&
         (string.Equals(h.Address, address, StringComparison.OrdinalIgnoreCase) || h.AddressCandidates().Contains(address, StringComparer.OrdinalIgnoreCase));
 
     /// <summary>
@@ -90,7 +90,21 @@ public static class SshServerOs
 
     /// <summary>배너 판별 결과(Detected · 배너 기반 DistroDetected)를 현재 호스트에 적용해도 되는가</summary>
     internal static bool ShouldApplyBanner(HostEntry? h, string address, int port, Guid? jumpHostId, int generation) =>
-        h != null && ProbeGeneration(h.Id) == generation && SameEndpoint(h, address, port) && h.JumpHostId == jumpHostId;
+        h != null && ProbeGeneration(h.Id) == generation && SameEndpoint(h, address, port, jumpHostId);
+
+    /// <summary>배너 판별 결과를 호스트에 기억한다. 바뀐 것이 있으면 true. Windows 서버면 저장된 배포판은 다시 깔기 전의 것이라 버린다. 알 수 없는 배너(null)면 예전 판정을 지운다</summary>
+    internal static bool ApplyBanner(HostEntry h, string? kind)
+    {
+        var stale = kind == Windows && h.OsDistro != null;
+        if (h.SshBannerOs == kind && !stale) return false;
+        h.SshBannerOs = kind;
+        if (stale)
+        {
+            h.OsDistro = null;
+            ForgetProbes(h.Id);
+        }
+        return true;
+    }
 
     /// <summary>연결된 클라이언트의 배너를 판별해 알린다 (실패해도 조용히 무시). 서버에 아무것도 보내지 않는다</summary>
     public static void Report(HostEntry host, BaseClient client) =>
@@ -104,7 +118,7 @@ public static class SshServerOs
             if (!ShouldApplyBanner(host, address, port, jumpHostId, generation)) return;
             var banner = client.ConnectionInfo?.ServerVersion;
             if (!string.IsNullOrEmpty(banner)) Detected?.Invoke(host.Id, Classify(banner), address, port, jumpHostId, generation);
-            if (ServerOsKind.FromBanner(banner) is { } distro) DistroDetected?.Invoke(host.Id, address, port, distro, false, generation);
+            if (ServerOsKind.FromBanner(banner) is { } distro) DistroDetected?.Invoke(host.Id, address, port, jumpHostId, distro, false, generation);
         }
         catch { }
     }
@@ -127,20 +141,23 @@ public static class SshServerOs
     /// 명령을 실행하지 않고 같은 연결에 SFTP 채널을 잠깐 열어 파일만 읽는다 — 재인증 없음, 읽기 전용, 크기 상한
     /// <see cref="ServerOsKind.MaxOsReleaseBytes"/>. <see cref="ShouldProbe"/> 가 아닌 서버 · SFTP 가 막힌 서버(제한 셸 등)는 건너뛰거나 실패로 끝난다.
     /// </summary>
-    /// <param name="address">접속한 주소 — 읽는 사이에 호스트 주소가 바뀌었으면 받는 쪽이 버린다</param>
+    /// <param name="address">접속한 주소 — 접속하거나 읽는 사이에 호스트의 주소 · 포트 · 점프 서버가 바뀌었으면 받는 쪽이 버린다</param>
+    /// <param name="generation">접속을 <b>시작할 때</b>의 <see cref="ProbeGeneration"/> — 로그인(OTP 입력 등)이 끝난 뒤에 읽으면 그사이의 무효화를 모른다</param>
     /// <returns>읽는 작업 (읽지 않으면 null) — 그동안 같은 연결의 SFTP 패널이 채널을 못 열면 이것이 끝나길 기다렸다 다시 연다</returns>
-    public static Task? ProbeDistro(Guid hostId, string address, int port, SshClient client)
+    public static Task? ProbeDistro(Guid hostId, string address, int port, Guid? jumpHostId, int generation, SshClient client)
     {
         if (hostId == Guid.Empty || string.IsNullOrEmpty(address) || !client.IsConnected) return null;
-        if (!ShouldProbe(client.ConnectionInfo?.ServerVersion)) return null;
-        var generation = ProbeGeneration(hostId);
+        var banner = client.ConnectionInfo?.ServerVersion;
+        if (!ShouldProbe(banner)) return null;
+        if (ProbeGeneration(hostId) != generation) return null;   // 어차피 버릴 결과 — "읽어 봄" 으로 적어 새 서버를 못 읽게 하지 않는다
         if (!MarkProbed(hostId, address, port)) return null;
         return Task.Run(() =>
         {
             try
             {
                 if (ReadOsRelease(client) is not { } text) return;
-                if (ServerOsKind.ParseOsRelease(text) is { } distro) DistroDetected?.Invoke(hostId, address, port, distro, true, generation);
+                if (ServerOsKind.ParseOsRelease(text) is { } distro && ServerOsKind.AgreesWithBanner(distro, banner))
+                    DistroDetected?.Invoke(hostId, address, port, jumpHostId, distro, true, generation);
             }
             catch { }
         });

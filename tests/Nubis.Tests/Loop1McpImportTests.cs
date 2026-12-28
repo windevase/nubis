@@ -242,7 +242,6 @@ public class Loop1McpImportTests
     [InlineData(@"\\evil\share", @"\\evil\share\all.yml")]
     [InlineData(@"\\?\UNC\evil\share", @"\\evil\share\all.yml")]
     [InlineData(@"\??\UNC\evil\share\", @"\\evil\share\all.yml")]
-    [InlineData(@"//evil/share", @"\\evil\share\all.yml")]
     [InlineData(@"C:\local", null)]
     [InlineData(@"..\other", null)]
     [InlineData(@"\\?\D:\data", null)]

@@ -187,7 +187,7 @@ public static class McpSftpRules
 
     /// <summary>
     /// 올릴 로컬 경로를 열면 접속하게 될 네트워크 경로: UNC 로 적은 것, 또는 네트워크로 가는 로컬 링크 · 정션 아래. 이 PC 의 파일이면 null. 접속하지 않는다.
-    /// 링크가 어디로 가는지 알 수 없으면 장치 경로(\\?\…)를 돌려준다
+    /// 링크가 어디로 가는지 알 수 없으면 장치 경로(\\?\…)를 돌려준다 — 부른 쪽은 거부한다
     /// </summary>
     internal static string? UploadNetworkTarget(string local)
     {
@@ -196,9 +196,9 @@ public static class McpSftpRules
         {
             if (!unc && !Path.IsPathFullyQualified(local)) return null;
             var full = RawPath.Full(local);
-            return unc ? full : NetworkLinkGuard.NetworkTarget(full);
+            return unc ? full : NetworkLinkGuard.TargetOrUnknown(full);
         }
-        catch (Exception e) when (e is ArgumentException or NotSupportedException or PathTooLongException) { return unc ? local : null; }
+        catch (Exception e) when (e is ArgumentException or NotSupportedException or PathTooLongException) { return unc ? local : null; }   // 열 수도 없는 글자
     }
 
     /// <summary>local 이 사용자가 승인하지 않은 네트워크로 이어지면 거부 사유, 아니면 null. approved 는 승인된 <see cref="UploadNetworkTarget"/> 의 값 — 확인한 뒤 링크로 바뀐 것도 열기 전에 막는다</summary>

@@ -465,7 +465,9 @@ public static class KubectlArgs
     /// </summary>
     internal static string? FileArgReason(string value) => FileArgReason(value, ProtectedDirs());
 
-    /// <param name="list">쉼표 목록 · URL 을 받는 옵션인지 (-f/--filename). --patch-file 은 값 전체를 파일 이름 하나로 연다 — http://x/../../.kube/config 도 이 PC 의 파일이다</param>
+    private static readonly System.Text.RegularExpressions.Regex UrlLikeRx = new(@"^\s*[A-Za-z][A-Za-z0-9+.-]+://", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+    /// <param name="list">쉼표 목록 · URL · 와일드카드를 받는 옵션인지 (-f/--filename). --patch-file 은 값 전체를 파일 이름 하나로 연다(펼치지 않음) — http://x/../../.kube/config 도 이 PC 의 파일이다</param>
     internal static string? FileArgReason(string value, IReadOnlyList<string> protectedDirs, bool list = true)
     {
         var v = RawPath.Trim(value);
@@ -476,9 +478,12 @@ public static class KubectlArgs
         {
             if (RawPath.Trim(p).Length == 0 || p == "-") continue;
             if (list && (p.StartsWith("http://", StringComparison.Ordinal) || p.StartsWith("https://", StringComparison.Ordinal))) continue;
+            // 이런 값은 아래에서도 늘 거부된다(드라이브 문자 뒤의 :) — 이유만 맞게 알린다
+            if (UrlLikeRx.IsMatch(p))
+                return L.F("파일 경로 '{0}' 은(는) 쓸 수 없습니다 — 주소(URL)는 -f 에 소문자 http:// · https:// 로만 적을 수 있습니다. kubectl 은 그 밖의 표기를 이 PC 의 파일 이름으로 엽니다.", v);
             if (IsProtectedPath(p, protectedDirs)) return bad;
-            if (p.IndexOfAny(['[', '*', '?']) >= 0)
-                return L.F("파일 경로 '{0}' 은(는) 쓸 수 없습니다 — kubectl 이 와일드카드([ · * · ?)를 펼쳐 다른 파일을 읽을 수 있습니다. 파일이나 폴더의 이름을 그대로 적으세요.", v);
+            if (list && p.IndexOfAny(['[', '*', '?']) >= 0)
+                return L.F("파일 경로 '{0}' 은(는) 쓸 수 없습니다 — kubectl 이 와일드카드([ · * · ?)를 펼쳐 다른 파일을 읽을 수 있습니다. 펼치지 않을 이름을 적으세요. 이름에 [ 가 실제로 들어 있으면 [ 가 없는 이름으로 복사해 그 경로를 적으세요.", v);
         }
         return null;
     }

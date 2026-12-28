@@ -297,6 +297,24 @@ public static partial class McpHelpers
     public static string? DistroForSession(string sessionAddress, int sessionPort, Guid? sessionJumpHostId, HostEntry? stored) =>
         stored != null && SessionMatchesHostTarget(sessionAddress, sessionPort, sessionJumpHostId, stored) ? stored.OsDistro : null;
 
+    /// <summary>
+    /// run_command 의 명령이 모든 대상의 셸에서 읽기 전용인가 (자동 승인 판정). sh 인지 모르는 SSH 서버가 있으면 false,
+    /// ps -e 처럼 BSD 에서 뜻이 다른 것은 SSH 대상이 모두 리눅스로 확인됐을 때만
+    /// </summary>
+    internal static bool IsReadOnlyOnAll(string command, IReadOnlyCollection<HostEntry> ssh, IReadOnlyCollection<HostEntry> windows,
+        bool useCmd, IEnumerable<string>? knownHosts) =>
+        !ssh.Any(h => ShellNotKnownSh(EffectiveOsForShellCheck(h.IsCloud, h.Os), h.SshBannerOs))
+        && (ssh.Count == 0 || ReadOnlyCommands.IsReadOnly(command, CommandShell.Sh, knownHosts,
+            linux: ssh.All(h => ServerOsKind.IsConfirmedLinux(h.OsDistro, EffectiveOsForShellCheck(h.IsCloud, h.Os), h.SshBannerOs))))
+        && (windows.Count == 0 || ReadOnlyCommands.IsReadOnly(command, useCmd ? CommandShell.Cmd : CommandShell.PowerShell, knownHosts));
+
+    /// <summary>send_to_terminal 의 입력이 그 탭의 셸에서 읽기 전용인가. distro 는 <see cref="DistroForSession"/>, os 는 <see cref="EffectiveOsForShellCheck"/> 를 거친 값</summary>
+    internal static bool IsReadOnlyInSession(string text, CommandShell shell, string? distro, string? os, string? bannerOs, IEnumerable<string>? knownHosts) =>
+        ReadOnlyCommands.IsReadOnly(text, shell, knownHosts, linux: ServerOsKind.IsConfirmedLinux(distro, os, bannerOs));
+
+    /// <summary>감사 기록에 적는 승인 방법 — 사용자가 승인 창을 보지 않은 것을 "승인" 으로 적지 않는다</summary>
+    internal static string ApprovalForAudit(bool autoApproved) => autoApproved ? "자동 승인(읽기 전용)" : "승인";
+
     /// <summary>승인 대기 뒤 다시 확인: 아직 목록에 있는 항목과 이미 사라진 항목으로 나눈다 (순서 유지)</summary>
     public static (System.Collections.Generic.List<T> Present, System.Collections.Generic.List<T> Gone) SplitStillPresent<T>(
         System.Collections.Generic.IEnumerable<T> items, Func<T, bool> stillPresent)
@@ -641,6 +659,7 @@ public static partial class McpHelpers
         var final = FinalPath(full);
         if (IsLocalOrAdminUnc(final))
             return "이 PC 를 가리키는 네트워크 경로나 관리 공유($)로 이어지는 링크는 업로드할 수 없습니다.";
+        if (IsDevicePathPrefix(final)) return "어디로 이어지는지 알 수 없는 링크 아래의 파일은 업로드할 수 없습니다.";
         if (PathIsUnderAny(full, final, dataDir)) return "Nubis 데이터 폴더(계정·Vault·설정)의 파일은 업로드할 수 없습니다.";
         // 계정별 프로필을 쓰면 dataDir 은 users\<계정> 이고, 공통 폴더(login.json, 다른 계정의 users\**)는 따로 막는다
         if (rootDir != null && PathIsUnderAny(full, final, rootDir)) return "Nubis 데이터 폴더(로그인 설정·계정별 프로필)의 파일은 업로드할 수 없습니다.";
@@ -706,13 +725,13 @@ public static partial class McpHelpers
     /// <summary>
     /// 있는 파일·폴더의 최종 경로 (GetFinalPathNameByHandle: 8.3 짧은 이름·심볼릭 링크·정션을 푼 실제 경로).
     /// \\?\C:\... 는 C:\..., \\?\UNC\srv\share 는 \\srv\share 로 돌려준다. 열 수 없으면(없는 경로 등) 받은 경로 그대로.
-    /// 로컬 링크가 네트워크로 이어지면 열지 않고 그 네트워크 경로를 돌려준다 — 여는 순간 그 서버로 NTLM 인증이 가므로 (NetworkLinkGuard)
+    /// 로컬 링크가 네트워크로 이어지면(어디로 가는지 모르면 장치 경로) 열지 않고 그 네트워크 경로를 돌려준다 — 여는 순간 그 서버로 NTLM 인증이 가므로 (NetworkLinkGuard)
     /// </summary>
     internal static string FinalPath(string fullPath)
     {
+        if (NetworkLinkGuard.TargetOrUnknown(fullPath) is { } network) return network;
         try
         {
-            if (NetworkLinkGuard.NetworkTarget(fullPath) is { } network) return network;
             using var h = CreateFileW(fullPath, 0, 7 /* 읽기·쓰기·삭제 공유 */, IntPtr.Zero, 3 /* OPEN_EXISTING */,
                 0x02000000 /* FILE_FLAG_BACKUP_SEMANTICS (폴더도 열기) */, IntPtr.Zero);
             if (h.IsInvalid) return fullPath;

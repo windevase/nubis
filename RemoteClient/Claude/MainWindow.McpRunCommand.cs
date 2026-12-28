@@ -111,10 +111,8 @@ public partial class MainWindow
         var knownHosts = await OnUi(() => McpHelpers.HostAddresses(_hosts));   // ping · dig 등의 대상으로 자동 승인할 수 있는 이름
         var autoApproved = SettingsStore.Current.AutoApproveReadOnly
             && notes.Count == 0
-            && !linux.Any(h => McpHelpers.ShellNotKnownSh(McpHelpers.EffectiveOsForShellCheck(h.IsCloud, h.Os), h.SshBannerOs))
-            && (linux.Count == 0 || ReadOnlyCommands.IsReadOnly(command, CommandShell.Sh, knownHosts,
-                linux: linux.All(h => ServerOsKind.IsConfirmedLinux(h.OsDistro, McpHelpers.EffectiveOsForShellCheck(h.IsCloud, h.Os)))))
-            && (windows.Count == 0 || ReadOnlyCommands.IsReadOnly(command, useCmd ? CommandShell.Cmd : CommandShell.PowerShell, knownHosts));
+            && McpHelpers.IsReadOnlyOnAll(command, linux, windows, useCmd, knownHosts);
+        var approval = McpHelpers.ApprovalForAudit(autoApproved);   // 이 실행의 모든 감사 기록이 같은 말로 시작한다
         if (!autoApproved)
         {
             var approved = await OnUiAsync(() => AskApprovalAsync("run_command", L.F("Claude 가 서버 {0}대에 명령 실행을 요청합니다", targets.Count),
@@ -128,7 +126,7 @@ public partial class MainWindow
             }
         }
         // 실행 전에 먼저 기록한다 — 앱이 실행 중에 끝나거나 멈춰도 '무엇을 어디에 실행했는지' 는 남게
-        AuditLog.Write("run_command", auditLabels, command, $"{(autoApproved ? "자동 승인(읽기 전용)" : "승인")}·실행 시작 (제한 {timeout}초)");
+        AuditLog.Write("run_command", auditLabels, command, $"{approval}·실행 시작 (제한 {timeout}초)");
 
         // 실행 중에는 Claude 패널 위에 "실행 중 · 취소" 줄을 보여 준다 (Claude CLI 에서 Esc 를 눌러도 앱의 실행은 계속되므로)
         using var cts = new CancellationTokenSource();
@@ -152,7 +150,7 @@ public partial class MainWindow
             if (all.Status != TaskStatus.RanToCompletion && cts.IsCancellationRequested)
             {
                 _ = all.ContinueWith(t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
-                AuditLog.Write("run_command", auditLabels, command, "승인·실행 후 사용자가 취소");
+                AuditLog.Write("run_command", auditLabels, command, $"{approval}·실행 후 사용자가 취소");
                 throw new McpToolException($"사용자가 실행을 취소했습니다 ({(DateTime.Now - started).TotalSeconds:0}초 경과). " +
                     "아직 시작하지 않은 서버에는 보내지 않았고, 실행 중이던 명령에는 중단 신호(SSH SIGTERM · WinRM 셸 삭제)를 보냈지만 " +
                     "서버가 신호를 무시하거나 이미 일부를 실행했을 수 있습니다.");
@@ -161,7 +159,7 @@ public partial class MainWindow
             try { await all; }
             catch (Exception ex)
             {
-                AuditLog.Write("run_command", auditLabels, command, $"승인·실행 중 오류: {CloudProviders.FirstLine(ex.Message)}");
+                AuditLog.Write("run_command", auditLabels, command, $"{approval}·실행 중 오류: {CloudProviders.FirstLine(ex.Message)}");
                 throw;
             }
             results = sshTask.Result.Concat(winTask.Result).ToList();
@@ -171,7 +169,7 @@ public partial class MainWindow
             await OnUi(() => { EndRunStatus(cts); return 0; });
         }
         var okCount = results.Count(r => r.Ok);
-        AuditLog.Write("run_command", auditLabels, command, $"{(autoApproved ? "자동 승인(읽기 전용)" : "승인")}·실행 (성공 {okCount} / 실패 {results.Count - okCount})");
+        AuditLog.Write("run_command", auditLabels, command, $"{approval}·실행 (성공 {okCount} / 실패 {results.Count - okCount})");
 
         var sb = new StringBuilder($"실행 완료: 성공 {okCount} / 실패 {results.Count - okCount} (총 {results.Count}대)\n");
         if (skipped.Count > 0) sb.AppendLine("제외: " + string.Join("; ", skipped));
