@@ -330,7 +330,7 @@ public static partial class ReadOnlyCommands
                 return ShFreeOk(a);
             case "netstat":
                 // -c 는 1초마다 계속 출력. 위치 인자는 레드햇 계열에서 반복 간격이다 (netstat -an 5 는 끝나지 않는다). -I 의 값은 생략될 수 있어 뒤의 수도 간격일 수 있고, BSD 의 -w4 는 4초마다
-                return operands.Count == 0 && !a.Any(x => ShortHas(x, "c") || LongPrefix(x, "continuous") || Regex.IsMatch(x, @"^-[A-Za-z]*w[0-9]", RegexOptions.CultureInvariant))
+                return operands.Count == 0 && !a.Any(x => ShortHas(x, "c") || LongPrefix(x, "continuous") || Regex.IsMatch(x, @"^-[A-Za-z0-9]*w[0-9]", RegexOptions.CultureInvariant))
                        && !OptionValues(a, "IA", "").Any(x => !NetstatNameRx.IsMatch(x));
             case "lsof":
                 return ShLsofOk(a);

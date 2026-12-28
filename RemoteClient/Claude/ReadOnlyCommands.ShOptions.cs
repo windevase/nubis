@@ -189,10 +189,11 @@ public static partial class ReadOnlyCommands
             LongValues = S("protocol"),
         },
         // -K 소켓 종료 · -D 파일로 덤프 · -E 끝없이 지켜봄 · -N 이름 공간 바꾸기(마운트) · -F 조건 파일은 없다
+        // -i · -m 은 root 에게 TCP-MD5 비밀번호(md5keys:)를 찍는다. -e 도 연결 속 정보라 함께 뺐다
         ["ss"] = new()
         {
-            Flags = "nrlaBoempisbTtudwxS0460ZzMOQHh", Values = "fA",
-            LongFlags = S("numeric resolve listening all bound-inactive options extended memory processes threads info summary tos cgroup tcp mptcp sctp udp dccp raw unix tipc vsock xdp packet " +
+            Flags = "nrlaBopsbTtudwxS0460ZzMOQHh", Values = "fA",
+            LongFlags = S("numeric resolve listening all bound-inactive options processes threads summary tos cgroup tcp mptcp sctp udp dccp raw unix tipc vsock xdp packet " +
                           "ipv4 ipv6 oneline no-header no-queues context contexts tipcinfo inet-sockopt bpf"),
             LongValues = S("family query socket"),
         },

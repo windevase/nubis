@@ -194,9 +194,12 @@ public partial class MainWindow
                         : (storedHost != null ? storedHost.SshBannerOs : tab.Host?.SshBannerOs,
                            storedHost != null ? storedHost.Os : tab.Host?.Os);
                     var isCloud = (storedHost ?? tab.Host)?.IsCloud ?? false;
+                    // ps -e 는 BSD 에서 환경 변수 표시라, 리눅스로 확인된 서버에서만 자동 승인한다
+                    var linux = tab.View is SshSessionView { ConnectedEndpoint: var at } &&
+                        ServerOsKind.IsConfirmedLinux(McpHelpers.DistroForSession(at.Address, at.Port, at.JumpHostId, storedHost), McpHelpers.EffectiveOsForShellCheck(isCloud, sessionOs));
                     // 기록에서 가리는 입력과 비밀번호 질문에 넣는 입력은 절대 자동 승인하지 않는다
                     var auto = McpHelpers.CanAutoApproveTerminalInput(SettingsStore.Current.AutoApproveReadOnly, text, enter,
-                        identifiedPrompt, t => ReadOnlyCommands.IsReadOnly(t, shell, McpHelpers.HostAddresses(_hosts)), localTerminal: tab.Protocol == Protocol.Local,
+                        identifiedPrompt, t => ReadOnlyCommands.IsReadOnly(t, shell, McpHelpers.HostAddresses(_hosts), linux), localTerminal: tab.Protocol == Protocol.Local,
                         windowsHost: McpHelpers.ShellNotKnownSh(McpHelpers.EffectiveOsForShellCheck(isCloud, sessionOs), bannerOs),
                         mustAsk: secret || atSecretPrompt || otherHost != null || placeUnsure);
                     // 승인 창은 제어 문자를 \xNN 으로 보여 준다 (ApprovalDialog). 탭은 창에서 공백처럼 보이므로 설명에 따로 알린다

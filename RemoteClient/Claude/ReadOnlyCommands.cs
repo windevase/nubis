@@ -34,12 +34,23 @@ public static partial class ReadOnlyCommands
     /// <summary>knownHosts: 등록된 호스트의 주소들 (McpHelpers.HostAddresses) — ping · dig · nslookup 등의 대상으로 자동 승인할 수 있는 이름</summary>
     public static bool IsReadOnly(string command, CommandShell shell, IEnumerable<string>? knownHosts) => IsReadOnly(command, shell, knownHosts, out _);
 
-    public static bool IsReadOnly(string command, CommandShell shell, IEnumerable<string>? knownHosts, out string reason)
+    public static bool IsReadOnly(string command, CommandShell shell, IEnumerable<string>? knownHosts, out string reason) =>
+        IsReadOnly(command, shell, knownHosts, linux: true, out reason);
+
+    /// <summary>linux: 대상이 모두 리눅스로 확인됐다 (ServerOsKind.IsConfirmedLinux). false 면 BSD 에서 뜻이 다른 옵션(ps -e 는 환경 변수 표시)을 받지 않는다 — 서버에 실행하는 곳은 꼭 넘긴다</summary>
+    public static bool IsReadOnly(string command, CommandShell shell, IEnumerable<string>? knownHosts, bool linux) =>
+        IsReadOnly(command, shell, knownHosts, linux, out _);
+
+    private static bool IsReadOnly(string command, CommandShell shell, IEnumerable<string>? knownHosts, bool linux, out string reason)
     {
         _knownHosts = KnownHostSet(knownHosts);
+        _notLinux = !linux;
         try { return IsReadOnlyCore(command, shell, out reason); }
-        finally { _knownHosts = null; }
+        finally { _knownHosts = null; _notLinux = false; }
     }
+
+    /// <summary>대상이 리눅스로 확인되지 않았다 (ShPsOk 가 본다)</summary>
+    [ThreadStatic] private static bool _notLinux;
 
     private static bool IsReadOnlyCore(string command, CommandShell shell, out string reason)
     {

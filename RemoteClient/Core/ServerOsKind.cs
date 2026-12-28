@@ -129,6 +129,22 @@ public static class ServerOsKind
         return Linux;
     }
 
+    /// <summary>
+    /// 리눅스로 확인된 서버인가 — 로고 짐작(<see cref="FromDistro"/> · <see cref="FromCloudOs"/>)보다 엄격하다. 모르는 배포판 ID 는 아니라고 보고,
+    /// 클라우드의 "Linux/UNIX"(AWS) · "Linux"(Azure)는 FreeBSD 에도 붙으므로 배포판 이름이 있을 때만 믿는다. 접속해 읽은 배포판이 있으면 그것만 본다
+    /// </summary>
+    public static bool IsConfirmedLinux(string? distro, string? cloudOs)
+    {
+        var tokens = Tokens(distro);
+        if (tokens.Length > 0)
+            return !Array.Exists(tokens, t => NonLinux.Contains(t) || t.Contains("bsd", StringComparison.Ordinal)) && Array.Exists(tokens, Known.ContainsKey);
+        if (string.IsNullOrWhiteSpace(cloudOs)) return false;
+        bool Has(string s) => cloudOs.Contains(s, StringComparison.OrdinalIgnoreCase);
+        if (Has("bsd")) return false;
+        var kind = FromCloudOs(cloudOs);
+        return kind == Linux ? Has("tencentos") || Has("opencloudos") || Has("oracle linux") || Has("oracle-linux") : kind != null && kind != Windows;
+    }
+
     private static string[] Tokens(string? distro) =>
         string.IsNullOrWhiteSpace(distro) ? Array.Empty<string>() : distro.Split(' ', StringSplitOptions.RemoveEmptyEntries);
 
