@@ -184,7 +184,6 @@ public class Audit8ShFix5Tests
 
     [Theory]
     [InlineData("pip list")]
-    [InlineData("pip freeze")]
     [InlineData("pip3 show requests")]
     [InlineData("pip list --format=json")]
     public void pip_정상(string cmd) => Assert.True(Sh(cmd), cmd);

@@ -109,6 +109,9 @@ public static partial class ReadOnlyCommands
     /// <summary>칸 이름 뒤에 적는 너비: ps -o comm:9999 · dpkg-query -f '${Package;-9999}'</summary>
     private static readonly Regex WideColumnRx = new(@"[:;]-?[0-9]{4}", RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
+    /// <summary>세 자리 이하 십진수가 아닌 dpkg-query 너비. dpkg 는 strtol(…, 0) 으로 읽어 16진수 · 앞 공백 · + 도 수로 받는다 (${Package;0x3B9ACA00})</summary>
+    private static readonly Regex DpkgOddWidthRx = new(@"\$\{[^};]*;(?!-?[0-9]{1,3}\})", RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
     private static readonly Regex SmallWidthRx = new(@"^[-+]?[0-9]{1,3}\z", RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
     /// <summary>
@@ -123,7 +126,8 @@ public static partial class ReadOnlyCommands
         "ls" or "ll" or "du" => OptionValues(a, "", "", "time-style").All(NotWide),
         "docker" or "podman" => a.All(x => !x.Contains("{{", StringComparison.Ordinal) || (NotWide(x) && DockerTemplateOk(x))),
         "jq" => !a.Any(x => x.Contains("strf", StringComparison.Ordinal) && WideFormatRx.IsMatch(x)),
-        "ps" or "dpkg-query" => !a.Any(x => WideColumnRx.IsMatch(x)),
+        "ps" => !a.Any(x => WideColumnRx.IsMatch(x)),
+        "dpkg-query" => !a.Any(x => WideColumnRx.IsMatch(x) || DpkgOddWidthRx.IsMatch(x)),
         "numfmt" => !a.Any(x => WideFormatRx.IsMatch(x)) && OptionValues(a, "", "", "padding").All(Small),
         "nl" => OptionValues(a, "w", ShReadSpecs["nl"].ShortValue, "number-width").All(Small),
         "diff" => OptionValues(a, "W", "", "width", "tabsize").All(Small) && OptionValues(a, "", "", DiffFormats).All(NotWide),

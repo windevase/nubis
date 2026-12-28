@@ -115,8 +115,25 @@ public static partial class ReadOnlyCommands
         (OptionValues(a, "o", "pn", "output").All(JournalOutputOk.Contains) && !a.Any(x => ShortHas(x, "j") || LongPrefix(x, "json")));
 
     /// <summary>
+    /// systemctl show 로 자동 승인하는 속성: 상태 · 시각 · 자원 · 의존 관계뿐이다. 비밀값이나 명령줄을 담는 것은 넣지 않는다 —
+    /// Environment* · Exec* · *Credential*, 마운트의 Options(마운트되지 않았으면 fstab 의 password= 가 그대로 나온다) · What(주소에 계정이 들 수 있다), StatusText(서비스가 적는 글)
+    /// </summary>
+    private static readonly HashSet<string> ShowProperties = new(S(
+        "Id Names Description LoadState ActiveState SubState UnitFileState UnitFilePreset Result Type Restart RestartUSec NRestarts NeedDaemonReload " +
+        "MainPID ControlPID ExecMainPID ExecMainStatus ExecMainCode ExecMainStartTimestamp ExecMainStartTimestampMonotonic ExecMainExitTimestamp ExecMainExitTimestampMonotonic " +
+        "ActiveEnterTimestamp ActiveEnterTimestampMonotonic ActiveExitTimestamp ActiveExitTimestampMonotonic InactiveEnterTimestamp InactiveEnterTimestampMonotonic " +
+        "InactiveExitTimestamp InactiveExitTimestampMonotonic StateChangeTimestamp StateChangeTimestampMonotonic ConditionResult ConditionTimestamp AssertResult AssertTimestamp " +
+        "TimeoutStartUSec TimeoutStopUSec RuntimeMaxUSec WatchdogUSec WatchdogTimestamp StartLimitBurst StartLimitIntervalUSec OOMPolicy OOMScoreAdjust " +
+        "MemoryCurrent MemoryPeak MemorySwapCurrent MemoryAvailable MemoryAccounting MemoryMin MemoryLow MemoryHigh MemoryMax MemorySwapMax MemoryLimit " +
+        "CPUUsageNSec CPUAccounting CPUWeight CPUShares CPUQuotaPerSecUSec TasksCurrent TasksAccounting TasksMax IOReadBytes IOWriteBytes IPIngressBytes IPEgressBytes " +
+        "LimitNOFILE LimitNOFILESoft LimitNPROC LimitNPROCSoft LimitCORE LimitCORESoft LimitMEMLOCK LimitMEMLOCKSoft Nice " +
+        "User Group UID GID DynamicUser WorkingDirectory Slice ControlGroup KillMode KillSignal FragmentPath SourcePath DropInPaths Where " +
+        "Requires Requisite Wants BindsTo PartOf RequiredBy WantedBy BoundBy Conflicts Before After Triggers TriggeredBy " +
+        "Unit NextElapseUSecRealtime NextElapseUSecMonotonic LastTriggerUSec LastTriggerUSecMonotonic Persistent Listen NAccepted NConnections"), StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
     /// systemctl show: 옵션은 -p/--property(=)/-pX · --value · --no-pager · -l/--full 만 (-P · --prop= · -ap 묶음 · -a 거부).
-    /// 속성은 Environment·Exec*·Credential 계열이 비밀값·명령줄을 담으므로 거부하되, ExecMain{PID,Status,Code,StartTimestamp,ExitTimestamp} 는 정확히 일치할 때만 허용.
+    /// 속성은 ShowProperties 의 이름만 (대소문자 무시)
     /// </summary>
     private static bool SystemctlShowOk(List<string> a, int from)
     {
@@ -135,11 +152,7 @@ public static partial class ReadOnlyCommands
         foreach (var p in props.SelectMany(p => p.Split(',')))
         {
             if (!Regex.IsMatch(p, @"^[A-Za-z][A-Za-z0-9]*\z")) return false;
-            if (p.Equals("ExecMainPID", StringComparison.OrdinalIgnoreCase) || p.Equals("ExecMainStatus", StringComparison.OrdinalIgnoreCase) ||
-                p.Equals("ExecMainCode", StringComparison.OrdinalIgnoreCase) || p.Equals("ExecMainStartTimestamp", StringComparison.OrdinalIgnoreCase) ||
-                p.Equals("ExecMainExitTimestamp", StringComparison.OrdinalIgnoreCase)) continue;
-            if (p.Contains("environment", StringComparison.OrdinalIgnoreCase) || p.Contains("exec", StringComparison.OrdinalIgnoreCase) ||
-                p.Contains("credential", StringComparison.OrdinalIgnoreCase)) return false;
+            if (!ShowProperties.Contains(p)) return false;
         }
         return NoMutating(a, from);
     }

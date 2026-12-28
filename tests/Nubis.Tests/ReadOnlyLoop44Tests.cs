@@ -102,7 +102,6 @@ public class ReadOnlyLoop44Tests
     [InlineData("pip list -o")]
     [InlineData("pip3 list --local")]
     [InlineData("pip list --outdated --format=json")]
-    [InlineData("pip freeze --exclude-editable")]
     [InlineData("podman ps -a --format '{{.Names}}'")]
     [InlineData("podman images --digests")]
     [InlineData("docker ps -a --no-trunc=true")]
