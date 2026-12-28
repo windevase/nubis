@@ -152,8 +152,6 @@ public class Audit8ReadAllowTests
     [InlineData("cat /proc/pressure/cpu")]
     [InlineData("cat /sys/class/net/eth0/speed")]
     [InlineData("cat /sys/devices/system/cpu/online")]
-    [InlineData("cat /etc/ssl/certs/ca.pem")]
-    [InlineData("cat /etc/ssl/certs/ca-certificates.crt")]
     [InlineData("cat /usr/share/doc/bash/copyright")]
     [InlineData("grep -v '^#' /etc/ssh/sshd_config")]
     [InlineData("cat /var/log/syslog | grep error")]

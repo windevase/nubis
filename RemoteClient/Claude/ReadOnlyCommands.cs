@@ -37,9 +37,14 @@ public static partial class ReadOnlyCommands
     public static bool IsReadOnly(string command, CommandShell shell, IEnumerable<string>? knownHosts, out string reason) =>
         IsReadOnly(command, shell, knownHosts, linux: true, out reason);
 
-    /// <summary>linux: 대상이 모두 리눅스로 확인됐다 (ServerOsKind.IsConfirmedLinux). false 면 BSD 에서 뜻이 다른 옵션(ps -e 는 환경 변수 표시)을 받지 않는다 — 서버에 실행하는 곳은 꼭 넘긴다</summary>
-    public static bool IsReadOnly(string command, CommandShell shell, IEnumerable<string>? knownHosts, bool linux) =>
-        IsReadOnly(command, shell, knownHosts, linux, out _);
+    /// <summary>linux: 대상이 모두 리눅스로 확인됐다 (ServerOsKind.IsConfirmedLinux). false 면 BSD 에서 뜻이 다른 옵션(ps -e 는 환경 변수 표시)을 받지 않는다 — 서버에 실행하는 곳은 꼭 넘긴다.
+    /// terminal: 사용자의 대화형 셸(터미널 탭)에 입력한다 — 별칭 · 함수가 있어 which · command -v 가 그 본문을 보여 줄 수 있다</summary>
+    public static bool IsReadOnly(string command, CommandShell shell, IEnumerable<string>? knownHosts, bool linux, bool terminal = false)
+    {
+        _terminal = terminal;
+        try { return IsReadOnly(command, shell, knownHosts, linux, out _); }
+        finally { _terminal = false; }
+    }
 
     private static bool IsReadOnly(string command, CommandShell shell, IEnumerable<string>? knownHosts, bool linux, out string reason)
     {
@@ -51,6 +56,9 @@ public static partial class ReadOnlyCommands
 
     /// <summary>대상이 리눅스로 확인되지 않았다 (ps · netstat · vmstat · iostat · hostname 이 본다)</summary>
     [ThreadStatic] private static bool _notLinux;
+
+    /// <summary>대화형 셸에 입력하는 명령이다 (which · command 가 본다)</summary>
+    [ThreadStatic] private static bool _terminal;
 
     private static bool IsReadOnlyCore(string command, CommandShell shell, out string reason)
     {

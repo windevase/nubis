@@ -113,7 +113,8 @@ public static partial class ReadOnlyCommands
         if (IsUnderVarLog(n)) return !VarLogNotLog(n);
         if (LinuxFixedRx.IsMatch(n)) return true;
         if (ProcSysRx.Match(n) is { Success: true } sys) return SysctlNameOk(sys.Groups[1].Value.Replace('/', '.'));
-        if (n.StartsWith("/etc/ssl/certs/", StringComparison.Ordinal) || n.StartsWith("/usr/share/doc/", StringComparison.Ordinal)) return true;
+        // /etc/ssl/certs 는 넣지 않는다: 레드햇 계열에서는 /etc/pki/tls/certs 의 링크고, 개인키와 인증서를 한 .pem 에 넣는 설치(vsftpd · stunnel · haproxy)가 흔하다
+        if (n.StartsWith("/usr/share/doc/", StringComparison.Ordinal)) return true;
         if (!n.StartsWith("/sys/", StringComparison.Ordinal) || SysExcludedRx.IsMatch(n) || SysSecretNameRx.IsMatch(n[(n.LastIndexOf('/') + 1)..])) return false;
         if (n.IndexOfAny(GlobChars) >= 0)
         {
@@ -139,7 +140,7 @@ public static partial class ReadOnlyCommands
     }
 
     /// <summary>
-    /// Linux: 파일 내용을 읽어도 되는 위치인가. 비밀 경로가 아니고 (/var/log 하위 · 로그 형태 이름 · /proc · /sys · /etc · /etc/ssl/certs · /usr/share/doc 의 지정 파일). 장치 · 끝나지 않는 파일(ReachesDevice)은 어디서든 아니다.
+    /// Linux: 파일 내용을 읽어도 되는 위치인가. 비밀 경로가 아니고 (/var/log 하위 · 로그 형태 이름 · /proc · /sys · /etc · /usr/share/doc 의 지정 파일). 장치 · 끝나지 않는 파일(ReachesDevice)은 어디서든 아니다.
     /// 상대 경로와 ~ 아래는 로그 형태 이름만 (cd 가 절대 경로였으면 합쳐서 같은 규칙)
     /// </summary>
     internal static bool ReadAllowedLinux(string raw, string? cwd)

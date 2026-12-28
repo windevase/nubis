@@ -170,7 +170,7 @@ public static partial class ReadOnlyCommands
         {
             Flags = "AacdefFHjlLmMNPTVwyZx", Values = "CgGoOpqstuU",
             LongFlags = S("forest headers headings deselect cumulative context no-headers no-heading no-headings no-header noheader noheaders noheading noheadings"),
-            LongValues = S("sort format pid ppid quick-pid tty sid user User group Group cols columns lines rows width date-format"),
+            LongValues = S("sort format pid ppid quick-pid tty sid user User group Group cols columns lines rows width date-format"), DashValue = S("sort"),   // --sort -rss: 값은 ShPsOk 가 본다
         },
         ["pgrep"] = new()
         {

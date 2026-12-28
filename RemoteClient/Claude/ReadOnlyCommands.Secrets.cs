@@ -221,15 +221,6 @@ public static partial class ReadOnlyCommands
         return SecretLeafNames.Any(lastRx.IsMatch);
     }
 
-    private static readonly Regex PublicCertRx = new(@"^/etc/ssl/certs/[^/]+\.pem$", SecOpts | RegexOptions.Compiled);
-
-    /// <summary>비밀 파일 경로 (공개 인증서 폴더 /etc/ssl/certs 의 .pem 은 다른 비밀 패턴과 겹치지 않으면 비밀이 아니다)</summary>
-    private static bool SecretFileHit(string n)
-    {
-        if (!SecretFileRx.IsMatch(n)) return false;
-        return !(PublicCertRx.IsMatch(n) && !SecretFileRx.IsMatch(n[..^4] + ".crt"));
-    }
-
     /// <summary>낱말(옵션=값 · 리디렉션 붙은 꼴 포함)이 비밀 경로 · 레지스트리를 가리킬 수 있다. files=false 면 레지스트리만, globs=false 면 와일드카드가 비밀 파일과 겹치는지는 보지 않는다 (파일이 아닌 낱말)</summary>
     private static bool SecretPathHit(string raw, bool windows, bool files = true, bool bareWildcard = true, bool globs = true)
     {
@@ -239,12 +230,12 @@ public static partial class ReadOnlyCommands
             if (n.Length == 0) continue;
             if (SecretRegRx.IsMatch(n)) return true;
             if (!files) continue;
-            if (SecretFileHit(n)) return true;
+            if (SecretFileRx.IsMatch(n)) return true;
             // Windows 는 구성 요소 끝의 점 · 공백을 떼고 연다 (.aws.\credentials · .ssh \id_rsa) — 뗀 모양도 본다
             if (windows && (n.Contains('.') || n.Contains(' ')))
             {
                 var trimmed = (n.StartsWith('/') ? "/" : "") + string.Join("/", n.Split('/').Select(c => c.TrimEnd('.', ' ')).Where(c => c.Length > 0));
-                if (trimmed != n && (SecretFileHit(trimmed) || SecretRegRx.IsMatch(trimmed))) return true;
+                if (trimmed != n && (SecretFileRx.IsMatch(trimmed) || SecretRegRx.IsMatch(trimmed))) return true;
             }
             if (globs && n.IndexOfAny(GlobChars) >= 0 && SecretGlobHit(n, bareWildcard)) return true;
         }

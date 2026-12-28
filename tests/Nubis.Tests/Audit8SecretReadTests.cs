@@ -377,7 +377,6 @@ public class Audit8SecretReadTests
     [InlineData("cat /var/log/sys*")]
     [InlineData("cat /var/log/*")]
     // (공개키 · known_hosts · authorized_keys 는 비밀이 아니지만 허용 위치도 아니라 승인 창으로 간다 — Audit8ReadAllowTests)
-    [InlineData("cat /etc/ssl/certs/x.pem")]   // 공개 인증서 폴더의 .pem 은 비밀이 아니다
     // 목록 · 메타데이터 조회는 민감 경로여도 허용 (내용을 읽지 않는다)
     [InlineData("ls ~/.ssh")]
     [InlineData("ls -la ~/.ssh/")]

@@ -310,7 +310,7 @@ public static partial class McpHelpers
 
     /// <summary>send_to_terminal 의 입력이 그 탭의 셸에서 읽기 전용인가. distro 는 <see cref="DistroForSession"/>, os 는 <see cref="EffectiveOsForShellCheck"/> 를 거친 값</summary>
     internal static bool IsReadOnlyInSession(string text, CommandShell shell, string? distro, string? os, string? bannerOs, IEnumerable<string>? knownHosts) =>
-        ReadOnlyCommands.IsReadOnly(text, shell, knownHosts, linux: ServerOsKind.IsConfirmedLinux(distro, os, bannerOs));
+        ReadOnlyCommands.IsReadOnly(text, shell, knownHosts, linux: ServerOsKind.IsConfirmedLinux(distro, os, bannerOs), terminal: true);
 
     /// <summary>감사 기록에 적는 승인 방법 — 사용자가 승인 창을 보지 않은 것을 "승인" 으로 적지 않는다</summary>
     internal static string ApprovalForAudit(bool autoApproved) => autoApproved ? "자동 승인(읽기 전용)" : "승인";
