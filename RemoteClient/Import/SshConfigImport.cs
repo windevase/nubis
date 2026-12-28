@@ -344,12 +344,13 @@ public static class SshConfigImport
                     continue;
                 }
                 if (GlobOver(st)) return new List<string>();
-                if (st.BlockPath?.Invoke(dir) is { } dirWhy) { WarnGlobBlocked(st, dir, dirWhy); continue; }
-                if (!Directory.Exists(dir)) continue;
+                var folder = RawPath.AsFolder(dir);
+                if (st.BlockPath?.Invoke(folder) is { } dirWhy) { WarnGlobBlocked(st, dir, dirWhy); continue; }
+                if (!Directory.Exists(folder)) continue;
                 var names = new List<string>();
                 try
                 {
-                    foreach (var e in Directory.EnumerateFileSystemEntries(dir))
+                    foreach (var e in Directory.EnumerateFileSystemEntries(folder))
                     {
                         if (GlobOver(st)) return new List<string>();
                         var n = Path.GetFileName(e);
