@@ -696,7 +696,7 @@ Claude 는 `capture_screen` 으로 화면을 보고 사람처럼 조작합니다
 - 명령 이름을 뺀 인자의 영숫자가 모두 합쳐 100자(PowerShell 은 140자)를 넘는 명령
 - 80자를 넘는 낱말, 구분자 없이 24자 이상 이어진 낱말, 인코딩한 값처럼 보이는 낱말 (전체 컨테이너 ID·UUID 도 해당), `사용자:비밀번호@` 가 든 주소
 
-**이 검사는 한 번에 나가는 양을 줄일 뿐 완전히 막지는 못합니다.** 값을 짧게 끊거나 글자만 쓰도록 바꾸면 한 명령에 수십 바이트까지 실을 수 있고, 명령을 여러 번 나눠 보내거나 공인 IPv4 주소의 숫자·포트·패킷 크기에 조금씩 싣는 것도 가려내지 못합니다. 로그에 찍힌 비밀값(예: `/var/log/cloud-init-output.log` 의 초기 비밀번호)도 로그 읽기로 허용됩니다 — 이름이 설정·키·덤프 파일(`config.yml`·`credentials.json`·`*.sql` 등)인 것만 승인 창입니다. 믿을 수 없는 서버와 중요한 서버를 함께 다룰 때는 자동 승인을 끄세요.
+**이 검사는 한 번에 나가는 양을 줄일 뿐 완전히 막지는 못합니다.** 값을 짧게 끊거나 글자만 쓰도록 바꾸면 한 명령에 수십 바이트까지 실을 수 있고, 명령을 여러 번 나눠 보내거나 공인 IPv4 주소의 숫자·포트·패킷 크기에 조금씩 싣는 것도 가려내지 못합니다. 로그에 찍힌 비밀값(예: `/var/log/cloud-init-output.log` 의 초기 비밀번호)도 로그 읽기로 허용됩니다 — 이름이 설정·키·덤프 파일(`config.yml`·`credentials.json`·`*.sql` 등)인 것만 승인 창입니다. `/etc` 에서는 비밀이 적히지 않는 파일(`os-release`·`hosts`·`resolv.conf`·`sshd_config` 등)만 자동이고, 주소나 설정에 비밀번호·토큰이 섞일 수 있는 `/etc/apt/sources.list`·nginx·httpd 설정·`logrotate.d`·`sysctl.conf`·`ssh_config` 는 승인 창입니다(`sftp_read` 도 같음). PowerShell 의 `Get-Command`·`Get-Module`·`Get-Website`·`Get-IISSite` 는 결과에 스크립트 본문이나 IIS 비밀번호가 들어 있을 수 있어, `ConvertTo-Csv`·`Format-List` 로 펼치려면 `Select-Object Name, Source` 처럼 속성 이름을 적어야 자동입니다. 믿을 수 없는 서버와 중요한 서버를 함께 다룰 때는 자동 승인을 끄세요.
 
 위험한 명령은 설정과 상관없이 항상 승인을 묻고, 자동 실행한 명령도 감사 로그에 "자동 승인(읽기 전용)" 으로 남습니다.
 

@@ -17,8 +17,8 @@ public static partial class ReadOnlyCommands
         "Get-ChildItem", "Get-Item", "Get-ItemProperty", "Resolve-Path",
     };
 
-    /// <summary>레지스트리 드라이브 · 공급자 드라이브(IIS: · Variable: · Function: · WSMan:). 앞이 영숫자·_ 가 아닐 때의 `이름:` (따옴표 안 · -Path:HKLM:\x 포함)</summary>
-    private static readonly Regex PsProviderDriveRx = new(@"(?<![A-Za-z0-9_])(?:hklm|hkcu|hkcr|hku|hkcc|iis|variable|function|wsman):", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
+    /// <summary>레지스트리 드라이브 · 공급자 드라이브(IIS: · Variable: · Function: · Alias:(ResolvedCommand 로 함수 본문) · WSMan:). 앞이 영숫자·_ 가 아닐 때의 `이름:` (따옴표 안 · -Path:HKLM:\x 포함)</summary>
+    private static readonly Regex PsProviderDriveRx = new(@"(?<![A-Za-z0-9_])(?:hklm|hkcu|hkcr|hku|hkcc|iis|variable|function|alias|wsman):", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
     /// <summary>속성 이름 안에 이게 들어 있으면 비밀(프로세스 환경 변수 · 암호 · 토큰 · IIS 앱 풀 계정 …)을 펼칠 수 있어 거부. key 는 KeyName 등에 흔해 제외 (apikey · accesskey · secretkey 만)</summary>
     private static readonly string[] PsSecretPropParts =
@@ -65,6 +65,7 @@ public static partial class ReadOnlyCommands
             { reason = $"파일 객체를 Select-String 으로 파이프하면 파일 내용을 읽는다 ({src})"; return false; }
             if (k == 0 && !PsSourceExtraOk(cmdlet, args, out reason)) return false;
             if (k > 0 && !PsSinkPropsOk(cmdlet, src, args, out reason)) return false;
+            if (k > 0 && !PsNamedPropsOk(pipeline, cmdlets, k, args, out reason)) return false;
             if (k > 0 && cmdlet is "ConvertTo-Json" or "ConvertTo-Xml" && !PsConvertDeepOk(pipeline, cmdlets, k, args, out reason)) return false;
         }
         return true;
@@ -89,10 +90,12 @@ public static partial class ReadOnlyCommands
         { reason = "공급자 한정 경로(X::)"; return false; }
         // 레지스트리·IIS·변수·함수·WSMan 드라이브 (Test-Path 는 존재 확인만이라 허용)
         if (!cmdlet.Equals("Test-Path", StringComparison.OrdinalIgnoreCase) && texts.Any(t => PsProviderDriveRx.IsMatch(t)))
-        { reason = "레지스트리·공급자 드라이브(HKLM: · HKCU: · IIS: · Variable: · Function: · WSMan:) 는 자동 승인하지 않음"; return false; }
+        { reason = "레지스트리·공급자 드라이브(HKLM: · HKCU: · IIS: · Variable: · Function: · Alias: · WSMan:) 는 자동 승인하지 않음"; return false; }
         // Get-Command · Get-Help 에 스크립트·배치 파일 경로를 주면 그 파일의 본문(ScriptContents · 주석 도움말)을 읽을 수 있다
         if (cmdlet is "Get-Command" or "Get-Help" && args.Any(PsPathLikeArg))
         { reason = $"{cmdlet} 에 경로 모양의 인자(\\ / : · .ps1 .psm1 .psd1 .bat .cmd)는 자동 승인하지 않음"; return false; }
+        if (cmdlet == "Get-Command" && args.Any(a => a.Kind == PsKind.Word && PsParamName(a.Text, out var p) && p.Length >= 2 && "showcommandinfo".StartsWith(p, StringComparison.Ordinal)))
+        { reason = "Get-Command -ShowCommandInfo 는 함수 본문(Definition)을 함께 낸다"; return false; }
         if (cmdlet is "Get-CimInstance" or "Get-WmiObject") return PsWmiOk(cmdlet, args, out reason);
         if (cmdlet == "Resolve-DnsName") return PsResolveDnsOk(args, out reason);
         if (cmdlet is "Get-WinEvent" or "Get-EventLog") return PsEventLogOk(cmdlet, args, out reason);
@@ -338,25 +341,7 @@ public static partial class ReadOnlyCommands
             foreach (var b in args.Where(a => a.Kind == PsKind.Block))
                 foreach (var w in b.Inner.Where(t => t.Kind == PsKind.Word && PsBlockPropRx.IsMatch(t.Text)))
                     names.AddRange(w.Text.Split('.').Skip(1));
-            if (cmdlet.Equals("Where-Object", StringComparison.OrdinalIgnoreCase) && !args.Any(a => a.Kind == PsKind.Block))
-            {
-                // 단순 형태: 속성 이름은 -Property 값, 없으면 첫 위치 인자 (첫 낱말이 연산자면 어디든 올 수 있어 전부 본다)
-                var words = args.Where(a => a.Kind is PsKind.Word or PsKind.Str).ToList();
-                var hasProp = false;
-                for (var k = 0; k < words.Count; k++)
-                {
-                    if (words[k].Kind != PsKind.Word || !PsParamName(words[k].Text, out var p) || !"property".StartsWith(p, StringComparison.Ordinal)) continue;
-                    hasProp = true;
-                    var colon = words[k].Text.IndexOf(':');
-                    if (colon >= 0 && colon < words[k].Text.Length - 1) names.Add(words[k].Text[(colon + 1)..]);
-                    else if (k + 1 < words.Count) names.Add(words[k + 1].Text);
-                }
-                if (!hasProp && words.Count > 0)
-                {
-                    if (words[0].Kind == PsKind.Word && words[0].Text.StartsWith('-')) names.AddRange(words.Select(w => w.Text));
-                    else names.Add(words[0].Text);
-                }
-            }
+            if (cmdlet.Equals("Where-Object", StringComparison.OrdinalIgnoreCase) && !args.Any(a => a.Kind == PsKind.Block)) names.AddRange(PsWhereSimpleNames(args));
             return PsPropNamesOk(names, src, wildcards: false, out reason);
         }
         if (!PsPropSinks.Contains(cmdlet)) return true;

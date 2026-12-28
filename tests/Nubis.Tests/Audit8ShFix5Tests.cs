@@ -380,10 +380,6 @@ public class Audit8ShFix5Tests
     [InlineData("cat /opt/app/logs/app.log.gz")]
     [InlineData("cat /opt/tomcat/logs/catalina.out")]
     [InlineData("cat /opt/app/nohup.out")]
-    [InlineData("cat /etc/logrotate.d/nginx")]
-    [InlineData("cat /etc/logrotate.d/*")]
-    [InlineData("cat /etc/nginx/sites-available/default")]
-    [InlineData("cat /etc/nginx/sites-enabled/default")]
     [InlineData("cat /etc/hosts")]
     [InlineData("cat /sys/class/net/eth0/speed")]
     public void 로그_형태_이름과_추가_허용_위치는_정상(string cmd) => Assert.True(Sh(cmd), cmd);
