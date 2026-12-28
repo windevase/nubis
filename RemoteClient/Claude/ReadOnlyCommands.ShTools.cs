@@ -206,6 +206,19 @@ public static partial class ReadOnlyCommands
         args.Where(x => !x.StartsWith('-')).Any(x => x.ToLowerInvariant().Split(',').Any(p => pick(p.Split('/', 2)[0].Split('.', 2)[0])));
 
     /// <summary>
+    /// 저장소에 접속하지 않는 yum · dnf 조회. 접속에 실패하면 오류 문구에 저장소 주소가 그대로 나온다 (baseurl=https://사용자:토큰@… → "Status code: 404 for https://사용자:토큰@…") →
+    /// 캐시만 쓰거나(-C) 설치된 것만 보거나 dnf 의 repolist(목록만 읽는다. yum 3 은 접속한다)일 때만. -C 가 yum 3 에서 앞 옵션의 값으로 읽히는 꼴(--exclude -C)은 ShOptionsOk 가 거부한다
+    /// </summary>
+    private static bool YumOffline(string cmd, string sub, List<string> a, List<string> operands)
+    {
+        if (a.Any(x => LongPrefix(x, "refresh"))) return false;
+        if (a.Any(x => ShortHas(x, "C") || x == "--cacheonly")) return true;
+        if (sub == "repolist") return cmd == "dnf";
+        return sub is "list" or "info" && (operands.ElementAtOrDefault(1) == "installed" || a.Contains("--installed")) &&
+               !a.Any(x => LongPrefix(x, "available", "all", "extras", "updates", "upgrades", "obsoletes", "recent", "autoremove"));
+    }
+
+    /// <summary>
     /// rpm 질의 형식(--qf)·인자 안의 매크로 내장 함수: %{expand:…} · %{getenv:…} · %{uncompress:…} · %{load:…} · %{echo:…} 등은 셸 없이도
     /// 환경 변수를 읽거나 파일을 읽는다. 헤더 태그(%{NAME} · %{INSTALLTIME:date} · %{DIRNAMES})는 이름 뒤가 공백·:·} 인 내장 함수 이름과 정확히 같을 때만 걸린다
     /// </summary>

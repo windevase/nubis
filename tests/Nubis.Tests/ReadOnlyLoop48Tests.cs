@@ -46,7 +46,7 @@ public class ReadOnlyLoop48Tests
     [InlineData("lsof -i @10.0.0.5:value1.evil.example")]
     [InlineData("lsof -i @10.0.0.5/value1.evil.example")]
     [InlineData("lsof -i @localhost:22@value1.evil.example")]
-    [InlineData("dnf info http://value1.evil.example/x.rpm")]
+    [InlineData("dnf -C info http://value1.evil.example/x.rpm")]
     public void 소켓_필터의_이름은_승인_창(string cmd) => Assert.False(Sh(cmd), cmd);
 
     /// <summary>/dev/watchdog 은 열기만 해도 재부팅될 수 있다</summary>
@@ -224,8 +224,8 @@ public class ReadOnlyLoop48Tests
     [InlineData("last pts/0")]
     [InlineData("df -h /dev/sda1")]
     [InlineData("rpm -qf /dev/null")]
-    [InlineData("dnf info nginx")]
-    [InlineData("dnf provides /usr/bin/ls")]
+    [InlineData("dnf -C info nginx")]
+    [InlineData("dnf -C provides /usr/bin/ls")]
     [InlineData("w root")]
     [InlineData("getent hosts 10.0.0.5")]
     [InlineData("sort -T /tmp /var/log/syslog")]

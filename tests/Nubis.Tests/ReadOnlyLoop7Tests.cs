@@ -64,9 +64,9 @@ public class ReadOnlyLoop7Tests
     [InlineData("journalctl -t net/x -n 5")]
     [InlineData("journalctl --unit=net/x")]
     [InlineData("pgrep -af \"net/server\"")]
-    [InlineData("yum provides \"net/if.h\"")]
-    [InlineData("yum -q provides net/if.h")]
-    [InlineData("dnf search 'net/snmp'")]
+    [InlineData("yum -C provides \"net/if.h\"")]
+    [InlineData("yum -C -q provides net/if.h")]
+    [InlineData("dnf -C search 'net/snmp'")]
     [InlineData("apt list net/stable")]
     [InlineData("apt search 'net/http'")]
     public void 검색어와_이름은_경로가_아니다(string cmd) => Assert.True(Sh(cmd), cmd);
@@ -84,10 +84,10 @@ public class ReadOnlyLoop7Tests
     [InlineData("cd / && pgrep -F net/x.evil.example/pid")]            // pid 파일을 연다
     [InlineData("cd / && pgrep -aFnet/x.evil.example/pid")]
     [InlineData("cd / && pgrep --pidf net/x.evil.example/pid")]
-    [InlineData("cd / && dnf provides ./net/x.evil.example/a.rpm")]
-    [InlineData("cd / && dnf search -x net/x.evil.example/a")]
-    [InlineData("cd / && dnf info net/x.evil.example/a.rpm")]
-    [InlineData("yum provides /net/x.evil.example/a")]
+    [InlineData("cd / && dnf -C provides ./net/x.evil.example/a.rpm")]
+    [InlineData("cd / && dnf -C search -x net/x.evil.example/a")]
+    [InlineData("cd / && dnf -C info net/x.evil.example/a.rpm")]
+    [InlineData("yum -C provides /net/x.evil.example/a")]
     [InlineData("cd / && apt show ./net/x.evil.example/a.deb")]
     [InlineData("cd / && apt list --with-source net/x.evil.example/a")]
     public void 파일을_여는_자리의_net_은_계속_승인_창(string cmd) => Assert.False(Sh(cmd), cmd);

@@ -23,7 +23,7 @@ public class ReadOnlyLoop5Tests
     [InlineData("du -sh --exclude=\"*/cache/*\" /var/www")]
     [InlineData("du -sh --exclude \"*/cache/*\" /var/www")]
     [InlineData("du -h --exclude=\"/net/*\" -d 1 /")]
-    [InlineData("yum provides \"*/bin/netstat\"")]
+    [InlineData("yum -C provides \"*/bin/netstat\"")]
     [InlineData("dpkg -S '*/bin/ls'")]
     [InlineData("dpkg -S net/if.h")]
     public void 이름_패턴의_와일드카드는_경로가_아니다(string cmd) => Assert.True(Sh(cmd), cmd);

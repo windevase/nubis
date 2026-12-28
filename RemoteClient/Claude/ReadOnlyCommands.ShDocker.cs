@@ -161,11 +161,11 @@ public static partial class ReadOnlyCommands
     private static readonly Dictionary<string, HashSet<string>> DockerFields = new(StringComparer.Ordinal)
     {
         ["ps"] = Fields("ID Id Names Name Image ImageID State Status Ports Publishers Networks Mounts LocalVolumes CreatedAt Created CreatedHuman RunningFor StartedAt Size " +
-                        "Service Project ExitCode Exited ExitedAt Health Pid Pod PodName Restarts IsInfra"),
-        ["images"] = Fields("ID Id Repository Tag Digest Size VirtualSize SharedSize UniqueSize CreatedAt CreatedSince CreatedTime Created Containers Names RepoTags RepoDigests Dangling ReadOnly ParentId"),
+                        "Service Project ExitCode Exited ExitedAt Health Pid Pod PodName Restarts IsInfra Platform HealthStatus"),
+        ["images"] = Fields("ID Id Repository Tag Digest Size VirtualSize SharedSize UniqueSize CreatedAt CreatedSince CreatedTime Created Containers Names RepoTags RepoDigests Dangling ReadOnly ParentId Arch Os Platform"),
         ["network"] = Fields("ID Id Name Driver Scope Internal IPv4 IPv6 IPv6Enabled DNSEnabled CreatedAt Created NetworkInterface Subnets"),
         ["volume"] = Fields("Name Driver Scope Mountpoint CreatedAt Size Links Availability Group Anonymous MountCount UID GID"),
-        ["stats"] = Fields("ID Name Container CPUPerc CPU AvgCPU MemUsage MemUsageBytes MemPerc NetIO BlockIO PIDs PIDS UpTime"),
+        ["stats"] = Fields("ID Name Container CPUPerc CPU AvgCPU MemUsage MemUsageBytes MemPerc MemLimit NetIO NetInput NetOutput BlockIO BlockInput BlockOutput PIDs PIDS UpTime"),
         ["df"] = Fields("Type Total TotalCount Active Size RawSize Reclaimable RawReclaimable"),
         ["compose"] = Fields("Name Status ConfigFiles"),
     };
