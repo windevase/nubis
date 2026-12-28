@@ -406,6 +406,9 @@ public static partial class ReadOnlyCommands
         // Get-Help -Online · -ShowWindow 는 창·브라우저를 연다
         if (p.Length >= 2 && ("online".StartsWith(p, StringComparison.Ordinal) || "showwindow".StartsWith(p, StringComparison.Ordinal)))
         { reason = $"창·브라우저를 여는 매개변수 {raw} ({cmdlet})"; return true; }
+        // 오프라인 디스크 이미지를 연다 (붙일 수 있다)
+        if (cmdlet.Equals("Get-WindowsFeature", StringComparison.OrdinalIgnoreCase) && "vhd".StartsWith(p, StringComparison.Ordinal))
+        { reason = $"디스크 이미지를 여는 매개변수 {raw} ({cmdlet})"; return true; }
         if (PsWriteParam(p) && !PsReaderParam(cmdlet, p)) { reason = $"출력·경로 매개변수 {raw} ({cmdlet})"; return true; }
         return false;
     }

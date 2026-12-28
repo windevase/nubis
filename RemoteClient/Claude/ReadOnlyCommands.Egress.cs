@@ -102,33 +102,73 @@ public static partial class ReadOnlyCommands
         return at < 0 || SocketHostOk(x[(at + 1)..]);
     });
 
-    private static readonly Regex SsHostWordRx = new(@"(?:^|[\s(!&|])(?:dst|src)\b[\s=!]*([^\s()]*)", ReadOpts);
+    private static readonly char[] SsBreaks = { ' ', '\t', '(', ')', '=', '!', '<', '>', '&', '|' };
+    private static readonly HashSet<string> SsOperators = new(StringComparer.Ordinal) { "eq", "ne", "neq", "le", "leq", "ge", "geq", "lt", "gt" };
+    private static readonly HashSet<string> SsKeywords = new(StringComparer.Ordinal)
+    {
+        "and", "or", "not", "autobound", "dst", "src", "sport", "dport", "dev", "fwmark", "cgroup", "state", "exclude",
+    };
 
-    /// <summary>ss 의 필터(dst · src 호스트)는 이름을 푼다. 그 자리의 낱말과, 점이 든 이름 모양의 낱말은 NetTargetOk 만</summary>
+    private static readonly Regex SsPortRx = new(@"^:?[A-Za-z0-9_*-]+\z", ReadOpts);
+    private static readonly Regex SsDevRx = new(@"^[A-Za-z0-9_-]+(?:\.[0-9]+)?\z", ReadOpts);
+    private static readonly Regex SsMarkRx = new(@"^[0-9A-Fa-fx/]+\z", ReadOpts);
+    private static readonly Regex SsStateRx = new(@"^[a-z0-9-]+\z", ReadOpts);
+
+    /// <summary>
+    /// ss 의 필터: 예약어가 아닌 낱말은 문법 위치와 상관없이 호스트로 읽혀 이름을 푼다 → 예약어 · 그 값(포트 · 장치 · 상태)이거나 SocketHostOk 인 낱말만.
+    /// 모르는 낱말은 거부한다 (점이 든 낱말만 골라 보면 주소 뒤에 붙인 이름을 놓친다)
+    /// </summary>
     private static bool ShSsTargetsOk(List<string> words)
     {
-        var filter = string.Join(' ', words);
-        if (SsHostWordRx.Matches(filter).Any(m => !SocketHostOk(m.Groups[1].Value))) return false;
-        return filter.Split(new[] { ' ', '\t', '(', ')', '=', '!' }, StringSplitOptions.RemoveEmptyEntries)
-            .Where(w => w.Contains('.') && w.Any(char.IsAsciiLetter)).All(SocketHostOk);
+        var key = "";
+        foreach (var w in string.Join(' ', words).Split(SsBreaks, StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (SsOperators.Contains(w)) continue;
+            if (SsKeywords.Contains(w)) { key = w; continue; }
+            var ok = key switch
+            {
+                "sport" or "dport" => SsPortRx.IsMatch(w),
+                "dev" => SsDevRx.IsMatch(w),
+                "fwmark" => SsMarkRx.IsMatch(w),
+                "cgroup" => SocketPathOk(w),
+                "state" or "exclude" => SsStateRx.IsMatch(w),
+                _ => w[0] == '/' ? SocketPathOk(w) : SocketHostOk(w),
+            };
+            if (!ok) return false;
+            key = "";
+        }
+        return true;
     }
 
-    /// <summary>주소[:포트] · [IPv6]:포트 · 주소/길이 에서 주소 부분이 IP 이거나 NetTargetOk (비었거나 * 면 조건 없음). 이 서버의 소켓을 고르는 필터라 IP 는 밖으로 나가지 않는다 → IPv6 도 허용</summary>
+    private static readonly Regex SocketPathRx = new(@"^/[A-Za-z0-9_./*@-]*\z", ReadOpts);
+
+    /// <summary>
+    /// 유닉스 소켓 · cgroup 경로 (src /run/docker.sock). ss 가 유닉스 소켓으로 읽지 않으면 경로 전체를 DNS 로 묻는다 →
+    /// 마지막 점 뒤가 있을 수 없는 최상위 도메인(/ 가 들었거나 sock · service 등)이라 남의 네임서버에 닿지 않는 것만
+    /// </summary>
+    private static bool SocketPathOk(string p)
+    {
+        if (!SocketPathRx.IsMatch(p)) return false;
+        var last = p[(p.LastIndexOf('.') + 1)..];
+        return last.Contains('/') || last is "sock" or "socket" or "service" or "slice" or "scope";
+    }
+
+    private static readonly Regex SocketHostRx = new(
+        @"^(?:\[(?<h>[^\[\]]*)\]|(?<h>[^:/\[\]]*))(?:/(?<n>[0-9.]+))?(?::[A-Za-z0-9_,*-]*)?\z", ReadOpts);
+
+    /// <summary>
+    /// 낱말 전체가 주소[/길이][:포트] · [IPv6][/길이][:포트] 이고 주소가 IP 이거나 NetTargetOk (비었거나 * 면 조건 없음).
+    /// 앞부분만 보면 안 된다: 길이나 포트가 아닌 것이 붙으면(10.0.0.5/이름 · 10.0.0.5:이름:80) ss 는 낱말 전체를 DNS 로 묻는다.
+    /// 이 서버의 소켓을 고르는 필터라 IP 는 밖으로 나가지 않는다 → IPv6 도 허용
+    /// </summary>
     private static bool SocketHostOk(string s)
     {
-        var h = s;
-        if (h.StartsWith('['))
-        {
-            var end = h.IndexOf(']');
-            if (end < 0) return false;
-            h = h[1..end];
-        }
-        else if (!IsIpLiteral(h))
-        {
-            var cut = h.IndexOfAny(new[] { ':', '/' });
-            if (cut >= 0) h = h[..cut];
-        }
-        return h.Length == 0 || h == "*" || IsIpLiteral(h) || NetTargetOk(h);
+        if (IsIpLiteral(s)) return true;
+        var m = SocketHostRx.Match(s);
+        if (!m.Success) return false;
+        var (host, size) = (m.Groups["h"].Value, m.Groups["n"].Value);
+        if (IsIpLiteral(host)) return size.Length == 0 || PositiveAtMost(size, 128) || size == "0" || Ipv4Rx.IsMatch(size);
+        return size.Length == 0 && !s.Contains('/') && (host.Length == 0 || host == "*" || NetTargetOk(host));
     }
 
     private static readonly HashSet<string> PsDnsSwitches = new(StringComparer.Ordinal)
