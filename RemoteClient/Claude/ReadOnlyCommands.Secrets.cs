@@ -344,6 +344,7 @@ public static partial class ReadOnlyCommands
             { why = $"cd 뒤의 민감 이름 {x}"; return false; }
         }
         if (cmd is "grep" or "egrep" or "fgrep" or "zgrep" or "diff" && !ShRecursiveSearchOk(cmd, a)) { why = "비밀 폴더를 품을 수 있는 재귀 검색"; return false; }
+        if (!ShDevPathsOk(cmd, a, bareGlobs, quotedClose, out why)) return false;
         // 비밀 경로 거부 목록 위의 두 번째 방어선: 내용을 읽는 명령의 파일 인자는 허용 위치(로그 · 시스템 정보)일 때만
         return ShContentReadOk(cmd, a, out why);
     }

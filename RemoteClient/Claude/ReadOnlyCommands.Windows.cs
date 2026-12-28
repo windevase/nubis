@@ -242,8 +242,8 @@ public static partial class ReadOnlyCommands
             // /v · /xml 은 작업이 실행하는 명령줄(인자에 적은 비밀번호·토큰)을 보여 준다 — sh 의 crontab -l 과 같은 이유로 승인 창으로
             case "schtasks": return A(0) is "/query" or "-query" && !HasRx(@"^[-/](create|delete|change|run|end|v|xml)");
             // wmic 은 허용 목록에서 뺐다 (Win32_Product 열거 등 부작용 있는 클래스를 이름 필터로 가려낼 수 없음 — Get-CimInstance 는 클래스 이름을 검사한다)
-            case "route": return A(0) == "print" && !HasRx(@"^[-/][fp]$");
-            case "arp": return A(0) is "-a" or "-g" or "/a" && !HasRx(@"^[-/][ds]$");
+            case "route": return A(0) == "print" && a.Skip(1).All(x => Regex.IsMatch(x, @"^(?:[-/][46]|[0-9.*]+)\z", RegexOptions.CultureInvariant));   // 이름은 풀 수 있다
+            case "arp": return A(0) is "-a" or "-g" or "/a" && a.Skip(1).All(x => Regex.IsMatch(x, @"^(?:[-/][nvag]|[0-9.]+)\z", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant));
             case "w32tm": return (A(0).StartsWith("/query") || A(0) == "/tz") && !HasRx(@"^/(config|resync|register|unregister|debug)(:|$)");   // /query /configuration 은 조회 (/stripchart 는 /samples 없이 끝나지 않아 제외)
             case "bcdedit": return a.All(x => !(x.StartsWith('/') || x.StartsWith('-')) || x.Equals("/enum", StringComparison.OrdinalIgnoreCase) || x.Equals("/v", StringComparison.OrdinalIgnoreCase));
             case "cmdkey": return a.Count > 0 && a.All(x => x.StartsWith("/list", StringComparison.OrdinalIgnoreCase));
@@ -259,7 +259,7 @@ public static partial class ReadOnlyCommands
                        || (A(0) is "localgroup" or "user" && origCount <= 2);
             case "findstr" or "find": return WinFileOperandsOk(exe, orig);
             case "query": return A(0) is "user" or "session" or "process";   // termserver 는 네트워크 조회
-            case "sort": return !HasRx(@"^[-/]o");   // /o 출력 파일 (긴 형태 /output 포함)
+            case "sort": return !HasRx(@"^[-/][ot]");   // /o 출력 파일 · /t 임시 파일을 만들 폴더 (긴 형태 /output · /temporary 포함)
             default: return true;   // hostname, whoami, systeminfo, quser, tasklist, getmac ...
         }
     }

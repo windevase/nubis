@@ -57,6 +57,9 @@ public static partial class ReadOnlyCommands
         @"/dev/+(?:\./+)*(?:zero|u?random|full|kmsg|tty|stdin|fd/+0)(?![\w])|/proc/+kmsg|trace_pipe",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
+    /// <summary>swapon --show=열 이름 목록 (표시할 칸만 고른다)</summary>
+    private static readonly Regex SwaponShowRx = new(@"^--show=(?:NAME|TYPE|SIZE|USED|PRIO|UUID|LABEL)(?:,(?:NAME|TYPE|SIZE|USED|PRIO|UUID|LABEL))*\z", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
     private static bool ShArgsOk(string cmd, List<string> a)
     {
         // 첫 관문은 도구별 옵션 허용 목록(ShOptions)이다. 아래 갈래의 거부 목록은 두 번째 방어선이고, 하위 명령과 값의 뜻을 본다
@@ -195,7 +198,11 @@ public static partial class ReadOnlyCommands
                 if (a.Any(x => x.Contains("%(") || x.Contains("lua:") || x.Contains("://") || RpmMacroRx.IsMatch(x))) return false;
                 bool IsQueryOpt(string x) => (IsShortOpt(x) && x[1] == 'q' && x.Skip(2).All(c => "ailcdfRsv".IndexOf(c) >= 0))
                                              || x == "--query";
-                if (a.Count == 0 || !IsQueryOpt(a[0])) return false;   // -q 없이 -i 는 설치. 순서에 따라 뜻이 갈리지 않게 -q 가 맨 앞이어야 한다
+                // -q 없이 -i 는 설치. 순서에 따라 뜻이 갈리지 않게 -q 가 맨 앞이어야 한다 (그 앞에는 출력 형식 · 정렬만: rpm --qf '…' -qa)
+                var q = 0;
+                while (At(a, q) is "--last" or "--qf" or "--queryformat" || At(a, q).StartsWith("--qf=", StringComparison.Ordinal) || At(a, q).StartsWith("--queryformat=", StringComparison.Ordinal))
+                    if (a[q++] is "--qf" or "--queryformat" && (q >= a.Count || a[q++].StartsWith('-'))) return false;
+                if (q >= a.Count || !IsQueryOpt(a[q])) return false;
                 return a.All(x => !x.StartsWith('-') || IsQueryOpt(x) || x is "-a" or "-i" or "-l" or "-c" or "-d" or "-f" or "-R"
                     or "--qf" or "--queryformat" or "--last" or "--changelog" or "--provides" or "--requires" or "--scripts" or "--whatprovides" or "--whatrequires"
                     or "--info" or "--list" or "--all"
@@ -228,6 +235,7 @@ public static partial class ReadOnlyCommands
             {
                 // 긴 옵션은 접두어 약어(--seto=)도, 짧은 옵션은 묶음(-qc)도 막는다 (-c 설정 파일, --setopt=pluginpath=… 로 플러그인 경로)
                 // --repofrompath 는 임의 저장소 주소를 붙이고, --setopt 은 repo 설정(baseurl · 플러그인 경로)을 바꾼다
+                if (a.Any(x => x.Contains("://"))) return false;   // 패키지 이름 자리의 주소는 그 서버로 접속할 수 있다
                 if (a.Any(x => LongPrefix(x, "setopt", "config", "installroot", "downloaddir", "destdir", "debugsolver", "repofrompath", "assumeyes", "randomwait") || ShortHas(x, "cyR"))) return false;
                 if (!SubStart(a, out var i, new[] { "-q", "--quiet", "-C", "--cacheonly", "-v", "--verbose" })) return false;
                 var sub = At(a, i);
@@ -321,7 +329,9 @@ public static partial class ReadOnlyCommands
             case "free":
                 return ShFreeOk(a);
             case "netstat":
-                return !a.Any(x => ShortHas(x, "c") || LongPrefix(x, "continuous"));   // -c 는 1초마다 계속 출력
+                // -c 는 1초마다 계속 출력. 위치 인자는 레드햇 계열에서 반복 간격이다 (netstat -an 5 는 끝나지 않는다). -I 의 값은 생략될 수 있어 뒤의 수도 간격일 수 있고, BSD 의 -w4 는 4초마다
+                return operands.Count == 0 && !a.Any(x => ShortHas(x, "c") || LongPrefix(x, "continuous") || Regex.IsMatch(x, @"^-[A-Za-z]*w[0-9]", RegexOptions.CultureInvariant))
+                       && !OptionValues(a, "I", "A").Any(x => x.Length == 0 || char.IsAsciiDigit(x[0]));
             case "lsof":
                 return ShLsofOk(a);
             case "jq":
@@ -374,7 +384,7 @@ public static partial class ReadOnlyCommands
                 return a.Count == 0 || (a.Count == 1 && a[0] == "-l") || (a.Count == 2 && a[0] == "-t" && !a[1].StartsWith('-')) ||
                        (a.Count == 3 && a[0] == "-l" && a[1] == "-t" && !a[2].StartsWith('-'));
             case "swapon":
-                return a.All(x => x is "-s" or "--show" or "--summary");
+                return a.All(x => x is "-s" or "--show" or "--summary" || SwaponShowRx.IsMatch(x));
             case "ethtool":
                 return (a.Count == 1 && !a[0].StartsWith('-')) ||
                        (a.Count == 2 && a[0] is "-i" or "-S" or "-k" or "-g" or "-a" or "-c" or "-T" or "--driver" or "--statistics" or "--show-features" && !a[1].StartsWith('-'));

@@ -134,7 +134,7 @@ public static partial class ReadOnlyCommands
     private static readonly Regex SarTimeRx = new(@"^[0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?\z", RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
     /// <summary>
-    /// top: 배치 모드(-b)이고 반복 횟수(-n N, 1~10)가 있어야 끝난다. 지연(-d)은 ≤10초. 값 받는 옵션 -p -u -U -o -O -e -E 만 더 허용, 긴 옵션 · 위치 인자 거부
+    /// top: 배치 모드(-b)이고 반복 횟수(-n N, 1~10)가 있어야 끝난다. 지연(-d)은 ≤10초. 너비(-w)는 수를 적을 때만. 값 받는 옵션 -p -u -U -o -O -e -E 만 더 허용, 긴 옵션 · 위치 인자 거부
     /// </summary>
     private static bool ShTopOk(List<string> a)
     {
@@ -149,13 +149,14 @@ public static partial class ReadOnlyCommands
                 var c = x[k];
                 if (c == 'b') { batch = true; continue; }
                 if ("cHiSs1".IndexOf(c) >= 0) continue;
-                if ("ndpuUoOeE".IndexOf(c) < 0) return false;
+                if ("ndpuUoOeEw".IndexOf(c) < 0) return false;
                 string val;
                 if (k + 1 < x.Length) val = x[(k + 1)..];
                 else if (i + 1 < a.Count) val = a[++i];
                 else return false;
                 if (c == 'n') { if (!PositiveAtMost(val, 10)) return false; counted = true; }
                 else if (c == 'd') { if (!DecimalAtMost(val, 10)) return false; }
+                else if (c == 'w') { if (!PositiveAtMost(val, 999)) return false; }
                 else if (!StatValueRx.IsMatch(val) || (val[0] == '-' && !(c == 'o' && TopSortRx.IsMatch(val)))) return false;   // -O 처럼 값을 받는지가 판마다 다른 옵션이 뒤의 옵션을 숨기지 못하게
                 break;
             }

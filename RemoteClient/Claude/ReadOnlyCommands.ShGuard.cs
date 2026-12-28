@@ -241,18 +241,28 @@ public static partial class ReadOnlyCommands
         return false;
     }
 
-    /// <summary>대상을 열어 읽을 수 있는 메타 명령. ls · ll · stat 은 장치를 열지 않고 이름·메타데이터만 봐서 뺐다 (ls -l /dev/sd* · ls /proc/1234/fd)</summary>
-    private static readonly HashSet<string> ShDevMeta = new(StringComparer.Ordinal)
+    /// <summary>
+    /// 인자로 적은 경로를 열지 않는 명령 (이름 · 메타데이터만 보거나, 이름 · 번호 · 하위 명령만 받는다): ls -l /dev/sd* · ls /proc/1234/fd · lsblk /dev/sda · vmstat -p /dev/sda1.
+    /// 여기 없는 명령은 모두 ShDevPathsOk 를 거친다 — 여는 명령만 나열했더니 blkid · who · uptime · pgrep -F 가 빠져 있었다(/dev/watchdog 은 열기만 해도 재부팅될 수 있다).
+    /// 내용을 읽는 명령(ShReadSpecs)과 last · dmesg · ss 의 파일 옵션은 ReadAllowedLinux 가 같은 규칙(ReachesDevice)으로 본다
+    /// </summary>
+    private static readonly HashSet<string> ShNoDeviceOpen = new(StringComparer.Ordinal)
     {
-        "du", "find", "file", "wc", "md5sum", "sha1sum", "sha256sum", "sha512sum", "cksum", "lsof", "df",
+        "ls", "ll", "stat", "readlink", "realpath", "basename", "dirname", "test", "[", "which", "whereis", "type", "command", "pwd",
+        "echo", "printf", "true", "false", "tr", "seq", "sleep",
+        "lsblk", "findmnt", "mount", "swapon", "vmstat", "iostat", "last", "lastb", "dmesg", "ps", "ss",
+        "systemctl", "service", "journalctl", "docker", "podman", "kubectl", "rpm", "dpkg", "dpkg-query", "ip",
+        "id", "groups", "getent", "pidof", "pstree", "w", "lastlog", "loginctl", "hostnamectl", "timedatectl", "localectl", "pip", "pip3",
+        "sysctl", "ethtool", "ifconfig", "arp", "ping", "traceroute", "tracepath", "nslookup", "dig", "host", "chronyc", "lspci", "lsusb", "lscpu", "lsmem",
+        "date", "top", "free", "sar", "mpstat", "pidstat",
     };
 
     /// <summary>프로세스의 root · cwd · fd 는 /dev 의 장치로 이어질 수 있다 (/proc/self/root/dev/zero · /proc/self/fd/0)</summary>
     private static readonly Regex ProcLinkRx = new(@"^/proc/[^/]+/(?:root|cwd|exe|fd|task|map_files)(?:/|$)", ReadOpts);
 
-    /// <summary>df 의 대상으로 받는 블록 장치 · /dev/shm (오래된 df 는 대상을 열어 본다 — /dev/watchdog 은 열기만 해도 재부팅된다)</summary>
+    /// <summary>df · blkid 의 대상으로 받는 블록 장치 · /dev/shm (오래된 df 는 대상을 열어 본다 — /dev/watchdog 은 열기만 해도 재부팅된다)</summary>
     private static readonly Regex DfDeviceRx = new(
-        @"^/dev/(?:(?:s|v|xv|h)d[a-z]{1,3}[0-9]{0,3}|nvme[0-9]+n[0-9]+(?:p[0-9]+)?|mmcblk[0-9]+(?:p[0-9]+)?|md[0-9]+(?:p[0-9]+)?|dm-[0-9]+|root|shm|mapper/[A-Za-z0-9_.+-]+|disk/by-[a-z]+/[A-Za-z0-9_.:+-]+)$", ReadOpts);
+        @"^/dev/(?:(?:s|v|xv|h)d[a-z]{1,3}[0-9]{0,3}|nvme[0-9]+n[0-9]+(?:p[0-9]+)?|mmcblk[0-9]+(?:p[0-9]+)?|md[0-9]+(?:p[0-9]+)?|loop[0-9]+(?:p[0-9]+)?|dm-[0-9]+|root|shm|mapper/[A-Za-z0-9_.+-]+|disk/by-[a-z]+/[A-Za-z0-9_.:+-]+)$", ReadOpts);
 
     private static bool UnderDev(string n) => n.StartsWith("/dev/", StringComparison.Ordinal);
 
@@ -267,6 +277,9 @@ public static partial class ReadOnlyCommands
             GlobMayBe(c, "dev", quotedClose: quotedClose) || GlobMayBe(c, "..", quotedClose: quotedClose));
     }
 
+    /// <summary>옵션 묶음에 붙여 쓴 절대 경로의 앞부분</summary>
+    private static readonly Regex GluedPathRx = new("^[-+][A-Za-z0-9]+(?=/)", ReadOpts);
+
     /// <summary>낱말에서 경로일 수 있는 부분: 일반 낱말 · &lt; 를 뗀 것 · --옵션=값 의 값 · -f/경로 · +D/경로 (붙여 쓴 절대 경로). -la 같은 옵션 낱말 자체는 경로가 아니다</summary>
     private static IEnumerable<string> DevCandidates(string x)
     {
@@ -274,21 +287,22 @@ public static partial class ReadOnlyCommands
         {
             yield return x;
             if (x.StartsWith('<')) yield return x.TrimStart('<');
-            if (x.Length > 2 && x[0] == '+' && x[2] == '/') yield return x[2..];   // lsof +D/경로
+            if (x.StartsWith('+') && GluedPathRx.Match(x) is { Success: true } plus) yield return x[plus.Length..];   // lsof +D/경로 · +wD/경로
             yield break;
         }
         if (x.StartsWith("--", StringComparison.Ordinal)) { var eq = x.IndexOf('='); if (eq > 0) yield return x[(eq + 1)..]; yield break; }
-        if (x.Length > 2 && x[2] == '/') yield return x[2..];
+        if (GluedPathRx.Match(x) is { Success: true } glued) yield return x[glued.Length..];
     }
 
     /// <summary>
-    /// 크기·해시·종류를 보는 메타 명령(ls · stat 제외)이라도 대상이 /dev 아래(/dev/null 제외)면 거부한다: wc · md5sum 은 /dev/zero 를 끝없이 읽고 /dev/watchdog · /dev/ttyS0 은 열기만 해도 부작용이 있다.
+    /// 경로를 여는 명령은 크기·해시·종류만 보더라도 대상이 /dev 아래(/dev/null 제외)면 거부한다: wc · md5sum 은 /dev/zero 를 끝없이 읽고 /dev/watchdog · /dev/ttyS0 은 열기만 해도 부작용이 있다.
     /// 정규화한 경로로 보므로 /dev/shm/../zero · /dev/zer[o] · /dev/z* 도 걸리고, 폴더 이름을 와일드카드로 적은 것(/[d]ev/zero)은 ReachesDevice 가 본다. 폴더 자체(/dev)는 허용
     /// </summary>
     private static bool ShDevPathsOk(string cmd, List<string> a, HashSet<string> bareGlobs, bool quotedClose, out string why)
     {
         why = "";
-        if (!ShDevMeta.Contains(cmd)) return true;
+        if (ShNoDeviceOpen.Contains(cmd) || ShReadSpecs.ContainsKey(cmd)) return true;
+        if (cmd == "pgrep") a = OptionValues(a, "F", "dgGPstuUrO", "pidfile").ToList();   // 나머지는 이름 패턴 (pgrep -f /dev/sda1)
         // du 는 대상의 크기만 보고 내용을 열지 않는다 (du -sh /proc/*). 목록 파일을 읽는 옵션(-X /proc/km*)이나 링크를 따라가는 -L(/proc/PID/root 로 나간다)이 있으면 뺀다
         var endless = cmd != "du" || a.Any(x => ShortHas(x, "XL") || (LongPrefix(x, "exclude-from", "files0-from", "dereference") && x != "--exclude" && !x.StartsWith("--exclude=", StringComparison.Ordinal)));
         for (var i = 0; i < a.Count; i++)
@@ -302,7 +316,7 @@ public static partial class ReadOnlyCommands
             {
                 if (cand.Length == 0 || cand == "-") continue;
                 var n = LinuxResolve(cand, _shCwd);
-                if (cmd == "df" && DfDeviceRx.IsMatch(n)) continue;
+                if (cmd is "df" or "blkid" && DfDeviceRx.IsMatch(n)) continue;
                 bool bad;
                 if (n.Length == 0) bad = cand.Contains('$') && (cand.Contains("..", StringComparison.Ordinal) || cand.Contains("dev", StringComparison.OrdinalIgnoreCase));
                 else if (n.StartsWith('/')) bad = (UnderDev(n) && n != "/dev/null") || ProcLinkRx.IsMatch(n);

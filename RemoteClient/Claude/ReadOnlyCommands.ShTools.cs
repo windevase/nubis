@@ -35,7 +35,7 @@ public static partial class ReadOnlyCommands
         "add", "del", "delete", "set", "flush", "change", "replace", "append", "prepend", "restore", "save", "exec", "deleteall", "update",
     };
 
-    private const string LsofFlags = "abhHlnNOPQRtUvVwXME", LsofPlusFlags = "awME";
+    private const string LsofFlags = "abChHlnNOPQRtUvVwXME", LsofPlusFlags = "awME";
     private const string LsofCounts = "LoS";   // 수만 값으로 받고, 수가 끝난 자리부터 다시 옵션으로 읽는다
 
     private static Regex LsofRx(string p) => new("^(?:" + p + ")\\z", RegexOptions.CultureInvariant | RegexOptions.Compiled);
@@ -59,7 +59,7 @@ public static partial class ReadOnlyCommands
     /// <summary>
     /// lsof: 옵션 허용 목록. getopt 가 아니라 자기 해석기를 쓴다: 같은 글자라도 + 와 - 의 뜻이 다르고(-d 번호 · +d 폴더), 값이 생략될 수 있는 옵션은
     /// 다음 낱말이 - · + 로 시작하지 않으면 값으로 가져간다. 수를 받는 옵션은 수 뒤의 글자를 다시 옵션으로 읽으므로(+L 1m = +L1 +m) 수로 시작하는 낱말은 끝까지 수여야 한다.
-    /// 여기 없는 것: +m 파일(마운트 목록으로 읽어 줄을 오류로 출력) · -m · -k · -A(파일 읽기) · -D(장치 캐시 쓰기) · ±r(끝나지 않음)
+    /// 값 없는 -o 뒤에는 다른 옵션을 묶을 수 있다(-op 1 = -o -p 1). 여기 없는 것: +m 파일(마운트 목록으로 읽어 줄을 오류로 출력) · -m · -k · -A(파일 읽기) · -D(장치 캐시 쓰기) · ±r(끝나지 않음)
     /// </summary>
     private static bool ShLsofOk(List<string> a)
     {
@@ -72,6 +72,7 @@ public static partial class ReadOnlyCommands
             {
                 if (flags.Contains(x[k])) continue;
                 if (!values.TryGetValue(x[k], out var shape)) return false;
+                if (x[0] == '-' && x[k] == 'o' && k + 1 < x.Length && !char.IsAsciiDigit(x[k + 1])) continue;
                 if (k + 1 < x.Length) { if (!shape.IsMatch(x[(k + 1)..])) return false; break; }
                 var next = At(a, i + 1);
                 if (needs.Contains(x[k])) { if (!shape.IsMatch(next) || next[0] is '-' or '+') return false; i++; }
