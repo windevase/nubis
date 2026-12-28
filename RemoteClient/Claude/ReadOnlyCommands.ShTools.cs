@@ -35,22 +35,54 @@ public static partial class ReadOnlyCommands
         "add", "del", "delete", "set", "flush", "change", "replace", "append", "prepend", "restore", "save", "exec", "deleteall", "update",
     };
 
-    /// <summary>
-    /// lsof -D 는 장치 캐시 파일을 만들거나 고친다 (-Db경로 · -Du경로, 묶음 -nDb경로 포함). 값의 글자(-iUDP · -uDOMAIN · -FpcD · -sUDP:Idle)는 옵션이 아니다.
-    /// -k · -m · -A 는 지정한 파일을 커널 이름 목록 · 메모리 · AFS 이름 목록으로 읽으므로 함께 본다.
-    /// -o · -s · -L 등은 뒤가 숫자 등이 아니면 값 없이 묶음이 이어지므로(-oDb경로) 계속 본다
-    /// </summary>
-    private static bool LsofDeviceCache(string x)
+    private const string LsofFlags = "abhHlnNOPQRtUvVwXME", LsofPlusFlags = "awME";
+    private const string LsofCounts = "LoS";   // 수만 값으로 받고, 수가 끝난 자리부터 다시 옵션으로 읽는다
+
+    private static Regex LsofRx(string p) => new("^(?:" + p + ")\\z", RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
+    /// <summary>- 옵션의 값 모양. LsofNeedsValue 밖의 것은 값이 없어도 된다</summary>
+    private static readonly Dictionary<char, Regex> LsofValues = new()
     {
-        if (!IsShortOpt(x)) return false;
-        for (var k = 1; k < x.Length; k++)
+        ['c'] = LsofRx("[^-+].*"), ['d'] = LsofRx("[A-Za-z0-9^][A-Za-z0-9^,-]*"), ['p'] = LsofRx("[0-9^][0-9^,]*"), ['u'] = LsofRx("[A-Za-z0-9_^][A-Za-z0-9_^,.@$-]*"),
+        ['e'] = LsofRx("/.*"), ['F'] = LsofRx("[A-Za-z0-9]+"), ['f'] = LsofRx("[cCfFgGnN]+"), ['g'] = LsofRx("[0-9^][0-9^,]*"), ['i'] = LsofRx(@"[A-Za-z0-9@:][A-Za-z0-9_@:.,\[\]*-]*"),
+        ['K'] = LsofRx("i"), ['L'] = LsofRx("[0-9]+"), ['o'] = LsofRx("[0-9]+"), ['S'] = LsofRx("[0-9]+"), ['s'] = LsofRx("[A-Za-z]+:[A-Za-z0-9_^,:-]+"),
+        ['T'] = LsofRx("[fqsw]+"), ['x'] = LsofRx("[fl]+"), ['Z'] = LsofRx("[A-Za-z0-9_^*][A-Za-z0-9_^*:.,-]*"),
+    };
+
+    private static readonly Dictionary<char, Regex> LsofPlusValues = new()
+    {
+        ['D'] = LsofRx("[^-+].*"), ['d'] = LsofRx("[^-+].*"), ['c'] = LsofRx("[0-9]{1,4}"), ['L'] = LsofRx("[0-9]+"), ['f'] = LsofRx("[cCfFgGnN]+"),
+    };
+
+    private const string LsofNeedsValue = "cdpue", LsofPlusNeedsValue = "Ddc";
+
+    /// <summary>
+    /// lsof: 옵션 허용 목록. getopt 가 아니라 자기 해석기를 쓴다: 같은 글자라도 + 와 - 의 뜻이 다르고(-d 번호 · +d 폴더), 값이 생략될 수 있는 옵션은
+    /// 다음 낱말이 - · + 로 시작하지 않으면 값으로 가져간다. 수를 받는 옵션은 수 뒤의 글자를 다시 옵션으로 읽으므로(+L 1m = +L1 +m) 수로 시작하는 낱말은 끝까지 수여야 한다.
+    /// 여기 없는 것: +m 파일(마운트 목록으로 읽어 줄을 오류로 출력) · -m · -k · -A(파일 읽기) · -D(장치 캐시 쓰기) · ±r(끝나지 않음)
+    /// </summary>
+    private static bool ShLsofOk(List<string> a)
+    {
+        for (var i = 0; i < a.Count; i++)
         {
-            if (x[k] is 'D' or 'k' or 'm' or 'A') return true;
-            var rest = x[(k + 1)..];
-            if ("cdFipu".Contains(x[k]) && rest.Length > 0 && rest[0] is not ('-' or '+')) return false;
-            if (x[k] == 's' && (rest.StartsWith("TCP:", StringComparison.Ordinal) || rest.StartsWith("UDP:", StringComparison.Ordinal))) return false;
+            var x = a[i];
+            if (x.Length < 2 || x[0] is not ('-' or '+')) continue;
+            var (flags, values, needs) = x[0] == '+' ? (LsofPlusFlags, LsofPlusValues, LsofPlusNeedsValue) : (LsofFlags, LsofValues, LsofNeedsValue);
+            for (var k = 1; k < x.Length; k++)
+            {
+                if (flags.Contains(x[k])) continue;
+                if (!values.TryGetValue(x[k], out var shape)) return false;
+                if (k + 1 < x.Length) { if (!shape.IsMatch(x[(k + 1)..])) return false; break; }
+                var next = At(a, i + 1);
+                if (needs.Contains(x[k])) { if (!shape.IsMatch(next) || next[0] is '-' or '+') return false; i++; }
+                else if (next.Length > 0 && next[0] is not ('-' or '+') && (!LsofCounts.Contains(x[k]) || char.IsAsciiDigit(next[0])))
+                {
+                    if (!shape.IsMatch(next)) return false;
+                    i++;
+                }
+            }
         }
-        return false;
+        return ShLsofTargetsOk(a);
     }
 
     /// <summary>
@@ -75,6 +107,11 @@ public static partial class ReadOnlyCommands
     /// <summary>systemctl status 의 -o/--output 은 저널 줄의 형식이다 → journalctl 과 같은 한 줄 형식만 (verbose · json 은 명령줄까지 낸다). list-* 의 json 은 유닛 표라 괜찮다</summary>
     private static bool SystemctlOutputOk(List<string> a, string sub) =>
         sub != "status" || OptionValues(a, "o", "tnp", "output").All(JournalOutputOk.Contains);
+
+    /// <summary>loginctl session-status · user-status · seat-status 도 저널 줄을 보여 준다 → 같은 한 줄 형식만. -j · --json 도 판에 따라 그 형식이 될 수 있어 거부. list-* 는 표라 괜찮다</summary>
+    private static bool LoginctlOutputOk(List<string> a, string sub) =>
+        !sub.EndsWith("-status", StringComparison.Ordinal) ||
+        (OptionValues(a, "o", "pn", "output").All(JournalOutputOk.Contains) && !a.Any(x => ShortHas(x, "j") || LongPrefix(x, "json")));
 
     /// <summary>
     /// systemctl show: 옵션은 -p/--property(=)/-pX · --value · --no-pager · -l/--full 만 (-P · --prop= · -ap 묶음 · -a 거부).

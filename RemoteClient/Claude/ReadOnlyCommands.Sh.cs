@@ -60,7 +60,7 @@ public static partial class ReadOnlyCommands
     private static bool ShArgsOk(string cmd, List<string> a)
     {
         // 첫 관문은 도구별 옵션 허용 목록(ShOptions)이다. 아래 갈래의 거부 목록은 두 번째 방어선이고, 하위 명령과 값의 뜻을 본다
-        if (!ShOptionsOk(cmd, a)) return false;
+        if (!ShOptionsOk(cmd, a, out var operands)) return false;
         if (cmd is "systemctl" or "hostnamectl" or "timedatectl" or "localectl" or "loginctl" && SystemdRemote(a)) return false;
         // timedatectl timesync-status --monitor 등: 변경을 끝없이 지켜본다
         if (cmd is "timedatectl" or "hostnamectl" or "localectl" or "loginctl" && a.Any(x => LongPrefix(x, "monitor"))) return false;
@@ -187,7 +187,7 @@ public static partial class ReadOnlyCommands
                 // ip monitor 는 끝나지 않는다 (mo · mon … 약어 포함: 'm' 은 maddress)
                 if (At(a, i).Length >= 2 && "monitor".StartsWith(At(a, i), StringComparison.Ordinal)) return false;
                 return At(a, i + 1) is "" or "show" or "sh" or "sho" or "list" or "lst" or "ls" or "get"
-                       && !a.Skip(i + 1).Any(IpMutating.Contains);
+                       && !a.Skip(i + 1).Any(x => x.StartsWith('-') || IpMutating.Contains(x));   // 옵션은 하위 명령 앞에만
             }
             case "rpm":
             {
@@ -195,7 +195,7 @@ public static partial class ReadOnlyCommands
                 if (a.Any(x => x.Contains("%(") || x.Contains("lua:") || x.Contains("://") || RpmMacroRx.IsMatch(x))) return false;
                 bool IsQueryOpt(string x) => (IsShortOpt(x) && x[1] == 'q' && x.Skip(2).All(c => "ailcdfRsv".IndexOf(c) >= 0))
                                              || x == "--query";
-                if (!a.Any(IsQueryOpt)) return false;   // -q 없이 -i 는 설치
+                if (a.Count == 0 || !IsQueryOpt(a[0])) return false;   // -q 없이 -i 는 설치. 순서에 따라 뜻이 갈리지 않게 -q 가 맨 앞이어야 한다
                 return a.All(x => !x.StartsWith('-') || IsQueryOpt(x) || x is "-a" or "-i" or "-l" or "-c" or "-d" or "-f" or "-R"
                     or "--qf" or "--queryformat" or "--last" or "--changelog" or "--provides" or "--requires" or "--scripts" or "--whatprovides" or "--whatrequires"
                     or "--info" or "--list" or "--all"
@@ -296,7 +296,7 @@ public static partial class ReadOnlyCommands
                 if (!SubStart(a, out var i, CtlFlags)) return false;
                 var sub = At(a, i);
                 return (sub is "" or "session-status" or "user-status" or "seat-status" || sub.StartsWith("list-", StringComparison.Ordinal) ||
-                        sub.StartsWith("show-", StringComparison.Ordinal)) && NoMutating(a, i + 1);
+                        sub.StartsWith("show-", StringComparison.Ordinal)) && LoginctlOutputOk(a, sub) && NoMutating(a, i + 1);
             }
             case "top":
                 return ShTopOk(a);
@@ -307,7 +307,8 @@ public static partial class ReadOnlyCommands
             case "pidstat":
                 return ShStatOk(cmd, a);
             case "tail":
-                return !a.Any(x => ShortHas(x, "fF") || LongPrefix(x, "follow", "retry"));   // -f · -F 는 끝나지 않는다
+                // -f · -F 는 끝나지 않는다. 옛 문법 +5f (다섯째 줄부터 계속)도 GNU · BSD 가 아직 받는다
+                return !a.Any(x => ShortHas(x, "fF") || LongPrefix(x, "follow", "retry") || Regex.IsMatch(x, @"^\+[0-9]*[bcl]?f", RegexOptions.CultureInvariant));
             case "sysctl":
                 return ShSysctlOk(a);
             case "lsb_release":
@@ -322,7 +323,7 @@ public static partial class ReadOnlyCommands
             case "netstat":
                 return !a.Any(x => ShortHas(x, "c") || LongPrefix(x, "continuous"));   // -c 는 1초마다 계속 출력
             case "lsof":
-                return !a.Any(x => x.StartsWith("--", StringComparison.Ordinal) || ShortHas(x, "r") || (x.Length > 1 && x[0] == '+' && x[1] != '+' && x.Contains('r')) || LsofDeviceCache(x)) && ShLsofTargetsOk(a);   // -r · +r 은 반복 (끝나지 않음)
+                return ShLsofOk(a);
             case "jq":
                 return ShJqOk(a);
             case "arch":
@@ -342,15 +343,16 @@ public static partial class ReadOnlyCommands
             case "printenv":
                 return false;   // 환경 변수 전체·개별 값 (AWS 키 · 토큰 · 비밀번호가 담긴다)
             case "getent":
-                return ShGetentOk(a);
+                return ShGetentOk(a, operands);
             case "ps":
                 return ShPsOk(a);
             case "arp":
-                return !a.Any(x => ShortHas(x, "dsf") || LongPrefix(x, "delete", "set", "file")) && ShArpTargetsOk(a);
+                return !a.Any(x => ShortHas(x, "dsf") || LongPrefix(x, "delete", "set", "file")) && operands.All(NetTargetOk);   // 위치 인자(호스트)는 이름을 풀 수 있다
             case "route":
                 return a.All(x => x is "-n" or "-e" or "-ee" or "-v" or "-F" or "-C" or "--numeric" or "--extend" or "--verbose");
             case "ifconfig":
-                return a.Count <= 1 || (a.Count == 2 && a[0] == "-a");
+                // 값을 주면(ifconfig eth0 down) 설정이다 → 보기 옵션 하나 · 장치 하나까지만
+                return a.Count == 0 || (a.Count == 1 && a[0] is "-a" or "-s" or "-v" or "-l" || (a.Count == 1 || (a.Count == 2 && a[0] == "-a")) && !a[^1].StartsWith('-'));
             case "find":
                 return ShFindOk(a) && !a.Any(x => x is "-delete" or "-exec" or "-execdir" or "-ok" or "-okdir" or "-fprint" or "-fprint0" or "-fprintf" or "-fls");
             case "sort":
@@ -387,13 +389,13 @@ public static partial class ReadOnlyCommands
                 // -p 가 없으면 표준 입력을 명령으로 읽는다: echo "version > 파일" | sudo ntpq 는 그 파일을 덮어쓰고, "host 이름" 은 DNS 로 나간다
                 return a.All(x => x is "-p" or "-n" or "-pn" or "-np") && a.Any(x => x.Contains('p'));
             case "ss":
-                return !a.Any(x => ShortHas(x, "KDE") || LongPrefix(x, "kill", "diag", "events")) && ShSsTargetsOk(a);   // -K 소켓 종료, -D 파일로 덤프, -E/--events 는 끝없이 지켜봄
+                return !a.Any(x => ShortHas(x, "KDE") || LongPrefix(x, "kill", "diag", "events")) && ShSsTargetsOk(operands);   // -K 소켓 종료, -D 파일로 덤프, -E/--events 는 끝없이 지켜봄
             case "history":
                 return false;   // 이 계정이 친 명령 기록 — 명령줄에 쓴 비밀번호·토큰이 남는다 (-c -d -w -a -r -n -s -p 는 기록 변경·파일 쓰기이기도 하다)
             case "file":
-                return ShFileOk(a);
+                return !a.Contains("-") && !a.Contains("--");   // '-' 는 표준 입력
             case "findmnt":
-                return ShFindmntOk(a);
+                return !a.Contains("--");
             case "seq":
                 return ShSeqOk(a);
             case "column":

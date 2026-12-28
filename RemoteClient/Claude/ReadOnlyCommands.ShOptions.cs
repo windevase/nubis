@@ -52,21 +52,21 @@ public static partial class ReadOnlyCommands
     {
         BoolValue = true, Flags = "aqlstvpD", Values = "fnc",
         LongFlags = S("all quiet latest size no-trunc digests tree timestamps details no-stream verbose names no-color no-log-prefix services orphans external " +
-                      "pod ns namespace noheading noheadings debug no-reset"),
+                      "pod ns namespace noheading noheadings debug no-reset color history"),
         LongValues = S("filter format last since until tail sort status index protocol context connection"),
     };
 
     private static readonly OptSpec YumOptions = new()
     {
         Flags = "qCv46h",
-        LongFlags = S("quiet cacheonly verbose installed available all extras updates upgrades obsoletes recent showduplicates security bugfix enhancement newpackage refresh"),
+        LongFlags = S("quiet cacheonly verbose installed available all extras updates upgrades obsoletes recent showduplicates security bugfix enhancement newpackage refresh enabled disabled autoremove"),
         LongValues = S("enablerepo disablerepo repo repoid exclude excludepkgs disableexcludes disableexcludepkgs advisory advisories cve cves bz bzs sec-severity secseverity color"),
     };
 
     private static readonly OptSpec AptOptions = new()
     {
-        Flags = "qanfi",
-        LongFlags = S("quiet all-versions no-all-versions installed upgradable upgradeable manual-installed names-only full important recurse no-pre-depends no-depends " +
+        Flags = "qanfiv",
+        LongFlags = S("quiet verbose autoremovable all-versions no-all-versions installed upgradable upgradeable manual-installed names-only full important recurse no-pre-depends no-depends " +
                       "no-recommends no-suggests no-conflicts no-breaks no-replaces no-enhances"),
     };
 
@@ -165,7 +165,7 @@ public static partial class ReadOnlyCommands
         ["id"] = new() { Flags = "agGnruzZ", LongFlags = S("context group groups name real user zero") },
         ["ps"] = new()
         {
-            Flags = "AacdefFHjlLmMNPTwyZx", Values = "CgGoOpqstuU",
+            Flags = "AacdefFHjlLmMNPTVwyZx", Values = "CgGoOpqstuU",
             LongFlags = S("forest headers headings deselect cumulative context no-headers no-heading no-headings no-header noheader noheaders noheading noheadings"),
             LongValues = S("sort format pid ppid quick-pid tty sid user User group Group cols columns lines rows width date-format"), DashValue = S("sort"),
         },
@@ -267,6 +267,16 @@ public static partial class ReadOnlyCommands
             LongFlags = S("human kernel raw ctime notime userspace decode reltime show-delta json nopager force-prefix syslog noescape"),
             LongValues = S("facility level buffer-size time-format since until file"), LongOptional = S("color"),
         },
+        // -m 매직 파일 · -f 목록 파일 · -C 컴파일 · -p 시각 보존 · -S 샌드박스 끄기는 없다
+        ["file"] = new() { Flags = "biLhzsk", LongFlags = S("mime mime-type mime-encoding brief dereference no-dereference uncompress special-files keep-going") },
+        // -p/--poll 은 끝없이 지켜보고, -F/--tab-file · -s/--fstab · -m/--mtab 는 파일을 읽으며, -x/--verify · -w/--timeout 도 없다
+        ["findmnt"] = new()
+        {
+            Flags = "AabCcDefiJlnPrRUuvyk", Values = "dOoSTtN",
+            LongFlags = S("all ascii bytes nocanonicalize canonicalize df evaluate first-only invert json list noheadings output-all pairs raw submounts uniq notruncate " +
+                          "nofsroot shadowed kernel real pseudo"),
+            LongValues = S("direction options output source target types task"),
+        },
         ["arp"] = new() { Flags = "anev", Values = "iHt", LongFlags = S("all numeric verbose"), LongValues = S("device hw-type") },
         ["dpkg-query"] = new()
         {
@@ -296,24 +306,31 @@ public static partial class ReadOnlyCommands
         LongValues = S("block-size format hide indicator-style ignore quoting-style sort time time-style tabsize width"), LongOptional = S("color classify hyperlink"),
     };
 
-    /// <summary>옵션을 자기 검사(ShArgsOk 의 갈래)가 허용 목록으로 보는 명령과, 어떤 인자도 옵션으로 뜻이 없는 명령(echo · true · false)</summary>
+    /// <summary>
+    /// 옵션을 자기 검사(ShArgsOk 의 갈래)가 허용 목록으로 보는 명령과, 어떤 인자도 옵션으로 뜻이 없는 명령(echo · true · false).
+    /// 값의 범위 · 개수 · 순서까지 봐야 하거나(ping · top · seq · date) 문법이 getopt 가 아닌(lsof 의 + · dig · ip · find) 것만 여기 둔다.
+    /// 자기 검사도 모르는 낱말은 거부해야 한다 — 위험한 옵션만 나열하면 안 된다 (lsof 가 그래서 +m 을 놓쳤다)
+    /// </summary>
     private static readonly HashSet<string> ShOwnOptionCheck = new(StringComparer.Ordinal)
     {
         "echo", "true", "false", "test", "[", "printf", "ulimit", "sleep", "seq", "command", "arch", "history", "printenv", "crontab",
-        "awk", "gawk", "mawk", "jq", "find", "file", "findmnt", "lsof", "mount", "swapon", "free", "date", "hostname", "top",
+        "awk", "gawk", "mawk", "jq", "find", "lsof", "mount", "swapon", "free", "date", "hostname", "top",
         "vmstat", "iostat", "mpstat", "sar", "pidstat", "lsb_release", "sysctl", "lspci", "ethtool", "chronyc", "ntpq",
         "ping", "traceroute", "tracepath", "nslookup", "dig", "host", "route", "ifconfig", "ip", "service", "rpm", "dpkg", "journalctl",
     };
 
-    /// <summary>모든 옵션이 그 도구의 허용 목록에 있다. 긴 옵션은 정확한 이름만 (약어는 판마다 다른 옵션이 될 수 있다). 표에도 자기 검사 목록에도 없는 명령은 false</summary>
-    private static bool ShOptionsOk(string cmd, List<string> a)
+    /// <summary>모든 옵션이 그 도구의 허용 목록에 있다. 긴 옵션은 정확한 이름만 (약어는 판마다 다른 옵션이 될 수 있다). 표에도 자기 검사 목록에도 없는 명령은 false.
+    /// operands 는 도구가 옵션도 옵션 값도 아니라고 읽는 낱말이다 — 대상을 보는 검사는 a 를 다시 해석하지 말고 이것을 쓴다
+    /// (arp -it 이름 의 이름, -- 뒤의 -이름 을 놓치지 않게). 자기 검사를 하는 명령은 빈 목록</summary>
+    private static bool ShOptionsOk(string cmd, List<string> a, out List<string> operands)
     {
+        operands = new List<string>();
         if (!ShOptions.TryGetValue(cmd, out var sp)) return ShOwnOptionCheck.Contains(cmd);
         for (var i = 0; i < a.Count; i++)
         {
             var x = a[i];
-            if (x.Length < 2 || x[0] != '-') continue;
-            if (x == "--") return true;
+            if (x.Length < 2 || x[0] != '-') { operands.Add(x); continue; }
+            if (x == "--") { operands.AddRange(a.Skip(i + 1)); return true; }
             if (x[1] == '-')
             {
                 var eq = x.IndexOf('=');
