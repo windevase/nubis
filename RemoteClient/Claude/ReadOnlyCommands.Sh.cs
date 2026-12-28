@@ -174,7 +174,8 @@ public static partial class ReadOnlyCommands
                 }
                 // describe 는 Pod 계열의 환경 변수(Environment: 값)·ConfigMap 데이터를 그대로 보여 준다 (Secret 만 가려진다)
                 // → 거부 목록이 아니라 허용 목록: 노드 · 네임스페이스 · 서비스 · PVC · 이벤트 등 값이 없는 종류만
-                if (sub == "describe" && !KubectlDescribeOk(a, i + 1)) return false;
+                if (sub == "describe" && !KubectlKindsOk(operands, sub, KubectlDescribeKindOk)) return false;
+                if (sub == "get" && !KubectlKindsOk(operands, sub, KubectlGetKindOk)) return false;
                 return sub is "get" or "describe" or "logs" or "top" or "version" or "explain" or "api-resources" or "api-versions" or "cluster-info" or "events"
                        && NoMutating(a, i + 1);
             }
@@ -243,7 +244,7 @@ public static partial class ReadOnlyCommands
                 var sub = At(a, i);
                 // history info 는 그때 친 명령줄 전체를 보여 준다 (주소에 적은 토큰 · --setopt=…password=)
                 if (sub == "history") return At(a, i + 1) is "" or "list" or "summary" && NoMutating(a, i + 1);
-                return sub is "list" or "info" or "search" or "check-update" or "repolist" or "provides" && NoMutating(a, i + 1);
+                return sub is "list" or "info" or "search" or "check-update" or "repolist" or "provides" && NoMutating(a, i + 1) && YumOffline(cmd, sub, a, operands);
             }
             case "pip":
             case "pip3":
@@ -330,7 +331,8 @@ public static partial class ReadOnlyCommands
                 return false;   // 셸 함수의 본문(적어 둔 비밀번호 · 토큰)을 보여 준다. 레드햇의 ~/.bashrc 는 대화형이 아니어도 읽힌다
             case "which":
                 // 레드햇 계열의 대화형 셸에서는 별칭과 함수의 본문을 찾아 주는 함수다 (/etc/profile.d/which2.sh — 터미널이 아니면 둘 다 보지 않는다)
-                return !_terminal;
+                // 경로로 부르면 셸의 별칭과 함수를 거치지 않는다 (옛 유닉스의 /usr/bin/which 는 ~/.cshrc 의 별칭을 찾는 csh 스크립트라 제외)
+                return !_terminal || (_shByPath && !_notLinux);
             case "command":
                 // command -v 이름 하나만 (그 밖은 실행하거나 본문을 낸다). 대화형 셸에서는 별칭의 정의가 나온다
                 return !_terminal && a.Count == 2 && a[0] == "-v" && !a[1].StartsWith('-');

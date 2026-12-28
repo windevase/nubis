@@ -58,29 +58,6 @@ public static partial class ReadOnlyCommands
     /// <summary>위의 파일이 들어 있는 폴더 (…/iscsi_session/session1 · …/nvme/nvme0) — 이 안의 와일드카드는 거부</summary>
     private static readonly Regex SysSecretDirRx = new(@"/(?:session|connection|nvme|host)[0-9]+$", ReadOpts);
 
-    /// <summary>
-    /// /var/log 안에 있지만 로그가 아니라 설정 · 비밀값 파일인 이름 (config.yml · credentials.json · dump.sql.gz · token). 로그 형태 이름(password-reset.log)은 해당 없다.
-    /// 로그 내용에 찍힌 비밀(cloud-init-output.log 의 초기 비밀번호 등)은 이름으로 알 수 없다 — docs/guide 의 한계
-    /// </summary>
-    private static readonly Regex VarLogNotLogRx = new(
-        @"^(?:.*\.(?:ya?ml|sql|dump|conf|cnf|cfg|ini|env|properties|toml)|(?:.*[._-])?(?:tokens?|credentials?|secrets?|passwords?|passwd|passphrase|api[_-]?key|private[_-]?key|kubeconfig|user-data)(?:\.(?:json|txt|xml))?" +
-        @"|(?:.*[._-])?(?:config|settings)\.(?:json|xml))(?:\.(?:gz|bz2|xz|bak|old|orig|save|[0-9]+))*$", ReadOpts | RegexOptions.IgnoreCase);
-
-    /// <summary>와일드카드가 위의 이름으로 펼쳐질 수 있는지 보는 표본 (글자가 하나라도 든 와일드카드만: config.* · cred*)</summary>
-    private static readonly string[] VarLogNotLogSamples =
-        { "config.yml", "config.yaml", "config.json", "credentials", "credentials.json", "secrets.json", "secret", "token", "dump.sql", "password", "user-data" };
-
-    /// <summary>설치 기록 폴더: 자동 설치 응답 파일(계정 해시 · 키)이 함께 있다 (autoinstall-user-data). 그 안의 *.log 는 로그 이름 규칙으로 허용된다</summary>
-    private static bool VarLogNotLog(string n)
-    {
-        if (n == "/var/log/installer" || n.StartsWith("/var/log/installer/", StringComparison.Ordinal)) return true;
-        var last = n[(n.LastIndexOf('/') + 1)..];
-        if (VarLogNotLogRx.IsMatch(last)) return true;   // *.yml 처럼 끝이 정해진 와일드카드 포함
-        if (last.IndexOfAny(GlobChars) < 0 || !last.Any(char.IsAsciiLetterOrDigit)) return false;
-        var rx = new Regex("^" + GlobToRegex(last) + "$", RegexOptions.CultureInvariant);
-        return VarLogNotLogSamples.Any(rx.IsMatch);
-    }
-
     private static readonly Regex SysExcludedRx = new(@"^/sys/(?:firmware|kernel/(?:debug|security|config))(?:/|$)", ReadOpts);
 
     /// <summary>
@@ -108,9 +85,9 @@ public static partial class ReadOnlyCommands
 
     private static bool IsUnderVarLog(string n) => n == "/var/log" || n.StartsWith("/var/log/", StringComparison.Ordinal);
 
-    private static bool LinuxLocationOk(string n)
+    private static bool LinuxLocationOk(string n, bool recursive)
     {
-        if (IsUnderVarLog(n)) return !VarLogNotLog(n);
+        if (IsUnderVarLog(n)) return recursive ? !VarLogNotLog(n) : VarLogNameOk(n);
         if (LinuxFixedRx.IsMatch(n)) return true;
         if (ProcSysRx.Match(n) is { Success: true } sys) return SysctlNameOk(sys.Groups[1].Value.Replace('/', '.'));
         // /etc/ssl/certs 는 넣지 않는다: 레드햇 계열에서는 /etc/pki/tls/certs 의 링크고, 개인키와 인증서를 한 .pem 에 넣는 설치(vsftpd · stunnel · haproxy)가 흔하다
@@ -141,9 +118,9 @@ public static partial class ReadOnlyCommands
 
     /// <summary>
     /// Linux: 파일 내용을 읽어도 되는 위치인가. 비밀 경로가 아니고 (/var/log 하위 · 로그 형태 이름 · /proc · /sys · /etc · /usr/share/doc 의 지정 파일). 장치 · 끝나지 않는 파일(ReachesDevice)은 어디서든 아니다.
-    /// 상대 경로와 ~ 아래는 로그 형태 이름만 (cd 가 절대 경로였으면 합쳐서 같은 규칙)
+    /// 상대 경로와 ~ 아래는 로그 형태 이름만 (cd 가 절대 경로였으면 합쳐서 같은 규칙). recursive 는 재귀 검색의 대상(보통 폴더)인지
     /// </summary>
-    internal static bool ReadAllowedLinux(string raw, string? cwd)
+    internal static bool ReadAllowedLinux(string raw, string? cwd, bool recursive = false)
     {
         if (raw is "-" or "/dev/null") return true;   // 표준 입력 · 버리는 곳
         if (raw.Length == 0) return false;
@@ -152,7 +129,7 @@ public static partial class ReadOnlyCommands
         // 장치 · 끝나지 않는 파일(/sys/kernel/tracing/trace_pipe · trace_p*). sftp_read 는 명령 글자를 보는 규칙(EndlessSourceRx)을 거치지 않으므로 여기서 본다.
         // 링크 뒤의 .. 는 글자대로 접히지 않아 접기 전 경로도 본다
         if (n.StartsWith('/') && (ReachesDevice(n, quotedClose: true) || ReachesDevice(raw, cwd, quotedClose: true))) return false;
-        if (n.StartsWith('/') && LinuxLocationOk(n) && !ClimbsInKernelFs(raw, cwd) &&
+        if (n.StartsWith('/') && LinuxLocationOk(n, recursive) && !ClimbsInKernelFs(raw, cwd) &&
             !(cwd != null && cwd == _shCwd && ShCwdRetry() is { } retry && ClimbsInKernelFs(raw, retry))) return true;
         return LinuxLogNameRx.IsMatch(n[(n.LastIndexOf('/') + 1)..]);
     }
@@ -464,7 +441,7 @@ public static partial class ReadOnlyCommands
         var cwd = _shCwd;
         foreach (var p in paths)
         {
-            if (!ReadAllowedLinux(p, cwd)) { why = $"파일 내용을 읽는데 허용 위치(로그 · 시스템 정보)가 아님: {p}"; return false; }
+            if (!ReadAllowedLinux(p, cwd, recursive)) { why = $"파일 내용을 읽는데 허용 위치(로그 · 시스템 정보)가 아님: {p}"; return false; }
             if (recursive && !RecursiveAllowedLinux(p, cwd)) { why = $"재귀 검색은 /var/log 하위만: {p}"; return false; }
         }
         return true;

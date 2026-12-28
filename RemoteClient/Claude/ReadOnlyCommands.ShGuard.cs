@@ -395,7 +395,8 @@ public static partial class ReadOnlyCommands
 
     /// <summary>describe 가 환경 변수·ConfigMap 값을 내지 않는 리소스 종류 (이름 · 단수/복수 · 약칭)</summary>
     // storageclass 는 뺐다: Parameters 를 그대로 찍는다 (glusterfs 의 restuserkey 는 비밀번호)
-    // ingress · ingressclass · pv 도 뺐다: 주석(nginx snippet 의 Authorization 헤더)과 FlexVolume · CSI 옵션을 그대로 찍는다. 목록은 kubectl get 으로 본다
+    // ingress · ingressclass · pv 도 뺐다: 주석(nginx snippet 의 Authorization 헤더)과 FlexVolume · CSI 옵션을 그대로 찍는다. 목록은 kubectl get 으로 본다.
+    // service · node · namespace 의 주석도 그대로 나오지만 아주 흔한 조회라 두고 한계로 적었다 (docs/guide)
     private static readonly HashSet<string> KubectlDescribeKinds = new(StringComparer.Ordinal)
     {
         "node", "nodes", "no", "namespace", "namespaces", "ns", "service", "services", "svc",
@@ -404,11 +405,6 @@ public static partial class ReadOnlyCommands
         "networkpolicy", "networkpolicies", "netpol", "resourcequota", "resourcequotas", "quota", "limitrange", "limitranges", "limits",
         "poddisruptionbudget", "poddisruptionbudgets", "pdb", "horizontalpodautoscaler", "horizontalpodautoscalers", "hpa",
         "priorityclass", "priorityclasses", "pc",
-    };
-
-    private static readonly HashSet<string> KubectlDescribeValueOpts = new(StringComparer.Ordinal)
-    {
-        "-n", "--namespace", "-l", "--selector", "--context", "--cluster", "--user", "--chunk-size", "--field-selector", "--request-timeout", "-v", "--v",
     };
 
     /// <summary>종류 뒤에 적은 판 · 그룹 (svc.v1 · hpa.v2.autoscaling). 다른 그룹의 같은 이름(Knative 의 services.serving.knative.dev)은 spec 의 환경 변수까지 나온다</summary>
@@ -422,26 +418,43 @@ public static partial class ReadOnlyCommands
     }
 
     /// <summary>
-    /// kubectl describe 는 허용한 리소스 종류만: 첫 위치 인자가 종류(쉼표 목록 · 종류.그룹)이거나, 모든 위치 인자가 종류/이름 꼴. 이름에는 , · / 가 없어야 한다
+    /// kubectl get 의 기본 표에 비밀이 없는 내장 종류 (단수 · 복수 · 약칭) 와 묶음 all. 표의 칸은 서버가 정하므로 모르는 종류(CRD · 집계 API)는 승인 창으로 —
+    /// OpenShift 의 oauthclients 는 SECRET 칸, Harvester 의 settings 는 VALUE 칸(TLS 개인키)에 값이 그대로 나온다
     /// </summary>
-    private static bool KubectlDescribeOk(List<string> a, int from)
+    private static readonly HashSet<string> KubectlGetKinds = new(S(
+        "all pod pods po service services svc node nodes no namespace namespaces ns event events ev endpoints ep endpointslice endpointslices " +
+        "configmap configmaps cm serviceaccount serviceaccounts sa persistentvolume persistentvolumes pv persistentvolumeclaim persistentvolumeclaims pvc " +
+        "replicationcontroller replicationcontrollers rc resourcequota resourcequotas quota limitrange limitranges limits componentstatus componentstatuses cs podtemplate podtemplates " +
+        "deployment deployments deploy replicaset replicasets rs statefulset statefulsets sts daemonset daemonsets ds controllerrevision controllerrevisions " +
+        "job jobs cronjob cronjobs cj horizontalpodautoscaler horizontalpodautoscalers hpa poddisruptionbudget poddisruptionbudgets pdb " +
+        "ingress ingresses ing ingressclass ingressclasses networkpolicy networkpolicies netpol role roles rolebinding rolebindings clusterrole clusterroles " +
+        "clusterrolebinding clusterrolebindings storageclass storageclasses sc volumeattachment volumeattachments csidriver csidrivers csinode csinodes " +
+        "csistoragecapacity csistoragecapacities priorityclass priorityclasses pc runtimeclass runtimeclasses lease leases " +
+        "customresourcedefinition customresourcedefinitions crd crds apiservice apiservices certificatesigningrequest certificatesigningrequests csr " +
+        "validatingwebhookconfiguration validatingwebhookconfigurations mutatingwebhookconfiguration mutatingwebhookconfigurations " +
+        "validatingadmissionpolicy validatingadmissionpolicies validatingadmissionpolicybinding validatingadmissionpolicybindings " +
+        "flowschema flowschemas prioritylevelconfiguration prioritylevelconfigurations"), StringComparer.Ordinal);
+
+    /// <summary>get 에 적을 수 있는 내장 그룹 (deployments.apps · ing.v1.networking.k8s.io). 다른 그룹의 같은 이름은 다른 종류다 (services.serving.knative.dev)</summary>
+    private static readonly Regex KubectlGetGroupRx = new(@"^(?:v[0-9][a-z0-9]*(?:\.|\z))?(?:apps|batch|policy|autoscaling|extensions|" +
+        @"(?:networking|rbac\.authorization|storage|scheduling|coordination|discovery|events|node|admissionregistration|apiextensions|apiregistration|certificates|" +
+        @"flowcontrol\.apiserver|metrics)\.k8s\.io)?\z", RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
+    private static bool KubectlGetKindOk(string kind)
     {
-        var pos = new List<string>();
-        for (var k = from; k < a.Count; k++)
-        {
-            var x = a[k];
-            if (x.StartsWith('-'))
-            {
-                var nm = KubectlArgs.LongName(x);
-                if (!nm.Contains('=') && KubectlDescribeValueOpts.Contains(x.StartsWith("--", StringComparison.Ordinal) ? nm : x)) k++;
-                continue;
-            }
-            pos.Add(x);
-        }
-        if (pos.Count == 0) return false;
-        if (pos[0].Contains('/')) return pos.All(p => p.Split('/').Length == 2 && p.Split('/')[1].Length > 0 && !p.Contains(',') && KubectlDescribeKindOk(p.Split('/')[0]));
-        var kinds = pos[0].Split(',');
-        if (!kinds.All(k => k.Length > 0 && KubectlDescribeKindOk(k))) return false;
-        return pos.Skip(1).All(n => !n.Contains(',') && !n.Contains('/'));
+        var parts = kind.ToLowerInvariant().Split('.', 2);
+        return KubectlGetKinds.Contains(parts[0]) && (parts.Length == 1 || KubectlGetGroupRx.IsMatch(parts[1]));
+    }
+
+    /// <summary>
+    /// kubectl get · describe 는 허용한 리소스 종류만: 첫 위치 인자가 종류(쉼표 목록 · 종류.그룹)이거나, 모든 위치 인자가 종류/이름 꼴. 이름에는 , · / 가 없어야 한다.
+    /// operands 는 ShOptionsOk 가 옵션 값을 뗀 낱말이고 맨 앞이 하위 명령이다
+    /// </summary>
+    private static bool KubectlKindsOk(List<string> operands, string sub, Func<string, bool> kindOk)
+    {
+        if (operands.Count < 2 || operands[0] != sub) return false;
+        var pos = operands.Skip(1).ToList();
+        if (pos[0].Contains('/')) return pos.All(p => p.Split('/').Length == 2 && p.Split('/')[1].Length > 0 && !p.Contains(',') && kindOk(p.Split('/')[0]));
+        return pos[0].Split(',').All(kindOk) && pos.Skip(1).All(n => !n.Contains(',') && !n.Contains('/'));
     }
 }

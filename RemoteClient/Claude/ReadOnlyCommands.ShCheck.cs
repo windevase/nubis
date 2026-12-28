@@ -11,6 +11,9 @@ public static partial class ReadOnlyCommands
     private static readonly Regex ShRegexEscapeRx = new(@"\\[|\[\].()sdw]", RegexOptions.CultureInvariant | RegexOptions.Compiled);
     private static readonly Regex ShNotEqualRx = new(@"(?<=[A-Za-z0-9_])!=", RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
+    /// <summary>지금 보는 구간의 명령을 시스템 폴더의 경로로 적었다 (/usr/bin/which)</summary>
+    [ThreadStatic] private static bool _shByPath;
+
     private static bool CheckSh(string command, out string reason)
     {
         reason = "";
@@ -81,7 +84,8 @@ public static partial class ReadOnlyCommands
                 if (t.Count == 0) { reason = "명령 없음"; return false; }
                 if (t[0].Text.Contains('=')) { reason = "환경변수 지정"; return false; }
                 var cmd = t[0].Text;
-                if (cmd.Contains('/'))
+                _shByPath = cmd.Contains('/');
+                if (_shByPath)
                 {
                     var dir = SafeBinDirs.FirstOrDefault(d => cmd.StartsWith(d, StringComparison.Ordinal));
                     if (dir == null || cmd.Contains("..") || cmd[dir.Length..].Contains('/')) { reason = $"시스템 폴더 밖의 실행 파일: {cmd}"; return false; }

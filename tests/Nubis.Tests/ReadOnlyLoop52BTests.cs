@@ -47,9 +47,9 @@ public class ReadOnlyLoop52BTests
     [InlineData("dnf --verbose repolist")]
     [InlineData("dnf -qv repolist")]
     [InlineData("dnf -Cv repolist all")]
-    [InlineData("yum repolist all -v")]
+    [InlineData("yum -C repolist all -v")]
     [InlineData("yum -v repolist")]
-    [InlineData("sudo yum repolist --verbose")]
+    [InlineData("sudo yum -C repolist --verbose")]
     public void 저장소_주소를_내는_자세히_보기는_승인_창(string cmd) => Assert.False(Sh(cmd), cmd);
 
     /// <summary>원래도 승인 창이던 꼴이 그대로인지</summary>
@@ -73,10 +73,10 @@ public class ReadOnlyLoop52BTests
 
     [Theory]
     [InlineData("dnf repolist")]
-    [InlineData("yum repolist all")]
+    [InlineData("yum -C repolist all")]
     [InlineData("dnf -q repolist --enabled")]
     [InlineData("dnf list installed")]
-    [InlineData("yum info nginx")]
+    [InlineData("yum -C info nginx")]
     [InlineData("dnf history")]
     public void dnf_의_흔한_조회는_그대로_자동(string cmd) => Assert.True(Sh(cmd), cmd);
 
