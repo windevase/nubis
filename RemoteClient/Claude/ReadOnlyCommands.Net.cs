@@ -127,6 +127,12 @@ public static partial class ReadOnlyCommands
 
     private static readonly Regex StatValueRx = new(@"^[A-Za-z0-9_,.:/%=+-]+\z", RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
+    /// <summary>top -o -%MEM (거꾸로 정렬)</summary>
+    private static readonly Regex TopSortRx = new(@"^-%[A-Z]+\z", RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
+    /// <summary>sar -s · -e 의 시각. 판에 따라 값이 선택이라 수만 적으면 간격으로 읽혀 끝나지 않을 수 있다</summary>
+    private static readonly Regex SarTimeRx = new(@"^[0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?\z", RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
     /// <summary>
     /// top: 배치 모드(-b)이고 반복 횟수(-n N, 1~10)가 있어야 끝난다. 지연(-d)은 ≤10초. 값 받는 옵션 -p -u -U -o -O -e -E 만 더 허용, 긴 옵션 · 위치 인자 거부
     /// </summary>
@@ -150,7 +156,7 @@ public static partial class ReadOnlyCommands
                 else return false;
                 if (c == 'n') { if (!PositiveAtMost(val, 10)) return false; counted = true; }
                 else if (c == 'd') { if (!DecimalAtMost(val, 10)) return false; }
-                else if (!StatValueRx.IsMatch(val)) return false;
+                else if (!StatValueRx.IsMatch(val) || (val[0] == '-' && !(c == 'o' && TopSortRx.IsMatch(val)))) return false;   // -O 처럼 값을 받는지가 판마다 다른 옵션이 뒤의 옵션을 숨기지 못하게
                 break;
             }
         }
@@ -202,7 +208,7 @@ public static partial class ReadOnlyCommands
                 if (k + 1 < x.Length) val = x[(k + 1)..];
                 else if (i + 1 < a.Count) val = a[++i];
                 else return false;
-                if (!StatValueRx.IsMatch(val) || val[0] == '-') return false;
+                if (!StatValueRx.IsMatch(val) || val[0] == '-' || (cmd == "sar" && c is 's' or 'e' && !SarTimeRx.IsMatch(val))) return false;
                 break;
             }
         }

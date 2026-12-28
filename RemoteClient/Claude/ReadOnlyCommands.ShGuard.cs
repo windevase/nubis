@@ -1,4 +1,4 @@
-// sh 판정 보조 (8차 5회) — 구간 구분자 · cd 신뢰 · /dev 대상 · 표준 입력 대기 · 리디렉션 낱말 · file · findmnt · kubectl describe 허용 목록
+// sh 판정 보조 (8차 5회) — 구간 구분자 · cd 신뢰 · /dev 대상 · 표준 입력 대기 · 리디렉션 낱말 · kubectl describe 허용 목록
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -373,73 +373,6 @@ public static partial class ReadOnlyCommands
         if (cmd == "diff") return operands.Contains("-");
         if (cmd == "cmp") return operands.Count < 2 || operands.Contains("-");
         return operands.Count == 0 || operands.All(o => o == "-");
-    }
-
-    // ================================================================ file · findmnt
-
-    private static readonly HashSet<string> FileLongOk = new(StringComparer.Ordinal)
-    {
-        "--mime", "--mime-type", "--mime-encoding", "--brief", "--dereference", "--no-dereference", "--uncompress", "--special-files", "--keep-going",
-    };
-
-    /// <summary>
-    /// file: 옵션 허용 목록 (-b -i -L -h -z -s -k 와 위의 긴 옵션 정확한 이름). -m/--magic-file/-M 은 지정한 파일을 매직 파일로 읽고,
-    /// -f/--files-from 은 파일 목록을 읽고, -C 는 컴파일 파일을 쓴다. '-' 는 표준 입력
-    /// </summary>
-    private static bool ShFileOk(List<string> a)
-    {
-        foreach (var x in a)
-        {
-            if (x == "-") return false;
-            if (x.Length < 2 || x[0] != '-') continue;
-            if (x[1] == '-') { if (!FileLongOk.Contains(x)) return false; continue; }
-            if (x.Skip(1).Any(c => "biLhzsk".IndexOf(c) < 0)) return false;
-        }
-        return true;
-    }
-
-    private static readonly HashSet<string> FindmntLongFlag = new(StringComparer.Ordinal)
-    {
-        "all", "ascii", "bytes", "nocanonicalize", "canonicalize", "df", "evaluate", "first-only", "invert", "json", "list", "noheadings",
-        "output-all", "pairs", "raw", "submounts", "uniq", "notruncate", "nofsroot", "shadowed", "kernel", "real", "pseudo",
-    };
-
-    private static readonly HashSet<string> FindmntLongValue = new(StringComparer.Ordinal)
-    {
-        "direction", "options", "output", "source", "target", "types", "task",
-    };
-
-    /// <summary>
-    /// findmnt: 옵션 허용 목록. -p/--poll 은 마운트 변경을 끝없이 지켜보고, -F/--tab-file · -s/--fstab · -m/--mtab 는 지정/기본 파일을 읽으며
-    /// -x/--verify · -w/--timeout 등은 쓰지 않는다. 긴 옵션은 정확한 이름만
-    /// </summary>
-    private static bool ShFindmntOk(List<string> a)
-    {
-        const string flags = "AabCcDefiJlnPrRUuvyk";
-        const string values = "dOoSTtN";
-        for (var i = 0; i < a.Count; i++)
-        {
-            var x = a[i];
-            if (x.Length < 2 || x[0] != '-') continue;
-            if (x[1] == '-')
-            {
-                var eq = x.IndexOf('=');
-                var name = eq < 0 ? x[2..] : x[2..eq];
-                if (FindmntLongFlag.Contains(name)) { if (eq >= 0) return false; continue; }
-                if (!FindmntLongValue.Contains(name)) return false;
-                if (eq < 0) { if (i + 1 >= a.Count) return false; i++; }
-                continue;
-            }
-            for (var k = 1; k < x.Length; k++)
-            {
-                var c = x[k];
-                if (flags.IndexOf(c) >= 0) continue;
-                if (values.IndexOf(c) < 0) return false;
-                if (k == x.Length - 1) { if (i + 1 >= a.Count) return false; i++; }   // 나머지가 없으면 다음 낱말이 값 (있으면 그게 값)
-                break;
-            }
-        }
-        return true;
     }
 
     // ================================================================ kubectl describe (허용 목록)

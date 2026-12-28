@@ -79,23 +79,20 @@ public static partial class ReadOnlyCommands
         return targets <= 1;
     }
 
-    /// <summary>getent: 비밀번호 해시 표는 거부, hosts · ahosts* · networks 는 이름을 DNS 로 푼다 → 대상은 NetTargetOk 만</summary>
-    private static bool ShGetentOk(List<string> a)
+    /// <summary>
+    /// getent -s 의 이름 서비스 (앞에 표이름: 가능). glibc 는 libnss_이름.so 를 여는데 이름의 / 를 거르지 않아 -s a/b 는 현재 폴더의 라이브러리를 실행한다.
+    /// hesiod 는 어떤 표든 이름을 DNS 로 물어서 뺐다
+    /// </summary>
+    private static readonly Regex NssServiceRx = new(
+        @"^(?:[a-z]+:)?(?:files|compat|db|dns|sss|systemd|ldap|nis|nisplus|winbind|wins|myhostname|mymachines|resolve|altfiles|extrausers|cache|mdns[46]?(?:_minimal)?)\z", ReadOpts);
+
+    /// <summary>getent: 비밀번호 해시 표는 거부, hosts · ahosts* · networks 는 이름을 DNS 로 푼다 → 대상은 NetTargetOk 만. words 는 표 이름과 찾을 이름들</summary>
+    private static bool ShGetentOk(List<string> a, List<string> words)
     {
+        if (!OptionValues(a, "s", "", "service").All(NssServiceRx.IsMatch)) return false;
         if (a.Any(x => x.Equals("shadow", StringComparison.OrdinalIgnoreCase) || x.Equals("gshadow", StringComparison.OrdinalIgnoreCase))) return false;
         bool ResolvesNames(string x) => x is "hosts" or "ahosts" or "ahostsv4" or "ahostsv6" or "networks";
-        return !a.Any(ResolvesNames) || a.All(x => x.StartsWith('-') || ResolvesNames(x) || NetTargetOk(x));
-    }
-
-    /// <summary>arp: 위치 인자(호스트)는 이름을 풀 수 있다. -i · -H · -t 는 다음 낱말이 값</summary>
-    private static bool ShArpTargetsOk(List<string> a)
-    {
-        for (var i = 0; i < a.Count; i++)
-        {
-            if (a[i].StartsWith('-')) { if (IsShortOpt(a[i]) && a[i][^1] is 'i' or 'H' or 't') i++; continue; }
-            if (!NetTargetOk(a[i])) return false;
-        }
-        return true;
+        return !words.Any(ResolvesNames) || words.All(x => ResolvesNames(x) || NetTargetOk(x));
     }
 
     /// <summary>lsof -i [프로토콜]@호스트[:포트]: 호스트 이름을 푼다</summary>
@@ -108,9 +105,9 @@ public static partial class ReadOnlyCommands
     private static readonly Regex SsHostWordRx = new(@"(?:^|[\s(!&|])(?:dst|src)\b[\s=!]*([^\s()]*)", ReadOpts);
 
     /// <summary>ss 의 필터(dst · src 호스트)는 이름을 푼다. 그 자리의 낱말과, 점이 든 이름 모양의 낱말은 NetTargetOk 만</summary>
-    private static bool ShSsTargetsOk(List<string> a)
+    private static bool ShSsTargetsOk(List<string> words)
     {
-        var filter = string.Join(' ', a.Where(x => !x.StartsWith('-')));
+        var filter = string.Join(' ', words);
         if (SsHostWordRx.Matches(filter).Any(m => !SocketHostOk(m.Groups[1].Value))) return false;
         return filter.Split(new[] { ' ', '\t', '(', ')', '=', '!' }, StringSplitOptions.RemoveEmptyEntries)
             .Where(w => w.Contains('.') && w.Any(char.IsAsciiLetter)).All(SocketHostOk);
