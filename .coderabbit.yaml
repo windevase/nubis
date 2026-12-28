@@ -31,7 +31,7 @@ reviews:
     - path: "RemoteClient/Claude/**"
       instructions: |
         앱 안 Claude 가 MCP 로 앱을 조작하는 코드다.
-        - 원격 서버·계정·사용자 데이터에 영향을 주는 도구는 반드시 `AskApprovalAsync`(ApprovalDialog) 승인 + `AuditLog` 기록(승인·거부·완료·실패)을 거쳐야 한다. 예외는 사용자가 켠 `AutoApproveReadOnly` 의 읽기 전용 명령, 그리고 앱이 이 PC 에 연 로컬 포트 포워딩을 닫거나 멈추는 동작뿐이며 둘 다 감사 로그는 남긴다. 실행 단계가 있는 도구는 `McpAudit` 로 시작과 끝(완료·실패·취소·시간 초과)을 승인 방법과 함께 남겨야 한다 — 자동 승인을 "승인 후 취소" 로 적거나 끝 기록이 빠지면 지적한다.
+        - 원격 서버·계정·사용자 데이터에 영향을 주는 도구는 반드시 `AskApprovalAsync`(ApprovalDialog) 승인 + `AuditLog` 기록(승인·거부·완료·실패)을 거쳐야 한다. 예외는 사용자가 켠 `AutoApproveReadOnly` 의 읽기 전용 명령, 그리고 앱이 이 PC 에 연 로컬 포트 포워딩을 닫거나 멈추는 동작뿐이며 둘 다 감사 로그는 남긴다. 실행 단계가 있는 새 도구는 `McpAudit` 로 시작과 끝(완료·실패·취소·시간 초과)을 승인 방법과 함께 남겨야 한다(`run_command` 는 같은 형식을 `AuditLog` 로 직접 적고, `open_session`·`connect_hosts`·`test_connection` 도 `AuditLog` 를 직접 부른다 — 이것만으로는 위반이 아니다) — 자동 승인을 "승인 후 취소" 로 적거나 끝 기록이 빠지면 지적한다.
         - 도구 결과·감사 로그·예외 메시지에 비밀번호·키·토큰·kubeconfig 내용이 들어가면 안 된다.
         - 승인 창에 보이는 값(이름·주소·경로)은 보이지 않는 문자·양방향 문자를 드러내야 한다(`McpHelpers.VisibleControlChars` 등).
         - `ReadOnlyCommands` 허용 목록을 넓히면 쓰기 하위 명령·옵션을 막는지와 `ReadOnlyCommandTests` 반례 추가 여부를 본다. 확실하지 않으면 false 여야 한다.
