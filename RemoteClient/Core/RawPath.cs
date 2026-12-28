@@ -8,7 +8,7 @@ namespace Nubis;
 /// <summary>
 /// 보통 경로로 적으면 Windows 가 다른 것을 여는 이름: 끝의 점 · 공백은 떼고(evil. → evil), nul 같은 장치 이름은 장치를 연다. 폴더 목록에는 그대로 나오고
 /// \\?\ 를 붙이면 열리며, claude CLI 도 그렇게 읽는다 — 붙이지 않고 다시 물으면 "없음" 이 되어 점검을 조용히 지나간다.
-/// 폴더를 훑어 얻은 이름은 <see cref="Child"/>, 링크를 푼 경로는 <see cref="Exact"/> 를 거친다. 보통 이름의 경로는 바꾸지 않는다
+/// 폴더를 훑어 얻은 이름은 <see cref="Child"/>, 링크를 푼 경로와 경로를 조각에서 자른 것(상위 폴더)은 <see cref="Exact"/> 를 거친다. 보통 이름의 경로는 바꾸지 않는다
 /// </summary>
 internal static class RawPath
 {
@@ -29,6 +29,18 @@ internal static class RawPath
         var full = new char[probe.Length + 1];
         return GetFullPathNameW(probe, (uint)full.Length, full, IntPtr.Zero) != probe.Length || !probe.AsSpan().SequenceEqual(full.AsSpan(0, probe.Length));
     }
+
+    /// <summary>
+    /// 보통 경로로 열어도 적힌 이름을 모두 그대로 지나가는지. 가운데 이름은 끝의 공백과 점 두 개 이상을 떼지 않으므로("C:\p \f" 는 정말로 "p " 안의 f)
+    /// 마지막 이름보다 느슨하다 — 점 하나는 가운데에서도 뗀다("a.\f" → "a\f"). 디스크를 보지 않는다
+    /// </summary>
+    internal static bool OpensAsTyped(string path)
+    {
+        var parts = path.TrimEnd('\\', '/').Split('\\', '/');
+        return !IsOddName(parts[^1]) && !parts[..^1].Any(p => IsOddName(p) && !StaysAsParent(p));
+    }
+
+    private static bool StaysAsParent(string name) => $@"C:\x\{name}\x" is var probe && Full(probe).Equals(probe, StringComparison.Ordinal);
 
     /// <summary>
     /// Path.GetFullPath 와 같되 <b>디스크를 보지 않는다</b>. .NET 은 결과에 ~ 가 하나라도 있으면(a~b 도) 긴 이름을 찾으려고 그 경로를 연다 —
@@ -60,7 +72,7 @@ internal static class RawPath
     /// <summary>폴더를 훑어 얻은 항목의 경로</summary>
     internal static string Child(string dir, string name) => Path.Combine(dir, name) is var path && IsOddName(name) ? WithPrefix(path) : path;
 
-    /// <summary>적힌 그대로인 절대 경로(링크 대상 · 최종 경로) → 그대로 열리는 경로</summary>
+    /// <summary>적힌 그대로인 절대 경로(링크 대상 · 최종 경로 · 정리한 경로의 상위 폴더) → 그대로 열리는 경로</summary>
     internal static string Exact(string path) => path.Split('\\').Any(IsOddName) ? WithPrefix(path) : path;
 
     /// <summary>\\?\ 를 스스로 붙이지 않는 API(권한 읽기 · CreateFile)에 넘길 경로 — 긴 경로를 열지 못하면 "권한을 읽을 수 없음" 이 된다</summary>
@@ -75,6 +87,7 @@ internal static class RawPath
     }
 
     private static string WithPrefix(string path) =>
-        path.StartsWith(Prefix, StringComparison.Ordinal) || path.StartsWith(@"\\.\", StringComparison.Ordinal) ? path
+        path.StartsWith(Prefix, StringComparison.Ordinal) ? path
+        : path.StartsWith(@"\\.\", StringComparison.Ordinal) ? path.Length > 5 && path[5] == ':' ? Prefix + path[4..] : path   // \\.\C:\ 는 이름을 그대로 열지 않는다
         : path.StartsWith(@"\\", StringComparison.Ordinal) ? UncPrefix + path[2..] : Prefix + path;
 }

@@ -34,7 +34,9 @@ public partial class SftpPanel
         foreach (var p in localPaths)
         {
             ct.ThrowIfCancellationRequested();
-            if (p.Split('\\', '/').Any(RawPath.IsOddName)) { skipped++; continue; }   // 고른 것이 아니라 끝 점을 뗀 이름의 항목이 올라간다
+            if (!RawPath.OpensAsTyped(p)) { skipped++; continue; }   // 고른 것이 아니라 끝 점을 뗀 이름의 항목이 올라간다
+            // 가운데 이름이 공백으로 끝나면 탐색기가 보여 준 옆의 폴더와 다른 곳일 수 있다 — 그것이 네트워크로 가는 링크면 접속하지 않는다
+            if (p.Split('\\', '/').Any(RawPath.IsOddName) && NetworkLinkGuard.NetworkTarget(RawPath.Full(p)) != null) { skipped++; continue; }
             var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(p));
             var name = Path.GetFileName(full);
             // 드라이브 루트(C:\)는 이름이 비어 대상 폴더에 드라이브 전체가 풀려 올라간다 — 받지 않는다

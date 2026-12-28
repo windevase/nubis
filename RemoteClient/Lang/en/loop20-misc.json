@@ -3,5 +3,6 @@
   "열지 않아 확인하지 못한 플러그인 폴더 (settings.json 의 env):": "Plugin folders not opened or checked (env in settings.json):",
   "서버가 명령을 실행할 때 안내문을 함께 출력해 sudo 로 SFTP 를 열 수 없습니다. 서버의 PAM 안내문이나 셸 시작 파일(.bashrc 등)의 출력을 확인하세요.": "SFTP can't be opened through sudo because the server prints extra text when it runs a command. Check the server for PAM messages or output from shell startup files such as .bashrc.",
   "서버가 계정을 잠가 두어 sudo 비밀번호를 확인하지 못했습니다.": "The sudo password could not be checked because the server has locked the account.",
+  "서버의 계정이나 비밀번호가 만료되어 sudo 를 쓸 수 없습니다. 터미널에서 비밀번호를 바꾸거나 서버 관리자에게 문의하세요.": "sudo cannot be used because the account or password on the server has expired. Change the password in the terminal or contact the server administrator.",
   "서버가 제때 응답하지 않아 sudo 로 SFTP 를 열지 못했습니다.": "SFTP could not be opened through sudo because the server did not respond in time."
 }

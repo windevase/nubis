@@ -73,7 +73,18 @@ public static class SudoSftp
         stderr.Contains("비밀번호가 필요", StringComparison.Ordinal) || stderr.Contains("암호가 필요", StringComparison.Ordinal);
 
     /// <summary>sudo 비밀번호가 틀려서 실패했나 (그 외 사유는 다른 비밀번호로 다시 해도 소용없음)</summary>
-    public static bool IsWrongPassword(string stderr) =>
+    public static bool IsWrongPassword(string stderr) => SaysWrongPassword(stderr) && !IsExpired(stderr);
+
+    /// <summary>"password is expired" · "Password expired" · "Account expired" · "unable to change expired password". "will expire" 같은 예고는 만료된 것이 아니다</summary>
+    private static readonly Regex ExpiredNotice = new(@"\b(?:password|account) (?:(?:is|has) )?expired\b|\bexpired password\b|(?:비밀번호|암호|계정)[가이] 만료", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    /// <summary>
+    /// 비밀번호는 맞았는데 계정이나 비밀번호가 만료되어 실패했나 — sudo 는 비밀번호를 확인한 뒤에 만료를 본다. 안내가 "…expired, reset your password and try again" 이라
+    /// 틀린 것으로 보이기 쉽다. 틀렸다는 글이 먼저 나왔으면 틀린 비밀번호다
+    /// </summary>
+    internal static bool IsExpired(string stderr) => ExpiredNotice.Match(stderr) is { Success: true } m && !SaysWrongPassword(stderr[..m.Index]);
+
+    private static bool SaysWrongPassword(string stderr) =>
         stderr.Contains("incorrect password", StringComparison.OrdinalIgnoreCase) ||
         stderr.Contains("authentication failed", StringComparison.OrdinalIgnoreCase) ||
         stderr.Contains("try again", StringComparison.OrdinalIgnoreCase) ||
@@ -119,6 +130,7 @@ public static class SudoSftp
         if (s.Contains("must have a tty", StringComparison.OrdinalIgnoreCase) || s.Contains("requiretty", StringComparison.OrdinalIgnoreCase))
             return L.T("서버의 sudo 설정(requiretty)이 터미널 없는 실행을 막고 있습니다.");
         if (IsLocked(s, stdout)) return L.T("서버가 계정을 잠가 두어 sudo 비밀번호를 확인하지 못했습니다.");
+        if (IsExpired(s)) return L.T("서버의 계정이나 비밀번호가 만료되어 sudo 를 쓸 수 없습니다. 터미널에서 비밀번호를 바꾸거나 서버 관리자에게 문의하세요.");
         if (IsWrongPassword(s)) return L.T("sudo 비밀번호가 틀렸습니다.");
         if (s.Contains("unknown user", StringComparison.OrdinalIgnoreCase))
             return L.T("서버에 없는 사용자입니다.");
@@ -158,7 +170,7 @@ public static class SudoSftp
         None,
         /// <summary>통과한 적이 있다</summary>
         Passed,
-        /// <summary>맞는지 모른다: 답이 없었거나, 계정이 잠겨 있었거나, 통과했던 것이 거절됐다(글 없이 잠긴 계정). 자동으로는 다시 보내지 않고, 사용자가 직접 입력하면 보낸다</summary>
+        /// <summary>맞는지 모른다: 답이 없었거나, 계정이 잠겨 있었거나, 계정 · 비밀번호가 만료됐거나, 통과했던 것이 거절됐다(글 없이 잠긴 계정). 자동으로는 다시 보내지 않고, 사용자가 직접 입력하면 보낸다</summary>
         Unsure,
         /// <summary>틀렸다 — 누가 부르든 다시 보내지 않는다</summary>
         Refused,
@@ -174,7 +186,7 @@ public static class SudoSftp
         public Attempt this[string key] => _seen.GetValueOrDefault(key);
         public void Passed(string key) { _seen[key] = Attempt.Passed; _passed.Add(key); }
         public void Refused(string key) => _seen[key] = _passed.Contains(key) ? Attempt.Unsure : Attempt.Refused;
-        /// <summary>맞는지 확인하지 못했다(답이 없음 · 잠긴 계정) — 통과한 적이 있는 비밀번호면 그대로 둔다</summary>
+        /// <summary>맞는지 확인하지 못했다(답이 없음 · 잠긴 계정 · 만료) — 통과한 적이 있는 비밀번호면 그대로 둔다</summary>
         public void Unanswered(string key) { if (this[key] == Attempt.None) _seen[key] = Attempt.Unsure; }
     }
 
@@ -197,7 +209,7 @@ public static class SudoSftp
             {
                 var r = on.Check(server, password);
                 if (r.Exit == 0) attempts.Passed(key);
-                else if (IsLocked(r.Error, r.Output)) attempts.Unanswered(key);   // 잠긴 동안의 시도도 실패로 세는 서버가 있다 — 자동으로 되풀이하지 않는다
+                else if (IsLocked(r.Error, r.Output) || IsExpired(r.Error)) attempts.Unanswered(key);   // 잠긴 동안의 시도도 실패로 세는 서버가 있다 — 자동으로 되풀이하지 않는다
                 else if (IsWrongPassword(r.Error)) attempts.Refused(key);
                 return (r, before);
             }

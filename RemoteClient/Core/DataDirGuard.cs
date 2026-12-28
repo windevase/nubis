@@ -332,7 +332,8 @@ internal static class DataDirGuard
         var top = PreparedAbove(key).Select(r => r.Length).DefaultIfEmpty().Min();
         for (var d = Path.GetDirectoryName(key); !string.IsNullOrEmpty(d) && d.Length >= top; d = Path.GetDirectoryName(d))
         {
-            if (Directory.Exists(d) && CanOthersWrite(d)) yield return d;
+            var dir = RawPath.Exact(d);   // 잘라 낸 상위 폴더의 끝 공백을 떼고 옆의 폴더를 보지 않게
+            if (Directory.Exists(dir) && CanOthersWrite(dir)) yield return dir;
             if (top == 0) break;   // 준비한 데이터 폴더 밖 — 바로 위 폴더만
         }
     }

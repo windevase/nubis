@@ -18,6 +18,8 @@ internal static class NetworkLinkGuard
     /// <summary>
     /// fullPath(드라이브 절대 경로, \\?\ 가 붙어도 됨)가 링크를 거쳐 네트워크로 이어지면 그 네트워크 경로, 아니면 null.
     /// 루트부터 한 조각씩 보므로 앞 조각이 로컬로 확인된 뒤에만 다음 조각을 본다.
+    /// 조각은 전체 경로를 열 때와 같은 이름으로 묻는다(<see cref="Literal"/>): Windows 는 "C:\x\L \f" 의 "L " 를 그대로 지나가지만, 거기까지 자른 "C:\x\L " 를 따로 물으면
+    /// 끝 공백을 떼고 옆의 "L" 을 본다 — 링크를 놓치고, 다음 조각을 묻다가 그 링크를 따라 접속하게 된다.
     /// linkTarget = 그 경로 자체가 링크면 대상, 아니면 null (테스트에서 바꿔 끼움)
     /// </summary>
     /// <param name="links">지나온 링크의 경로를 넣을 목록 (볼륨 마운트 지점 포함)</param>
@@ -25,7 +27,7 @@ internal static class NetworkLinkGuard
     public static string? NetworkTarget(string fullPath, Func<string, string?>? linkTarget = null, ICollection<string>? links = null, Func<string, bool>? enter = null)
     {
         linkTarget ??= p => CheckMemo.Link(p, ReadLink);
-        var path = OnDrive(fullPath);
+        var path = Literal(fullPath);
         var crossed = new List<Crossed>();
         for (var hop = 0; hop <= MaxHops; hop++)
         {
@@ -65,6 +67,13 @@ internal static class NetworkLinkGuard
             path = next;
         }
         return null;
+    }
+
+    /// <summary>경로를 Windows 가 여는 대로 정리한 뒤, 어느 조각에서 잘라 물어도 같은 이름을 가리키는 표기로 바꾼다 (보통 이름만 있으면 접두어를 붙이지 않는다). 드라이브 경로가 아니면 그대로</summary>
+    private static string Literal(string path)
+    {
+        if (IsVolume(path)) return RawPath.Exact(OnDrive(path));   // 볼륨 경로의 이름은 이미 적힌 그대로다
+        return RootLength(path) == 0 ? path : RawPath.Exact(RawPath.Full(path));
     }
 
     /// <summary>절대 대상으로 간 링크. Rest 는 그때 링크 뒤에 남아 있던 경로 — 그 뒤에 푼 경로도 이것으로 끝난다</summary>

@@ -161,7 +161,7 @@ public static class ClaudeGuard
         // 작업 폴더의 모든 상위 폴더에서도 지침을 읽는다 (C:\Users\나\CLAUDE.md 등) — 데이터 폴더와 그 위. 링크를 거치면 실제 경로 쪽도 (PathVariants)
         foreach (var dir in new[] { dataDir, rootDir }.OfType<string>().SelectMany(d => PathVariants(d).Prepend(Path.GetFullPath(d))).Concat(realWorks))
             for (var d = Path.GetDirectoryName(dir.TrimEnd('\\')); !string.IsNullOrEmpty(d); d = Path.GetDirectoryName(d))
-                if (ToRulePath(d) is { } above) AddParentInstructions(rules, above);
+                if (ToRulePath(RawPath.Exact(d)) is { } above) AddParentInstructions(rules, above);
         // 데이터 폴더가 열려 있었다는 기록 — 지우면 심어 둔 설정·지침을 다음 실행이 의심하지 않는다. 폴더가 아직 없을 수 있어 8.3 짧은 이름은 상위 폴더로 구한다
         foreach (var dir in PathVariants(ExistingParent(DataDirTrust.StoreDir, out var below)).Select(v => Path.Combine(v, below)).Prepend(DataDirTrust.StoreDir))
             if (ToRulePath(dir) is { } trust && !rules.Contains($"Edit({trust}/**)")) rules.Add($"Edit({trust}/**)");
@@ -294,7 +294,7 @@ public static class ClaudeGuard
     /// <summary>path 자신이나 있는 가장 가까운 상위 폴더와, 거기서부터의 나머지 경로</summary>
     internal static string ExistingParent(string path, out string below)
     {
-        var full = Path.TrimEndingDirectorySeparator(RawPath.Long(path));
+        var full = RawPath.Exact(Path.TrimEndingDirectorySeparator(RawPath.Long(path)));   // 조각마다 잘라 물어도 같은 이름을 보게
         var d = full;
         while (!Directory.Exists(d) && Path.GetDirectoryName(d) is { Length: > 0 } up) d = up;
         below = Path.GetRelativePath(d, full);
