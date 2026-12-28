@@ -75,15 +75,17 @@ function Wait-Analysis([string]$Id) {
     $deadline = (Get-Date).AddMinutes($TimeoutMinutes)
     while ((Get-Date) -lt $deadline) {
         $a = Invoke-Vt GET "$api/analyses/$Id"
-        if ($a.Code -eq 200 -and $a.Body.data.attributes.status -eq "completed") { return }
+        if ($a.Code -eq 200 -and $a.Body.data.attributes.status -eq "completed") { return $true }
         Write-Host "  분석 중... ($($a.Body.data.attributes.status))"
         Start-Sleep 30
     }
-    Write-Warning "  분석이 $TimeoutMinutes 분 안에 끝나지 않았습니다 — 마지막 결과로 보고합니다."
+    Write-Warning "  분석이 $TimeoutMinutes 분 안에 끝나지 않았습니다 — 표에 '미완료' 로 표시합니다 (통계는 이전 분석 결과일 수 있음)."
+    return $false
 }
 
 $rows = @()
 foreach ($file in $Path) {
+    $completed = $true   # 이번 실행에서 분석이 끝났는지 (기존 결과를 그대로 쓰는 경우도 완료로 본다)
     if (-not (Test-Path $file)) { Write-Warning "없는 파일: $file"; continue }
     $sha = (Get-FileHash $file -Algorithm SHA256).Hash.ToLower()
     $size = [math]::Round((Get-Item $file).Length / 1MB, 1)
@@ -92,11 +94,13 @@ foreach ($file in $Path) {
     $f = Invoke-Vt GET "$api/files/$sha"
     if ($f.Code -eq 404) {
         Write-Host "  VT 에 없음 — 업로드"
-        Wait-Analysis (Send-File $file)
+        $completed = Wait-Analysis (Send-File $file)
     } elseif ($f.Code -eq 200 -and $Rescan) {
         Write-Host "  VT 에 있음 — 다시 분석 요청"
         $r = Invoke-Vt POST "$api/files/$sha/analyse"
-        if ($r.Code -eq 200) { Wait-Analysis $r.Body.data.id }
+        # 재분석 요청이 거부됐는데 이전 결과를 새 결과처럼 남기지 않는다
+        if ($r.Code -ne 200) { throw "재분석 요청 실패: HTTP $($r.Code) $($r.Body.error.message) ($file)" }
+        $completed = Wait-Analysis $r.Body.data.id
     } elseif ($f.Code -ne 200) {
         throw "조회 실패: HTTP $($f.Code) $($f.Body.error.message)"
     } else {
@@ -119,21 +123,25 @@ foreach ($file in $Path) {
         File       = $file
         Malicious  = [int]$stats.malicious
         Suspicious = [int]$stats.suspicious
+        Status     = if ($completed) { '완료' } else { '미완료' }
         Undetected = [int]$stats.undetected
         Engines    = ($hits | ForEach-Object { "$($_.engine_name): $($_.result)" }) -join "; "
         Link       = "https://www.virustotal.com/gui/file/$sha"
     }
 }
 
+# 검사한 파일이 하나도 없으면(경로 오타 · 빌드 산출물 없음) 성공으로 끝내지 않는다
+if ($rows.Count -eq 0) { throw "검사한 파일이 없습니다: $($Path -join ', ')" }
+
 Write-Host ""
-$rows | Format-Table File, Malicious, Suspicious, Undetected -AutoSize | Out-String | Write-Host
+$rows | Format-Table File, Status, Malicious, Suspicious, Undetected -AutoSize | Out-String | Write-Host
 
 # GitHub Actions 실행 요약에 표로 남긴다
 if ($env:GITHUB_STEP_SUMMARY) {
-    $md = @("### VirusTotal", "", "| File | Malicious | Suspicious | Undetected | Engines | Report |", "|---|---|---|---|---|---|")
+    $md = @("### VirusTotal", "", "| File | Status | Malicious | Suspicious | Undetected | Engines | Report |", "|---|---|---|---|---|---|---|")
     foreach ($r in $rows) {
         $engines = if ($r.Engines) { $r.Engines.Replace('|', '\|') } else { '-' }
-        $md += "| ``$($r.File)`` | $($r.Malicious) | $($r.Suspicious) | $($r.Undetected) | $engines | [VirusTotal]($($r.Link)) |"
+        $md += "| ``$($r.File)`` | $($r.Status) | $($r.Malicious) | $($r.Suspicious) | $($r.Undetected) | $engines | [VirusTotal]($($r.Link)) |"
     }
     $md -join "`n" | Add-Content -Encoding utf8 $env:GITHUB_STEP_SUMMARY
 }

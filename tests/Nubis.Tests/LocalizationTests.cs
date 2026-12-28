@@ -80,6 +80,15 @@ public class LocalizationTests
     }
 
     [Fact]
+    public void 영어_사전에_소스에서_쓰이지_않는_키가_없다()
+    {
+        // 화면 문구를 바꾸거나 지우면 옛 키가 사전에 남는다 — 옛 문구(예: 지금 동작과 다른 설명)가 번역 목록에 묻히지 않게
+        var used = UsedKeys().Select(k => k.Key).ToHashSet(StringComparer.Ordinal);
+        var unused = L.EnglishTable.Keys.Where(k => !used.Contains(k)).OrderBy(k => k, StringComparer.Ordinal).ToList();
+        Assert.True(unused.Count == 0, $"소스에서 쓰이지 않는 영어 사전 키 {unused.Count}개 (지우거나 L.T 로 감싸세요):\n" + string.Join("\n", unused.Take(50).Select(k => $"\"{k}\"")));
+    }
+
+    [Fact]
     public void 번역의_자리표시자가_원문과_같다()
     {
         var bad = L.EnglishTable.Where(kv => !Holes(kv.Key).SequenceEqual(Holes(kv.Value))).Select(kv => $"\"{kv.Key}\" → \"{kv.Value}\"").ToList();

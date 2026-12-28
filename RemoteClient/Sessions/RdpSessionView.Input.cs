@@ -9,7 +9,7 @@ public sealed partial class RdpSessionView
     private int _sessionGeneration;
 
     /// <summary>지금 연결의 번호 (Connect 마다 바뀜). UI 스레드에서 읽는다</summary>
-    internal int SessionGeneration => _sessionGeneration;
+    public int SessionGeneration => _sessionGeneration;
 
     /// <summary>
     /// 원격 세션에 입력을 보낼 RDP 컨트롤 안의 입력 창. 연결 전·끊김·안내 화면(오버레이) 표시 중·닫힌 탭이면 Zero.

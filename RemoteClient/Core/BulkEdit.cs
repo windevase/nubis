@@ -51,7 +51,7 @@ public sealed class BulkEdit
             if (Port is >= 1 and <= 65535 && h.Port != Port.Value)
             {
                 h.Port = Port.Value;
-                h.ResetDetectedOsOnTargetChange();
+                h.ResetDetectedOsOnTargetChange(h.Address, h.PublicIp);
             }
             if (UsePublicIp != null && h.HasPublicIp && h.UsePublicIp != UsePublicIp.Value)
             {

@@ -28,8 +28,10 @@ public sealed record AdImportOptions(string Domain, string? Server, string? User
 
 /// <summary>
 /// Active Directory(사내 AD · Microsoft Entra Domain Services)의 컴퓨터 개체를 가져온다.
-/// 연결: LDAPS 636 을 먼저 시도하고(인증서는 시스템 기본 검증 — 끄지 않는다), 636 에 닿지 않거나 TLS 가 실패하면
-/// LDAP 389 + Negotiate 서명·암호화로 연결한다. 평문 389 로 단순 바인드(비밀번호 그대로 전송)는 절대 하지 않는다.
+/// 연결: LDAPS 636 만 쓴다 (인증서는 시스템 기본 검증 — 끄지 않는다). 636 에 닿지 않거나 TLS 가 실패해도 389 로 알아서 낮추지 않는다 —
+/// 389 는 서버 인증서가 없어, 636 을 막은 중간자가 DC 행세를 하며 Windows 인증(NTLM)을 받을 수 있다. 대신 무엇을 확인할지 오류로 안내한다.
+/// 사용자가 서버 칸에 "dc:389" 처럼 포트를 직접 적었을 때만 LDAP 389 + Negotiate 서명·암호화로 연결하고 그 사실을 경고로 남긴다.
+/// 평문 389 로 단순 바인드(비밀번호 그대로 전송)는 절대 하지 않는다.
 /// 인증 실패는 다른 포트로 다시 시도하지 않는다 (계정 잠금 방지).
 /// 사용자에게 보이는 오류는 InvalidOperationException(메시지는 번역됨)으로 던진다. 비밀번호는 메시지 · 경고 어디에도 넣지 않는다.
 /// </summary>
@@ -46,7 +48,7 @@ public static partial class ActiveDirectoryImport
     private static readonly string[] Attributes =
         { "name", "dNSHostName", "operatingSystem", "operatingSystemVersion", "description", "distinguishedName" };
 
-    // LDAP 결과 코드: 서버에 닿지 않음 / 연결 오류 (인증 전 단계 — 다른 포트로 넘어가도 안전)
+    // LDAP 결과 코드: 서버에 닿지 않음 / 연결 오류 (인증 전 단계)
     private const int LdapServerDown = 81;
     private const int LdapConnectError = 91;
     private const int LdapInvalidCredentials = 49;
@@ -152,67 +154,70 @@ public static partial class ActiveDirectoryImport
     private static bool IsConnectError(LdapException ex) => ex.ErrorCode is LdapServerDown or LdapConnectError;
 
     /// <summary>
-    /// 연결 · 바인드. 시도 순서: (포트 고정이면 그 포트만) 636 LDAPS → 389 서명·암호화.
-    /// 다음 포트로 넘어가는 경우는 TCP 연결 실패 · TLS 실패(서버 다운 코드)뿐 — 인증 실패는 바로 오류
+    /// 연결 · 바인드. 포트는 하나만 시도한다: 서버 칸에 적은 포트, 없으면 636 (LDAPS).
+    /// 636 · 3269 가 아닌 포트는 서명·암호화 LDAP 로 연결하고 경고를 남긴다. 실패하면 다른 포트로 넘어가지 않고 오류
     /// </summary>
     private static async Task<LdapConnection> ConnectAsync(string host, int? fixedPort, string domain, AdImportOptions o,
         List<string> warnings, CancellationToken ct)
     {
-        var ports = fixedPort is int fp ? new[] { fp } : new[] { 636, 389 };
-        var tlsFailed = false;
-        string? tlsFailedEndpoint = null;
+        ct.ThrowIfCancellationRequested();
+        var port = fixedPort ?? LdapsPort;
+        var ssl = IsSslPort(port);
+        if (!await CanConnectAsync(host, port, ct).ConfigureAwait(false))
+            throw new InvalidOperationException(ConnectFailureMessage(host, port, tlsFailed: false));
 
-        foreach (var port in ports)
+        var conn = Create(host, port, ssl, domain, o);
+        LdapException? err;
+        try
         {
-            ct.ThrowIfCancellationRequested();
-            var ssl = IsSslPort(port);
-            if (!await CanConnectAsync(host, port, ct).ConfigureAwait(false)) continue;
-
-            var conn = Create(host, port, ssl, domain, o);
-            LdapException? err;
-            try
+            err = await Task.Run(() =>
             {
-                err = await Task.Run(() =>
-                {
-                    try { conn.Bind(); return (LdapException?)null; }
-                    catch (LdapException ex) { return ex; }
-                }, ct).ConfigureAwait(false);
-            }
-            catch
-            {
-                conn.Dispose();
-                throw;
-            }
-
-            if (err == null)
-            {
-                if (tlsFailed) warnings.Add(L.T("LDAPS(636) 인증서를 확인하지 못해 LDAP 389(서명 · 암호화)로 연결했습니다."));
-                return conn;
-            }
+                try { conn.Bind(); return (LdapException?)null; }
+                catch (LdapException ex) { return ex; }
+            }, ct).ConfigureAwait(false);
+        }
+        catch
+        {
             conn.Dispose();
-
-            if (IsConnectError(err))
-            {
-                // TCP 는 열렸는데 서버 다운 = 대부분 TLS 핸드셰이크(인증서 신뢰 · 이름 불일치) 실패.
-                // 636 이 응답한 상태에서 389 로 낮추지 않는다 (다운그레이드 방지)
-                if (ssl)
-                {
-                    tlsFailed = true;
-                    tlsFailedEndpoint = host + ":" + port.ToString(CultureInfo.InvariantCulture);
-                    break;
-                }
-                continue;
-            }
-            if (err.ErrorCode == LdapInvalidCredentials)
-                throw new InvalidOperationException(L.T("AD 로그인에 실패했습니다. 사용자 이름과 비밀번호를 확인하세요. (계정 잠금을 막기 위해 다시 시도하지 않았습니다)"), err);
-            throw new InvalidOperationException(L.F("AD 연결에 실패했습니다: {0}", err.Message), err);
+            throw;
         }
 
-        if (tlsFailed)
-            throw new InvalidOperationException(L.F("{0} 의 LDAPS 인증서를 신뢰할 수 없습니다. 도메인 컨트롤러(Entra Domain Services 는 보안 LDAP)의 인증서를 이 PC 가 신뢰하도록 등록하고, 서버 주소를 인증서 이름과 같게 입력하세요.", tlsFailedEndpoint));
-        if (fixedPort is int only)
-            throw new InvalidOperationException(L.F("AD 서버 {0} 에 연결할 수 없습니다 (포트 {1}).", host, only));
-        throw new InvalidOperationException(L.F("{0} 에 연결할 수 없습니다 (LDAPS 636 · LDAP 389). 도메인 컨트롤러 주소와 방화벽 · VPN 연결을 확인하세요.", host));
+        if (err == null)
+        {
+            if (!ssl) warnings.Add(PlainPortWarning(port));
+            return conn;
+        }
+        conn.Dispose();
+
+        // TCP 는 열렸는데 서버 다운 = LDAPS 면 대부분 TLS 핸드셰이크(인증서 없음 · 신뢰 · 이름 불일치) 실패
+        if (IsConnectError(err)) throw new InvalidOperationException(ConnectFailureMessage(host, port, tlsFailed: ssl), err);
+        if (err.ErrorCode == LdapInvalidCredentials)
+            throw new InvalidOperationException(L.T("AD 로그인에 실패했습니다. 사용자 이름과 비밀번호를 확인하세요. (계정 잠금을 막기 위해 다시 시도하지 않았습니다)"), err);
+        throw new InvalidOperationException(L.F("AD 연결에 실패했습니다: {0}", err.Message), err);
+    }
+
+    private const int LdapsPort = 636;
+
+    /// <summary>LDAPS 가 아닌 포트로 연결했을 때의 경고 (서명 · 암호화는 하지만 서버를 인증서로 확인하지 못함)</summary>
+    internal static string PlainPortWarning(int port) =>
+        L.F("LDAP {0} 포트(서명 · 암호화)로 연결했습니다. 이 방식은 서버를 인증서로 확인하지 않으므로 믿을 수 있는 사내망에서만 쓰세요.", port);
+
+    /// <summary>조회 전 승인 창에 넣을 경고: server(없으면 domain)에 LDAPS 가 아닌 포트를 적었을 때만, 아니면 null</summary>
+    internal static string? PlainPortNotice(string? server, string domain) =>
+        SplitServer(string.IsNullOrWhiteSpace(server) ? domain : server).Port is { } port && !IsSslPort(port)
+            ? L.F("⚠ LDAP {0} 포트로 연결합니다. 이 방식은 서버가 진짜 도메인 컨트롤러인지 인증서로 확인하지 않으므로, 믿을 수 있는 사내망에서 직접 지정한 서버일 때만 승인하세요.", port)
+            : null;
+
+    /// <summary>연결 실패 안내 — 무엇을 확인해야 하는지, LDAPS 를 쓰지 않는 도메인이면 어떻게 하는지</summary>
+    internal static string ConnectFailureMessage(string host, int port, bool tlsFailed)
+    {
+        var shownHost = host.Contains(':') ? "[" + host + "]" : host;
+        var endpoint = shownHost + ":" + port.ToString(CultureInfo.InvariantCulture);
+        if (!IsSslPort(port)) return L.F("AD 서버 {0} 에 연결할 수 없습니다 (포트 {1}).", host, port);
+        var main = tlsFailed
+            ? L.F("{0} 의 LDAPS 인증서를 확인할 수 없습니다. 도메인 컨트롤러(Entra Domain Services 는 보안 LDAP)에 LDAPS 인증서가 있는지, 이 PC 가 그 인증서를 신뢰하는지, 서버 주소가 인증서 이름과 같은지 확인하세요.", endpoint)
+            : L.F("{0} (LDAPS)에 연결할 수 없습니다. 도메인 컨트롤러 주소와 DNS · VPN 연결, 방화벽이 {1} 포트를 허용하는지, 도메인 컨트롤러에 LDAPS 가 켜져 있는지 확인하세요.", endpoint, port);
+        return main + "\n" + L.F("LDAPS 를 쓰지 않는 사내 도메인이면 도메인 컨트롤러 칸에 {0} 처럼 포트를 붙여 적으세요. 서명 · 암호화된 LDAP 로 연결하지만 서버를 인증서로 확인하지 않으므로 믿을 수 있는 망에서만 쓰세요.", shownHost + ":389");
     }
 
     private static LdapConnection Create(string host, int port, bool ssl, string domain, AdImportOptions o)

@@ -20,22 +20,26 @@ public partial class MainWindow
     /// 승인 창은 한 번에 하나만 띄운다 (_approvalGate): 다른 요청의 승인 창이 열려 있으면 그 창이 닫힐 때까지 비동기로 기다린다.
     /// 예전에는 두 번째 요청의 모달 창이 첫 창 위에 겹쳐 떠(중첩 메시지 루프), 첫 창을 승인해도 두 번째 창에 답할 때까지 실행되지 않았다.
     /// 기다리는 중에도 요청 취소를 반영한다.
+    /// auditCommand · auditTargets: 취소를 감사 로그에 남길 때 command · targets 대신 쓸 문구 — 거부 때의 로그 줄과 같은 값을 넘긴다
+    /// (승인 창에는 번역된 문구 · 파일 내용 · 비밀 값이 보이지만 로그는 한국어 원문이고 내용 · 비밀을 남기지 않는다). 창과 로그가 같으면 생략.
     /// </summary>
-    private async Task<bool> AskApprovalAsync(string tool, string title, string description, IReadOnlyList<string> targets, string command)
+    private async Task<bool> AskApprovalAsync(string tool, string title, string description, IReadOnlyList<string> targets, string command,
+        string? auditCommand = null, IReadOnlyList<string>? auditTargets = null)
     {
+        void Cancelled(bool approved) => ThrowCancelled(tool, auditTargets ?? targets, auditCommand ?? command, approved);
         var ct = McpRequest.Token;
-        if (ct.IsCancellationRequested) ThrowCancelled(tool, targets, command, false);
+        if (ct.IsCancellationRequested) Cancelled(false);
         // 게이트를 기다리는 요청 수 — 열려 있는 승인 창에 "N건 더 있음" 으로 보여 준다
         SetApprovalWaiting(+1);
         try { await _approvalGate.WaitAsync(ct); }
-        catch (OperationCanceledException) { SetApprovalWaiting(-1); ThrowCancelled(tool, targets, command, false); }
+        catch (OperationCanceledException) { SetApprovalWaiting(-1); Cancelled(false); }
         SetApprovalWaiting(-1);
         // Claude 가 RDP 에 입력하는 중이면 그 입력이 끝난 뒤 승인 창을 띄운다 — 입력 중에 모달 창이 뜨면 RDP 포커스를 빼앗아 남은 입력이 버려지고,
         // 사용자가 승인 창에 누른 키는 입력 중 키 차단에 막히며 Esc 가 엉뚱한 입력을 멈춘다. 창이 떠 있는 동안에는 새 RDP 입력도 기다린다.
         // (RDP 입력·캡처는 이 잠금을 쥔 채 승인을 묻지 않으므로 교착은 없다)
         try { await _rdpInputSection.WaitAsync(ct); }
-        catch (OperationCanceledException) { _approvalGate.Release(); ThrowCancelled(tool, targets, command, false); }
-        try { return ShowApproval(tool, title, description, targets, command, ct); }
+        catch (OperationCanceledException) { _approvalGate.Release(); Cancelled(false); }
+        try { return ShowApproval(tool, title, description, targets, command, Cancelled, ct); }
         finally { _rdpInputSection.Release(); _approvalGate.Release(); }
     }
 
@@ -52,9 +56,10 @@ public partial class MainWindow
         try { _openApproval?.SetWaiting(_approvalWaiting); } catch (InvalidOperationException) { }
     }
 
-    private bool ShowApproval(string tool, string title, string description, IReadOnlyList<string> targets, string command, CancellationToken ct)
+    private bool ShowApproval(string tool, string title, string description, IReadOnlyList<string> targets, string command,
+        Action<bool> cancelled, CancellationToken ct)
     {
-        if (ct.IsCancellationRequested) ThrowCancelled(tool, targets, command, false);
+        if (ct.IsCancellationRequested) cancelled(false);
 
         // Ask 가 창을 만들면(표시 전) opened 콜백으로 이번 창을 받아 둔다 — 취소 때 이 창만 거부로 닫는다
         ApprovalDialog? mine = null;
@@ -77,7 +82,7 @@ public partial class MainWindow
         {
             if (_openApproval == mine) _openApproval = null;
         }
-        if (ct.IsCancellationRequested) ThrowCancelled(tool, targets, command, ok);
+        if (ct.IsCancellationRequested) cancelled(ok);
         return ok;
     }
 

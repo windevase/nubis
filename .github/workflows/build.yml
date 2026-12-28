@@ -7,6 +7,7 @@ on:
     branches: [main]
     tags: ['v*']
   pull_request:
+  workflow_dispatch:   # sshnet-verify 수동 실행용 (build · release 는 돌지 않는다)
 
 # 기본은 읽기 전용. 쓰기 권한(릴리스 · 증명)은 태그 빌드에서만 도는 release 잡에만 준다
 permissions:
@@ -14,6 +15,7 @@ permissions:
 
 jobs:
   build:
+    if: github.event_name != 'workflow_dispatch'
     runs-on: windows-latest
     timeout-minutes: 60
     permissions:
@@ -27,6 +29,9 @@ jobs:
 
       - name: 테스트
         shell: pwsh
+        env:
+          # 심볼릭 링크 · 정션 · ssh-keygen 이 없어 건너뛰는 테스트는 CI 에서 실패로 처리한다 (보안 테스트가 조용히 빠지지 않게)
+          NUBIS_REQUIRE_FULL_TESTS: '1'
         run: ./build.ps1 test
 
       - name: 포터블 zip 만들기
@@ -60,6 +65,29 @@ jobs:
             publish/Nubis.exe
           # 릴리스 잡만 실패했을 때 "Re-run failed jobs" 로 다시 받을 수 있게 며칠 둔다
           retention-days: 3
+
+  # 커밋된 SSH.NET 포크 nupkg(SSH 비밀번호·키를 다루는 Renci.SshNet.dll)가 저장소의 패치로 만든 것과 같은지 대조한다.
+  # nupkg 는 바이너리라 PR diff 에 내용이 안 보이고 CodeRabbit 도 `.nupkg` 는 리뷰하지 못하므로(패치 파일은 리뷰한다), 이 대조가 바꿔치기를 잡는 유일한 자동 확인이다.
+  # 스크립트가 PathMap · DebugType=none 으로 빌드 폴더 경로가 DLL 에 들어가지 않게 해서 TEMP 위치와 무관하게 같은 해시가 나온다.
+  # 업스트림을 받아 빌드해 느리고 네트워크가 필요하므로 PR 빌드가 아니라 태그 빌드와 수동 실행(workflow_dispatch)에서만 돈다.
+  # release 잡의 needs 에는 넣지 않았다 — .NET SDK 버전이 달라지면 같은 소스도 다른 DLL 이 나올 수 있어(결정적 빌드는 같은 컴파일러 기준)
+  # 거짓 실패가 릴리스를 막을 수 있다. 몇 번 안정적으로 통과하는 것을 본 뒤 needs 로 올리는 것을 검토한다
+  sshnet-verify:
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: SSH.NET 포크 nupkg 대조
+        shell: pwsh
+        run: ./tools/build-sshnet.ps1 -Verify
 
   release:
     # 태그(v*) 푸시에서만 — pull_request 에서는 이 잡이 아예 돌지 않아 쓰기 권한을 쓰지 않는다
@@ -101,6 +129,17 @@ jobs:
             dist/*.zip
             publish/Nubis.exe
 
+      # 낮은 버전 태그를 다시 돌려도(Re-run) 그 릴리스가 "최신" 으로 표시되지 않게 — 가장 높은 버전일 때만 true
+      - name: 최신 릴리스 여부
+        id: latest
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $isLatest = ./tools/release-prune.ps1 -CurrentTag $env:GITHUB_REF_NAME -IsLatest
+          if ($LASTEXITCODE -ne 0 -or $isLatest -notin 'true', 'false') { throw "최신 릴리스 여부를 알 수 없습니다: $isLatest" }
+          "is_latest=$isLatest" >> $env:GITHUB_OUTPUT
+
       - name: 릴리스 (v* 태그)
         # 서드파티 액션이라 태그가 아닌 커밋 SHA 로 고정 (v3.1.0). 올릴 때는 SHA 와 주석을 함께 바꾼다
         uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3.1.0
@@ -109,6 +148,7 @@ jobs:
             dist/*.zip
             dist/SHA256SUMS.txt
           generate_release_notes: true
+          make_latest: ${{ steps.latest.outputs.is_latest }}
 
       # 키 값은 출력하지 않고 존재 여부만 outputs 로 넘긴다 (키는 이 스텝과 검사 스텝에만 주입 — 잡 전체 env 에 두지 않는다)
       - name: VirusTotal 키 확인
@@ -157,30 +197,5 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          # 이전 릴리스는 지우지 않는다 — 릴리스 설명이 이 저장소의 변경 기록이다. 첨부 파일(zip · SHA256SUMS)만 지워
-          # 예전 버전을 받아 쓰지 않게 하고, 설명 맨 위에 최신 릴리스 안내를 한 번 넣는다 (체크섬 · VirusTotal 링크는 해시 주소라 그대로 열린다)
-          $note = "> ⬇️ Downloads are on the [latest release](https://github.com/$($env:GITHUB_REPOSITORY)/releases/latest). · 다운로드 파일은 [최신 릴리스](https://github.com/$($env:GITHUB_REPOSITORY)/releases/latest)에 있습니다."
-          $rawTags = gh release list --limit 1000 --json tagName --jq '.[].tagName'
-          if ($LASTEXITCODE -ne 0) { throw "gh release list 실패" }
-          $tags = $rawTags | Where-Object { $_ -and $_ -ne $env:GITHUB_REF_NAME }
-          foreach ($t in $tags) {
-            $assets = gh release view $t --json assets --jq '.assets[].name'
-            if ($LASTEXITCODE -ne 0) { throw "gh release view assets 실패: $t" }
-            foreach ($a in $assets) {
-              if ($a) {
-                gh release delete-asset $t $a --yes
-                if ($LASTEXITCODE -ne 0) { throw "gh release delete-asset 실패: $t / $a" }
-                "첨부 삭제: $t / $a"
-              }
-            }
-            $rawBody = gh release view $t --json body --jq .body
-            if ($LASTEXITCODE -ne 0) { throw "gh release view body 실패: $t" }
-            $body = $rawBody -join "`n"
-            if ($body -notmatch 'releases/latest\)') {
-              ($note + "`n`n" + $body) | Set-Content -Encoding utf8 old-notes.md
-              gh release edit $t --notes-file old-notes.md
-              if ($LASTEXITCODE -ne 0) { throw "gh release edit 실패: $t" }
-              "안내 추가: $t"
-            }
-          }
+        # 이 태그보다 낮은 버전만 정리하고, 더 높은 릴리스가 있으면 아무것도 하지 않는다 (자세한 규칙은 스크립트 머리말)
+        run: ./tools/release-prune.ps1 -CurrentTag $env:GITHUB_REF_NAME

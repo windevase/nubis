@@ -154,7 +154,7 @@ public partial class MainWindow
                 try
                 {
                     var (_, mrBytes) = ReadImportBytes(mrPath, McpImportSource.MRemoteNg, McpImport.MaxFileBytes);
-                    var sample = DecodeImportText(mrBytes);
+                    var sample = ImportText.Decode(mrBytes);
                     if (McpImport.LooksLikePrivateKey(sample))
                         lines.Add($"- mRemoteNG 연결 파일: 있음 ({mrPath}) — 읽기 실패: 개인키가 들어 있는 파일");
                     else
@@ -191,7 +191,9 @@ public partial class MainWindow
             var addedSet = added.ToHashSet(StringComparer.OrdinalIgnoreCase);
 
             sb.Append($"[{label}] (provider={key}) 인증 경로 {path} ({(pathExists ? "있음" : "없음")}) · 추가된 프로필 {added.Count}개");
-            sb.AppendLine($" · 로그인 명령 예: {d.Provider.LoginCommand(null)}");
+            string loginExample;
+            try { loginExample = d.Provider.LoginCommand(null); } catch (InvalidOperationException ex) { loginExample = $"(만들 수 없음: {CloudProviders.FirstLine(ex.Message)})"; }
+            sb.AppendLine($" · 로그인 명령 예: {loginExample}");
             if (d.Candidates == null)
             {
                 sb.AppendLine($"  로그인 필요/오류: {d.Error}");
@@ -219,7 +221,7 @@ public partial class MainWindow
             {
                 var isAdded = addedSet.Contains(c.Name);
                 var display = c.DisplayName.Equals(c.Name, StringComparison.OrdinalIgnoreCase) ? c.Name : $"{c.Name} ({c.DisplayName})";
-                sb.AppendLine($"  - {display} — {(isAdded ? "추가됨" : "추가 안 됨")}");
+                sb.AppendLine($"  - {TextSanitizer.OneLine(display)} — {(isAdded ? "추가됨" : "추가 안 됨")}");
             }
             if (page.Remaining > 0)
             {
@@ -254,7 +256,7 @@ public partial class MainWindow
         var ct = McpRequest.Token;
         var kind = McpCloudHelpers.ParseProvider(Arg(a, "provider"))
                    ?? throw new McpToolException($"provider 는 {string.Join(", ", McpCloudHelpers.ProviderNames)} 중 하나입니다.");
-        var requested = ListArg(a, "profiles");
+        var requested = McpArgs.List(a, "profiles");   // 숫자 이름(따옴표 없는 123456)을 말없이 빼지 않고 오류로
         if (requested.Count == 0) throw new McpToolException("profiles 가 필요합니다 (후보 이름 목록 또는 [\"all\"]).");
         var provider = CloudProviders.Get(kind);
         var label = CloudProviders.Label(kind);
@@ -279,8 +281,8 @@ public partial class MainWindow
                                  string.Join(", ", candidates.Take(30).Select(c => c.Name)) + (candidates.Count > 30 ? " ..." : ""));
             if (sel.Pick.Count == 0) return "추가할 프로필이 없습니다.\n" + notes;
 
-            string Target(CloudCandidate c) =>
-                c.DisplayName.Equals(c.Name, StringComparison.OrdinalIgnoreCase) ? $"[{label}] {c.Name}" : $"[{label}] {c.DisplayName} ({c.Name})";
+            string Target(CloudCandidate c) => TextSanitizer.OneLine(
+                c.DisplayName.Equals(c.Name, StringComparison.OrdinalIgnoreCase) ? $"[{label}] {c.Name}" : $"[{label}] {c.DisplayName} ({c.Name})");
             var targets = sel.Pick.Select(Target).ToList();
             var command = $"cloud_add_profile {McpCloudHelpers.ProviderKey(kind)}";
             if (!await AskApprovalAsync("cloud_add_profile", L.F("Claude 가 클라우드 프로필 {0}개 추가를 요청합니다", sel.Pick.Count),
@@ -302,18 +304,25 @@ public partial class MainWindow
                 return "추가할 프로필이 없습니다.\n" + notes;
             }
 
-            var added = await AddProfilesAsync(section, pick);
+            var (added, saved) = await AddProfilesAsync(section, pick, ct);
             string Line(CloudProfile p)
             {
                 var hosts = _hosts.Where(h => h.CloudProfileId == p.Id).ToList();
-                return $"[{p.ProviderText}] {p.GroupName} ({p.Name}) — 서버 {hosts.Count}대 (실행 {hosts.Count(h => !h.IsStopped)})" +
-                       string.Concat(new[] { p.LastResult, p.StatusText }.Where(s => s.Length > 0).Select(s => " · " + s));
+                return $"{CloudProfileLabel(p)} ({TextSanitizer.OneLine(p.Name)}) — 서버 {hosts.Count}대 (실행 {hosts.Count(h => !h.IsStopped)})" +
+                       string.Concat(new[] { p.LastResult, p.StatusText }.Where(s => s.Length > 0).Select(s => " · " + TextSanitizer.OneLine(s)));
+            }
+            if (ct.IsCancellationRequested)
+            {
+                // 승인받아 추가한 프로필은 남긴다 (동기화만 그만둠 — 다음 자동 동기화나 cloud_sync 로 채워진다)
+                AuditLog.Write("cloud_add_profile", added.Select(p => $"[{p.ProviderText}] {p.GroupName} ({p.Name})"), command,
+                    $"승인·추가 {added.Count}개, 동기화 취소 (요청 취소)" + McpSaveNote.Audit(saved));
+                throw new McpToolException($"프로필 {added.Count}개는 추가했지만 Claude 쪽에서 요청이 취소되어 동기화는 끝내지 않았습니다. 서버 목록은 cloud_sync 로 가져오세요." + McpSaveNote.Result(saved));
             }
             var result = string.Join("\n", added.Select(Line));
             AuditLog.Write("cloud_add_profile", added.Select(p => $"[{p.ProviderText}] {p.GroupName} ({p.Name})"), command,
-                raced.Count == 0 ? "승인·추가" : $"승인·추가 {added.Count}개 (대기 중 이미 추가됨 {raced.Count}개)");
+                (raced.Count == 0 ? "승인·추가" : $"승인·추가 {added.Count}개 (대기 중 이미 추가됨 {raced.Count}개)") + McpSaveNote.Audit(saved));
             return $"프로필 {added.Count}개를 추가하고 동기화했습니다:\n{result}" + (notes.Length > 0 ? "\n" + notes : "") +
-                   "\n동기화가 실패한 프로필은 로그인이 필요할 수 있습니다 (cloud_login 후 cloud_sync).";
+                   "\n동기화가 실패한 프로필은 로그인이 필요할 수 있습니다 (cloud_login 후 cloud_sync)." + McpSaveNote.Result(saved);
         });
     }
 
@@ -359,7 +368,9 @@ public partial class MainWindow
             throw new McpToolException($"프로필 이름 '{profile.Name}' 에 명령줄에 넣을 수 없는 문자가 있어 실행하지 않습니다. 앱의 Cloud 화면에서 직접 로그인하세요.");
         if (profile?.TenantId is { Length: > 0 } tenant && !McpCloudHelpers.IsSafeCliArg(tenant))
             throw new McpToolException("테넌트 ID 형식이 올바르지 않아 실행하지 않습니다.");
-        var cmd = provider.LoginCommand(profile);
+        string cmd;
+        try { cmd = provider.LoginCommand(profile); }
+        catch (InvalidOperationException ex) { throw new McpToolException(ex.Message); }   // 예: OCI API 키 프로필은 로그인 대상이 아님
         if (!McpCloudHelpers.IsSafeCommandLine(cmd))
             throw new McpToolException($"로그인 명령에 허용되지 않는 문자가 있어 실행하지 않습니다: {cmd}");
 

@@ -44,15 +44,25 @@ public static class OpenSshKnownHosts
         catch { return Verdict.Unknown; }   // 읽을 수 없으면 참고하지 않는다
     }
 
-    public static Verdict Check(IEnumerable<string> lines, string host, int port, byte[] keyBlob)
+    /// <summary>이 호스트에 등록된 키 형식들 (폐기된 키 제외) — 이미 아는 형식을 먼저 협상하는 데 쓴다. 읽을 수 없으면 빈 목록</summary>
+    public static HashSet<string> TrustedTypes(string host, int port)
+    {
+        var path = FilePath ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".ssh", "known_hosts");
+        try
+        {
+            if (!File.Exists(path)) return [];
+            return Entries(File.ReadLines(path), host, port).Where(e => !e.Revoked).Select(e => BlobType(e.Blob)).Where(t => t.Length > 0).ToHashSet();
+        }
+        catch { return []; }
+    }
+
+    /// <summary>이 호스트에 해당하는 줄의 키 (@cert-authority 와 형식이 잘못된 줄은 제외)</summary>
+    private static IEnumerable<(bool Revoked, byte[] Blob)> Entries(IEnumerable<string> lines, string host, int port)
     {
         var t = (host ?? "").Trim();
         var rawHost = t.Length >= 2 && t[0] == '[' && t[^1] == ']' && !t[1..^1].Contains('[') && !t[1..^1].Contains(']')
             ? t[1..^1].Trim() : t;
         var token = port == 22 ? rawHost : $"[{rawHost}]:{port}";
-        var type = BlobType(keyBlob);
-        // 순서와 상관없이 전체를 본다 — 같은 키의 일반 줄이 @revoked 줄보다 앞에 있어도 폐기가 우선 (Revoked > Match > Mismatch > OtherType > Unknown)
-        bool sawOther = false, sawMatch = false, sawOtherType = false;
         foreach (var raw in lines)
         {
             var line = raw.Trim();
@@ -65,9 +75,20 @@ public static class OpenSshKnownHosts
             byte[] blob;
             try { blob = Convert.FromBase64String(f[2]); }
             catch (FormatException) { continue; }
-            if (BlobType(blob) != type) { if (marker != "@revoked") sawOtherType = true; continue; }   // 다른 형식의 키 (ed25519 와 rsa 등) — 알고리즘 교체 의심
+            yield return (marker == "@revoked", blob);
+        }
+    }
+
+    public static Verdict Check(IEnumerable<string> lines, string host, int port, byte[] keyBlob)
+    {
+        var type = BlobType(keyBlob);
+        // 순서와 상관없이 전체를 본다 — 같은 키의 일반 줄이 @revoked 줄보다 앞에 있어도 폐기가 우선 (Revoked > Match > Mismatch > OtherType > Unknown)
+        bool sawOther = false, sawMatch = false, sawOtherType = false;
+        foreach (var (revoked, blob) in Entries(lines, host, port))
+        {
+            if (BlobType(blob) != type) { if (!revoked) sawOtherType = true; continue; }   // 다른 형식의 키 (ed25519 와 rsa 등) — 알고리즘 교체 의심
             var same = blob.AsSpan().SequenceEqual(keyBlob);
-            if (marker == "@revoked") { if (same) return Verdict.Revoked; continue; }
+            if (revoked) { if (same) return Verdict.Revoked; continue; }
             if (same) sawMatch = true;
             else sawOther = true;
         }

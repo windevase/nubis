@@ -1,6 +1,8 @@
 using System;
+using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -189,20 +191,33 @@ internal sealed class PortForwardWindow : Window
         return (left, top);
     }
 
-    private void Refresh()
+    /// <param name="force">모양이 같아도 행을 다시 만든다 (켜기/끄기가 거부돼 스위치 표시를 되돌릴 때)</param>
+    private void Refresh(bool force = false)
     {
         if (_view == null) return;
-        _rows.Children.Clear();
         var items = _view.Forwards.Items;
         _empty.Visibility = items.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        // 포워딩으로 연결이 들어올 때마다 불린다 — 행을 다시 만들면 누르던 버튼(복사 · 끄기)의 클릭과 키보드 포커스가 사라지므로,
+        // 행의 모양(버튼 구성)이 그대로면 상태 문구만 고친다
+        var shapes = items.Select(RowShape).ToList();
+        if (!force && shapes.SequenceEqual(_shapes))
+        {
+            for (var i = 0; i < items.Count; i++) SetRowState((PortForwardRow)_rows.Children[i], items[i]);
+            return;
+        }
+        _shapes = shapes;
+        _rows.Children.Clear();
         foreach (var f in items) _rows.Children.Add(BuildRow(f));
     }
 
-    private PortForwardRow BuildRow(ActiveForward f)
+    private List<string> _shapes = [];
+
+    /// <summary>행의 주소 · 이름 · 버튼 구성을 정하는 값들 — 연결 수 · 오류 문구처럼 상태 문구만 바뀌면 같다</summary>
+    internal static string RowShape(ActiveForward f) =>
+        string.Join("\n", f.Id, f.State == ForwardState.Open, f.Temporary, f.Enabled, f.LocalAddress, f.Rule.TargetHost, f.Rule.TargetPort, f.Rule.Name);
+
+    private static void SetRowState(PortForwardRow row, ActiveForward f)
     {
-        var view = _view!;
-        var r = f.Rule;
-        var row = new PortForwardRow(f.LocalAddress, PortForwards.TargetAddress(r.TargetHost, r.TargetPort), r.Name);
         var temp = f.Temporary ? L.T("임시") + " · " : "";
         switch (f.State)
         {
@@ -220,6 +235,14 @@ internal sealed class PortForwardWindow : Window
                 row.SetState(PortForwardRowState.Off, temp + L.T("꺼짐"));
                 break;
         }
+    }
+
+    private PortForwardRow BuildRow(ActiveForward f)
+    {
+        var view = _view!;
+        var r = f.Rule;
+        var row = new PortForwardRow(f.LocalAddress, PortForwards.TargetAddress(r.TargetHost, r.TargetPort), r.Name);
+        SetRowState(row, f);
         if (f.State == ForwardState.Open)
         {
             row.AddAction("", L.F("{0} 복사", f.LocalAddress), () =>
@@ -246,7 +269,7 @@ internal sealed class PortForwardWindow : Window
                 if (view.Forwards.SetEnabled(f, on) is { } err)
                 {
                     Toast.Show(err, ToastKind.Warning);
-                    Refresh();
+                    Refresh(force: true);
                 }
             });
         return row;

@@ -1,0 +1,6 @@
+{
+  "점프 서버 칸에 이 서버 자신이 적혀 있어 무시합니다.": "The jump host cell names this server itself, so it is ignored.",
+  "표에 주소가 같고 포트가 다른 SSH 서버가 또 있습니다. 점프 서버의 포트를 적으면 그 서버로 연결합니다.": "The table has another SSH server at the same address on a different port. Write the jump host's port to link to that server.",
+  "점프 서버로 적은 이름의 서버 가운데 적은 것과 포트가 다른 것이 있습니다. 연결할 서버의 포트를 확인하세요.": "A server with the jump host's name uses a different port from the one written. Check the port of the server it will link to.",
+  "점프 서버와 사설 IP 가 같은 서버가 또 있습니다. 점프 서버를 이름으로 적거나 포트까지 적으면 어느 것인지 가릴 수 있습니다.": "Another server has the same private IP as the jump host. Write the jump host's name, or include its port, to tell them apart."
+}

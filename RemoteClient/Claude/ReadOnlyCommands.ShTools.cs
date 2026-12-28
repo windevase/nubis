@@ -1,4 +1,4 @@
-// sh(리눅스) 도구별 판정 보조 — systemctl · kubectl · awk · rpm · jq · ps · journalctl
+// sh(리눅스) 도구별 판정 보조 — systemctl · kubectl · rpm · jq · journalctl (ps 는 .ShPs)
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -12,6 +12,9 @@ public static partial class ReadOnlyCommands
     private static readonly Regex UnitNameRx = new(@"^[A-Za-z0-9_@][A-Za-z0-9_.@-]*\z", RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
     private static bool UnitNameOk(string x) => UnitNameRx.IsMatch(x) && !x.Contains("..", StringComparison.Ordinal);
+
+    /// <summary>systemctl 조회의 유닛 이름 또는 * 패턴 (list-units 'php*'). 따옴표 없는 * 는 CheckSh 가 먼저 거부한다</summary>
+    private static bool UnitPatternOk(string x) => UnitNameOk(x.Replace('*', 'x'));
 
     private static readonly string[] SystemctlFlags =
     {
@@ -32,6 +35,57 @@ public static partial class ReadOnlyCommands
         "add", "del", "delete", "set", "flush", "change", "replace", "append", "prepend", "restore", "save", "exec", "deleteall", "update",
     };
 
+    private const string LsofFlags = "abChHlnNOPQRtUvVwXME", LsofPlusFlags = "awME";
+    private const string LsofCounts = "LoS";   // 수만 값으로 받고, 수가 끝난 자리부터 다시 옵션으로 읽는다
+
+    private static Regex LsofRx(string p) => new("^(?:" + p + ")\\z", RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
+    /// <summary>- 옵션의 값 모양. LsofNeedsValue 밖의 것은 값이 없어도 된다</summary>
+    private static readonly Dictionary<char, Regex> LsofValues = new()
+    {
+        ['c'] = LsofRx("[^-+].*"), ['d'] = LsofRx("[A-Za-z0-9^][A-Za-z0-9^,-]*"), ['p'] = LsofRx("[0-9^][0-9^,]*"), ['u'] = LsofRx("[A-Za-z0-9_^][A-Za-z0-9_^,.@$-]*"),
+        ['e'] = LsofRx("/.*"), ['F'] = LsofRx("[A-Za-z0-9]+"), ['f'] = LsofRx("[cCfFgGnN]+"), ['g'] = LsofRx("[0-9^][0-9^,]*"), ['i'] = LsofRx(@"[A-Za-z0-9@:][A-Za-z0-9_@:.,\[\]*-]*"),
+        ['K'] = LsofRx("i"), ['L'] = LsofRx("[0-9]+"), ['o'] = LsofRx("[0-9]+"), ['S'] = LsofRx("[0-9]+"), ['s'] = LsofRx("[A-Za-z]+:[A-Za-z0-9_^,:-]+"),
+        ['T'] = LsofRx("[fqsw]+"), ['x'] = LsofRx("[fl]+"), ['Z'] = LsofRx("[A-Za-z0-9_^*][A-Za-z0-9_^*:.,-]*"),
+    };
+
+    private static readonly Dictionary<char, Regex> LsofPlusValues = new()
+    {
+        ['D'] = LsofRx("[^-+].*"), ['d'] = LsofRx("[^-+].*"), ['c'] = LsofRx("[0-9]{1,4}"), ['L'] = LsofRx("[0-9]+"), ['f'] = LsofRx("[cCfFgGnN]+"),
+    };
+
+    private const string LsofNeedsValue = "cdpue", LsofPlusNeedsValue = "Ddc";
+
+    /// <summary>
+    /// lsof: 옵션 허용 목록. getopt 가 아니라 자기 해석기를 쓴다: 같은 글자라도 + 와 - 의 뜻이 다르고(-d 번호 · +d 폴더), 값이 생략될 수 있는 옵션은
+    /// 다음 낱말이 - · + 로 시작하지 않으면 값으로 가져간다. 수를 받는 옵션은 수 뒤의 글자를 다시 옵션으로 읽으므로(+L 1m = +L1 +m) 수로 시작하는 낱말은 끝까지 수여야 한다.
+    /// 값 없는 -o 뒤에는 다른 옵션을 묶을 수 있다(-op 1 = -o -p 1). 여기 없는 것: +m 파일(마운트 목록으로 읽어 줄을 오류로 출력) · -m · -k · -A(파일 읽기) · -D(장치 캐시 쓰기) · ±r(끝나지 않음)
+    /// </summary>
+    private static bool ShLsofOk(List<string> a)
+    {
+        for (var i = 0; i < a.Count; i++)
+        {
+            var x = a[i];
+            if (x.Length < 2 || x[0] is not ('-' or '+')) continue;
+            var (flags, values, needs) = x[0] == '+' ? (LsofPlusFlags, LsofPlusValues, LsofPlusNeedsValue) : (LsofFlags, LsofValues, LsofNeedsValue);
+            for (var k = 1; k < x.Length; k++)
+            {
+                if (flags.Contains(x[k])) continue;
+                if (!values.TryGetValue(x[k], out var shape)) return false;
+                if (x[0] == '-' && x[k] == 'o' && k + 1 < x.Length && !char.IsAsciiDigit(x[k + 1])) continue;
+                if (k + 1 < x.Length) { if (!shape.IsMatch(x[(k + 1)..])) return false; break; }
+                var next = At(a, i + 1);
+                if (needs.Contains(x[k])) { if (!shape.IsMatch(next) || next[0] is '-' or '+') return false; i++; }
+                else if (next.Length > 0 && next[0] is not ('-' or '+') && (!LsofCounts.Contains(x[k]) || char.IsAsciiDigit(next[0])))
+                {
+                    if (!shape.IsMatch(next)) return false;
+                    i++;
+                }
+            }
+        }
+        return ShLsofTargetsOk(a);
+    }
+
     /// <summary>
     /// systemd 도구(systemctl·hostnamectl·timedatectl·localectl·loginctl)의 원격 대상 지정: -H/--host 는 이 서버의 ssh 키로
     /// 다른 서버에 접속하고, -M/--machine 은 다른 컨테이너를 대상으로 한다. getopt 라 하위 명령 뒤에 와도 적용되므로 위치와 관계없이 거부
@@ -51,9 +105,47 @@ public static partial class ReadOnlyCommands
         return false;
     }
 
+    /// <summary>systemctl status 의 -o/--output 은 저널 줄의 형식이다 → journalctl 과 같은 한 줄 형식만 (verbose · json 은 명령줄까지 낸다). list-* 의 json 은 유닛 표라 괜찮다</summary>
+    private static bool SystemctlOutputOk(List<string> a, string sub) =>
+        sub != "status" || OptionValues(a, "o", "tnp", "output").All(JournalOutputOk.Contains);
+
+    /// <summary>
+    /// systemctl status · service status 의 대상: 마운트가 아닌 유닛 이름만. systemd 238 까지는 마운트 유닛의 상태에 ExecMount= 명령줄(-o password=…)이 나온다.
+    /// PID 는 마운트에 속한 프로세스(FUSE)일 수 있고, 와일드카드 · 이름 없음은 마운트를 포함할 수 있다
+    /// </summary>
+    private static bool StatusUnitOk(string x) =>
+        UnitNameOk(x) && !x.All(char.IsAsciiDigit) &&
+        !x.EndsWith(".mount", StringComparison.OrdinalIgnoreCase) && !x.EndsWith(".automount", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>systemctl status: 유닛을 이름으로 적었고, 대상을 고르는 옵션(--type · --state · --failed)이 없다. operands 의 첫 낱말은 status 다</summary>
+    private static bool SystemctlStatusOk(List<string> a, List<string> operands) =>
+        operands.Count > 1 && operands.Skip(1).All(StatusUnitOk) && !a.Any(x => ShortHas(x, "t") || LongPrefix(x, "type", "state", "failed"));
+
+    /// <summary>loginctl session-status · user-status · seat-status 도 저널 줄을 보여 준다 → 같은 한 줄 형식만. -j · --json 도 판에 따라 그 형식이 될 수 있어 거부. list-* 는 표라 괜찮다</summary>
+    private static bool LoginctlOutputOk(List<string> a, string sub) =>
+        !sub.EndsWith("-status", StringComparison.Ordinal) ||
+        (OptionValues(a, "o", "pn", "output").All(JournalOutputOk.Contains) && !a.Any(x => ShortHas(x, "j") || LongPrefix(x, "json")));
+
+    /// <summary>
+    /// systemctl show 로 자동 승인하는 속성: 상태 · 시각 · 자원 · 의존 관계뿐이다. 비밀값이나 명령줄을 담는 것은 넣지 않는다 —
+    /// Environment* · Exec* · *Credential*, 마운트의 Options(마운트되지 않았으면 fstab 의 password= 가 그대로 나온다) · What(주소에 계정이 들 수 있다), StatusText(서비스가 적는 글)
+    /// </summary>
+    private static readonly HashSet<string> ShowProperties = new(S(
+        "Id Names Description LoadState ActiveState SubState UnitFileState UnitFilePreset Result Type Restart RestartUSec NRestarts NeedDaemonReload " +
+        "MainPID ControlPID ExecMainPID ExecMainStatus ExecMainCode ExecMainStartTimestamp ExecMainStartTimestampMonotonic ExecMainExitTimestamp ExecMainExitTimestampMonotonic " +
+        "ActiveEnterTimestamp ActiveEnterTimestampMonotonic ActiveExitTimestamp ActiveExitTimestampMonotonic InactiveEnterTimestamp InactiveEnterTimestampMonotonic " +
+        "InactiveExitTimestamp InactiveExitTimestampMonotonic StateChangeTimestamp StateChangeTimestampMonotonic ConditionResult ConditionTimestamp AssertResult AssertTimestamp " +
+        "TimeoutStartUSec TimeoutStopUSec RuntimeMaxUSec WatchdogUSec WatchdogTimestamp StartLimitBurst StartLimitIntervalUSec OOMPolicy OOMScoreAdjust " +
+        "MemoryCurrent MemoryPeak MemorySwapCurrent MemoryAvailable MemoryAccounting MemoryMin MemoryLow MemoryHigh MemoryMax MemorySwapMax MemoryLimit " +
+        "CPUUsageNSec CPUAccounting CPUWeight CPUShares CPUQuotaPerSecUSec TasksCurrent TasksAccounting TasksMax IOReadBytes IOWriteBytes IPIngressBytes IPEgressBytes " +
+        "LimitNOFILE LimitNOFILESoft LimitNPROC LimitNPROCSoft LimitCORE LimitCORESoft LimitMEMLOCK LimitMEMLOCKSoft Nice " +
+        "User Group UID GID DynamicUser WorkingDirectory Slice ControlGroup KillMode KillSignal FragmentPath SourcePath DropInPaths Where " +
+        "Requires Requisite Wants BindsTo PartOf RequiredBy WantedBy BoundBy Conflicts Before After Triggers TriggeredBy " +
+        "Unit NextElapseUSecRealtime NextElapseUSecMonotonic LastTriggerUSec LastTriggerUSecMonotonic Persistent Listen NAccepted NConnections"), StringComparer.OrdinalIgnoreCase);
+
     /// <summary>
     /// systemctl show: 옵션은 -p/--property(=)/-pX · --value · --no-pager · -l/--full 만 (-P · --prop= · -ap 묶음 · -a 거부).
-    /// 속성은 Environment·Exec*·Credential 계열이 비밀값·명령줄을 담으므로 거부하되, ExecMain{PID,Status,Code,StartTimestamp,ExitTimestamp} 는 정확히 일치할 때만 허용.
+    /// 속성은 ShowProperties 의 이름만 (대소문자 무시)
     /// </summary>
     private static bool SystemctlShowOk(List<string> a, int from)
     {
@@ -72,11 +164,7 @@ public static partial class ReadOnlyCommands
         foreach (var p in props.SelectMany(p => p.Split(',')))
         {
             if (!Regex.IsMatch(p, @"^[A-Za-z][A-Za-z0-9]*\z")) return false;
-            if (p.Equals("ExecMainPID", StringComparison.OrdinalIgnoreCase) || p.Equals("ExecMainStatus", StringComparison.OrdinalIgnoreCase) ||
-                p.Equals("ExecMainCode", StringComparison.OrdinalIgnoreCase) || p.Equals("ExecMainStartTimestamp", StringComparison.OrdinalIgnoreCase) ||
-                p.Equals("ExecMainExitTimestamp", StringComparison.OrdinalIgnoreCase)) continue;
-            if (p.Contains("environment", StringComparison.OrdinalIgnoreCase) || p.Contains("exec", StringComparison.OrdinalIgnoreCase) ||
-                p.Contains("credential", StringComparison.OrdinalIgnoreCase)) return false;
+            if (!ShowProperties.Contains(p)) return false;
         }
         return NoMutating(a, from);
     }
@@ -98,8 +186,11 @@ public static partial class ReadOnlyCommands
             }
             else if (IsShortOpt(x))
             {
-                var o = x.IndexOf('o', 1);
-                if (o < 0) continue;
+                // 값을 받는 글자(-nproduction · -lapp=foo · -c · -L · -v)나 -x=값 을 만나면 그 뒤는 값이라 o 가 있어도 -o 가 아니다
+                var o = 1;
+                while (o < x.Length && x[o] != 'o')
+                    o = "nlcLv".IndexOf(x[o]) >= 0 || (o + 1 < x.Length && x[o + 1] == '=') ? x.Length : o + 1;
+                if (o >= x.Length) continue;
                 var rest = x[(o + 1)..];
                 if (rest.StartsWith('=')) rest = rest[1..];
                 if (rest.Length > 0) outs.Add(rest);
@@ -114,8 +205,18 @@ public static partial class ReadOnlyCommands
     private static bool KubectlKindIn(IEnumerable<string> args, Func<string, bool> pick) =>
         args.Where(x => !x.StartsWith('-')).Any(x => x.ToLowerInvariant().Split(',').Any(p => pick(p.Split('/', 2)[0].Split('.', 2)[0])));
 
-    /// <summary>awk 프로그램 안의 ENVIRON · ARGV · ARGC (환경 변수·명령줄을 읽는다)</summary>
-    private static readonly Regex AwkEnvRx = new(@"\b(?:ENVIRON|ARGV|ARGC|SYMTAB|FUNCTAB|PROCINFO)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
+    /// <summary>
+    /// 저장소에 접속하지 않는 yum · dnf 조회. 접속에 실패하면 오류 문구에 저장소 주소가 그대로 나온다 (baseurl=https://사용자:토큰@… → "Status code: 404 for https://사용자:토큰@…") →
+    /// 캐시만 쓰거나(-C) 설치된 것만 보거나 dnf 의 repolist(목록만 읽는다. yum 3 은 접속한다)일 때만. -C 가 yum 3 에서 앞 옵션의 값으로 읽히는 꼴(--exclude -C)은 ShOptionsOk 가 거부한다
+    /// </summary>
+    private static bool YumOffline(string cmd, string sub, List<string> a, List<string> operands)
+    {
+        if (a.Any(x => LongPrefix(x, "refresh"))) return false;
+        if (a.Any(x => ShortHas(x, "C") || x == "--cacheonly")) return true;
+        if (sub == "repolist") return cmd == "dnf";
+        return sub is "list" or "info" && (operands.ElementAtOrDefault(1) == "installed" || a.Contains("--installed")) &&
+               !a.Any(x => LongPrefix(x, "available", "all", "extras", "updates", "upgrades", "obsoletes", "recent", "autoremove"));
+    }
 
     /// <summary>
     /// rpm 질의 형식(--qf)·인자 안의 매크로 내장 함수: %{expand:…} · %{getenv:…} · %{uncompress:…} · %{load:…} · %{echo:…} 등은 셸 없이도
@@ -132,52 +233,41 @@ public static partial class ReadOnlyCommands
 
     /// <summary>jq: --rawfile · --slurpfile · --argfile · --run-tests · -f/--from-file · -L/--library-path 는 임의 파일을 읽는다. 프로그램에 환경 변수·모듈 접근이 없어야 한다</summary>
     private static bool ShJqOk(List<string> a) =>
-        !a.Any(x => LongPrefix(x, "rawfile", "slurpfile", "argfile", "run-tests", "from-file", "library-path", "args", "jsonargs") || ShortHas(x, "fL") || JqUnsafeRx.IsMatch(x));
+        !a.Any(x => LongPrefix(x, "rawfile", "slurpfile", "argfile", "run-tests", "from-file", "library-path", "args", "jsonargs") || ShortHas(x, "fL") || JqUnsafeRx.IsMatch(x) || JqEndlessRx.IsMatch(x) || JqHuge(x)) && JqSimple(a);
 
-    private static readonly HashSet<string> PsLongValue = new(StringComparer.Ordinal)
-    {
-        "user", "User", "group", "Group", "pid", "ppid", "tty", "sid", "format", "sort", "cols", "columns", "lines", "rows", "width",
-    };
-
-    /// <summary>ps 출력 형식 지정(-o · -O · --format · BSD o)에 환경 변수 항목(environ · env)이 있다</summary>
-    private static bool PsFormatHasEnv(string val) =>
-        val.Contains("environ", StringComparison.OrdinalIgnoreCase) ||
-        val.Split(',', ' ').Any(p => p.Split('=', 2)[0].Trim().Equals("env", StringComparison.OrdinalIgnoreCase));
+    /// <summary>jq 의 값 없는 짧은 옵션. -f · -L 은 파일을 읽어 ShJqOk 가 막는다</summary>
+    private static readonly Regex JqShortRx = new(@"^-[nRsrjaSCMcehV]+\z", RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
     /// <summary>
-    /// ps: 환경 변수는 BSD 형식 e (ps e · auxe · ps a ue · ps ax we · ps -A ue · ps x wwe — 값을 받는 옵션의 값이 아닌 '-' 없는 글자 묶음 어디에든)와
-    /// -o/-O/--format 의 environ · env 로 나온다. 값을 받는 옵션(-C -u -p …)의 값은 건너뛴다
+    /// jq 인자를 옵션 · 프로그램(첫 위치 인자) · 파일로 나눈다. jq 는 - 다음이 영문자나 - 일 때만 옵션으로 읽고 '-(0),.' · '-1,.' 은 프로그램으로 읽는다 —
+    /// 그것을 옵션으로 보면 진짜 파일이 프로그램 자리로 밀려 허용 위치 검사를 받지 않는다. 그래서 아는 옵션이 아닌 - 인자가 하나라도 있으면 false
+    /// (판마다 뜻이 다른 -- 도). 위치 인자가 없으면 program 은 null: 파이프 뒤의 jq 는 . 으로 돈다
     /// </summary>
-    private static bool ShPsOk(List<string> a)
+    private static bool JqSplit(List<string> a, out string? program)
     {
-        if (a.Count > 0 && Regex.IsMatch(a[0], @"^[A-Za-z]*e[A-Za-z]*$")) return false;
+        program = null;
         for (var i = 0; i < a.Count; i++)
         {
             var x = a[i];
-            if (x.StartsWith("--", StringComparison.Ordinal))
+            if (x.Length > 1 && x[0] == '-')
             {
-                var eq = x.IndexOf('=');
-                var name = eq < 0 ? x[2..] : x[2..eq];
-                if (LongPrefix(x, "format") && PsFormatHasEnv(eq >= 0 ? x[(eq + 1)..] : At(a, i + 1))) return false;
-                if (eq < 0 && PsLongValue.Contains(name)) i++;   // --user root (값은 BSD 글자 묶음이 아니다)
-                continue;
+                if (x == "--indent") { if (++i >= a.Count || a[i].Length != 1 || !char.IsAsciiDigit(a[i][0])) return false; }
+                else if (!JqShortRx.IsMatch(x) && !(x.StartsWith("--", StringComparison.Ordinal) && ShReadSpecs["jq"].LongFlag.Contains(x[2..]))) return false;
             }
-            if (IsShortOpt(x))
-            {
-                for (var k = 1; k < x.Length; k++)
-                {
-                    if ("CgGpqstuUoO".IndexOf(x[k]) < 0) continue;
-                    var val = k + 1 < x.Length ? x[(k + 1)..] : (i + 1 < a.Count ? a[++i] : "");
-                    if (x[k] is 'o' or 'O' && PsFormatHasEnv(val)) return false;
-                    break;
-                }
-                continue;
-            }
-            // '-' 없는 인자: BSD 글자 묶음(e 포함 거부) · BSD o 형식 · 번호 목록
-            if (Regex.IsMatch(x, @"^[A-Za-z]*e[A-Za-z]*$") || PsFormatHasEnv(x)) return false;
+            else if (program == null) program = x;
+            else if (x.Contains('*')) return false;
         }
         return true;
     }
+
+    /// <summary>프로그램 자리가 분명하고, 프로그램이 좁은 문법 안이다</summary>
+    private static bool JqSimple(List<string> a) => JqSplit(a, out var program) && (program == null || new JqSimpleProgram(program).Ok());
+
+    /// <summary>input · inputs 는 -n 이어도 입력을 읽는다 (파일이 없으면 표준 입력을 기다린다)</summary>
+    private static readonly Regex JqInputRx = new(@"(?<![\w.$])inputs?(?!\w)", RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
+    /// <summary>netstat -I · -A 의 값: 인터페이스 · 주소군 이름. 간격은 atoi 로 읽으므로 +5 · " 5" 도 간격이다</summary>
+    private static readonly Regex NetstatNameRx = new(@"^=?[A-Za-z][A-Za-z0-9_.:,@-]*\z", RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
     // journalctl 은 조회 옵션 허용 목록 방식 (--cursor-file=경로 는 커서를 파일로 쓰고, --flush·--rotate·--vacuum-*·--sync·
     // --relinquish-var·--setup-keys·--update-catalog 등도 쓰기). 긴 옵션은 정확한 이름만 — 접두어 약어(--cursor-f 등)는 거부
@@ -205,15 +295,21 @@ public static partial class ReadOnlyCommands
         "short", "short-full", "short-iso", "short-iso-precise", "short-precise", "short-monotonic", "short-unix", "with-unit", "cat",
     };
 
-    /// <summary>옵션 값 검사: 출력 형식은 허용 목록, 필드 이름(-F · --field · --output-fields)에 environ 이 있으면 거부</summary>
+    /// <summary>값을 나열해도 되는 저널 필드. _CMDLINE · COREDUMP* · _EXE 처럼 과거 프로세스의 명령줄 · 환경 변수 · 메모리가 든 것과 모르는 이름은 승인 창으로</summary>
+    private static readonly HashSet<string> JournalFields = new(S(
+        "MESSAGE PRIORITY SYSLOG_IDENTIFIER SYSLOG_FACILITY SYSLOG_PID UNIT USER_UNIT _SYSTEMD_UNIT _SYSTEMD_USER_UNIT _SYSTEMD_SLICE " +
+        "_HOSTNAME _BOOT_ID _MACHINE_ID _COMM _PID _UID _GID _TRANSPORT"), StringComparer.Ordinal);
+
+    /// <summary>옵션 값 검사: 출력 형식과 필드 이름(-F · --field · --output-fields)은 허용 목록</summary>
     private static bool JournalValueOk(string option, string val) => option switch
     {
         "output" => JournalOutputOk.Contains(val),
-        "field" or "output-fields" => !val.Contains("environ", StringComparison.OrdinalIgnoreCase),
+        "field" or "output-fields" => val.Split(',').All(JournalFields.Contains),
         _ => true,
     };
 
-    private static bool JournalArgsOk(List<string> a)
+    /// <summary>textValues 를 주면 파일이 아닌 값(-g 검색어 · -t 식별자 · -u 유닛)이 든 낱말의 자리를 담는다 — 붙여 쓴 값(-g값 · --grep=값)은 그 낱말</summary>
+    private static bool JournalArgsOk(List<string> a, HashSet<int>? textValues = null)
     {
         for (var i = 0; i < a.Count; i++)
         {
@@ -235,6 +331,7 @@ public static partial class ReadOnlyCommands
                     if (hasValue) val = x[(2 + eq + 1)..];
                     else { if (i + 1 >= a.Count) return false; val = a[++i]; }   // --since today
                     if (!JournalValueOk(name, val)) return false;
+                    if (name is "grep" or "identifier" or "unit") textValues?.Add(i);
                     continue;
                 }
                 return false;
@@ -251,6 +348,7 @@ public static partial class ReadOnlyCommands
                     if (k == x.Length - 1) { if (i + 1 >= a.Count) return false; val = a[++i]; }   // -u nginx (나머지가 있으면 그게 값: -unginx)
                     else val = x[(k + 1)..];
                     if (!JournalValueOk(c == 'o' ? "output" : c == 'F' ? "field" : "", val)) return false;
+                    if (c is 'g' or 't' or 'u') textValues?.Add(i);
                     break;
                 }
                 return false;

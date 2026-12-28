@@ -36,7 +36,9 @@ public partial class MainWindow
 
         yield return new McpTool("sftp_read",
             "SSH 호스트의 원격 텍스트 파일을 읽는다 (로그·설정 확인용, 기본 64KB, 최대 1MB). tail=true 면 끝부분. 바이너리 파일은 거부. " +
-            "결과 둘째 줄의 mtime_utc · size 는 sftp_write 의 expected_mtime_utc · expected_size 로 쓴다. 승인 규칙은 run_command 와 같다.",
+            "결과 둘째 줄의 mtime_utc · size 는 sftp_write 의 expected_mtime_utc · expected_size 로 쓰고, encoding · eol(줄 끝: LF/CRLF/mixed)은 고칠 때 그대로 맞춘다 (UTF-8 이 아니면 sftp_write 로 고칠 수 없다). " +
+            "파일 내용은 원격 출력 표식의 시작·끝 줄 사이에 그대로 있다 (끝 표식 바로 앞의 줄바꿈 하나는 파일 내용이 아님). " +
+            "승인 규칙은 run_command 의 cat 과 같다 (자동 승인 설정이 켜져 있어도 로그·지정된 시스템 정보 파일만 자동, 앱 설정 등 그 밖의 파일은 승인).",
             Schema(new
             {
                 host = new { type = "string" },
@@ -117,21 +119,31 @@ public partial class MainWindow
         // 패널이 sudo 권한이거나, 비밀이 든 경로면 승인 창
         var command = $"(SFTP 패널 폴더 이동: {path})";
         var targets = new[] { SessionAuditTarget(tab) };
-        if (McpSftpRules.PanelNavigateNeedsApproval(SettingsStore.Current.AutoApproveReadOnly, panel.RunAs != null, McpHelpers.IsSensitiveRemotePath(path)))
+        var needsApproval = McpSftpRules.PanelNavigateNeedsApproval(SettingsStore.Current.AutoApproveReadOnly, panel.RunAs != null, McpHelpers.IsSensitiveRemotePath(path) || ReadOnlyCommands.ReachesAutomount(path) || McpSftpRules.LooksLikeNetworkPath(path));
+        var audit = new McpAudit("sftp_panel_navigate", targets, command, autoApproved: !needsApproval);
+        if (needsApproval)
         {
             var ok = await AskApprovalAsync("sftp_panel_navigate", L.T("Claude 가 SFTP 패널 폴더 이동을 요청합니다"),
                 L.T("승인하면 SFTP 패널이 아래 폴더의 목록을 보여 줍니다. 화면 캡처로 Claude 가 그 목록을 볼 수 있습니다.") +
-                (panel.RunAs is { } ra ? L.F("\n⚠ 이 탭의 SFTP 가 sudo 로 {0} 권한으로 열려 있어, 이 작업도 {0} 권한으로 실행됩니다.", McpHelpers.VisibleControlChars(ra)) : ""),
+                (panel.RunAs is { } ra ? L.F("\n⚠ 이 탭의 SFTP 가 sudo 로 {0} 권한으로 열려 있어, 이 작업도 {0} 권한으로 실행됩니다.", McpHelpers.OneLine(ra)) : ""),
                 targets, command);
-            AuditLog.Write("sftp_panel_navigate", targets, command, ok ? "승인" : "거부");
-            if (!ok) throw new McpToolException("사용자가 거부했습니다.");
-            if (!_tabs.Contains(tab) || !panel.IsOpen) throw new McpToolException($"승인을 기다리는 사이 session {tab.Id} 탭이나 SFTP 패널이 닫혔습니다.");
+            if (!ok)
+            {
+                audit.Denied();
+                throw new McpToolException("사용자가 거부했습니다.");
+            }
+            if (!_tabs.Contains(tab) || !panel.IsOpen)
+            {
+                audit.Stopped("탭이나 SFTP 패널이 닫힘");
+                throw new McpToolException($"승인을 기다리는 사이 session {tab.Id} 탭이나 SFTP 패널이 닫혔습니다.");
+            }
         }
-        else AuditLog.Write("sftp_panel_navigate", targets, command, "자동 승인(읽기 전용)");
+        audit.Write("이동 시작");
         // 패널이 sudo 로 다른 사용자(root 등)로 열려 있으면 이동 성공 여부도 알려 주지 않는다 —
         // 승인 없이 그 권한으로만 보이는 폴더가 있는지 Claude 가 알아내지 않게 (목록은 sftp_list 의 승인을 거친다)
         var elevated = panel.RunAs != null;
-        await panel.FollowAsync(path);
+        await audit.RunAsync(async () => { await panel.FollowAsync(path); return panel.PathBox.Text == path; },
+            moved => moved ? "이동함" : "이동하지 못함 (전송 중이면 끝난 뒤 이동)");
         if (elevated || panel.RunAs != null)
             return $"session {tab.Id} 의 SFTP 패널에 {path} 이동을 요청했습니다 (sudo 권한 패널이라 결과는 알려 주지 않음 — 사용자 화면에 표시됨).";
         var now = panel.PathBox.Text;
@@ -164,7 +176,7 @@ public partial class MainWindow
                 var h = ResolveOneHost(spec);
                 CheckSftpHost(h);
                 var conn = WithProfileDefaults(h);
-                return new SftpTarget(h, $"[SFTP]  {McpHelpers.VisibleControlChars(h.DisplayName)}  ({Addrs(h)})", "", false, () => SshExec.OpenSftp(conn));
+                return new SftpTarget(h, $"[SFTP]  {McpHelpers.OneLine(h.DisplayName)}  ({Addrs(h)})", "", false, () => SshExec.OpenSftp(conn));
             }
             var tab = _tabs.FirstOrDefault(t => t.Id == sid) ?? throw new McpToolException($"session {sid} 탭이 없습니다. list_sessions 로 확인하세요.");
             if (tab.View is not SshSessionView v || tab.Host is not { } th) throw new McpToolException($"session {sid} 는 SSH 탭이 아닙니다.");
@@ -173,9 +185,9 @@ public partial class MainWindow
             {
                 var resolvedHost = ResolveOneHost(spec);
                 if (resolvedHost.Id != th.Id)
-                    throw new McpToolException($"host '{spec}' 와 session {sid} 의 호스트({th.DisplayName})가 다릅니다. 하나만 지정하세요.");
+                    throw new McpToolException($"host '{spec}' 와 session {sid} 의 호스트({McpHelpers.OneLine(th.DisplayName)})가 다릅니다. 하나만 지정하세요.");
                 if (!McpHelpers.SessionMatchesHostTarget(ep.Address, ep.Port, ep.JumpHostId, resolvedHost))
-                    throw new McpToolException($"session {sid} 이 연결된 대상({ep.Address}:{ep.Port})이 현재 호스트 '{resolvedHost.DisplayName}' 설정({resolvedHost.PrimaryAddress}:{resolvedHost.Port})과 다릅니다. host 를 빼고 session_id 만 지정하거나 새 탭을 여세요.");
+                    throw new McpToolException($"session {sid} 이 연결된 대상({ep.Address}:{ep.Port})이 현재 호스트 '{McpHelpers.OneLine(resolvedHost.DisplayName)}' 설정({resolvedHost.PrimaryAddress}:{resolvedHost.Port})과 다릅니다. host 를 빼고 session_id 만 지정하거나 새 탭을 여세요.");
             }
             var saved = _hosts.FirstOrDefault(x => x.Id == th.Id);
             var host = saved != null && saved.Protocol == Protocol.Ssh && McpHelpers.SessionMatchesHostTarget(ep.Address, ep.Port, ep.JumpHostId, saved)
@@ -183,9 +195,9 @@ public partial class MainWindow
                 : v.SnapshotHost();
             if (host.Protocol != Protocol.Ssh) throw new McpToolException($"session {sid} 는 SSH 탭이 아닙니다.");
             var access = v.McpSftpAccess() ?? throw new McpToolException($"session {sid} 탭이 연결된 상태가 아닙니다 (연결 중이거나 끊김).");
-            var user = McpHelpers.VisibleControlChars(access.User);
-            var runAs = access.RunAs is { } r ? McpHelpers.VisibleControlChars(r) : null;
-            var label = $"[SFTP]  {McpHelpers.VisibleControlChars(host.DisplayName)}  ({ep.Address}:{ep.Port}, session {sid}: {user}{(runAs != null ? $" → sudo {runAs}" : "")})";
+            var user = McpHelpers.OneLine(access.User);
+            var runAs = access.RunAs is { } r ? McpHelpers.OneLine(r) : null;
+            var label = $"[SFTP]  {McpHelpers.OneLine(host.DisplayName)}  ({ep.Address}:{ep.Port}, session {sid}: {user}{(runAs != null ? $" → sudo {runAs}" : "")})";
             var note = L.F("\n열린 터미널 탭(session {0})의 로그인된 연결을 씁니다 (다시 인증하지 않음, 계정 {1}).", sid, user) +
                        (runAs != null ? L.F("\n⚠ 이 탭의 SFTP 가 sudo 로 {0} 권한으로 열려 있어, 이 작업도 {0} 권한으로 실행됩니다.", runAs) : "");
             return new SftpTarget(host, label, note, runAs != null, access.Open);
@@ -194,28 +206,35 @@ public partial class MainWindow
 
     private static void CheckSftpHost(HostEntry h)
     {
-        if (h.Protocol != Protocol.Ssh) throw new McpToolException($"'{h.DisplayName}' 는 RDP(Windows) 호스트입니다. SFTP 는 SSH 호스트만 됩니다.");
-        if (h.IsStopped) throw new McpToolException($"'{h.DisplayName}' 는 중지 상태입니다 ({h.CloudState}).");
+        if (h.Protocol != Protocol.Ssh) throw new McpToolException($"'{McpHelpers.OneLine(h.DisplayName)}' 는 RDP(Windows) 호스트입니다. SFTP 는 SSH 호스트만 됩니다.");
+        if (h.IsStopped) throw new McpToolException($"'{McpHelpers.OneLine(h.DisplayName)}' 는 중지 상태입니다 ({McpHelpers.OneLine(h.CloudState)}).");
     }
 
     /// <summary>
-    /// 원격 읽기: run_command 의 읽기 전용 자동 승인 설정을 따른다. 단 sensitive(개인키·/etc/shadow·.env 등 비밀이 든 경로)면 항상 승인 창.
-    /// 탭의 sudo 권한으로 읽는 경우도 항상 승인 창 (로그인 계정으로는 못 읽는 파일을 읽을 수 있음).
-    /// 승인 창을 띄웠으면 true, 자동 승인이면 false (거부면 McpToolException)
+    /// 원격 읽기 승인 창 (자동 승인할지는 부르는 쪽이 먼저 정한다 — run_command 의 읽기 전용 자동 승인 설정을 따르되 아래 셋과 탭의 sudo 권한은 항상 승인 창).
+    /// sensitive: 개인키·/etc/shadow·.env 등 비밀이 든 경로. outside: 파일 내용을 자동 승인으로 읽는 위치(로그·시스템 정보)가 아님.
+    /// network: 네트워크 공유(//서버/공유) 모양의 경로. 감사 기록은 시작 줄까지 남긴다 — 끝은 부르는 쪽이 audit 로 남긴다. 거부면 McpToolException
     /// </summary>
-    private async Task<bool> ApproveRemoteRead(string tool, SftpTarget t, string what, bool sensitive = false)
+    private async Task ApproveRemoteRead(string tool, SftpTarget t, string what, McpAudit audit, bool sensitive = false, bool outside = false, bool network = false)
     {
         var target = t.Label;
-        if (SettingsStore.Current.AutoApproveReadOnly && !sensitive && !t.Elevated) { AuditLog.Write(tool, new[] { target }, what, "자동 승인(읽기 전용)"); return false; }
         var ok = await OnUiAsync(() => AskApprovalAsync(tool, L.T("Claude 가 원격 파일 읽기를 요청합니다"),
             L.T("승인하면 서버에 SFTP 로 접속해 아래 내용을 읽어 Claude 에게 돌려줍니다 (서버는 바꾸지 않음).") +
-            (sensitive ? L.T("\n⚠ 개인키·비밀번호 해시·환경 변수 파일처럼 비밀 정보가 들어 있을 수 있는 경로입니다. 읽은 내용은 Claude 에게 전달됩니다.") : "") +
+            (sensitive ? L.T("\n⚠ 개인키·비밀번호 해시·환경 변수 파일처럼 비밀 정보가 들어 있을 수 있는 경로입니다. 읽은 내용은 Claude 에게 전달됩니다.")
+                : outside && SettingsStore.Current.AutoApproveReadOnly ? L.T("\n자동 승인되는 위치(로그·시스템 정보)의 파일이 아니어서 확인합니다. 설정 파일에는 비밀번호가 들어 있을 수 있습니다.") : "") +
+            (network ? L.T("\n⚠ 네트워크 공유 모양의 경로입니다. Windows 서버라면 그 공유의 서버로 로그인 계정의 인증 정보가 전송될 수 있습니다.") : "") +
             t.Note,
             new[] { target }, what));
-        AuditLog.Write(tool, new[] { target }, what, ok ? "승인" : "거부");
-        if (!ok) throw new McpToolException("사용자가 거부했습니다.");
-        return true;
+        if (!ok)
+        {
+            audit.Denied();
+            throw new McpToolException("사용자가 거부했습니다.");
+        }
+        audit.Write("읽기 시작");
     }
+
+    /// <summary>먼저 읽은 결과(실제 경로가 달라 다시 물어야 하면 output 이 null)의 끝 기록</summary>
+    private static string ReadDone(string? output) => output != null ? "읽음" : "읽지 않음 (링크를 푼 실제 경로로 다시 승인을 물음)";
 
     /// <summary>SFTP 작업 하나(요청)의 응답 제한 시간 — 서버가 멈춰도 MCP 요청이 끝없이 걸려 있지 않게 (SharedSftpClient.RequestTimeout 과 같은 값)</summary>
     private static readonly TimeSpan SftpOperationTimeout = SharedSftpClient.RequestTimeout;
@@ -224,10 +243,10 @@ public partial class MainWindow
     private static Renci.SshNet.SftpClient OpenSftpClient(SftpTarget t)
     {
         try { return t.Open(); }
-        catch (InvalidOperationException ex) { throw new McpToolException(ex.Message); }
-        catch (SudoSftp.SudoException ex) { throw new McpToolException($"탭의 sudo 권한으로 SFTP 를 열지 못했습니다: {ex.Message}"); }
-        catch (SharedSftpClient.ServerCommandException ex) { throw new McpToolException($"탭의 연결에서 SFTP 를 열지 못했습니다: {ex.Message}"); }
-        catch (Renci.SshNet.Common.SshException ex) { throw new McpToolException($"SFTP 를 열지 못했습니다: {ex.Message}"); }
+        catch (InvalidOperationException ex) { throw new McpToolException(McpSftpOutput.Error(ex)); }
+        catch (SudoSftp.SudoException ex) { throw new McpToolException($"탭의 sudo 권한으로 SFTP 를 열지 못했습니다: {McpSftpOutput.Error(ex)}"); }
+        catch (SharedSftpClient.ServerCommandException ex) { throw new McpToolException($"탭의 연결에서 SFTP 를 열지 못했습니다: {McpSftpOutput.Error(ex)}"); }
+        catch (Renci.SshNet.Common.SshException ex) { throw new McpToolException($"SFTP 를 열지 못했습니다: {McpSftpOutput.Error(ex)}"); }
     }
 
     /// <summary>SFTP 예외를 MCP 오류 문구로 (progress 를 주면 진행 상황을 붙인다)</summary>
@@ -238,12 +257,15 @@ public partial class MainWindow
         catch (Renci.SshNet.Common.SftpPathNotFoundException) { throw new McpToolException("원격 경로가 없습니다." + P()); }
         catch (Renci.SshNet.Common.SftpPermissionDeniedException) { throw new McpToolException("원격 경로에 권한이 없습니다." + P()); }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw new McpToolException("요청이 취소되어 중단했습니다." + P()); }
-        catch (Renci.SshNet.Common.SshOperationTimeoutException)
+        catch (SftpCloseUnansweredException ex) { throw new McpToolException(ex.Message + P()); }
+        catch (SftpCreateUnansweredException ex) { throw new McpToolException((ct.IsCancellationRequested ? ex.CancelledMessage : ex.Message) + P()); }
+        catch (Renci.SshNet.Common.SshOperationTimeoutException ex)
         {
-            throw new McpToolException($"SFTP 서버가 {SftpOperationTimeout.TotalSeconds:0}초 동안 응답하지 않아 중단했습니다." + P());
+            throw new McpToolException($"SFTP 서버가 {SftpOperationTimeout.TotalSeconds:0}초 동안 응답하지 않아 중단했습니다." + P(), ex);
         }
-        catch (McpToolException ex) when (progress != null) { throw new McpToolException(ex.Message + P()); }
-        catch (Exception ex) when (progress != null) { throw new McpToolException($"전송 중 오류: {ex.Message}" + P()); }
+        catch (Renci.SshNet.Common.SshException ex) when (progress == null) { throw new McpToolException($"SFTP 오류: {McpSftpOutput.Error(ex)}"); }
+        catch (McpToolException ex) when (progress != null) { throw new McpToolException(ex.Message + P(), ex.InnerException); }
+        catch (Exception ex) when (progress != null) { throw new McpToolException($"전송 중 오류: {McpSftpOutput.Error(ex)}" + P()); }
     }
 
     /// <summary>
@@ -256,12 +278,11 @@ public partial class MainWindow
         return await Task.Run(() =>
         {
             ct.ThrowIfCancellationRequested();
-            using var c = OpenSftpClient(t);
-            return MapSftpErrors(() => f(c, ct), ct, progress);
+            var c = OpenSftpClient(t);
+            using var cut = SshSocket.AbortIfStalledAfter(c, ct);   // 취소했는데 멈춘 서버가 놓아주지 않으면 이 연결을 끊는다 (연결 닫기까지)
+            using (c) return MapSftpErrors(() => f(c, ct), ct, progress);
         }, ct);
     }
-
-    private static Task<T> WithSftp<T>(SftpTarget t, Func<Renci.SshNet.SftpClient, T> f) => WithSftp(t, (c, _) => f(c));
 
     /// <summary>링크를 따라가지 않는 속성 (SSH_FXP_LSTAT) — 없으면 null. 상대 경로는 서버 작업 폴더 기준으로 붙인다</summary>
     private static Renci.SshNet.Sftp.SftpFileAttributes? TryLStat(Renci.SshNet.SftpClient c, string path)
@@ -287,61 +308,48 @@ public partial class MainWindow
         var t = await SftpTargetAsync(a);
         var h = t.Host;
         var path = Arg(a, "path");
-        var what = $"폴더 목록: {(path.Length > 0 ? path : "(홈)")}";
+        var what = $"폴더 목록: {(path.Length > 0 ? McpHelpers.OneLine(path) : "(홈)")}";
         var sensitive = path.Length > 0 && McpHelpers.IsSensitiveRemotePath(path);
-        var preApproved = !SettingsStore.Current.AutoApproveReadOnly || t.Elevated || sensitive;
+        var outside = ReadOnlyCommands.ReachesAutomount(path);   // autofs 의 /net/이름 은 목록만 봐도 그 이름의 서버로 접속한다 (run_command 의 ls 와 같은 규칙)
+        // Windows 서버에서 네트워크 공유가 될 수 있는 경로는 실제 경로를 묻는 요청(REALPATH)만으로도 접속하므로 연결 전에 묻는다
+        var network = McpSftpRules.LooksLikeNetworkPath(path);
+        var preApproved = !SettingsStore.Current.AutoApproveReadOnly || t.Elevated || sensitive || outside || network;
+        var audit = new McpAudit("sftp_list", new[] { t.Label }, what, autoApproved: !preApproved);
         if (preApproved)
-            await ApproveRemoteRead("sftp_list", t, what, sensitive);
+            await ApproveRemoteRead("sftp_list", t, what, audit, sensitive, outside, network);
+        else audit.Write("읽기 시작");
 
-        (string dir, string real, string? output) result;
-        try
-        {
-            result = await WithSftp(t, c =>
+        var (dir, real, output) = await audit.RunAsync(() => WithSftp(t, (c, ct) =>
             {
-                var d = path.Length > 0 ? path : c.WorkingDirectory;
+                var d = SharedSftpClient.FromHome(c, path);
                 var r = c.Get(d).FullName;
                 if (McpSftpRules.NeedsRealPathApproval(d, r))
-                    return (d, r, (string?)null);
-                var listDir = r.Length > 0 ? r : d;
-                var items = c.ListDirectory(listDir).Where(f => f.Name is not "." and not "..")
-                    .OrderByDescending(f => f.IsDirectory).ThenBy(f => f.Name, StringComparer.Ordinal).ToList();
-                var sb = new StringBuilder($"[{h.DisplayName}] {listDir} — {items.Count}개{(items.Count > 500 ? " (앞 500개)" : "")}\n종류 | 권한 | 크기 | 수정 시각 | 이름\n");
-                foreach (var f in items.Take(500))
-                    sb.AppendLine($"{(f.IsDirectory ? "dir" : f.IsSymbolicLink ? "link" : "file")} | {Perms(f)} | {(f.IsDirectory ? "-" : SftpPanel.HumanSize(f.Length))} | {f.LastWriteTime:yyyy-MM-dd HH:mm} | {f.Name}");
-                return (d, r, sb.ToString());
-            });
-        }
-        catch
-        {
-            if (!preApproved)
-                AuditLog.Write("sftp_list", new[] { t.Label }, what, "자동 승인(읽기 전용)·실패");
-            throw;
-        }
-        var (dir, real, output) = result;
-
-        if (output != null)
-        {
-            if (!preApproved)
-                AuditLog.Write("sftp_list", new[] { t.Label }, what, "자동 승인(읽기 전용)");
-            return output;
-        }
+                    return (d, r, output: (string?)null);
+                return (d, r, output: ListRemoteText(c, h, r.Length > 0 ? r : d, ct));
+            }), x => ReadDone(x.output));
+        if (output != null) return output;
 
         // SFTP 채널을 닫은 상태에서 실제 경로 승인을 받는다 (동기 대기 교착 방지)
-        await ApproveRemoteRead("sftp_list", t, $"{what}\n실제 경로: {McpHelpers.VisibleControlChars(real)}", sensitive: true);
-        return await WithSftp(t, c =>
+        var realWhat = $"{what}\n실제 경로: {McpHelpers.OneLine(real)}";
+        var realAudit = new McpAudit("sftp_list", new[] { t.Label }, realWhat, autoApproved: false);
+        await ApproveRemoteRead("sftp_list", t, realWhat, realAudit, sensitive: true);
+        return await realAudit.RunAsync(() => WithSftp(t, (c, ct) =>
         {
-            var d2 = path.Length > 0 ? path : c.WorkingDirectory;
+            var d2 = SharedSftpClient.FromHome(c, path);
             var r2 = c.Get(d2).FullName;
             if (r2 != real && McpSftpRules.NeedsRealPathApproval(d2, r2))
                 throw new McpToolException("승인을 기다리는 동안 원격 폴더의 실제 경로가 바뀌어 목록을 읽지 않았습니다.");
-            var listDir = r2.Length > 0 ? r2 : d2;
-            var items = c.ListDirectory(listDir).Where(f => f.Name is not "." and not "..")
-                .OrderByDescending(f => f.IsDirectory).ThenBy(f => f.Name, StringComparer.Ordinal).ToList();
-            var sb = new StringBuilder($"[{h.DisplayName}] {listDir} — {items.Count}개{(items.Count > 500 ? " (앞 500개)" : "")}\n종류 | 권한 | 크기 | 수정 시각 | 이름\n");
-            foreach (var f in items.Take(500))
-                sb.AppendLine($"{(f.IsDirectory ? "dir" : f.IsSymbolicLink ? "link" : "file")} | {Perms(f)} | {(f.IsDirectory ? "-" : SftpPanel.HumanSize(f.Length))} | {f.LastWriteTime:yyyy-MM-dd HH:mm} | {f.Name}");
-            return sb.ToString();
-        });
+            return ListRemoteText(c, h, r2.Length > 0 ? r2 : d2, ct);
+        }), ReadDone);
+    }
+
+    /// <summary>폴더 목록 글: 폴더 먼저, 이름순, 500개까지. 원격 목록은 MaxListItems 개까지만 읽는다 (요청 취소도 반영)</summary>
+    private static string ListRemoteText(Renci.SshNet.SftpClient c, HostEntry h, string dir, CancellationToken ct)
+    {
+        var items = SftpListing.Read(c, dir, McpSftpRules.MaxListItems, ct, out var more)
+            .OrderByDescending(f => f.IsDirectory).ThenBy(f => f.Name, StringComparer.Ordinal).ToList();
+        return McpSftpOutput.List(h.DisplayName, dir, McpSftpRules.ListCountText(items.Count, more), items.Take(500).Select(f =>
+            new McpSftpOutput.Row(f.IsDirectory ? "dir" : f.IsSymbolicLink ? "link" : "file", Perms(f), f.IsDirectory ? "-" : SftpPanel.HumanSize(f.Length), f.LastWriteTime, f.Name)));
     }
 
     private static string Perms(Renci.SshNet.Sftp.ISftpFile f) =>
@@ -364,12 +372,14 @@ public partial class MainWindow
         while (read < buf.Length) { var n = s.Read(buf, read, buf.Length - read); if (n <= 0) break; read += n; }
         var data = buf.AsSpan(0, read);
         if (McpHelpers.LooksBinary(data)) throw new McpToolException($"바이너리 파일로 보입니다 ({SftpPanel.HumanSize(size)}). 필요하면 sftp_download 로 받으세요.");
-        // 파일 중간에서 시작하거나(끝 읽기) 중간에서 끊겼으면(앞 읽기) 경계에서 잘린 UTF-8 글자를 버린다
-        var text = McpHelpers.DecodeUtf8Slice(data, cutStart: fromMiddle, cutEnd: !tail && size > read);
+        // 파일 중간에서 시작하거나(끝 읽기) 중간에서 끊겼으면(앞 읽기) 경계에서 잘린 글자를 버린다. UTF-8 이 아니면 인코딩을 밝힌다
+        var (text, encoding, isUtf8) = SftpText.Decode(data, cutStart: fromMiddle, cutEnd: !tail && size > read);
         var cut = size > read ? (tail ? $" (끝 {SftpPanel.HumanSize(read)}만)" : $" (앞 {SftpPanel.HumanSize(read)}만)") : "";
         // 수정 시각·크기: sftp_write 로 고칠 때 expected_mtime_utc · expected_size 로 그대로 넘긴다 (읽은 뒤 바뀌었는지 확인)
-        return $"[{h.DisplayName}] {displayPath} — {SftpPanel.HumanSize(size)}{cut}\n" +
-               $"mtime_utc={McpSftpRules.FormatMtime(attr.LastWriteTimeUtc)} size={size}\n{text}";
+        return McpSftpOutput.Read(h.DisplayName, displayPath, SftpPanel.HumanSize(size) + cut,
+               $"mtime_utc={McpSftpRules.FormatMtime(attr.LastWriteTimeUtc)} size={size} encoding={encoding} eol={SftpText.Eol(text)}",
+               isUtf8 ? "" : "⚠ UTF-8 이 아닌 파일입니다 — 글자가 깨져 보일 수 있고 sftp_write 로는 고칠 수 없습니다 (UTF-8 로 저장되면 원래 글자가 깨짐). 고치려면 서버에서 sed 같은 명령을 쓰거나 받아서 고친 뒤 올리세요.",
+               text);
     }
 
     private async Task<string> SftpReadAsync(JsonElement a)
@@ -381,52 +391,45 @@ public partial class MainWindow
         if (path.Trim().Length == 0) throw new McpToolException("path 가 필요합니다 (읽을 원격 파일 경로).");
         var max = Math.Clamp(IntArg(a, "max_bytes") ?? 65536, 1024, 1048576);
         var tail = BoolArg(a, "tail") == true;
-        var what = $"파일 읽기: {path} ({(tail ? "끝 " : "앞 ")}{SftpPanel.HumanSize(max)})";
+        var what = $"파일 읽기: {McpHelpers.OneLine(path)} ({(tail ? "끝 " : "앞 ")}{SftpPanel.HumanSize(max)})";
         // 개인키·/etc/shadow·.env 처럼 비밀이 든 경로는 자동 승인 설정이 켜져 있어도 승인 창
         var sensitive = McpHelpers.IsSensitiveRemotePath(path);
-        var preApproved = !SettingsStore.Current.AutoApproveReadOnly || t.Elevated || sensitive;
+        // 파일 내용은 run_command 의 cat 과 같은 허용 위치만 자동 승인 (비밀 경로 목록에 없다고 통과시키지 않음)
+        var outside = !McpSftpRules.ReadAutoApprovable(path);
+        var preApproved = !SettingsStore.Current.AutoApproveReadOnly || t.Elevated || sensitive || outside;
+        var audit = new McpAudit("sftp_read", new[] { t.Label }, what, autoApproved: !preApproved);
         if (preApproved)
-            await ApproveRemoteRead("sftp_read", t, what, sensitive);
+            await ApproveRemoteRead("sftp_read", t, what, audit, sensitive, outside, McpSftpRules.LooksLikeNetworkPath(path));
+        else audit.Write("읽기 시작");
 
-        (string real, string? output) result;
-        try
-        {
-            result = await WithSftp(t, c =>
+        var (real, output) = await audit.RunAsync(() => WithSftp(t, (c, _) =>
             {
                 // 승인을 물었든 자동 승인됐든 심볼릭 링크를 따라간 실제 경로로 한 번 더 본다 (/tmp/x → /etc/shadow 같은 우회 방지).
+                // 자동 승인으로 왔으면 실제 경로도 허용 위치여야 한다.
                 // 요청 경로가 비밀 경로라 이미 물었어도 링크 너머의 실제 경로는 사용자가 못 본 것이므로, 실제 경로가 다르고 비밀 경로면
                 // 채널을 닫은 뒤 실제 경로를 보여 주는 승인을 한 번 더 받는다 (거부하면 읽지 않음).
-                var r = c.Get(path).FullName;
-                if (McpSftpRules.NeedsRealPathApproval(path, r))
-                    return (r, (string?)null);
-                var readPath = r.Length > 0 ? r : path;
-                return (r, ReadRemoteText(c, h, path, readPath, max, tail));
-            });
-        }
-        catch
-        {
-            if (!preApproved)
-                AuditLog.Write("sftp_read", new[] { t.Label }, what, "자동 승인(읽기 전용)·실패");
-            throw;
-        }
-        var (real, output) = result;
-
-        if (output != null)
-        {
-            if (!preApproved)
-                AuditLog.Write("sftp_read", new[] { t.Label }, what, "자동 승인(읽기 전용)");
-            return output;
-        }
+                var at = SharedSftpClient.FromHome(c, path);   // sftp_list 와 같은 기준
+                var r = c.Get(at).FullName;
+                if (McpSftpRules.ReadNeedsRealPathApproval(path, r, preApproved))
+                    return (r, output: (string?)null);
+                var readPath = r.Length > 0 ? r : at;
+                return (r, output: ReadRemoteText(c, h, path, readPath, max, tail));
+            }), x => ReadDone(x.output));
+        if (output != null) return output;
 
         // SFTP 채널을 닫은 상태에서 실제 경로 승인을 받는다 (동기 대기 교착 방지)
-        await ApproveRemoteRead("sftp_read", t, $"{what}\n실제 경로: {McpHelpers.VisibleControlChars(real)}", sensitive: true);
-        return await WithSftp(t, c =>
+        var realShown = real.Length > 0 ? McpHelpers.OneLine(real) : "(확인할 수 없음)";
+        var realWhat = $"{what}\n실제 경로: {realShown}";
+        var realAudit = new McpAudit("sftp_read", new[] { t.Label }, realWhat, autoApproved: false);
+        await ApproveRemoteRead("sftp_read", t, realWhat, realAudit, sensitive: McpHelpers.IsSensitiveRemotePath(real), outside: true);
+        return await realAudit.RunAsync(() => WithSftp(t, (c, _) =>
         {
-            var r2 = c.Get(path).FullName;
-            if (r2 != real && McpSftpRules.NeedsRealPathApproval(path, r2))
+            var at = SharedSftpClient.FromHome(c, path);
+            var r2 = c.Get(at).FullName;
+            if (r2 != real && McpSftpRules.ReadNeedsRealPathApproval(path, r2, preApproved))
                 throw new McpToolException("승인을 기다리는 동안 원격 파일의 실제 경로가 바뀌어 읽지 않았습니다.");
-            var readPath = r2.Length > 0 ? r2 : path;
+            var readPath = r2.Length > 0 ? r2 : at;
             return ReadRemoteText(c, h, path, readPath, max, tail);
-        });
+        }), ReadDone);
     }
 }

@@ -21,4 +21,8 @@
     <ProjectReference Include="..\..\RemoteClient\Nubis.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <EmbeddedResource Include="Data\import-tables.txt" LogicalName="import-tables.txt" />
+  </ItemGroup>
+
 </Project>

@@ -1,0 +1,5 @@
+{
+  "공인 IP {0} 는 여러 서버가 함께 쓰는 주소라 저장하지 않고 사설 IP 로만 등록합니다.": "Several servers share public IP {0}, so it is not saved and the host is added with its private IP only.",
+  "공인 IP {0} 는 목록의 '{1}' 도 쓰는 주소라 저장하지 않고 사설 IP 로만 등록합니다.": "'{1}' in your list also uses public IP {0}, so it is not saved and the host is added with its private IP only.",
+  "공인 IP {0} 를 여러 서버가 포트로 나눠 쓰므로 이 주소와 포트로만 등록하고 사설 IP {1} 는 저장하지 않습니다.": "Several servers share public IP {0} on different ports, so the host is added with this address and port only and private IP {1} is not saved."
+}

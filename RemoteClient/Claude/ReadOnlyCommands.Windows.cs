@@ -239,14 +239,15 @@ public static partial class ReadOnlyCommands
             // sc \\server query 는 UNC 검사(HasUncPath)에서 이미 거부된다
             case "sc": return A(0) is "query" or "queryex" or "qc" or "qdescription" or "qfailure" or "qtriggerinfo" or "qprivs" or "qsidtype" or "enumdepend" or "getdisplayname" or "getkeyname";
             case "reg": return false;   // 레지스트리는 하위 키 값에 비밀(Winlogon DefaultPassword · VNC · PuTTY · SNMP community)이 흔해 조회도 자동 승인하지 않는다
-            case "schtasks": return A(0) is "/query" or "-query" && !HasRx(@"^[-/](create|delete|change|run|end)");
+            // /v · /xml 은 작업이 실행하는 명령줄(인자에 적은 비밀번호·토큰)을 보여 준다 — sh 의 crontab -l 과 같은 이유로 승인 창으로
+            case "schtasks": return A(0) is "/query" or "-query" && !HasRx(@"^[-/](create|delete|change|run|end|v|xml)");
             // wmic 은 허용 목록에서 뺐다 (Win32_Product 열거 등 부작용 있는 클래스를 이름 필터로 가려낼 수 없음 — Get-CimInstance 는 클래스 이름을 검사한다)
-            case "route": return A(0) == "print" && !HasRx(@"^[-/][fp]$");
-            case "arp": return A(0) is "-a" or "-g" or "/a" && !HasRx(@"^[-/][ds]$");
+            case "route": return A(0) == "print" && a.Skip(1).All(x => Regex.IsMatch(x, @"^(?:[-/][46]|[0-9.*]+)\z", RegexOptions.CultureInvariant));   // 이름은 풀 수 있다
+            case "arp": return A(0) is "-a" or "-g" or "/a" && a.Skip(1).All(x => Regex.IsMatch(x, @"^(?:[-/][nvag]|[0-9.]+)\z", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant));
             case "w32tm": return (A(0).StartsWith("/query") || A(0) == "/tz") && !HasRx(@"^/(config|resync|register|unregister|debug)(:|$)");   // /query /configuration 은 조회 (/stripchart 는 /samples 없이 끝나지 않아 제외)
-            case "bcdedit": return a.All(x => !(x.StartsWith('/') || x.StartsWith('-')) || x.Equals("/enum", StringComparison.OrdinalIgnoreCase) || x.Equals("/v", StringComparison.OrdinalIgnoreCase));
+            case "bcdedit": return BcdeditOk(a);
             case "cmdkey": return a.Count > 0 && a.All(x => x.StartsWith("/list", StringComparison.OrdinalIgnoreCase));
-            case "klist": return a.Count == 0 || (a.Count == 1 && A(0) is "tickets" or "tgt" or "sessions");   // get · purge 등은 티켓을 요청·삭제 (get 은 KDC 로 네트워크 요청)
+            case "klist": return a.Count == 0 || (a.Count == 1 && A(0) is "tickets" or "sessions");   // tgt 는 세션 키와 티켓 본문을 찍는다 (SYSTEM 이면 그대로 쓸 수 있는 값). get · purge 등은 티켓을 요청·삭제 (get 은 KDC 로 네트워크 요청)
             case "manage-bde": return A(0) is "-status" or "/status" && a.Skip(1).All(x => !x.StartsWith('-') && !x.StartsWith('/'));
             case "net":
                 if (a.Any(x => x.StartsWith('/') || x.StartsWith('-') || x.Contains('*') || x.IndexOfAny(new[] { ',', ';', '=' }) >= 0)) return false;
@@ -258,9 +259,20 @@ public static partial class ReadOnlyCommands
                        || (A(0) is "localgroup" or "user" && origCount <= 2);
             case "findstr" or "find": return WinFileOperandsOk(exe, orig);
             case "query": return A(0) is "user" or "session" or "process";   // termserver 는 네트워크 조회
-            case "sort": return !HasRx(@"^[-/]o");   // /o 출력 파일 (긴 형태 /output 포함)
+            case "sort": return !HasRx(@"^[-/][ot]");   // /o 출력 파일 · /t 임시 파일을 만들 폴더 (긴 형태 /output · /temporary 포함)
             default: return true;   // hostname, whoami, systeminfo, quser, tasklist, getmac ...
         }
+    }
+
+    /// <summary>
+    /// bcdedit: 인자 없음 · /v · /enum [종류]만. 종류 all · inherit · {dbgsettings} 는 네트워크 커널 디버깅의 연결 키(key)가 든 묶음까지 내므로 받지 않는다
+    /// </summary>
+    private static bool BcdeditOk(IReadOnlyList<string> a)
+    {
+        var rest = a.Where(x => !x.Equals("/v", StringComparison.OrdinalIgnoreCase)).ToList();
+        if (rest.Count == 0) return true;
+        if (!rest[0].Equals("/enum", StringComparison.OrdinalIgnoreCase) || rest.Count > 2) return false;
+        return rest.Count == 1 || rest[1].ToLowerInvariant() is "active" or "firmware" or "bootapp" or "bootmgr" or "osloader" or "resume" or "{current}" or "{default}" or "{bootmgr}";
     }
 
     private static bool WinIsOption(string x) => x.Length > 1 && (x[0] == '/' || x[0] == '-');
@@ -322,7 +334,7 @@ public static partial class ReadOnlyCommands
         for (var i = 0; i < a.Count; i++)
         {
             var m = WinOptRx.Match(a[i]);
-            if (!m.Success) { targets++; continue; }
+            if (!m.Success) { if (!NetTargetOk(a[i])) return false; targets++; continue; }
             var name = m.Groups[1].Value.ToLowerInvariant();
             switch (name)
             {
@@ -344,7 +356,7 @@ public static partial class ReadOnlyCommands
         for (var i = 0; i < a.Count; i++)
         {
             var m = WinOptRx.Match(a[i]);
-            if (!m.Success) { targets++; continue; }
+            if (!m.Success) { if (!NetTargetOk(a[i])) return false; targets++; continue; }
             var name = m.Groups[1].Value.ToLowerInvariant();
             switch (name)
             {
@@ -359,9 +371,13 @@ public static partial class ReadOnlyCommands
         return targets == 1;
     }
 
+    private static readonly Regex NslookupOptRx = new(
+        @"^-(?:(?:no)?(?:debug|d2|recurse|rec|search|sea|defname|def|vc)|(?:type|ty|querytype|query|q|class|cl|timeout|ti|retry|ret)=[A-Za-z0-9]{1,10})\z",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
     /// <summary>
     /// nslookup: 인자 없이 실행하면 대화형(끝나지 않음)이고 두 번째 위치 인자는 질의할 서버 지정이다 → 위치 인자는 정확히 하나.
-    /// 옵션은 -옵션 · -옵션=값 (값은 영숫자)만 (-type=mx · -q=a · -timeout=5)
+    /// 옵션은 아래 이름 · 값(영숫자)만 (-type=mx · -q=a · -timeout=5). -domain= · -srchlist= 는 조회할 이름에 글자를 덧붙여 뺐다. 대상은 NetTargetOk (Egress.cs)
     /// </summary>
     private static bool NslookupOk(List<string> a)
     {
@@ -370,10 +386,10 @@ public static partial class ReadOnlyCommands
         {
             if (x[0] == '-')
             {
-                if (!Regex.IsMatch(x, @"^-[A-Za-z][A-Za-z0-9]*(=[A-Za-z0-9]+)?\z", RegexOptions.CultureInvariant)) return false;
+                if (!NslookupOptRx.IsMatch(x)) return false;
                 continue;
             }
-            if (x[0] == '/') return false;
+            if (x[0] == '/' || !NetTargetOk(x)) return false;
             positional++;
         }
         return positional == 1;

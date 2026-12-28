@@ -11,7 +11,9 @@ namespace Nubis.Tests;
 /// </summary>
 public class Audit8PsGrammarTests
 {
-    private static bool Ps(string c) => ReadOnlyCommands.IsReadOnly(c, CommandShell.PowerShell);
+    // 이름 조회 대상은 등록된 호스트 주소만 자동 승인된다 → 여기 쓰는 이름을 등록된 것으로 넘겨, 옵션·횟수 규칙만 본다 (임의 이름 거부는 ReadOnlyLoop1Tests)
+    private static readonly string[] Known = { "host", "x", "y", "a", "b", "example.com" };
+    private static bool Ps(string c) => ReadOnlyCommands.IsReadOnly(c, CommandShell.PowerShell, Known);
 
     // ---------------------------------------------------------------- 정상 사례 (자동 승인)
 

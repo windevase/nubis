@@ -54,7 +54,9 @@ public sealed class LocalTerminalView : UserControl, ISessionView
     private void Start()
     {
         if (_closed) return;
+        SessionGeneration++;
         _pty?.Dispose();
+        _term.ResetModes();   // 끊긴 뒤 늦게 온 출력이 모드를 다시 켰을 수 있다
         // 화면이 못 따라갈 만큼 출력이 쏟아지면 읽기를 잠시 멈춘다 (XtermView 흐름 제어)
         var pty = new PseudoConsoleProcess { KillTreeOnClose = _killTreeOnClose, OutputGate = _term.WaitForRoom, ExtraEnvironment = _extraEnv };
         pty.Output += _term.Write;
@@ -62,6 +64,7 @@ public sealed class LocalTerminalView : UserControl, ISessionView
         {
             if (_closed || _pty != pty) return;
             SetStatus(SessionStatus.Disconnected);
+            _term.ResetModes();   // 비정상 종료한 프로그램이 켜 둔 대체 화면·마우스 추적 등이 다음 셸에 남지 않게
             _term.Write("\r\n");
             _term.Info(L.F("{0} (종료 코드 {1})  Enter 키를 누르면 다시 시작합니다.", _exitHint, code), "33");
         });
@@ -99,22 +102,37 @@ public sealed class LocalTerminalView : UserControl, ISessionView
         if (_description != null)
             return $"{_description} · 연결: {MainWindow.StatusText(_status)}";
         if (_status != SessionStatus.Connected) return $"로컬 PowerShell · 연결: {MainWindow.StatusText(_status)}";
-        var cwd = TerminalCwd.PowerShellCwdAtCursor(await _term.ReadPromptScreenAsync(4));
-        return "로컬 PowerShell (이 PC)\n" + (cwd != null
-            ? $"현재 폴더: {cwd} (프롬프트에서 읽은 값)\n상태: 셸 프롬프트 (명령 입력 대기)"
-            : "현재 폴더: 알 수 없음\n상태: 프롬프트가 보이지 않음 — 명령 실행 중일 수 있음");
+        return PromptInfo(await _term.ReadPromptScreenAsync(4));
     }
 
-    /// <summary>화면에 PowerShell 프롬프트가 보이는가 (send_to_terminal 의 읽기 전용 자동 승인 조건)</summary>
+    /// <summary>
+    /// 화면에서 읽은 폴더와 상태. 상태는 IsAtPromptAsync 와 같은 끝남 판정이다 — HKLM:\ 처럼 폴더가 아닌 위치에서도
+    /// wait_for_output 은 끝났다고 하는데 여기서 실행 중이라고 답하지 않게
+    /// </summary>
+    internal static string PromptInfo(string screen) =>
+        "로컬 PowerShell (이 PC)\n" +
+        (TerminalCwd.PowerShellCwdAtCursor(screen) is { } cwd ? $"현재 폴더: {cwd} (프롬프트에서 읽은 값)\n" : "현재 폴더: 알 수 없음\n") +
+        (TerminalCwd.IsPowerShellPromptLine(screen) ? "상태: 셸 프롬프트 (명령 입력 대기)" : "상태: 프롬프트가 보이지 않음 — 명령 실행 중일 수 있음");
+
+    /// <summary>화면에 PowerShell 프롬프트가 보이는가 (명령이 끝났는지 — HKLM:\ 같은 위치도 포함)</summary>
     public async Task<bool> IsAtPromptAsync() =>
+        _description == null && _status == SessionStatus.Connected && TerminalCwd.IsPowerShellPromptLine(await _term.ReadPromptScreenAsync(4));
+
+    /// <summary>send_to_terminal 의 자동 승인 조건에 넘기는 값 — 끝남 판정을 넓혀도 이것은 넓히지 않는다 (로컬 탭은 어차피 늘 승인 창)</summary>
+    public async Task<bool> IsAtIdentifiedPromptAsync() =>
         _description == null && _status == SessionStatus.Connected && TerminalCwd.PowerShellCwdAtCursor(await _term.ReadPromptScreenAsync(4)) != null;
 
     public bool SendText(string text)
     {
         if (_pty == null || _status != SessionStatus.Connected) return false;
-        _pty.Write(text);
+        _pty.Write(McpHelpers.ToTerminalNewlines(text));
         return true;
     }
+
+    public int SessionGeneration { get; private set; }
+
+    public async Task<bool> IsAtSecretPromptAsync() =>
+        _status == SessionStatus.Connected && McpHelpers.IsSecretPromptLine(await _term.ReadPromptScreenAsync(4));
 
     public void CloseSession()
     {

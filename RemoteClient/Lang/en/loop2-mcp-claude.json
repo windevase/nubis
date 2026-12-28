@@ -1,0 +1,10 @@
+{
+  "⚠ Claude 가 비밀 값이라고 표시한 입력이라 감사 로그에 내용을 남기지 않습니다 (글자 수만). 비밀번호가 아니라 명령이면 거부하세요.": "⚠ Claude marked this input as a secret, so its text is not written to the audit log (only its length). Reject it if this is a command rather than a password.",
+  "화면에 비밀번호 질문이 보입니다. 이 질문도 서버가 꾸며서 보일 수 있습니다.": "The screen shows a password prompt. The server can also fake this prompt.",
+  "화면에서는 비밀번호 질문을 찾지 못했습니다.": "No password prompt was found on the screen.",
+  "⚠ 화면에 비밀번호 질문이 보이지만 Claude 가 비밀 값이 아니라고 표시했습니다. 입력한 글자가 감사 로그에 그대로 남으니 비밀번호면 거부하세요.": "⚠ The screen shows a password prompt, but Claude marked this input as not secret. The text will be written to the audit log as is, so reject it if it is a password.",
+  "⚠ 터미널이 지금 이 탭의 서버가 아닌 다른 서버·컨테이너({0}) 안에 있습니다. 입력은 그쪽에서 실행됩니다.": "⚠ The terminal is currently inside another server or container ({0}), not this tab's server. The input runs there.",
+  "\n⚠ 네트워크 공유 모양의 경로입니다. Windows 서버라면 그 공유의 서버로 로그인 계정의 인증 정보가 전송될 수 있습니다.": "\n⚠ This path looks like a network share. On a Windows server, the signed-in account's credentials may be sent to the server hosting that share.",
+  "Claude 가 넘긴 SSH 설정에 다른 파일을 불러오는 Include 가 있습니다. 승인하면 아래 줄이 가리키는 이 PC 의 파일(그 파일이 다시 Include 하는 파일 포함)을 읽고, 그 안의 서버 이름·주소·사용자명이 Claude 대화에 들어갑니다. 상대 경로는 ~/.ssh 기준입니다. 호스트 등록은 따로 승인을 받습니다.": "The SSH config supplied by Claude contains Include lines that load other files. If you approve, the files on this PC that the lines below point to (and any files they include in turn) are read, and the server names, addresses and usernames in them enter the Claude conversation. Relative paths are resolved from ~/.ssh. Registering hosts is approved separately.",
+  "SSH 설정의 Include": "Include in the SSH config"
+}

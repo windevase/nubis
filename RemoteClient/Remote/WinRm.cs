@@ -432,6 +432,12 @@ public static class WinRm
     /// <summary>cmd.exe 명령줄 최대 길이</summary>
     internal const int MaxCmdCommandLine = 8191;
 
+    internal const string MultiLineCmdError =
+        "cmd 는 여러 줄 명령의 첫 줄만 실행합니다. 한 줄로 쓰거나 & 또는 && 로 잇거나, windows_shell 을 powershell 로 바꾸세요.";
+
+    /// <summary>cmd 모드에서 첫 줄만 실행될 명령인가 (앞뒤 빈 줄은 괜찮다)</summary>
+    internal static bool IsMultiLineCmd(string command) => command.Trim('\r', '\n').AsSpan().IndexOfAny('\r', '\n') >= 0;
+
     /// <summary>
     /// 실행할 명령 (실행 파일, 인수, WINRS_SKIP_CMD_SHELL).
     /// PowerShell 은 cmd.exe 를 거치지 않고 powershell.exe 를 바로 실행한다 — cmd.exe 를 거치면 명령줄이 8191 자로 제한되는데,
@@ -443,6 +449,9 @@ public static class WinRm
     {
         if (!powershell)
         {
+            // cmd.exe /c 는 첫 줄바꿈에서 끝나 나머지 줄을 말없이 버리고 성공(0)으로 끝난다
+            command = command.Trim('\r', '\n');
+            if (IsMultiLineCmd(command)) throw new WinRmFatalException(MultiLineCmdError);
             if (command.Length > MaxCmdCommandLine)
                 throw new WinRmFatalException($"명령이 너무 깁니다 ({command.Length}자, cmd.exe 한도 {MaxCmdCommandLine}자). PowerShell 모드를 쓰거나 명령을 나누세요.");
             return (command, null, false);

@@ -172,7 +172,10 @@ public static partial class ReadOnlyCommands
         }
     }
 
-    /// <summary>글롭(* ? [..])을 정규식으로 (* · ? 는 / 를 넘지 않는다). 이해할 수 없는 [ 는 글자 그대로</summary>
+    /// <summary>
+    /// 글롭(* ? [..])을 정규식으로 (* · ? 는 / 를 넘지 않는다). 비밀 · 제외 이름과 겹칠 수 있는지 보는 데만 쓰므로 실제보다 넓게 잡는다:
+    /// 해석이 갈리는 묶음([^]x] · [[:alpha:]] · [c,])은 그 조각의 마지막 ] 까지 아무 글자, 글자 범위([A-Z])는 로캘마다 달라 아무 영숫자(종류를 넘는 [A-z] 는 아무 글자). 닫히지 않은 [ 만 글자 그대로
+    /// </summary>
     private static string GlobToRegex(string g)
     {
         var sb = new StringBuilder();
@@ -183,11 +186,15 @@ public static partial class ReadOnlyCommands
             else if (c == '?') sb.Append("[^/]");
             else if (c == '[')
             {
-                var end = g.IndexOf(']', Math.Min(i + 2, g.Length));
-                var body = end < 0 ? "" : g[(i + 1)..end];
+                var stop = g.IndexOf('/', i);
+                if (stop < 0) stop = g.Length;
+                var last = g.LastIndexOf(']', stop - 1, stop - i);
+                if (last < i + 2) { sb.Append(@"\["); continue; }
+                var end = g.IndexOf(']', i + 2);
+                var body = g[(i + 1)..end];
                 if (body.StartsWith('!')) body = "^" + body[1..];
-                if (end < 0 || !Regex.IsMatch(body, @"^\^?[A-Za-z0-9_.\-]+\z", RegexOptions.CultureInvariant)) { sb.Append(@"\["); continue; }
-                sb.Append('[').Append(body).Append(']');
+                if (!Regex.IsMatch(body, @"^\^?[A-Za-z0-9_.\-]+\z", RegexOptions.CultureInvariant)) { sb.Append("[^/]+"); i = last; continue; }
+                sb.Append(!body.Contains('-') ? "[" + body + "]" : DigitClassRx.IsMatch(body) ? "[0-9]" : AlnumClassRx.IsMatch(body) ? "[A-Za-z0-9]" : "[^/]");
                 i = end;
             }
             else sb.Append(Regex.Escape(c.ToString()));
@@ -214,17 +221,8 @@ public static partial class ReadOnlyCommands
         return SecretLeafNames.Any(lastRx.IsMatch);
     }
 
-    private static readonly Regex PublicCertRx = new(@"^/etc/ssl/certs/[^/]+\.pem$", SecOpts | RegexOptions.Compiled);
-
-    /// <summary>비밀 파일 경로 (공개 인증서 폴더 /etc/ssl/certs 의 .pem 은 다른 비밀 패턴과 겹치지 않으면 비밀이 아니다)</summary>
-    private static bool SecretFileHit(string n)
-    {
-        if (!SecretFileRx.IsMatch(n)) return false;
-        return !(PublicCertRx.IsMatch(n) && !SecretFileRx.IsMatch(n[..^4] + ".crt"));
-    }
-
-    /// <summary>낱말(옵션=값 · 리디렉션 붙은 꼴 포함)이 비밀 경로 · 레지스트리를 가리킬 수 있다. files=false 면 레지스트리만 본다</summary>
-    private static bool SecretPathHit(string raw, bool windows, bool files = true, bool bareWildcard = true)
+    /// <summary>낱말(옵션=값 · 리디렉션 붙은 꼴 포함)이 비밀 경로 · 레지스트리를 가리킬 수 있다. files=false 면 레지스트리만, globs=false 면 와일드카드가 비밀 파일과 겹치는지는 보지 않는다 (파일이 아닌 낱말)</summary>
+    private static bool SecretPathHit(string raw, bool windows, bool files = true, bool bareWildcard = true, bool globs = true)
     {
         foreach (var cand in SecretCandidates(raw, windows))
         {
@@ -232,14 +230,14 @@ public static partial class ReadOnlyCommands
             if (n.Length == 0) continue;
             if (SecretRegRx.IsMatch(n)) return true;
             if (!files) continue;
-            if (SecretFileHit(n)) return true;
+            if (SecretFileRx.IsMatch(n)) return true;
             // Windows 는 구성 요소 끝의 점 · 공백을 떼고 연다 (.aws.\credentials · .ssh \id_rsa) — 뗀 모양도 본다
             if (windows && (n.Contains('.') || n.Contains(' ')))
             {
                 var trimmed = (n.StartsWith('/') ? "/" : "") + string.Join("/", n.Split('/').Select(c => c.TrimEnd('.', ' ')).Where(c => c.Length > 0));
-                if (trimmed != n && (SecretFileHit(trimmed) || SecretRegRx.IsMatch(trimmed))) return true;
+                if (trimmed != n && (SecretFileRx.IsMatch(trimmed) || SecretRegRx.IsMatch(trimmed))) return true;
             }
-            if (n.IndexOfAny(GlobChars) >= 0 && SecretGlobHit(n, bareWildcard)) return true;
+            if (globs && n.IndexOfAny(GlobChars) >= 0 && SecretGlobHit(n, bareWildcard)) return true;
         }
         return false;
     }
@@ -259,7 +257,7 @@ public static partial class ReadOnlyCommands
         foreach (var raw in operands)
         {
             var n = NormalizeSecretPath(raw, windows);
-            if (n.Length == 0 || !IsRootedSecretPath(n)) return false;
+            if (n.Length == 0 || !IsRootedSecretPath(n) || (!windows && GlobClimbs(raw))) return false;
             if (n.IndexOfAny(GlobChars) >= 0)
             {
                 // 마지막 이름만 와일드카드일 때 그 위 폴더를 본다 (/var/log/*.log → /var/log). 폴더 이름 자리의 와일드카드는 판단 불가
@@ -285,31 +283,59 @@ public static partial class ReadOnlyCommands
         "md5sum", "sha1sum", "sha256sum", "sha512sum", "cksum", "lsof", "df", "which", "whereis", "type", "pwd",
     };
 
-    /// <summary>sh 한 구간(명령 + 인자)이 비밀값을 읽지 않는다. afterCd 는 앞 구간에 cd 가 있었는지(갱신)</summary>
-    private static bool ShSecretOk(string cmd, List<string> a, ref bool afterCd, out string why)
+    /// <summary>펼쳐져도 이름 하나뿐인 글롭: ps aux | grep [n]ginx (대괄호 안이 한 글자)</summary>
+    private static readonly Regex SingleNameGlobRx = new(@"^(?:[^*?\[\]]|\[[A-Za-z0-9]\])+\z", RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
+    /// <summary>sh 한 구간(명령 + 인자)이 비밀값을 읽지 않는다. bareGlobs 는 따옴표 밖 와일드카드가 든 낱말, afterCd 는 앞 구간에 cd 가 있었는지(갱신)</summary>
+    private static bool ShSecretOk(string cmd, List<string> a, HashSet<string> bareGlobs, bool quotedClose, ref bool afterCd, out string why)
     {
         why = "";
         // _shCwd 는 이 구간이 쓸 수 있는 현재 폴더다 (CheckSh 가 구간마다 정한다: && 로만 이어진 신뢰할 수 있는 cd 뒤가 아니면 null)
+        // autofs 의 /net/호스트 는 열어 보기만 해도 그 이름을 DNS 로 풀고 NFS 로 접속한다 (Automount.cs)
+        if (ShAutomountArg(cmd, a, bareGlobs, quotedClose) is { } net)
+        { why = $"/net 아래 (이름을 풀고 원격 서버에 접속하는 자동 마운트): {net}"; return false; }
         if (cmd == "cd")
         {
+            var lost = false;
             foreach (var x in a.Where(x => !x.StartsWith('-')))
             {
                 if (SecretPathHit(x, windows: false) || DockerDirRx.IsMatch(NormalizeSecretPath(x, false))) { why = $"비밀 폴더로 이동: {x}"; return false; }
-                if (ShCdReachesDev(x)) _shInDev = true;
+                if (ShCdReachesDev(x, quotedClose)) _shInDev = true;
+                if (!ShAddCdBase(x)) lost = true;
             }
-            _shCwd = NextShCwd(a);
+            var next = lost ? null : NextShCwd(a);
+            _shCwdRaw = next == null ? null : a[0].StartsWith('/') ? a[0] : _shCwdRaw + "/" + a[0];   // 상대 cd 는 앞 폴더를 알 때만 next 가 있다
+            _shCwd = next;
             afterCd = true;
             return true;
         }
         // 이름 · 크기 · 해시만 보는 명령은 비밀 경로를 받아도 통과 (파일 내용을 읽는 옵션만 따로 본다)
-        if (ShMetaOnly.Contains(cmd)) return ShMetaReadsOk(cmd, a, out why);
-        foreach (var x in a)
+        if (ShMetaOnly.Contains(cmd)) return ShMetaReadsOk(cmd, a, bareGlobs, quotedClose, out why);
+        // 파일이 아닌 낱말(grep 검색어 · awk 프로그램 · tr 문자 집합)의 * ? [ 는 글롭이 아니다 → 와일드카드 겹침 검사에서 뺀다 (이름 자체의 검사는 그대로)
+        var texts = new HashSet<string>(StringComparer.Ordinal);
+        if (cmd == "tr") texts.UnionWith(a);
+        else if (ShReadSpecs.TryGetValue(cmd, out var spec))
         {
-            if (SecretPathHit(x, windows: false)) { why = $"민감 경로 {x}"; return false; }
+            var files = ShReadOperands(spec, a, out _, out _, out var words);
+            // 따옴표 없는 와일드카드 검색어는 셸이 현재 폴더 파일명들로 펼친다: grep c* a.log → grep config.yml credentials.json a.log (둘째부터 파일로 읽힌다)
+            if (a.FirstOrDefault(x => bareGlobs.Contains(x) && !x.StartsWith('-') && !files.Contains(x) && !SingleNameGlobRx.IsMatch(x)) is { } bare)
+            { why = $"따옴표 없는 와일드카드가 파일 이름으로 펼쳐질 수 있음: {bare}"; return false; }
+            texts.UnionWith(words);
+            texts.ExceptWith(files);
+        }
+        // journalctl 의 검색어 · 식별자 · 유닛, pgrep 의 이름 패턴도 파일이 아니다 (-g '[[]ERROR[]]'). 같은 글자가 위치 인자에도 있을 수 있어 자리로 가른다
+        var textAt = new HashSet<int>();
+        if (cmd == "journalctl") JournalArgsOk(a, textAt);
+        else if (cmd == "pgrep") textAt.UnionWith(Enumerable.Range(0, a.Count).Where(i => !ShOpensRelative(cmd, a, i)));
+        for (var i = 0; i < a.Count; i++)
+        {
+            var x = a[i];
+            if (SecretPathHit(x, windows: false, globs: !texts.Contains(x) && !textAt.Contains(i))) { why = $"민감 경로 {x}"; return false; }
             if (afterCd && SecretCandidates(x, false).Any(c => ShBareSecretRx.IsMatch(NormalizeSecretPath(c, false))))
             { why = $"cd 뒤의 민감 이름 {x}"; return false; }
         }
         if (cmd is "grep" or "egrep" or "fgrep" or "zgrep" or "diff" && !ShRecursiveSearchOk(cmd, a)) { why = "비밀 폴더를 품을 수 있는 재귀 검색"; return false; }
+        if (!ShDevPathsOk(cmd, a, bareGlobs, quotedClose, out why)) return false;
         // 비밀 경로 거부 목록 위의 두 번째 방어선: 내용을 읽는 명령의 파일 인자는 허용 위치(로그 · 시스템 정보)일 때만
         return ShContentReadOk(cmd, a, out why);
     }
@@ -379,23 +405,22 @@ public static partial class ReadOnlyCommands
     private static bool PsSecretArgsOk(string? cmdlet, List<PsTok> args, bool first, out string reason)
     {
         reason = "";
-        if (first) _psSource = null;   // 새 파이프라인 (앞선 호출이 남긴 기록을 버린다)
-        // | 뒤의 Select-String 은 Get-ChildItem · Get-Item 이 넘긴 파일 객체의 내용을 읽는다 (Get-ChildItem -Recurse | Select-String)
-        if (!first && cmdlet == "Select-String") return PsSourceSelectStringOk(out reason);
-        if (cmdlet != null && !first) return true;   // | 뒤 도구(Where-Object …)의 낱말은 식이고 파일을 읽지 못한다
+        // | 뒤 도구(Where-Object …)의 낱말은 식이고 파일을 읽지 못한다. 파일 객체를 받은 Select-String 은 PsPipelineOk 가 거부한다
+        if (cmdlet != null && !first) return true;
         if (cmdlet is "Write-Output" or "Write-Host") return true;   // 글자를 그대로 출력할 뿐
         var meta = cmdlet != null && PsMetaCmdlets.Contains(cmdlet);
         // 낱개 * 는 '-Property *' 처럼 경로가 아닌 자리에도 쓴다 → 파일 내용을 읽는 cmdlet 일 때만 "현재 폴더 전체" 로 본다
         var readsFiles = cmdlet == null || cmdlet is "Get-Content" or "Get-Item" or "Get-ItemProperty" or "Get-ItemPropertyValue" or "Get-PfxCertificate";
+        // 경로를 받지 않는 cmdlet 의 와일드카드는 이름 필터다 (Get-Service *sql* · Get-Process *server*) → 파일 이름 표본과 비교하지 않는다
+        var takesPath = cmdlet == null || PsReaderParams.TryGetValue(cmdlet, out var readerParams) && readerParams.Contains("path");
         foreach (var t in args)
         {
             if (t.Kind is not (PsKind.Word or PsKind.Str)) continue;
             if (cmdlet != null && SecretCandidates(t.Text, true).Any(PsEnvDriveRx.IsMatch))
             { reason = "환경 변수 공급자(Env:) — 환경 변수 값이 출력된다"; return false; }
-            if (SecretPathHit(t.Text, windows: true, files: !meta, bareWildcard: readsFiles)) { reason = $"민감 경로·레지스트리: {t.Text}"; return false; }
+            if (SecretPathHit(t.Text, windows: true, files: !meta, bareWildcard: readsFiles, globs: takesPath)) { reason = $"민감 경로·레지스트리: {t.Text}"; return false; }
         }
         if (cmdlet is "Get-Content" or "Get-PfxCertificate") return PsContentReadOk(cmdlet, args, out reason);   // 내용을 읽는 cmdlet: 허용 위치만
-        if (cmdlet is "Get-ChildItem" or "Get-Item" or "Get-ItemProperty") PsRecordFileSource(cmdlet, args);   // 뒤 Select-String 이 읽을 파일들
         return true;
     }
 
@@ -403,9 +428,11 @@ public static partial class ReadOnlyCommands
     private static bool WinSecretOk(string exe, List<string> a, out string reason)
     {
         reason = "";
-        _psSource = null;   // 기본 명령의 출력은 글자뿐이라 뒤의 Select-String 이 파일을 읽지 않는다
+        // findstr 의 검색 문자열은 파일이 아니다 ("[[]ERROR[]]") → 와일드카드 겹침만 뺀다. 파일 자리는 허용 위치 판정(WinReaderPaths)과 같은 해석으로 찾는다
+        var find = exe.Equals("findstr", StringComparison.OrdinalIgnoreCase) ? ParseFindstr(a, keepPathLikeFirst: true) : null;
+        bool IsText(string x) => find is { Ok: true } && !find.Paths.Any(p => x == p || (x.Length > 0 && x[0] is '/' or '-' && x.EndsWith(p, StringComparison.Ordinal)));
         foreach (var x in a)
-            if (SecretPathHit(x, windows: true)) { reason = $"민감 경로·레지스트리: {x}"; return false; }
+            if (SecretPathHit(x, windows: true, globs: !IsText(x))) { reason = $"민감 경로·레지스트리: {x}"; return false; }
         if (exe.Equals("findstr", StringComparison.OrdinalIgnoreCase) && !FindstrRecursiveOk(a)) { reason = "비밀 폴더를 품을 수 있는 findstr /s"; return false; }
         // 내용을 읽는 기본 명령(type · more · find · findstr · sort): 파일 인자는 허용 위치만
         return !WinContentReaders.Contains(exe) || WinReadersOk(exe, a, out reason);

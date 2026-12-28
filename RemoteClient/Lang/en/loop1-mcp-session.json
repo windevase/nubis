@@ -1,0 +1,5 @@
+{
+  "{0} · 탭 이름 '{1}' (Claude 가 바꿈)": "{0} · tab name '{1}' (changed by Claude)",
+  "{0} · 탭 이름 '{1}'": "{0} · tab name '{1}'",
+  "이 데이터 폴더에는 접근 차단 규칙을 만들 수 없습니다: {0}": "Access-blocking rules cannot be created for this data folder: {0}"
+}

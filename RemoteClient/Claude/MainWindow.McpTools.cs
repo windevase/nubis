@@ -39,15 +39,8 @@ public partial class MainWindow
         a.ValueKind == JsonValueKind.Object && a.TryGetProperty(name, out var v) && v.ValueKind is JsonValueKind.True or JsonValueKind.False
             ? v.GetBoolean() : null;
 
-    private static List<string> ListArg(JsonElement a, string name)
-    {
-        if (a.ValueKind != JsonValueKind.Object || !a.TryGetProperty(name, out var v)) return new();
-        if (v.ValueKind == JsonValueKind.String) return new() { v.GetString() ?? "" };
-        // 문자열이 아닌 항목(숫자·객체)은 GetString 이 예외를 던져 도구 전체가 "실행 중 오류" 로 끝나므로 건너뛴다
-        return v.ValueKind == JsonValueKind.Array
-            ? v.EnumerateArray().Where(x => x.ValueKind == JsonValueKind.String).Select(x => x.GetString() ?? "").Where(x => x.Length > 0).ToList()
-            : new();
-    }
+    /// <summary>문자열 목록 인자. 문자열이 아닌 항목은 말없이 빼지 않고 오류 — 대상·인자 일부만 실행되지 않게</summary>
+    private static List<string> ListArg(JsonElement a, string name) => McpArgs.RawList(a, name);
 
     private string GroupLabel(HostEntry h)
     {
@@ -55,19 +48,24 @@ public partial class MainWindow
         return string.IsNullOrWhiteSpace(h.Group) ? "Hosts" : h.Group;
     }
 
+    /// <summary>
+    /// list_hosts 한 줄. 이름·그룹·용도·OS 는 클라우드 태그 등 외부 값이라 한 줄로 정리한다 (줄바꿈으로 가짜 호스트 줄·지시문을 끼우지 못하게)
+    /// </summary>
     private string HostLine(HostEntry h) =>
-        $"{h.Id.ToString()[..8]} | {h.DisplayName} | {GroupLabel(h)} | {h.ProtocolText.ToLowerInvariant()} {h.PrimaryAddress}:{h.Port}" +
-        (h.HasPublicIp ? $" (공인 {h.PublicIp}{(h.UsePublicIp ? ", 기본 접속" : "")})" : "") +
-        $" | {(h.IsCloud ? h.CloudState ?? "" : "-")} | {h.Purpose ?? ""} | {h.Os ?? ""}" +
+        $"{h.Id.ToString()[..8]} | {One(h.DisplayName)} | {One(GroupLabel(h))} | {h.ProtocolText.ToLowerInvariant()} {One(h.PrimaryAddress)}:{h.Port}" +
+        (h.HasPublicIp ? $" (공인 {One(h.PublicIp)}{(h.UsePublicIp ? ", 기본 접속" : "")})" : "") +
+        $" | {(h.IsCloud ? One(h.CloudState) : "-")} | {One(h.Purpose)} | {One(h.Os)}" +
         // 접속해 알아낸 배포판 (있을 때만, OS 칸 뒤 [ ] — os-release ID·ID_LIKE 소문자 낱말)
-        (string.IsNullOrWhiteSpace(h.OsDistro) ? "" : $" [{h.OsDistro}]") +
+        (string.IsNullOrWhiteSpace(h.OsDistro) ? "" : $" [{One(h.OsDistro)}]") +
         // 있을 때만 붙인다 (대부분의 호스트는 줄 길이 그대로)
         (h.Favorite ? " | ★즐겨찾기" : "") +
         (h.JumpHostId != null ? $" | 점프 {JumpName(h.JumpHostId)}" : "") +
-        (h.RdpGateway != null ? $" | 게이트웨이 {h.RdpGateway}" : "") +
-        (h.TagsText.Length > 0 ? $" | 태그 {h.TagsText}" : "") +
+        (h.RdpGateway != null ? $" | 게이트웨이 {One(h.RdpGateway)}" : "") +
+        (h.TagsText.Length > 0 ? $" | 태그 {One(h.TagsText)}" : "") +
         // 실제로 쓰이는 Vault 계정과 출처 (직접/프로필 기본/설정 기본, HostEntry.ResolveVault)
         McpHostParity.AccountSuffix(h, h.CloudProfileId is { } pid ? _profiles.FirstOrDefault(p => p.Id == pid) : null);
+
+    private static string One(string? s) => TextSanitizer.OneLine(s);
 
     /// <summary>
     /// 호스트 지정 해석: "group:이름"(그룹·클라우드 프로필 전체), ID(앞 8자리 가능), 정확한 이름, IP, 그다음 부분 일치.
@@ -93,6 +91,15 @@ public partial class MainWindow
             spec.Equals(h.PrivateIp, StringComparison.OrdinalIgnoreCase) ||
             spec.Equals(h.PublicIp, StringComparison.OrdinalIgnoreCase) ||
             spec.Equals(h.CloudInstanceId, StringComparison.OrdinalIgnoreCase)).ToList();
+        // IP 로 지정하면 주소가 일치하는 호스트를 우선한다 — 클라우드 계정 사용자가 인스턴스 이름을 다른 서버의 IP 로 지어
+        // 두 호스트가 모두 "정확히 일치" 가 되는 것을 막는다 (이름은 공격자가 정할 수 있고 주소는 클라우드가 정한다)
+        if (exact.Count > 1 && System.Net.IPAddress.TryParse(spec, out _))
+        {
+            var byAddress = exact.Where(h => h.Address.Equals(spec, StringComparison.OrdinalIgnoreCase) ||
+                                             spec.Equals(h.PrivateIp, StringComparison.OrdinalIgnoreCase) ||
+                                             spec.Equals(h.PublicIp, StringComparison.OrdinalIgnoreCase)).ToList();
+            if (byAddress.Count > 0) return byAddress;
+        }
         if (exact.Count > 0) return exact;
 
         return _hosts.Where(h => h.DisplayName.Contains(spec, StringComparison.OrdinalIgnoreCase)).ToList();
@@ -119,8 +126,8 @@ public partial class MainWindow
                 if (_tabs.Count == 0) return "열린 세션이 없습니다.";
                 var sb = new StringBuilder("session_id | 제목 | 종류 | 호스트 | 상태 | active\n");
                 foreach (var t in _tabs)
-                    sb.AppendLine($"{t.Id} | {t.Title} | {(t.K8sClusterId != null ? (t.K8sPod ? "k8s-pod" : "k8s-cluster") : t.Protocol.ToString().ToLowerInvariant())} | " +
-                                  $"{(SessionEndpointText(t) is { } ep ? ep : t.K8sClusterId is { } cid ? "k8s:" + (K8sStore.Get(cid)?.Name ?? "?") : "local")} | {t.Status} | {(t.IsSelected ? "active" : "")}");
+                    sb.AppendLine($"{t.Id} | {McpHelpers.OneLine(t.Title)} | {(t.K8sClusterId != null ? (t.K8sPod ? "k8s-pod" : "k8s-cluster") : t.Protocol.ToString().ToLowerInvariant())} | " +
+                                  $"{(SessionEndpointText(t) is { } ep ? ep : t.K8sClusterId is { } cid ? "k8s:" + McpHelpers.OneLine(K8sStore.Get(cid)?.Name ?? "?") : "local")} | {t.Status} | {(t.IsSelected ? "active" : "")}");
                 return sb.ToString();
             }));
 
@@ -203,8 +210,8 @@ public partial class MainWindow
                 {
                     var desc = (live ? L.T("연결을 끊고 탭을 닫습니다. 터미널에서 실행 중인 프로그램은 종료될 수 있습니다.") : L.T("끊긴 탭을 닫습니다.")) +
                                (editing > 0 ? "\n" + L.F("SFTP 로 편집 중인 파일 {0}개는 닫은 뒤 저장해도 서버에 올라가지 않습니다.", editing) : "");
-                    if (!await AskApprovalAsync("close_session", L.T("Claude 가 세션 탭 닫기를 요청합니다"), desc, new[] { target },
-                            editing > 0 ? L.F("(탭 닫기 · 편집 중 파일 {0}개)", editing) : L.T("(탭 닫기)")))
+                    if (!await AskApprovalAsync("close_session", L.T("Claude 가 세션 탭 닫기를 요청합니다"), desc, new[] { SessionTargetForUser(tab) },
+                            editing > 0 ? L.F("(탭 닫기 · 편집 중 파일 {0}개)", editing) : L.T("(탭 닫기)"), auditCommand: command, auditTargets: new[] { target }))
                     {
                         AuditLog.Write("close_session", new[] { target }, command, "거부");
                         throw new McpToolException("사용자가 탭 닫기를 거부했습니다.");
@@ -350,7 +357,7 @@ public partial class MainWindow
             else if (affected > 0) desc += "\n" + L.F("포트를 따로 지정하지 않은 클라우드 호스트 {0}개는 지금 포트를 그대로 씁니다 (기본 포트만 바꿈).", affected);
             if (!await AskApprovalAsync("update_settings",
                     security ? L.T("Claude 가 보안 설정 변경을 요청합니다") : L.T("Claude 가 설정 변경을 요청합니다"),
-                    desc, new[] { L.T("Nubis 설정") }, shown))
+                    desc, new[] { L.T("Nubis 설정") }, shown, auditCommand: command, auditTargets: new[] { "Nubis 설정" }))
             {
                 AuditLog.Write("update_settings", new[] { "Nubis 설정" }, command, "거부");
                 throw new McpToolException("사용자가 설정 변경을 거부했습니다.");
@@ -372,9 +379,10 @@ public partial class MainWindow
             throw new McpToolException($"settings.json 에 저장하지 못해 설정을 바꾸지 않았습니다: {reason}");
         }
         var note = "";
+        var hostsSaved = true;
         if (ports.Count > 0)
         {
-            if (!ApplyDefaultPorts(newSsh, newRdp, moveCloudHosts, out var moved))
+            if (!ApplyDefaultPorts(newSsh, newRdp, moveCloudHosts, out var moved, out hostsSaved))
             {
                 // settings.json 에 쓰지 못함 — 기본 포트 값은 되돌렸고 클라우드 호스트 포트는 건드리지 않았다. 바꾼 것처럼 알리거나 기록하지 않는다
                 var portReason = SettingsStore.LastWriteError ?? "알 수 없음";
@@ -387,9 +395,9 @@ public partial class MainWindow
         }
         if (SettingsPage.Visibility == Visibility.Visible) RefreshSettingsPage();
         AfterClaudeSettingsChange(plan);   // 최근 접속 표시 · 클라우드 자동 동기화 타이머 (MainWindow.McpVault.cs)
-        AuditLog.Write("update_settings", new[] { "Nubis 설정" }, command, security || portMoves > 0 ? "승인·변경" : "변경");
+        AuditLog.Write("update_settings", new[] { "Nubis 설정" }, command, (security || portMoves > 0 ? "승인·변경" : "변경") + McpSaveNote.Audit(hostsSaved));
         if (plan.Any(p => p.Def.Key == nameof(AppSettings.TerminalGpu))) note += "\nGPU 가속은 앱을 다시 시작해야 적용됩니다.";
-        return "설정을 바꿨습니다:\n" + command + note;
+        return "설정을 바꿨습니다:\n" + command + note + McpSaveNote.Result(hostsSaved);
     }
 
     /// <summary>

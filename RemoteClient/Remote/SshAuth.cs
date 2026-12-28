@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text.RegularExpressions;
+using System.Threading;
 using Renci.SshNet;
 using Renci.SshNet.Common;
 using Renci.SshNet.Security;
@@ -13,6 +14,9 @@ public sealed record AuthPromptRequest(string Title, string Instruction, IReadOn
 {
     /// <summary>입력 창이 채운다: 질문별 "이 답 기억하기" 체크 (CanRemember 인 질문만)</summary>
     public bool[] Remember { get; } = new bool[Fields.Count];
+
+    /// <summary>이 질문을 보낸 연결 시도가 끝남(끊김·시간 초과) — 답해도 쓸 곳이 없으므로 입력 창은 이 신호에 스스로 닫힌다</summary>
+    public CancellationToken Ended { get; internal set; }
 }
 
 /// <param name="Secret">입력값을 가린다 (서버가 화면 표시(echo)를 끈 질문)</param>
@@ -34,7 +38,23 @@ public sealed class AuthPrompter(Func<AuthPromptRequest, string[]?> ask, Action<
 
     private TimeSpan? _origTimeout;
 
-    internal string[]? Ask(AuthPromptRequest r) => ask(r);
+    private CancellationTokenSource _ended = new();
+
+    /// <summary>연결 시도가 끝났음 (Detach 됨) — 이 뒤의 답·취소는 사용자의 취소가 아니며 저장하지도 보내지도 않는다</summary>
+    internal bool Ended => _ended.IsCancellationRequested;
+
+    internal string[]? Ask(AuthPromptRequest r)
+    {
+        r.Ended = _ended.Token;
+        return Ended ? null : ask(r);
+    }
+
+    /// <summary>연결 시도가 끝난 뒤에 돌아온 답이면 던진다. SSH.NET 의 응답 스레드가 잡아 버리는 예외라 화면에는 나오지 않는다</summary>
+    internal void ThrowIfEnded()
+    {
+        if (Ended) throw new SshConnectionException("인증 입력을 기다리는 동안 연결이 끝났습니다.");
+    }
+
     internal Action<string>? Banner => banner;
     internal string? Remembered(string prompt) =>
         !SkipRemembered && remembered != null && remembered.TryGetValue(prompt, out var a) ? a : null;
@@ -89,6 +109,7 @@ public sealed class AuthPrompter(Func<AuthPromptRequest, string[]?> ask, Action<
     public void Attach(BaseClient client)
     {
         var ci = client.ConnectionInfo;
+        if (Ended) _ended = new CancellationTokenSource();
         _origTimeout = ci.Timeout;
         if (_hostKeyHandler != null) client.HostKeyReceived -= _hostKeyHandler;
         _hostKeyHandler = (_, _) =>
@@ -102,9 +123,11 @@ public sealed class AuthPrompter(Func<AuthPromptRequest, string[]?> ask, Action<
     /// <summary>
     /// Connect 뒤(성공·실패 모두) 호출 — 채널 열기 등 이후 동작의 타임아웃을 원래대로.
     /// 호스트키 이벤트 처리기도 뗀다 — 연결 뒤 키 재교환(rekey) 때 다시 3분으로 늘리지 않게.
+    /// 아직 떠 있는 입력 창도 닫게 한다 — 남아 있으면 다른 탭의 계정·OTP·호스트키 창이 뜨지 못한다 (SessionPromptGate).
     /// </summary>
     public void Detach(BaseClient client)
     {
+        try { _ended.Cancel(); } catch (AggregateException) { }
         if (_hostKeyHandler != null)
         {
             client.HostKeyReceived -= _hostKeyHandler;
@@ -183,6 +206,15 @@ public sealed class AuthBuildInfo
 
     /// <summary>이번 연결에서 저장된 비밀번호를 서버에 실제로 보냈다 (keyboard-interactive 자동 응답 또는 password 방식)</summary>
     public bool PasswordSent { get; internal set; }
+
+    internal IReadOnlyList<AuthenticationMethod> Methods { get; set; } = [];
+
+    /// <summary>
+    /// 서버가 인증 실패 응답에 적어 보낸 "계속할 수 있는 방식" 목록 (가장 나중에 시도한 방식의 응답). 받은 적이 없으면 빈 목록.
+    /// SSH.NET 의 예외 메시지("Permission denied (publickey).")에는 이 목록이 아니라 마지막에 실패한 방식의 이름만 들어 있다
+    /// </summary>
+    public IReadOnlyList<string> ServerAllowedMethods =>
+        AuthMethodList.Clean(Methods.LastOrDefault(m => m.AllowedAuthentications is { Length: > 0 })?.AllowedAuthentications);
 }
 
 public static class SshAuth
@@ -194,7 +226,9 @@ public static class SshAuth
     /// </summary>
     /// <param name="tunnel">점프 서버 터널을 거치면 그 로컬 포트로 접속 (호스트키는 호출하는 쪽이 대상 서버 기준으로 확인)</param>
     /// <param name="info">인증 구성 정보를 돌려받을 상자 (비밀번호를 키 암호로 썼는지, 비밀번호를 서버에 보냈는지)</param>
-    public static ConnectionInfo Build(HostEntry host, string user, string password, int timeoutSec = 15, AuthPrompter? prompter = null, JumpTunnel? tunnel = null, AuthBuildInfo? info = null)
+    /// <param name="originalAddresses">host 가 Address 를 바꾼 사본이면 원래 호스트의 주소들 — 이미 아는 호스트키 형식을 찾는 데 쓴다 (<see cref="CheckSiblingKeys"/> 와 같은 값)</param>
+    public static ConnectionInfo Build(HostEntry host, string user, string password, int timeoutSec = 15, AuthPrompter? prompter = null, JumpTunnel? tunnel = null, AuthBuildInfo? info = null,
+        IEnumerable<string?>? originalAddresses = null)
     {
         // 순서가 시도 순서다 (SSH.NET 은 서버가 허용한 것 중 이 목록 순서대로 시도). OpenSSH 와 같이 키 → keyboard-interactive → password.
         // password 를 먼저 하면, 2단계 인증(PAM 의 OTP·Push 등)을 keyboard-interactive 로만 받는 서버에서 password 방식이
@@ -249,6 +283,8 @@ public static class SshAuth
         if (methods.Count == 0) throw new InvalidOperationException("인증 정보(비밀번호 또는 키)가 없습니다.");
         var ci = new OwnedConnectionInfo(tunnel?.LocalHost ?? host.Address, tunnel?.LocalPort ?? host.Port, user, methods.ToArray()) { Timeout = TimeSpan.FromSeconds(timeoutSec) };
         ciRef = ci;
+        if (info != null) info.Methods = methods;
+        HostKeyOrder.PreferKnownTypes(ci, host, originalAddresses);
         if (prompter?.Banner is { } banner)
             ci.AuthenticationBanner += (_, e) => { if (!string.IsNullOrWhiteSpace(e.BannerMessage)) banner(e.BannerMessage); };
         return ci;
@@ -279,9 +315,12 @@ public static class SshAuth
                     foreach (var ks in pk.KeyFiles)
                         if (ks is IDisposable kd)
                             try { kd.Dispose(); } catch { }
+                    try { pk.Dispose(); } catch { }
                 }
-                if (m is IDisposable md)
-                    try { md.Dispose(); } catch { }
+                // keyboard-interactive·password 방식은 Dispose 하지 않는다. SSH.NET 은 서버의 질문(OTP·비밀번호 변경)에 스레드 풀에서 답하고,
+                // 그 스레드의 catch 가 완료 이벤트(_authenticationCompleted)를 켠다 — 연결이 끊긴 뒤 여기서 Dispose 해 버리면 그 필드가 null 이라
+                // 나중에 입력 창을 닫는 순간 스레드 풀에서 NullReferenceException 이 나 앱 전체가 종료된다. 응답 스레드가 언제 끝나는지는 밖에서 알 수 없다
+                // (질문 직후 끊는 서버면 비대화형도 같다). 가진 것은 이벤트 핸들 하나뿐이라 GC 의 마무리에 맡긴다
             }
         }
     }
@@ -409,12 +448,6 @@ public static class SshAuth
             AllowedAuthentications = inner.AllowedAuthentications;
             return result;
         }
-
-        protected override void Dispose(bool disposing)
-        {
-            if (disposing) inner.Dispose();
-            base.Dispose(disposing);
-        }
     }
 
     internal const int MaxKbdPrompts = 16;
@@ -496,6 +529,7 @@ public static class SshAuth
         var req = new AuthPromptRequest(L.T("서버가 추가 인증을 요구합니다"), instruction,
             restIndices.Select(i => new AuthPromptField(promptTexts[i], !prompts[i].IsEchoed, canRemember)).ToList());
         var answers = prompter.Ask(req);
+        prompter.ThrowIfEnded();   // 취소(Cancelled)로 기록하면 끊김이 "입력을 취소했습니다" 로 보인다
         if (answers == null)
         {
             prompter.Cancelled = true;
@@ -531,6 +565,7 @@ public static class SshAuth
         {
             var a = prompter.Ask(new AuthPromptRequest(L.T("비밀번호 변경"), instruction,
                 [new AuthPromptField(L.T("새 비밀번호"), true), new AuthPromptField(L.T("새 비밀번호 확인"), true)]));
+            prompter.ThrowIfEnded();
             if (a == null)
             {
                 prompter.Cancelled = true;
@@ -775,23 +810,9 @@ public static class SshAuth
     {
         var verdict = SiblingVerdict.Unknown;
         string? hitId = null, hitKnown = null;
-        var addrs = new List<string>();
-        var self = CanonicalHost(h.Address);
-        var seen = new HashSet<string>(StringComparer.Ordinal) { self };
-        // 접속용 사본(ForConnection)이면 바뀌기 전 Address(OriginalAddress)도 후보 — 호출부가 원래 주소 목록을 따로 넘기지 않아도 사설 주소가 빠지지 않는다
-        var candidates = new List<string?> { h.Address, h.OriginalAddress, h.PrivateIp, h.PublicIp };
-        if (originalAddresses != null) candidates.AddRange(originalAddresses);
-        foreach (var a in candidates)
-        {
-            if (string.IsNullOrWhiteSpace(a)) continue;
-            var canon = CanonicalHost(a);
-            if (canon.Length == 0 || !seen.Add(canon)) continue;
-            addrs.Add(canon);
-        }
         var type = FingerprintType(fp);
-        foreach (var a in addrs)
+        foreach (var id in SiblingIds(h, originalAddresses))
         {
-            var id = $"{a}:{h.Port}";
             var known = KnownHostStore.Get(id);
             if (known == null || known == KnownHostStore.UnavailableMark) continue;
             SiblingVerdict v;
@@ -807,6 +828,25 @@ public static class SshAuth
         return (verdict, hitId, hitKnown);
     }
 
+    /// <summary>같은 서버의 다른 주소들의 저장 키 ("주소:포트") — 지금 주소는 빼고 겹치지 않게</summary>
+    internal static List<string> SiblingIds(HostEntry h, IEnumerable<string?>? originalAddresses)
+    {
+        var addrs = new List<string>();
+        var self = CanonicalHost(h.Address);
+        var seen = new HashSet<string>(StringComparer.Ordinal) { self };
+        // 접속용 사본(ForConnection)이면 바뀌기 전 Address(OriginalAddress)도 후보 — 호출부가 원래 주소 목록을 따로 넘기지 않아도 사설 주소가 빠지지 않는다
+        var candidates = new List<string?> { h.Address, h.OriginalAddress, h.PrivateIp, h.PublicIp };
+        if (originalAddresses != null) candidates.AddRange(originalAddresses);
+        foreach (var a in candidates)
+        {
+            if (string.IsNullOrWhiteSpace(a)) continue;
+            var canon = CanonicalHost(a);
+            if (canon.Length == 0 || !seen.Add(canon)) continue;
+            addrs.Add($"{canon}:{h.Port}");
+        }
+        return addrs;
+    }
+
     /// <summary>판정 우선순위 (큰 쪽이 이김): Rejected > Mismatch > Match > OtherType > Unknown</summary>
     private static int VerdictRank(SiblingVerdict v) => v switch
     {
@@ -818,7 +858,7 @@ public static class SshAuth
     };
 
     /// <summary>지문 "형식 SHA256:..." 의 형식 부분</summary>
-    private static string FingerprintType(string fp)
+    internal static string FingerprintType(string fp)
     {
         var sp = fp.IndexOf(' ');
         return sp > 0 ? fp[..sp] : "";
@@ -969,6 +1009,8 @@ public static class KbdAuth
         @"\b[tmh]?otp\b|one[- ]?time|token|\bcode\b|passcode|\bpin\b|2fa|mfa|authenticator|verif|" +
         @"password|passwd|passwort|kennwort|일회용|인증\s*(번호|코드)|토큰|보안\s*코드|비밀\s*번호|암호|パスワード|密码|密碼",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    /// <summary>답이 비밀인 질문인가 (send_to_terminal 의 감사 로그에서 입력을 가리는 데 쓴다)</summary>
+    internal static bool AsksSecret(string prompt) => SecretPrompt.IsMatch(prompt);
     private static readonly Regex LongDigits = new(@"\d{6,}", RegexOptions.CultureInvariant);
     private static readonly Regex ShortOption = new(@"^\d{1,2}$", RegexOptions.CultureInvariant);
     // 선택지 단어 ("push"·"sms"·"phone" — Duo 의 "Passcode or option" 에 숫자 대신 넣는 말). 글자만, 8자 이하
@@ -1066,15 +1108,16 @@ public static class KbdAuth
     }
 
     /// <summary>
-    /// 인증 실패 메시지("Permission denied (publickey,password).")에서 서버가 허용하는 방식을 읽어
+    /// 인증 실패 메시지("Permission denied (publickey,password).")와 서버가 보낸 허용 방식 목록으로
     /// 사용자에게 보일 원인 안내를 만든다. 알 수 없으면 null.
     /// </summary>
     /// <param name="answeredPrompt">사용자가 입력 창에서 서버 질문(OTP 등)에 답했음 (AuthPrompter.AnsweredByUser) — 비밀번호보다 입력값을 먼저 의심하게 안내</param>
-    public static string? FailureHint(string message, bool hasKey, bool hasPassword, bool answeredPrompt = false)
+    /// <param name="serverAllowed">서버가 실제로 보낸 허용 방식 (AuthBuildInfo.ServerAllowedMethods). SSH.NET 의 "Permission denied (…)" 괄호 안은
+    /// 허용 목록이 아니라 마지막에 실패한 방식의 이름이라, 있으면 이쪽을 쓴다. "No suitable authentication method …(…)" 의 괄호 안은 실제 목록</param>
+    public static string? FailureHint(string message, bool hasKey, bool hasPassword, bool answeredPrompt = false, IReadOnlyCollection<string>? serverAllowed = null)
     {
-        var m = Regex.Match(message, @"\(([a-z0-9@.,\-]+)\)\s*\.?\s*$", RegexOptions.IgnoreCase);
-        if (!m.Success) return null;
-        var allowed = m.Groups[1].Value.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+        if (AuthMethodList.FromMessage(message) is not { } inMessage) return null;
+        var allowed = (serverAllowed is { Count: > 0 } && !message.StartsWith("No suitable", StringComparison.OrdinalIgnoreCase) ? serverAllowed : inMessage)
             .Select(s => s.ToLowerInvariant()).ToHashSet();
         var pubkey = allowed.Contains("publickey");
         var pass = allowed.Contains("password") || allowed.Contains("keyboard-interactive");
@@ -1087,6 +1130,8 @@ public static class KbdAuth
                 : L.T("서버가 SSH 키 인증만 허용합니다. Vault 에 SSH 키를 등록해 이 호스트에 연결하세요.");
         if (answeredPrompt && allowed.Contains("keyboard-interactive"))
             return L.T("서버가 입력한 인증 값(OTP·인증 코드 등)을 받아들이지 않았습니다. 코드가 만료되지 않았는지, 비밀번호가 맞는지 확인하세요. 여러 번 실패하면 계정이 잠길 수 있습니다.");
+        if (pubkey && hasKey && !hasPassword)
+            return L.T("서버가 등록된 SSH 키를 받아들이지 않았습니다. 사용자명과 서버의 authorized_keys 를 확인하거나 비밀번호를 입력하세요.");
         if (!hasPassword && !hasKey)
             return L.T("서버가 비밀번호 인증을 요구합니다. 비밀번호를 입력하세요.");
         return L.T("사용자명 또는 비밀번호가 틀렸거나 계정이 잠겼을 수 있습니다. 여러 번 실패하면 서버가 계정을 잠글 수 있으니 확인 후 다시 시도하세요.");

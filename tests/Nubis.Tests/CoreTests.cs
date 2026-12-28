@@ -174,7 +174,7 @@ public class CloudSyncTests
         Assert.Equal(new[] { "10.0.0.1", "3.3.3.3" }, withEip.AddressCandidates());   // 명령 실행은 항상 사설 먼저
 
         var noEip = hosts.Single(h => h.CloudInstanceId == "i-2");
-        Assert.False(noEip.UsePublicIp);
+        Assert.True(noEip.UsePublicIp);   // 공인 IP 가 없어도 프로필 기본값을 저장 (생기면 공인으로) — 지금은 사설로 접속
         Assert.Equal("10.0.0.2", noEip.EffectiveAddress);
         Assert.Single(noEip.AddressCandidates());
         Assert.DoesNotContain(hosts, h => h.CloudInstanceId == "i-3");
@@ -552,17 +552,15 @@ public class RdpDefaultsTests
     }
 
     [Fact]
-    public void RD_게이트웨이는_호스트_값이_먼저고_없으면_Default_rdp()
+    public void RD_게이트웨이는_호스트에_적은_것만_쓰고_Default_rdp_는_쓰지_않는다()
     {
+        // Default.rdp 의 게이트웨이 설정은 읽지만(자격 증명 방식만 적용) 게이트웨이 주소는 호스트 값에서만 온다
         var d = RdpDefaults.Parse("gatewayhostname:s:rdgw.corp.example:443\ngatewayusagemethod:i:2\ngatewaycredentialssource:i:0\npromptcredentialonce:i:0\n");
-        Assert.Equal(("rdgw.corp.example:443", 2), d.GatewayFor(null));
-        Assert.Equal(("my-gw", 1), d.GatewayFor(" my-gw "));            // 호스트에 적으면 항상 사용
         Assert.Equal(0, d.GatewayCredsSource);
         Assert.False(d.GatewayCredSharing);
-
-        // Default.rdp 에 주소가 있어도 사용 방식이 0(안 씀)이면 쓰지 않는다
-        Assert.Null(RdpDefaults.Parse("gatewayhostname:s:rdgw\ngatewayusagemethod:i:0\n").GatewayFor(null));
-        Assert.Null(new RdpDefaults().GatewayFor(""));
+        Assert.Equal("my-gw", RdpSessionView.HostGateway(" my-gw "));   // 호스트에 적으면 사용 (공백 제거)
+        Assert.Null(RdpSessionView.HostGateway(null));                  // 비면 Default.rdp 에 있어도 쓰지 않는다
+        Assert.Null(RdpSessionView.HostGateway("   "));
     }
 
     [Fact]
@@ -576,12 +574,18 @@ public class RdpDefaultsTests
     }
 
     [Fact]
-    public void 이_PC의_Default_rdp를_읽을_수_있다()
+    public void Default_rdp_파일을_읽는다()
     {
-        if (!System.IO.File.Exists(RdpDefaults.DefaultPath)) return;
-        var d = RdpDefaults.Load();
-        Assert.True(d.FromFile);
-        Assert.InRange(d.ColorDepth, 8, 32);
+        // 개발자 PC 의 실제 Documents\Default.rdp 가 아니라 임시 파일로 — PC 마다 결과가 달라지지 않게
+        var path = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "nubis-default-rdp-" + Guid.NewGuid().ToString("N") + ".rdp");
+        System.IO.File.WriteAllText(path, "session bpp:i:16\n");
+        try
+        {
+            var d = RdpDefaults.Load(path);
+            Assert.True(d.FromFile);
+            Assert.Equal(16, d.ColorDepth);
+        }
+        finally { System.IO.File.Delete(path); }
     }
 }
 
@@ -608,7 +612,7 @@ public class ClaudeGuardTests
     {
         Assert.Equal("//c/Users/a/AppData/Roaming/Nubis", ClaudeGuard.ToRulePath(@"C:\Users\a\AppData\Roaming\Nubis\"));
         Assert.Equal("//e/data", ClaudeGuard.ToRulePath(@"E:\data"));
-        Assert.Null(ClaudeGuard.ToRulePath(@"\\server\share\nubis"));
+        Assert.Equal("//server/share/nubis", ClaudeGuard.ToRulePath(@"\\server\share\nubis"));
     }
 
     [Fact]

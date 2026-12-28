@@ -253,6 +253,8 @@ public class Audit16ClaudeMcpTests
     [Theory]
     [InlineData("grep -f /var/log/pat.log")]
     [InlineData("sort --random-source=/var/log/a.log")]
+    [InlineData("sort --files0-from=/var/log/list.log")]   // 목록 속 이름은 허용 위치인지 볼 수 없다 (루프23 ro23)
+    [InlineData("wc --files0-from=/var/log/list.log")]
     public void CLAUDE05_거부_메타옵션만_있는_필터는_stdin_대기(string cmd)
     {
         Assert.False(Sh(cmd), $"거부되어야 함: {cmd}");
@@ -260,8 +262,6 @@ public class Audit16ClaudeMcpTests
 
     [Theory]
     [InlineData("grep -f /var/log/pat.log /var/log/app.log")]
-    [InlineData("sort --files0-from=/var/log/list.log")]
-    [InlineData("wc --files0-from=/var/log/list.log")]
     [InlineData("diff --from-file=/var/log/a.log /var/log/b.log")]
     public void CLAUDE05_허용_데이터입력_있는_필터(string cmd)
     {

@@ -15,7 +15,7 @@ public partial class SftpPanel
     /// 파일 하나 올리기. 취소·실패 때 서버에 반쯤 쓴 파일이 남지 않게:
     /// - 새 파일: 그대로 올리고, 중간에 멈추면 지운다
     /// - 이미 있는 내 파일: 임시 이름으로 올린 뒤 원래 파일의 권한·그룹을 옮기고 이름을 바꿔 교체한다. 멈추면 원래 파일은 그대로
-    /// 임시 파일 방식이 안 되는 경우는 원래 파일에 바로 덮어쓴다 (예전 방식):
+    /// 임시 파일 방식이 안 되는 경우는 원래 파일에 바로 덮어쓴다 — 멈추면 받아 둔 원래 내용을 되돌리고, 못 되돌리면 알린다 (SftpPanel.UploadDirect.cs):
     /// - 심볼릭 링크 (이름을 바꾸면 링크가 일반 파일로 바뀜 → 링크가 가리키는 파일에 써야 함)
     /// - 파일은 쓸 수 있지만 폴더에 새 파일을 못 만드는 곳 (예: /etc/app/config.yml), 서버가 EXCL 만들기를 지원하지 않음
     /// - 내 소유가 아닌 파일 (그룹 쓰기 권한으로 고치는 www-data 파일 등 — 바꿔치기하면 소유자가 바뀌고 하드링크·ACL 이 끊김)
@@ -41,9 +41,16 @@ public partial class SftpPanel
     /// <paramref name="knownMissing"/> 등으로 <c>old == null</c> 일 때 동시 생성 실패(<see cref="StatusCode.Failure"/>)를
     /// 기존 파일 덮어쓰기 경로로 넘겨도 되는가. 미승인 파일 덮어쓰기를 막으려면 <c>false</c>.
     /// </param>
-    internal static async Task UploadOneAsync(SftpClient c, Func<Stream> open, string remote, IProgress<Renci.SshNet.UploadFileProgressReport> progress, CancellationToken ct,
+    /// <param name="onRestoring">바로 덮어쓰다 멈춰 원래 내용을 되돌리기 시작할 때 (백그라운드 스레드에서 불릴 수 있다)</param>
+    /// <param name="trace">원본에 바로 덮어썼는지 · 되돌렸는지의 기록과 단계별 시간 제한 (편집 저장)</param>
+    /// <remarks>처음부터 끝까지 백그라운드에서 돈다 — 앱이 끝날 때 UI 스레드가 하던 쓰기를 붙잡고 기다려도(<see cref="ServerWriteGuard.StopAndWait"/>) 멈추지 않게</remarks>
+    internal static Task UploadOneAsync(SftpClient c, Func<Stream> open, string remote, IProgress<Renci.SshNet.UploadFileProgressReport> progress, CancellationToken ct,
         bool knownMissing = false, bool rawReplace = false, Action<uint>? onSpecialBitsLost = null,
-        bool noFollowSymlink = false, bool allowFallbackOverwrite = true)
+        bool noFollowSymlink = false, bool allowFallbackOverwrite = true, Action? onRestoring = null, OverwriteTrace? trace = null) =>
+        Task.Run(() => UploadOneCoreAsync(c, open, remote, progress, ct, knownMissing, rawReplace, onSpecialBitsLost, noFollowSymlink, allowFallbackOverwrite, onRestoring, trace));
+
+    private static async Task UploadOneCoreAsync(SftpClient c, Func<Stream> open, string remote, IProgress<Renci.SshNet.UploadFileProgressReport> progress, CancellationToken ct,
+        bool knownMissing, bool rawReplace, Action<uint>? onSpecialBitsLost, bool noFollowSymlink, bool allowFallbackOverwrite, Action? onRestoring, OverwriteTrace? trace)
     {
         if (rawReplace && !(SftpRaw.LStatSupported && SftpRaw.PosixRenameSupported && remote.StartsWith('/')))
             throw new McpToolException(McpSftpRules.RawReplaceUnavailableMessage(remote));
@@ -69,6 +76,7 @@ public partial class SftpPanel
             SftpException? existsEx = null;
             using (var local = open())
             {
+                using var writing = ServerWriteGuard.App.Begin(c, remote, newFile: true);   // 만들기부터 (멈췄으면) 지우기까지 앱이 끝나지 않게
                 try
                 {
                     ct.ThrowIfCancellationRequested();
@@ -80,7 +88,8 @@ public partial class SftpPanel
                                 c, local, remote,
                                 uploaded => ReportUploadProgress(progress, uploaded),
                                 ct,
-                                onCreated: () => remoteCreated = true);
+                                onCreated: () => remoteCreated = true,
+                                onSlowClose: trace?.OnFinishing);
                             return;
                         }
                         catch (SftpException ex) when (!remoteCreated && !rawReplace && allowFallbackOverwrite && ex is not SftpPermissionDeniedException and not SftpPathNotFoundException && ex.StatusCode == Renci.SshNet.Sftp.StatusCode.Failure)
@@ -115,6 +124,7 @@ public partial class SftpPanel
                                 {
                                     ct.ThrowIfCancellationRequested();
                                     await remoteStream.WriteAsync(buf.AsMemory(0, n), ct);
+                                    ServerWriteGuard.App.Moved(c);
                                     uploaded += (ulong)n;
                                     ReportUploadProgress(progress, uploaded);
                                 }
@@ -127,19 +137,20 @@ public partial class SftpPanel
                     {
                         await Task.Run(() => { using var _ = c.Open(remote, FileMode.CreateNew, FileAccess.Write); }, ct);
                         remoteCreated = true;
-                        await UploadStreamAsync(c, local, remote, progress, ct);
+                        await WriteOverAsync(c, local, remote, progress, ct, null);
                         return;
                     }
                     else
                     {
                         remoteCreated = true;
-                        await UploadStreamAsync(c, local, remote, progress, ct);
+                        await WriteOverAsync(c, local, remote, progress, ct, null);
                         return;
                     }
                 }
                 catch
                 {
-                    if (remoteCreated) await Task.Run(() => { RemoveQuietly(c, remote); });
+                    // 끊겨서 못 지웠으면 앞부분만 있는 내 파일이 남는다 — 다시 연결됐을 때 남이 만든 파일로 보지 않게 적어 둔다
+                    if (remoteCreated && !RemoveQuietly(c, remote) && trace != null) trace.Truncated = true;
                     throw;
                 }
             }
@@ -164,11 +175,11 @@ public partial class SftpPanel
         // 살아 있는 링크는 아래 바꿔치기에서 RenameFile 도 경로를 풀어 대상 파일을 교체하므로 링크는 그대로 남는다
         if (old.IsSymbolicLink)
             throw new IOException(L.F("업로드 대상이 끊긴 심볼릭 링크라 중단했습니다: {0}", remote));
-        // 이 연결의 서버가 바꿔치기(posix-rename)를 못 한다고 이미 확인됐으면 임시 파일에 올렸다가 다시 올리는 2배 전송을 하지 않고 바로 덮어쓴다
-        if (IsSwapReplaceUnsupported(c))
+        // 이 연결의 서버(또는 이 파일)가 바꿔치기(posix-rename)를 못 한다고 이미 확인됐으면 임시 파일에 올렸다가 다시 올리는 2배 전송을 하지 않고 바로 덮어쓴다
+        if (IsSwapReplaceUnsupported(c, remote))
         {
             if (refuseLink) await RefuseIfLinkNowAsync(c, remote, rawReplace, ct);
-            await UploadToAsync(c, open, remote, progress, ct);
+            await OverwriteDirectAsync(c, open, remote, old.Size, progress, ct, onRestoring, trace);
             return;
         }
 
@@ -187,6 +198,7 @@ public partial class SftpPanel
                 // 폴더에 임시 파일을 만들 수 없음(권한 없음) · 서버가 "없을 때만 만들기"(EXCL)를 지원하지 않음(SSH_FX_FAILURE·OP_UNSUPPORTED 등)
                 // → 아래에서 원래 파일에 바로 덮어쓴다. 만들기가 실패했으므로 그 이름의 파일은 지우지 않는다 (남의 것일 수 있음)
             }
+            catch (SshOperationTimeoutException) { throw SftpCreateUnansweredException.ForTemp(remote, temp); }   // 만들어졌는지 모른다 — 지우지 않고 알린다
             // 내 파일이 아니면(예: www-data 소유 664 파일을 그룹 쓰기로 편집) 바꿔치기하면 소유자가 나로 바뀌고
             // 하드링크·ACL 이 끊긴다 → 빈 임시 파일만 지우고 원래 파일에 바로 덮어쓴다 (예전 방식)
             if (created && !await Task.Run(() => TryMatchOwner(c, temp, old), ct))
@@ -194,7 +206,7 @@ public partial class SftpPanel
                 created = false;
                 await Task.Run(() => { RemoveQuietly(c, temp); });
             }
-            if (created) await UploadToAsync(c, open, temp, progress, ct);
+            if (created) await UploadToAsync(c, open, temp, progress, ct, trace);
         }
         catch (OperationCanceledException)
         {
@@ -211,7 +223,7 @@ public partial class SftpPanel
         {
             // 임시 파일을 못 만들었거나 남의 파일 → 원래 파일에 바로 덮어쓰기 (실패해도 다시 시도하지 않음)
             if (refuseLink) await RefuseIfLinkNowAsync(c, remote, rawReplace, ct);
-            await UploadToAsync(c, open, remote, progress, ct);
+            await OverwriteDirectAsync(c, open, remote, old.Size, progress, ct, onRestoring, trace);
             return;
         }
 
@@ -232,14 +244,15 @@ public partial class SftpPanel
                 // posix-rename: 원자적 교체 (OpenSSH)
                 if (refuseLink && SftpRaw.PosixRenameSupported && remote.StartsWith('/')) SftpRaw.PosixRename(c, temp, remote);
                 else c.RenameFile(temp, remote, true);
-                RecordSwapSuccess(c);
+                RecordSwapSuccess(c, remote);
                 return true;
             }
             catch (Exception ex)
             {
-                // 서버가 posix-rename 을 지원하지 않을 때, 또는 일반 실패(SSH_FX_FAILURE)로만 거절하는 서버에서 같은 연결의 교체가 연달아 실패할 때만
-                // 이 연결에서는 다음부터 바로 덮어쓴다 — 권한·일시 오류 등은 이 파일만 직접 덮어쓰고 기억하지 않는다
-                RecordSwapFailure(c, ex);
+                // 서버가 posix-rename 을 지원하지 않을 때, 또는 일반 실패(SSH_FX_FAILURE)로만 거절하는 서버에서 서로 다른 파일의 교체가 연달아 실패할 때만
+                // 이 연결에서는 다음부터 바로 덮어쓴다 — 같은 파일만 거듭 실패하면 그 파일만, 권한·일시 오류 등은 기억하지 않는다.
+                // 링크를 따라간 교체는 대상이 다른 파일 시스템이면 늘 실패하므로(EXDEV) 서버 탓으로 세지 않는다
+                RecordSwapFailure(c, ex, remote, viaLink: !refuseLink && hasLStat && IsLinkNow(c, remote));
                 return false;
             }
         }, CancellationToken.None);
@@ -250,51 +263,16 @@ public partial class SftpPanel
         }
 
         // posix-rename 미지원 등으로 교체 실패: 원본은 건드리지 않았으니 원본에 바로 덮어쓰고, 끝나면 임시 파일을 지운다.
-        // 이 두 번째 전송이 실패·취소되면 원본이 일부만 덮어써졌을 수 있다 — 임시 파일은 올릴 내용의 완전한 사본이므로 지우지 않고 경로를 알린다.
+        // 이 두 번째 전송이 실패·취소되고 원래 내용도 되돌리지 못하면 원본이 일부만 덮어써졌을 수 있다 — 임시 파일은 올릴 내용의 완전한 사본이므로 지우지 않고 경로를 알린다.
         // refuseLink 면 덮어쓰기 직전에 링크인지 다시 본다 (그사이 링크로 바뀌었으면 임시 파일만 지우고 거부)
         if (refuseLink)
         {
             try { await RefuseIfLinkNowAsync(c, remote, rawReplace, ct); }
-            catch { await Task.Run(() => RemoveQuietly(c, temp)); throw; }
+            catch { RemoveQuietly(c, temp); throw; }
         }
-        await OverwriteAfterFailedSwapAsync(open, fs => UploadStreamAsync(c, fs, remote, progress, ct), () => Task.Run(() => RemoveQuietly(c, temp)), temp, ct);
+        await OverwriteAfterFailedSwapAsync(open, fs => OverwriteDirectAsync(c, fs, remote, old.Size, progress, ct, onRestoring, trace), () => Task.Run(() => RemoveQuietly(c, temp)), temp, ct,
+            originalIntact: ex => ex is not SftpPartialOverwriteException);
     }
-
-    /// <summary>
-    /// 바꿔치기가 안 돼 원본에 바로 덮어쓰는 두 번째 전송. 원본을 건드리기 전에(이미 취소됨 · 올릴 내용을 다시 못 열어 거부됨) 실패하면
-    /// 원본은 그대로이므로 임시 파일을 지우고 원래 예외를 그대로 던진다. 전송을 시작한 뒤의 실패·취소만 원본이 일부만 덮어써졌을 수 있어
-    /// 임시 파일(올릴 내용의 완전한 사본)을 남기고 <see cref="SftpTempKeptException"/>(InnerException = 원래 예외)으로 알린다
-    /// </summary>
-    internal static async Task OverwriteAfterFailedSwapAsync(Func<Stream> open, Func<Stream, Task> upload, Func<Task> removeTemp, string temp, CancellationToken ct)
-    {
-        Stream fs;
-        try
-        {
-            ct.ThrowIfCancellationRequested();
-            fs = open();
-        }
-        catch
-        {
-            await removeTemp();
-            throw;
-        }
-        try { await using (fs) await upload(fs); }
-        catch (Exception ex) { throw new SftpTempKeptException(temp, ex); }
-        await removeTemp();
-    }
-
-    /// <summary>
-    /// 교체(posix-rename) 실패가 "이 서버는 이 방식을 못 한다"는 뜻인가 — SSH.NET 은 확장이 광고되지 않으면 NotSupportedException,
-    /// 서버가 SSH_FX_OP_UNSUPPORTED 로 답하면 메시지에 unsupported 가 든 SshException 을 던진다. 권한 없음·경로 없음·연결 끊김 등은 아니다
-    /// </summary>
-    internal static bool IsSwapUnsupportedError(Exception ex) => ex switch
-    {
-        NotSupportedException => true,
-        SftpPermissionDeniedException or SftpPathNotFoundException or SshConnectionException or SshOperationTimeoutException => false,
-        SftpException { StatusCode: Renci.SshNet.Sftp.StatusCode.OperationUnsupported } => true,
-        SshException e => e.Message.Contains("unsupported", StringComparison.OrdinalIgnoreCase) || e.Message.Contains("not supported", StringComparison.OrdinalIgnoreCase),
-        _ => false,
-    };
 
     private static Renci.SshNet.Sftp.SftpFileAttributes? TryLStatAttributes(SftpClient c, string path)
     {
@@ -316,70 +294,35 @@ public partial class SftpPanel
             throw rawReplace ? new McpToolException(McpSftpRules.LinkChangedMessage(remote)) : new IOException(L.F("업로드 대상이 폴더여서 중단했습니다: {0}", remote));
     }
 
-    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<object, object> NoSwapReplace = new();
-
-    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<object, System.Runtime.CompilerServices.StrongBox<int>> SwapGenericFailures = new();
-
-    /// <summary>같은 연결에서 교체가 일반 실패(SSH_FX_FAILURE)로 이만큼 연달아 거절되면 "교체 불가"로 기억한다</summary>
-    internal const int SwapGenericFailureLimit = 2;
-
-    /// <summary>
-    /// 서버가 SSH_FX_FAILURE 로만 알리는 오류 — 권한·경로 없음·끊김·시간 초과·미지원 표시가 아닌 일반 실패 (SSH.NET 은 이를 SshException 그대로 던진다).
-    /// 교체(posix-rename)를 일반 실패로만 거절하는 서버가 있어 연달아 나오면 미지원으로 본다
-    /// </summary>
-    internal static bool IsGenericSwapFailure(Exception ex) =>
-        ((ex is SftpException { StatusCode: Renci.SshNet.Sftp.StatusCode.Failure } && ex.GetType() == typeof(SftpException)) ||
-         ex.GetType() == typeof(SshException)) &&
-        !IsSwapUnsupportedError(ex);
-
-    /// <summary>
-    /// 교체 실패를 기록한다: 미지원 오류면 바로, 일반 실패면 연달아 <see cref="SwapGenericFailureLimit"/> 번째에 이 연결을 "교체 불가"로 기억한다.
-    /// 그 밖의 오류(권한 없음 등)는 연속 횟수만 끊는다. 기억했으면 true
-    /// </summary>
-    internal static bool RecordSwapFailure(object connection, Exception ex)
-    {
-        if (IsSwapUnsupportedError(ex)) { MarkSwapReplaceUnsupported(connection); return true; }
-        if (!IsGenericSwapFailure(ex)) { RecordSwapSuccess(connection); return false; }
-        var box = SwapGenericFailures.GetOrCreateValue(connection);
-        if (Interlocked.Increment(ref box.Value) < SwapGenericFailureLimit) return false;
-        MarkSwapReplaceUnsupported(connection);
-        return true;
-    }
-
-    /// <summary>교체가 성공했거나 일반 실패가 아닌 오류로 끝남 — 일반 실패의 연속 횟수를 0 으로</summary>
-    internal static void RecordSwapSuccess(object connection)
-    {
-        if (SwapGenericFailures.TryGetValue(connection, out var box)) Volatile.Write(ref box.Value, 0);
-    }
-
-    /// <summary>이 연결(SftpClient)에서 바꿔치기가 안 된다고 확인했는가 — 연결이 사라지면 기억도 사라진다</summary>
-    internal static bool IsSwapReplaceUnsupported(object connection) => NoSwapReplace.TryGetValue(connection, out _);
-
-    /// <summary>이 연결에서는 바꿔치기가 안 된다고 기억한다 (다음 덮어쓰기부터 임시 파일을 거치지 않음)</summary>
-    internal static void MarkSwapReplaceUnsupported(object connection) => NoSwapReplace.AddOrUpdate(connection, connection);
-
     /// <summary>
     /// 실패 · 취소 뒤 정리용 삭제 (오류 무시). 경로를 그대로 지운다(SftpRaw.Remove) — DeleteFile 은 REALPATH 로 링크를 따라가,
     /// 그사이 그 이름이 링크로 바뀌었으면 링크가 가리키는 다른 파일을 지운다. SftpRaw 를 못 쓰는 버전에서만 예전처럼 DeleteFile
     /// </summary>
-    private static void RemoveQuietly(SftpClient c, string path)
+    /// <returns>서버에 남지 않음 (지웠거나 이미 없음)</returns>
+    private static bool RemoveQuietly(SftpClient c, string path)
     {
         try
         {
             if (SftpRaw.Supported && path.StartsWith('/')) SftpRaw.Remove(c, path);
             else c.DeleteFile(path);
+            return true;
         }
-        catch { }
+        catch (SftpPathNotFoundException) { return true; }
+        catch { return false; }
     }
 
-    private static async Task UploadToAsync(SftpClient c, Func<Stream> open, string path, IProgress<Renci.SshNet.UploadFileProgressReport> progress, CancellationToken ct)
+    /// <summary>임시 파일에 올린다. 서버가 모두 성공으로 답했어도 크기가 올린 양과 다르면 예외 — 원본을 그런 파일로 바꾸지 않는다</summary>
+    private static async Task UploadToAsync(SftpClient c, Func<Stream> open, string path, IProgress<Renci.SshNet.UploadFileProgressReport> progress, CancellationToken ct, OverwriteTrace? trace)
     {
         await using var fs = open();
-        await UploadStreamAsync(c, fs, path, progress, ct);
+        trace?.OnStage?.Invoke(fs.CanSeek ? fs.Length : 0);
+        var sent = await WriteOverAsync(c, fs, path, progress, ct, null, onSlowClose: trace?.OnFinishing);
+        long size;
+        try { size = await Task.Run(() => c.GetAttributes(path).Size, ct); }
+        catch (SftpException) { return; }   // 속성을 못 읽으면 권한도 못 맞춰 교체하지 않는다 (ApplyOriginalMode)
+        if (sent >= 0 && size >= 0 && size != sent)   // 크기를 알려 주지 않는 서버는 -1
+            throw new IOException(L.F("서버에 저장된 크기가 올린 크기와 달라 원래 파일을 바꾸지 않았습니다: {0} ({1} / {2} 바이트). 서버의 디스크 공간이나 할당량을 확인하세요.", path, size, sent));
     }
-
-    private static Task UploadStreamAsync(SftpClient c, Stream fs, string path, IProgress<Renci.SshNet.UploadFileProgressReport> progress, CancellationToken ct) =>
-        c.UploadFileAsync(fs, path, true, progress, ct);
 
     /// <summary>
     /// 바꿔치기 업로드를 해도 되는가 — 방금 만든 임시 파일(소유자 = 접속한 사용자)의 소유자·그룹이 원래 파일과 같을 때만.
@@ -474,10 +417,7 @@ public partial class SftpPanel
     public static string UploadTempName(string remote) =>
         $"{remote}.{Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(6)).ToLowerInvariant()}.nubis-upload";
 
-    /// <summary>
-    /// 빈 파일을 "없을 때만" 만들고(O_CREAT|O_EXCL — 이미 있거나 링크면 실패) 소유자만 읽고 쓰게(0600) 한다.
-    /// 내용은 그 뒤에 쓰므로 umask 권한(0644)으로 내용이 보이는 순간이 없다. 권한 변경 실패는 무시 (파일은 이미 내 것)
-    /// </summary>
+    /// <summary>UploadFileProgressReport 의 양은 SSH.NET 안에서만 쓸 수 있다 — SftpRaw 로 직접 올릴 때도 같은 형식으로 보고하려고 리플렉션으로 넣는다</summary>
     internal static readonly System.Reflection.MethodInfo? UploadProgressSetter =
         typeof(Renci.SshNet.UploadFileProgressReport)
             .GetProperty(nameof(Renci.SshNet.UploadFileProgressReport.TotalBytesUploaded))
@@ -495,6 +435,10 @@ public partial class SftpPanel
         catch { }
     }
 
+    /// <summary>
+    /// 빈 파일을 "없을 때만" 만들고(O_CREAT|O_EXCL — 이미 있거나 링크면 실패) 소유자만 읽고 쓰게(0600) 한다.
+    /// 내용은 그 뒤에 쓰므로 umask 권한(0644)으로 내용이 보이는 순간이 없다. 권한 변경 실패는 무시 (파일은 이미 내 것)
+    /// </summary>
     private static void CreatePrivate(SftpClient c, string path)
     {
         using (SftpRaw.OpenCreateNewSupported && path.StartsWith('/')
@@ -509,19 +453,5 @@ public partial class SftpPanel
             c.SetAttributes(path, a);
         }
         catch { }
-    }
-}
-
-/// <summary>
-/// 교체 업로드의 두 번째 전송이 실패해 원본이 일부만 덮어써졌을 수 있다 — 올릴 내용의 완전한 사본이 서버의 임시 파일(TempPath)에 남아 있다
-/// </summary>
-public sealed class SftpTempKeptException : IOException
-{
-    public string TempPath { get; }
-
-    public SftpTempKeptException(string tempPath, Exception inner)
-        : base(L.F("업로드가 중간에 실패해 원래 파일이 일부만 덮어써졌을 수 있습니다. 올릴 내용의 완전한 사본이 서버의 {0} 에 남아 있습니다 ({1})", tempPath, inner.Message), inner)
-    {
-        TempPath = tempPath;
     }
 }

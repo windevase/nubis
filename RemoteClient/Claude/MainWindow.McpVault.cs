@@ -201,7 +201,7 @@ public partial class MainWindow
         if (plan.Username != null)
             desc += "\n" + L.F("사용자명을 바꾸면 이 계정으로 로그인하는 호스트 {0}개의 로그인 계정이 바뀝니다:", affected.Count);
         var auditTargets = new[] { $"Vault {shown}" };
-        if (!await AskApprovalAsync("vault_update", L.T("Claude 가 Vault 계정 정보 변경을 요청합니다"), desc, targets, command))
+        if (!await AskApprovalAsync("vault_update", L.T("Claude 가 Vault 계정 정보 변경을 요청합니다"), desc, targets, command, auditTargets: auditTargets))
         {
             AuditLog.Write("vault_update", auditTargets, command, "거부");
             throw new McpToolException("사용자가 Vault 계정 정보 변경을 거부했습니다.");
@@ -340,7 +340,7 @@ public partial class MainWindow
                        ? L.T("계정을 따로 정하지 않은 모든 RDP(Windows) 호스트가 이 계정으로 로그인합니다.")
                        : L.T("계정을 따로 정하지 않은 모든 SSH(Linux) 호스트가 이 계정으로 로그인합니다.")) +
                    "\n" + L.F("영향받는 호스트: {0}개", affected.Count);
-        if (!await AskApprovalAsync("vault_set_default", L.T("Claude 가 기본 Vault 계정 변경을 요청합니다"), desc, targets, command))
+        if (!await AskApprovalAsync("vault_set_default", L.T("Claude 가 기본 Vault 계정 변경을 요청합니다"), desc, targets, command, auditTargets: new[] { $"{proto} 기본 계정" }))
         {
             AuditLog.Write("vault_set_default", new[] { $"{proto} 기본 계정" }, command, "거부");
             throw new McpToolException("사용자가 기본 계정 변경을 거부했습니다.");
@@ -390,7 +390,7 @@ public partial class MainWindow
         var command = $"vault_delete {name} (hosts {hosts.Count}, profiles {refs.Profiles.Count}" +
                       $"{(refs.SshDefault ? ", DefaultSshVaultId" : "")}{(refs.RdpDefault ? ", DefaultRdpVaultId" : "")})";
         var auditTargets = new[] { $"Vault {name}" };
-        if (!await AskApprovalAsync("vault_delete", L.T("Claude 가 Vault 계정 삭제를 요청합니다"), desc, targets, command))
+        if (!await AskApprovalAsync("vault_delete", L.T("Claude 가 Vault 계정 삭제를 요청합니다"), desc, targets, command, auditTargets: auditTargets))
         {
             AuditLog.Write("vault_delete", auditTargets, command, "거부");
             throw new McpToolException("사용자가 Vault 계정 삭제를 거부했습니다.");
@@ -400,15 +400,16 @@ public partial class MainWindow
             AuditLog.Write("vault_delete", auditTargets, command, "승인 (대기 중 이미 지워짐)");
             return $"Vault 계정 '{v.Name}' 은 이미 지워져 있습니다.";
         }
-        try { DeleteVaultAndRefs(v.Id); }
+        bool saved;
+        try { saved = DeleteVaultAndRefs(v.Id); }
         catch (Exception ex)
         {
             AuditLog.Write("vault_delete", auditTargets, command, "승인·실패: " + ex.Message);
             throw new McpToolException("Vault 계정을 지우지 못했습니다: " + ex.Message);
         }
-        AuditLog.Write("vault_delete", auditTargets, command, "승인·삭제");
+        AuditLog.Write("vault_delete", auditTargets, command, "승인·삭제" + McpSaveNote.Audit(saved));
         return $"Vault 계정 '{v.Name}' 을 지웠습니다. 연결 해제: 호스트 {hosts.Count}개, 클라우드 프로필 {refs.Profiles.Count}개" +
-               $"{(refs.SshDefault ? ", SSH 기본 계정" : "")}{(refs.RdpDefault ? ", RDP 기본 계정" : "")}.";
+               $"{(refs.SshDefault ? ", SSH 기본 계정" : "")}{(refs.RdpDefault ? ", RDP 기본 계정" : "")}." + McpSaveNote.Result(saved);
     }
 
     private async Task<string> DeleteKnownHostFromClaude(string spec)
@@ -433,7 +434,7 @@ public partial class MainWindow
         var command = $"delete_known_host {shownKey} ({shownValue})";
         if (!await AskApprovalAsync("delete_known_host", L.T("Claude 가 저장된 호스트키 삭제를 요청합니다"),
                 L.F("'{0}' 의 저장된 호스트키를 지울까요?\n다음 접속 때 서버가 보내는 키를 새로 신뢰합니다. 서버를 다시 설치해 키가 바뀐 경우에만 지우세요.", shownKey),
-                new[] { $"{shownKey}  {shownValue}" }, command))
+                new[] { $"{shownKey}  {shownValue}" }, command, auditTargets: new[] { key }))
         {
             AuditLog.Write("delete_known_host", new[] { key }, command, "거부");
             throw new McpToolException("사용자가 호스트키 삭제를 거부했습니다.");

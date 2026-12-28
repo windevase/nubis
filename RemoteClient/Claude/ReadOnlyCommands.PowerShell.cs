@@ -39,8 +39,10 @@ public static partial class ReadOnlyCommands
         // 디스크·네트워크
         "Get-Volume", "Get-Disk", "Get-Partition", "Get-PhysicalDisk",
         "Get-NetIPAddress", "Get-NetIPConfiguration", "Get-NetIPInterface", "Get-NetAdapter", "Get-NetAdapterStatistics", "Get-NetRoute",
-        "Get-NetTCPConnection", "Get-NetUDPEndpoint", "Get-NetNeighbor", "Get-NetFirewallRule",
-        "Get-DnsClientServerAddress", "Get-DnsClientCache", "Resolve-DnsName", "Get-SmbShare",
+        "Get-NetTCPConnection", "Get-NetUDPEndpoint", "Get-NetNeighbor", "Get-NetFirewallRule", "Get-NetFirewallProfile",
+        "Get-DnsClientServerAddress", "Get-DnsClientCache", "Resolve-DnsName", "Get-SmbShare", "Get-SmbSession",
+        // 보안 상태
+        "Get-ExecutionPolicy", "Get-MpComputerStatus",
         // 계정
         "Get-LocalUser", "Get-LocalGroup", "Get-LocalGroupMember",
         // IIS
@@ -276,7 +278,7 @@ public static partial class ReadOnlyCommands
         { reason = $"기본 명령 인자에 따옴표: {name}"; return false; }
         if (!WinArgsOk(exe, nativeArgs)) { reason = $"쓰기 가능한 옵션: {name}"; return false; }
         // 첫 구간의 findstr · find 에 파일 인자가 없으면 표준 입력을 기다리며 끝나지 않는다 (cmd 경로와 같은 규칙)
-        if (first && exe.ToLowerInvariant() is "findstr" or "find" or "sort" && !WinHasFileOperand(exe, nativeArgs))
+        if (first && exe.ToLowerInvariant() is "findstr" or "find" && !WinHasFileOperand(exe, nativeArgs))
         { reason = $"표준 입력 대기: {name}"; return false; }
         if (!WinSecretOk(exe, nativeArgs, out reason)) return false;
         return true;
@@ -404,6 +406,9 @@ public static partial class ReadOnlyCommands
         // Get-Help -Online · -ShowWindow 는 창·브라우저를 연다
         if (p.Length >= 2 && ("online".StartsWith(p, StringComparison.Ordinal) || "showwindow".StartsWith(p, StringComparison.Ordinal)))
         { reason = $"창·브라우저를 여는 매개변수 {raw} ({cmdlet})"; return true; }
+        // 오프라인 디스크 이미지를 연다 (붙일 수 있다)
+        if (cmdlet.Equals("Get-WindowsFeature", StringComparison.OrdinalIgnoreCase) && "vhd".StartsWith(p, StringComparison.Ordinal))
+        { reason = $"디스크 이미지를 여는 매개변수 {raw} ({cmdlet})"; return true; }
         if (PsWriteParam(p) && !PsReaderParam(cmdlet, p)) { reason = $"출력·경로 매개변수 {raw} ({cmdlet})"; return true; }
         return false;
     }

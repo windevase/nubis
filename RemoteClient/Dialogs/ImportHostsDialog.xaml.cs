@@ -75,6 +75,7 @@ public partial class ImportHostsDialog : Window
         UpdateSummary();
 
         Loaded += (_, _) => PasteBox.Focus();
+        SizeChanged += (_, _) => FitToHeight();
         Closed += (_, _) =>
         {
             _closed = true;
@@ -160,31 +161,6 @@ public partial class ImportHostsDialog : Window
 
     // ===================== 읽기 =====================
 
-    /// <summary>빈 칸에 붙여 넣으면 바로 미리보기</summary>
-    private void OnPasting(object sender, DataObjectPastingEventArgs e)
-    {
-        if (PasteBox.Text.Length > 0) return;
-        Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() =>
-        {
-            if (PasteBox.Text.Trim().Length > 0) PreviewTable();
-        }));
-    }
-
-    private void OnPreviewTable(object sender, RoutedEventArgs e) => PreviewTable();
-
-    private void PreviewTable()
-    {
-        var text = PasteBox.Text;
-        if (text.Trim().Length == 0) { ShowStatus(L.T("붙여 넣은 내용이 없습니다."), true); PasteBox.Focus(); return; }
-        Load(() => TableImport.Parse(text), L.T("엑셀·CSV"));
-    }
-
-    private void OnClearPaste(object sender, RoutedEventArgs e)
-    {
-        PasteBox.Clear();
-        PasteBox.Focus();
-    }
-
     private void OnBrowseFile(object sender, RoutedEventArgs e)
     {
         var filter = _fileIsSsh
@@ -195,7 +171,7 @@ public partial class ImportHostsDialog : Window
 
     private void OnLoadFile(object sender, RoutedEventArgs e)
     {
-        var path = FilePathBox.Text.Trim().Trim('"');
+        var path = RawPath.Trim(FilePathBox.Text).Trim('"');
         if (path.Length == 0) { ShowStatus(L.T("파일 경로를 입력하세요."), true); return; }
         if (_fileIsSsh) Load(() =>
         {
@@ -219,7 +195,7 @@ public partial class ImportHostsDialog : Window
     {
         var text = AnsibleTextBox.Text;
         if (text.Trim().Length > 0) { Load(() => AnsibleInventoryImport.Parse(text), L.T("Ansible 인벤토리")); return; }
-        var path = AnsiblePathBox.Text.Trim().Trim('"');
+        var path = RawPath.Trim(AnsiblePathBox.Text).Trim('"');
         if (path.Length == 0) { ShowStatus(L.T("인벤토리 파일을 고르거나 내용을 붙여 넣으세요."), true); return; }
         Load(() =>
         {
@@ -233,7 +209,7 @@ public partial class ImportHostsDialog : Window
         var dlg = new Microsoft.Win32.OpenFileDialog { Filter = filter, CheckFileExists = true };
         try
         {
-            var dir = Path.GetDirectoryName(current.Trim().Trim('"'));
+            var dir = Path.GetDirectoryName(RawPath.Trim(current).Trim('"'));
             if (!string.IsNullOrEmpty(dir) && !McpImport.IsUncLike(dir) && Directory.Exists(dir)) dlg.InitialDirectory = dir;
         }
         catch (ArgumentException) { /* 경로에 쓸 수 없는 글자 — 기본 위치에서 연다 */ }
@@ -248,6 +224,7 @@ public partial class ImportHostsDialog : Window
     {
         CancelAd(null);   // AD 조회 중이었으면 멈춘다 (순번을 올리므로 아래 seq 보다 먼저)
         var seq = ++_loadSeq;
+        ClearSource();    // 읽는 동안이나 읽기에 실패한 뒤에 앞 출처의 목록이 등록되지 않게
         ShowStatus(L.T("읽는 중..."), false);
         Cursor = Cursors.AppStarting;
         try
@@ -306,13 +283,13 @@ public partial class ImportHostsDialog : Window
             foreach (var row in _plan.Rows)
             {
                 row.PropertyChanged -= OnRowChanged;
-                if (row.IsSelectable) _choices[row.Source] = row.IsSelected;
+                if (row.IsSelectable) _choices[row.Origin ?? row.Source] = row.IsSelected;
             }
 
         _plan = ImportMerge.Plan(_source.Hosts, _existing, CurrentDefaults());
         foreach (var row in _plan.Rows)
         {
-            if (_choices.TryGetValue(row.Source, out var chosen)) row.IsSelected = chosen;
+            if (_choices.TryGetValue(row.Origin ?? row.Source, out var chosen)) row.IsSelected = chosen;
             row.PropertyChanged += OnRowChanged;
         }
         _searchTimer.Stop();
@@ -387,22 +364,12 @@ public partial class ImportHostsDialog : Window
         if (_plan == null)
         {
             SummaryText.Text = "";
+            ShowAttention(Array.Empty<ImportRow>());
             ImportButton.IsEnabled = false;
             return;
         }
-        // 한 번만 훑는다 (체크 하나 바꿀 때마다 불림)
-        int newSel = 0, existSel = 0, problems = 0;
-        foreach (var r in _plan.Rows)
-        {
-            if (r.Status is ImportStatus.Duplicate or ImportStatus.Invalid) problems++;
-            else if (r.IsSelected) { if (r.Status == ImportStatus.New) newSel++; else existSel++; }
-        }
-        var update = ExistingUpdate.IsChecked == true;
-        var text = L.F("새 호스트 {0}개 추가", newSel);
-        if (existSel > 0) text += " · " + (update ? L.F("이미 있는 호스트 {0}개 갱신", existSel) : L.F("이미 있는 호스트 {0}개 건너뜀", existSel));
-        if (problems > 0) text += " · " + L.F("중복·오류 {0}개 제외", problems);
-        SummaryText.Text = text;
-        ImportButton.IsEnabled = newSel > 0 || (update && existSel > 0);
+        (SummaryText.Text, ImportButton.IsEnabled) = SummaryFor(_plan.Rows, ExistingUpdate.IsChecked == true);
+        ShowAttention(_plan.Rows);
     }
 
     // ===================== 옵션 =====================
@@ -486,7 +453,7 @@ public partial class ImportHostsDialog : Window
         if (_replanTimer.IsEnabled) { _replanTimer.Stop(); Replan(); }
         var selected = _plan.Rows.Where(r => r.IsSelected).ToList();
         if (selected.Count == 0) return;
-        if (!ConfirmRdpRisks(selected)) return;
+        if (!ConfirmRdpRisks(selected) || !ConfirmJumpRisks(selected)) return;
         _final = new ImportPlanResult(_plan, selected, ExistingUpdate.IsChecked == true);
         DialogResult = true;
     }

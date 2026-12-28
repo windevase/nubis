@@ -223,11 +223,14 @@ public sealed class K8sSessionView : UserControl, ISessionView
     public bool SendText(string text) => _term.SendText(text);
     public void Reconnect() => _term.Reconnect();
     public Task<bool> IsAtPromptAsync() => _term.IsAtPromptAsync();
+    public Task<bool> IsAtIdentifiedPromptAsync() => _term.IsAtIdentifiedPromptAsync();
+    public Task<bool> IsAtSecretPromptAsync() => _term.IsAtSecretPromptAsync();
+    public int SessionGeneration => _term.SessionGeneration;
 
     public async Task<string?> GetTerminalInfoAsync()
     {
         var info = await _term.GetTerminalInfoAsync();
-        return $"쿠버네티스 클러스터 '{_cluster.Name}' 의 kubectl 터미널 (PowerShell, KUBECONFIG 가 이 클러스터로 설정됨, 기본 네임스페이스 {_cluster.NamespaceOrDefault})\n{info}";
+        return $"쿠버네티스 클러스터 '{McpHelpers.OneLine(_cluster.Name)}' 의 kubectl 터미널 (PowerShell, KUBECONFIG 가 이 클러스터로 설정됨, 기본 네임스페이스 {_cluster.NamespaceOrDefault})\n{info}";
     }
 }
 
@@ -245,7 +248,7 @@ public static class K8sTerminal
         if (Kubectl.LocateCached(SettingsStore.Current.KubectlPath) is { } exe && Path.GetDirectoryName(exe) is { } dir)
         {
             var path = System.Environment.GetEnvironmentVariable("PATH") ?? "";
-            if (!path.Split(';').Any(p => string.Equals(p.Trim().TrimEnd('\\'), dir.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase)))
+            if (!path.Split(';').Any(p => string.Equals(RawPath.Trim(p).TrimEnd('\\'), dir.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase)))
                 env["PATH"] = dir + ";" + path;
         }
         return env;

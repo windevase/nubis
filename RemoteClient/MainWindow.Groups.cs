@@ -20,7 +20,7 @@ public partial class MainWindow
     private void OnSharedMenuClosed(object sender, RoutedEventArgs e)
     {
         if (sender is not ContextMenu menu) return;
-        Dispatcher.BeginInvoke(() => { if (!menu.IsOpen) menu.PlacementTarget = null; }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+        Dispatcher.BeginInvoke(() => { if (!menu.IsOpen) { menu.PlacementTarget = null; menu.Tag = null; } }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
     }
 
     /// <summary>그룹 메뉴가 닫힌 뒤 동적 항목(HostGroup 람다 캡처)과 PlacementTarget 을 놓는다</summary>
@@ -150,18 +150,24 @@ public partial class MainWindow
     /// <summary>
     /// 그룹 Vault 계정 지정의 실제 반영 (우클릭 메뉴와 MCP set_group_defaults 공통, 묻는 창 없음).
     /// clearOwn: 직접 적은 사용자명·비밀번호·키를 지울지 (클라우드 그룹만, 유지하는 호스트 제외).
-    /// overrideHostVault: 클라우드 그룹에서 다른 Vault 계정을 직접 골라 둔 호스트의 지정도 해제할지. 바꾼 호스트 수를 돌려준다
+    /// overrideHostVault: 클라우드 그룹에서 다른 Vault 계정을 직접 골라 둔 호스트의 지정도 해제할지. 바꾼 호스트 수와 저장 성공 여부를 돌려준다
     /// </summary>
-    private int ApplyGroupVaultCore(HostGroup g, Protocol proto, Guid id, bool clearOwn, bool overrideHostVault)
+    private (int Count, bool Saved) ApplyGroupVaultCore(HostGroup g, Protocol proto, Guid id, bool clearOwn, bool overrideHostVault)
     {
         var targets = GroupMembers(g).Where(h => h.Protocol == proto).ToList();
         var keep = GroupVaultKeep(targets, id, g.IsCloud, overrideHostVault);
         var n = ApplyGroupVaultTo(targets, g.Profile, proto, id, g.IsCloud && clearOwn, keep);
-        if (g.Profile != null) SaveProfiles();
-        SaveHosts();
+        var saved = SaveGroupChange(g);
         RefreshHosts();
         if (VaultPage.Visibility == Visibility.Visible) RefreshVault();
-        return n;
+        return (n, saved);
+    }
+
+    /// <summary>그룹 변경 저장: 클라우드 그룹이면 프로필도. 둘 다 저장됐으면 true</summary>
+    private bool SaveGroupChange(HostGroup g)
+    {
+        var saved = g.Profile == null || SaveProfiles();
+        return SaveHosts() && saved;
     }
 
     /// <summary>클라우드 그룹에 지정할 계정(id)과 다른, 지금 있는 Vault 계정을 직접 골라 둔 호스트</summary>
@@ -226,15 +232,14 @@ public partial class MainWindow
         FlashHostStatus(L.F("'{0}' 의 {1} Vault 계정 지정을 해제했습니다", g.Name, name));
     }
 
-    /// <summary>그룹 Vault 해제의 실제 반영 (우클릭 메뉴 · MCP 공통, 묻는 창 없음). 지정이 있던 호스트 수</summary>
-    private int ClearGroupVaultCore(HostGroup g, Protocol proto)
+    /// <summary>그룹 Vault 해제의 실제 반영 (우클릭 메뉴 · MCP 공통, 묻는 창 없음). 지정이 있던 호스트 수와 저장 성공 여부</summary>
+    private (int Count, bool Saved) ClearGroupVaultCore(HostGroup g, Protocol proto)
     {
         var n = ClearGroupVaultOn(GroupMembers(g), g.Profile, proto);
-        if (g.Profile != null) SaveProfiles();
-        SaveHosts();
+        var saved = SaveGroupChange(g);
         RefreshHosts();
         if (VaultPage.Visibility == Visibility.Visible) RefreshVault();
-        return n;
+        return (n, saved);
     }
 
     internal static int ClearGroupVaultOn(IEnumerable<HostEntry> members, CloudProfile? profile, Protocol proto)
@@ -255,19 +260,18 @@ public partial class MainWindow
     /// <summary>그룹의 공인 IP 가 있는 호스트 전체를 공인/사설 IP 접속으로. 클라우드 그룹은 프로필 기본값도 바꿔 새 서버에도 적용</summary>
     private void SetGroupPublicIp(HostGroup g, bool usePublic)
     {
-        var count = SetGroupPublicIpCore(g, usePublic);
+        var (count, _) = SetGroupPublicIpCore(g, usePublic);
         FlashHostStatus(usePublic ? L.F("호스트 {0}개를 공인 IP 접속으로 바꿨습니다", count)
                                   : L.F("호스트 {0}개를 사설 IP 접속으로 바꿨습니다", count));
     }
 
-    /// <summary>그룹 공인/사설 IP 접속 일괄 변경의 실제 반영 (우클릭 메뉴 · MCP 공통). 대상(공인 IP 가 있는) 호스트 수</summary>
-    private int SetGroupPublicIpCore(HostGroup g, bool usePublic)
+    /// <summary>그룹 공인/사설 IP 접속 일괄 변경의 실제 반영 (우클릭 메뉴 · MCP 공통). 대상(공인 IP 가 있는) 호스트 수와 저장 성공 여부</summary>
+    private (int Count, bool Saved) SetGroupPublicIpCore(HostGroup g, bool usePublic)
     {
         var n = SetGroupPublicIpOn(GroupMembers(g), g.Profile, usePublic);
-        if (g.Profile != null) SaveProfiles();
-        SaveHosts();
+        var saved = SaveGroupChange(g);
         RefreshHosts();
-        return n;
+        return (n, saved);
     }
 
     internal static int SetGroupPublicIpOn(IEnumerable<HostEntry> members, CloudProfile? profile, bool usePublic)
@@ -292,14 +296,14 @@ public partial class MainWindow
         RenameGroupCore(g, name);
     }
 
-    /// <summary>직접 등록한 그룹 이름 바꾸기의 실제 반영 (우클릭 메뉴 · MCP 공통). 바꾼 호스트 수</summary>
-    private int RenameGroupCore(HostGroup g, string name)
+    /// <summary>직접 등록한 그룹 이름 바꾸기의 실제 반영 (우클릭 메뉴 · MCP 공통). 바꾼 호스트 수와 저장 성공 여부</summary>
+    private (int Count, bool Saved) RenameGroupCore(HostGroup g, string name)
     {
         var n = RenameLocalGroup(_hosts, _collapsedLocal, g.GroupName, g.Key, name);
         SaveGroupState();
-        SaveHosts();
+        var saved = SaveHosts();
         RefreshHosts();
-        return n;
+        return (n, saved);
     }
 
     internal static int RenameLocalGroup(IReadOnlyCollection<HostEntry> all, HashSet<string> collapsed, string oldName, string oldKey, string newName)

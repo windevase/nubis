@@ -15,7 +15,7 @@ namespace Nubis;
 /// WebView2 위의 xterm.js 터미널 화면. 데이터 소스(SSH, 로컬 ConPTY)와 무관한 공통 부분:
 /// 테마/글꼴/구문 강조 적용, 복사·붙여넣기, 단축키, 버퍼 읽기(MCP 용).
 /// </summary>
-public sealed class XtermView : UserControl
+public sealed partial class XtermView : UserControl
 {
     private static Task<CoreWebView2Environment>? _env;
 
@@ -43,6 +43,8 @@ public sealed class XtermView : UserControl
     public event Action? Ready;
     /// <summary>사용자 키 입력 (UTF-16 문자열)</summary>
     public event Action<string>? Input;
+    /// <summary>방금 온 Input 에 Enter 가 있을 때 그 순간 커서 줄의 글자 (프롬프트 + 명령, 없으면 null). Input 처리 중에만 맞다</summary>
+    internal string? EnterLine { get; private set; }
     public event Action<uint, uint>? Resized;
     /// <summary>셸이 OSC 7 로 알려준 현재 폴더 (원격 경로, 호스트 — "file:///path" 처럼 호스트가 없으면 "")</summary>
     public event Action<string, string>? CwdChanged;
@@ -100,27 +102,6 @@ public sealed class XtermView : UserControl
         if (nl >= 0) return nl + 1;
         if (cut < text.Length && char.IsLowSurrogate(text[cut])) cut++;
         return cut;
-    }
-
-    /// <summary>
-    /// 프롬프트에서 현재 폴더 읽기 (OSC 7 이 없을 때): "user@host:~/app$ " / "root@web:/etc# " 형식.
-    /// ~ 는 home 으로 바꾼다. 경로를 알 수 없는 프롬프트(예: "[user@host app]$")면 null.
-    /// </summary>
-    public static string? PromptPath(string screen, string home)
-    {
-        var lines = screen.Replace("\r", "").Split('\n');
-        for (var i = lines.Length - 1; i >= 0 && i >= lines.Length - 5; i--)
-        {
-            var line = lines[i].TrimEnd();
-            if (line.Length == 0) continue;
-            var m = System.Text.RegularExpressions.Regex.Match(line, @"^(?:\([^)]*\)\s*)?[^@\s]+@[^:\s]+:(?<p>~[^\s]*|/[^\s]*)\s*[$#]$");
-            if (!m.Success) return null;
-            var p = m.Groups["p"].Value;
-            if (p == "~") return home;
-            if (p.StartsWith("~/")) return home.TrimEnd('/') + p[1..];
-            return p;
-        }
-        return null;
     }
 
     /// <summary>터미널에 포커스가 있어도 앱이 처리해야 하는 단축키 (nexttab, prevtab, claude, localterm)</summary>
@@ -531,8 +512,13 @@ public sealed class XtermView : UserControl
                 break;
 
             case "in":
-                Input?.Invoke(m.GetProperty("d").GetString() ?? "");
+            {
+                EnterLine = m.TryGetProperty("line", out var el) ? el.GetString() : null;
+                var typed = m.GetProperty("d").GetString() ?? "";
+                TypingActivity.NoteTerminal(typed);   // 이때 다른 서버의 인증 창이 뜨면 치던 글자가 새지 않게
+                Input?.Invoke(typed);
                 break;
+            }
 
             case "copy":
                 try { Clipboard.SetText(m.GetProperty("d").GetString() ?? ""); } catch { }
@@ -605,7 +591,7 @@ public sealed class XtermView : UserControl
         var lines = text.TrimEnd('\r').Split('\r');
         var multi = lines.Length > 1 || text.EndsWith('\r');
         if (!multi && !strippedControl) return true;
-        var preview = string.Join("\n", lines.Take(12)) + (lines.Length > 12 ? "\n..." : "");
+        var preview = PastePreview(lines);
         var message = multi ? L.F("{0}줄을 붙여넣을까요?\n줄마다 Enter 가 들어가 바로 실행될 수 있습니다.", lines.Length) : "";
         var title = L.T("여러 줄 붙여넣기");
         if (strippedControl)
@@ -615,6 +601,15 @@ public sealed class XtermView : UserControl
             title = L.T("제어 문자가 포함된 붙여넣기");
         }
         return Dialog.Show(Window.GetWindow(this), message, title, MessageBoxButton.YesNo, MessageBoxImage.Warning, preview) == MessageBoxResult.Yes;
+    }
+
+    /// <summary>붙여넣기 확인 창의 미리보기: 앞 12줄, 줄마다 앞 500자 — 압축된 JSON 같은 아주 긴 한 줄을 다 그리면 창이 몇 초씩 멈춘다</summary>
+    internal static string PastePreview(string[] lines)
+    {
+        const int maxLines = 12, maxChars = 500;
+        static string Cut(string line) => line.Length <= maxChars ? line
+            : line[..(char.IsHighSurrogate(line[maxChars - 1]) ? maxChars - 1 : maxChars)] + L.F("… (전체 {0:N0}자)", line.Length);
+        return string.Join("\n", lines.Take(maxLines).Select(Cut)) + (lines.Length > maxLines ? "\n..." : "");
     }
 
     private void OnSettingsChanged() => Dispatcher.BeginInvoke(() => { if (!_closed) ApplySettings(); });
@@ -968,7 +963,7 @@ public sealed class XtermView : UserControl
     }
 
     private static readonly System.Text.RegularExpressions.Regex AnsiStripRegex = new(
-        @"\x1b\[[0-9;?<=>]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[()][0-9A-Za-z]|\x1b[=>78]|\r",
+        @"\x1b\[[0-9;?<=>]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[()][0-9A-Za-z]|\x1b[=>78]|[\r\x0e\x0f\x18\x1a]",
         System.Text.RegularExpressions.RegexOptions.Compiled);
 
     /// <summary>
@@ -1024,36 +1019,9 @@ public sealed class XtermView : UserControl
             slice = outBuf.ToString(extractStart - pLen, total - extractStart);
         }
 
-        var plain = AnsiStripRegex.Replace(slice, "");
+        var plain = AnsiStripRegex.Replace(MaskConcealed(slice, mark: true), "");
         var all = plain.Split('\n');
         return string.Join("\n", all[Math.Max(0, all.Length - lines)..]).TrimEnd();
-    }
-
-    private static char CharAt(System.Text.StringBuilder pending, System.Text.StringBuilder outBuf, int index) =>
-        index < pending.Length ? pending[index] : outBuf[index - pending.Length];
-
-    /// <summary>
-    /// 화면 준비 전 대기 버퍼(pending + outBuf)에서 마지막 대체 화면(alternate screen) 전환 시퀀스가
-    /// 활성화(h)로 끝나는지 확인한다 (?1049h/l, ?1047h/l, ?47h/l).
-    /// </summary>
-    internal static bool IsPendingAlternateScreen(System.Text.StringBuilder pending, System.Text.StringBuilder outBuf)
-    {
-        var total = pending.Length + outBuf.Length;
-        for (var i = total - 1; i >= 5; i--)
-        {
-            var last = CharAt(pending, outBuf, i);
-            if (last != 'h' && last != 'l') continue;
-            if (CharAt(pending, outBuf, i - 1) == '7' && CharAt(pending, outBuf, i - 2) == '4'
-                && CharAt(pending, outBuf, i - 3) == '?' && CharAt(pending, outBuf, i - 4) == '['
-                && CharAt(pending, outBuf, i - 5) == '\x1b')
-                return last == 'h';
-            if (i >= 7 && CharAt(pending, outBuf, i - 1) is '7' or '9' && CharAt(pending, outBuf, i - 2) == '4'
-                && CharAt(pending, outBuf, i - 3) == '0' && CharAt(pending, outBuf, i - 4) == '1'
-                && CharAt(pending, outBuf, i - 5) == '?' && CharAt(pending, outBuf, i - 6) == '['
-                && CharAt(pending, outBuf, i - 7) == '\x1b')
-                return last == 'h';
-        }
-        return false;
     }
 
     /// <summary>
@@ -1109,7 +1077,7 @@ public sealed class XtermView : UserControl
             slice = outBuf.ToString(extractStart - pLen, total - extractStart);
         }
 
-        var plain = AnsiStripRegex.Replace(slice.Replace("\r\n", "\n"), "");
+        var plain = AnsiStripRegex.Replace(MaskConcealed(slice.Replace("\r\n", "\n"), mark: false), "");
         var all = plain.Split('\n');
         return string.Join("\n", all[Math.Max(0, all.Length - lines)..]);
     }
@@ -1154,7 +1122,7 @@ public sealed class XtermView : UserControl
     {
         if (_closed || _failed || !IsReady || _web.CoreWebView2 is not { } core) return Task.FromResult("");
         return SafeExecuteScriptStringAsync(
-            () => core.ExecuteScriptAsync("term.getSelection()"),
+            () => core.ExecuteScriptAsync("selectionText()"),
             () => _closed);
     }
 

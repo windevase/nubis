@@ -10,9 +10,11 @@ namespace Nubis.Tests;
 /// </summary>
 public class Audit8PsGrammar2Tests
 {
-    private static bool Ps(string c) => ReadOnlyCommands.IsReadOnly(c, CommandShell.PowerShell);
-    private static bool Cmd(string c) => ReadOnlyCommands.IsReadOnly(c, CommandShell.Cmd);
-    private static bool Sh(string c) => ReadOnlyCommands.IsReadOnly(c, CommandShell.Sh);
+    // 이름 조회 대상은 등록된 호스트 주소만 자동 승인된다 → 여기 쓰는 이름을 등록된 것으로 넘겨, 옵션·횟수 규칙만 본다 (임의 이름 거부는 ReadOnlyLoop1Tests)
+    private static readonly string[] Known = { "host", "x", "y", "a", "b", "example.com" };
+    private static bool Ps(string c) => ReadOnlyCommands.IsReadOnly(c, CommandShell.PowerShell, Known);
+    private static bool Cmd(string c) => ReadOnlyCommands.IsReadOnly(c, CommandShell.Cmd, Known);
+    private static bool Sh(string c) => ReadOnlyCommands.IsReadOnly(c, CommandShell.Sh, Known);
 
     // ---------------------------------------------------------------- 1. 보이지 않는 글자 (셸 종류와 무관하게 비ASCII 거부)
 
@@ -288,7 +290,6 @@ public class Audit8PsGrammar2Tests
     [InlineData("tracert -d -h 30 -w 5000 example.com")]
     [InlineData("klist")]
     [InlineData("klist tickets")]
-    [InlineData("klist tgt")]
     [InlineData("klist sessions")]
     [InlineData("netstat -ano")]
     [InlineData("netstat -an | findstr LISTENING")]
@@ -307,7 +308,6 @@ public class Audit8PsGrammar2Tests
     [InlineData("nslookup example.com")]
     [InlineData("ping -n 4 8.8.8.8")]
     [InlineData("tracert -h 30 example.com")]
-    [InlineData("klist tgt")]
     [InlineData("netstat -ano | findstr /C:\"ESTABLISHED\"")]
     [InlineData("findstr /C:\"TIME WAIT\" C:\\x\\a.log")]
     public void 완화한_것과_정상_사례는_자동_승인_cmd(string c) => Assert.True(Cmd(c), c);

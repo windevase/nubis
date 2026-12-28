@@ -32,6 +32,29 @@ internal static class McpHostRules
     /// <summary>저장된 SSH 포트 포워딩 규칙 (SSH 가 아닌 프로토콜로 바꾸면 지운다 — 편집 창과 같음)</summary>
     public const string ForwardsLabel = "포트 포워딩";
 
+    /// <summary>변경 목록 라벨 → 승인 창 문구 (감사 로그·판정은 한국어 라벨 그대로). 모르는 라벨은 그대로</summary>
+    public static string UiLabel(string label) => label switch
+    {
+        ProtocolLabel => L.T("프로토콜"),
+        AddressLabel => L.T("주소"),
+        PortLabel => L.T("포트"),
+        NameLabel => L.T("이름"),
+        GroupLabel => L.T("그룹"),
+        UsernameLabel => L.T("사용자명"),
+        PublicIpLabel => L.T("공인 IP"),
+        UsePublicIpLabel => L.T("공인 IP 로 접속"),
+        VaultLabel => L.T("연결할 Vault 계정"),
+        FavoriteLabel => L.T("즐겨찾기"),
+        JumpLabel => L.T("점프 서버"),
+        GatewayLabel => L.T("RD 게이트웨이"),
+        AnswersLabel => L.T("기억한 인증 답"),
+        ForwardsLabel => L.T("포트 포워딩"),
+        McpHostParity.PasswordLabel => L.T("저장된 비밀번호"),
+        McpHostParity.KeyPathLabel => L.T("키 파일 경로"),
+        _ when label.StartsWith(TagLabel + " ", StringComparison.Ordinal) => L.F("태그 {0}", label[(TagLabel.Length + 1)..]),
+        _ => label,
+    };
+
     /// <summary>이름·그룹·사용자명 등 문자열 인자의 길이 상한</summary>
     public const int MaxTextLength = 200;
     /// <summary>주소(address · public_ip) 길이 상한 (DNS 이름 최대 길이)</summary>
@@ -50,8 +73,15 @@ internal static class McpHostRules
         foreach (var ch in value)
             if (!(ch is >= 'a' and <= 'z' or >= 'A' and <= 'Z' or >= '0' and <= '9' or '.' or '_' or ':' or '-'))
                 return $"{field} 는 영문·숫자와 . _ : - 만 쓸 수 있습니다 (비ASCII 문자·@·공백 불가).";
+        if (HasPortSuffix(value)) return $"{field} 에는 포트를 붙이지 않습니다 ('{value}'). 포트는 port 인자로 따로 넘기세요.";
         return null;
     }
+
+    /// <summary>
+    /// 주소에 포트가 붙어 있는가 ("host:2222"). 콜론이 정확히 하나면 IPv6 일 수 없다 — 그대로 저장하면 "host:2222" 라는 이름의 22번 포트로 접속을 시도한다.
+    /// MCP 주소 인자와 편집 창(SaveEditor)이 같이 쓴다
+    /// </summary>
+    public static bool HasPortSuffix(string address) => address.Count(c => c == ':') == 1;
 
     /// <summary>문자열 인자 길이 검사 (기본 200자). 올바르면 null</summary>
     public static string? LengthError(string field, string value, int max = MaxTextLength) =>
@@ -70,20 +100,21 @@ internal static class McpHostRules
 
     /// <summary>
     /// 저장된 포트 포워딩 규칙 요약 (승인 창·감사 로그·get_host): "2개 — 127.0.0.1:15432 → db:5432 (prod-db), 127.0.0.1:8080 → localhost:80 (꺼짐)".
-    /// 앞의 max 개만 보이고 나머지는 "외 N개". 규칙이 없으면 null
+    /// 앞의 max 개만 보이고 나머지는 "외 N개". 규칙이 없으면 null. ui = 승인 창용 (화면 언어)
     /// </summary>
-    public static string? ForwardsSummary(IReadOnlyCollection<PortForwardRule>? rules, int max = 5)
+    public static string? ForwardsSummary(IReadOnlyCollection<PortForwardRule>? rules, int max = 5, bool ui = false)
     {
         if (rules is not { Count: > 0 }) return null;
         var shown = rules.Take(max).Select(r =>
         {
             var extra = new List<string>();
-            if (!string.IsNullOrWhiteSpace(r.Name)) extra.Add(McpHelpers.VisibleControlChars(r.Name.Trim()));
-            if (!r.Enabled) extra.Add("꺼짐");
+            if (!string.IsNullOrWhiteSpace(r.Name)) extra.Add(TextSanitizer.OneLine(r.Name.Trim()));
+            if (!r.Enabled) extra.Add(ui ? L.T("꺼짐") : "꺼짐");
             // hosts.json 을 손으로 고친 값일 수 있어 대상 호스트도 보이게 바꿔 넣는다
-            return McpHelpers.VisibleControlChars(PortForwards.Describe(r)) + (extra.Count > 0 ? $" ({string.Join(", ", extra)})" : "");
+            return TextSanitizer.OneLine(PortForwards.Describe(r)) + (extra.Count > 0 ? $" ({string.Join(", ", extra)})" : "");
         });
-        return $"{rules.Count}개 — {string.Join(", ", shown)}" + (rules.Count > max ? $" 외 {rules.Count - max}개" : "");
+        return (ui ? L.F("{0}개", rules.Count) : $"{rules.Count}개") + $" — {string.Join(", ", shown)}" +
+               (rules.Count > max ? " " + (ui ? L.F("외 {0}개", rules.Count - max) : $"외 {rules.Count - max}개") : "");
     }
 
     /// <summary>두 태그 묶음 사이에 값이 달라진 키 (대소문자 무시)</summary>
@@ -186,6 +217,7 @@ internal static class McpHostRules
         bool Changed(string label) => HasChange(changes, label);
         var targetChanged = false;
         // 주소·포트·프로토콜은 접속 대상을 정하는 한 묶음 — 하나라도 바뀌었으면 셋을 함께 (한쪽만 옛 값이면 엉뚱한 서버·포트로 이어질 수 있음)
+        var addressBefore = original.Address;
         if (TargetLabels.Any(Changed))
         {
             if (original.Address != copy.Address || original.Port != copy.Port || original.Protocol != copy.Protocol)
@@ -202,7 +234,7 @@ internal static class McpHostRules
             !string.Equals(original.PublicIp, publicIpBefore, StringComparison.OrdinalIgnoreCase))
             targetChanged = true;
         if (targetChanged)
-            original.ResetDetectedOsOnTargetChange();
+            original.ResetDetectedOsOnTargetChange(addressBefore, publicIpBefore);
         // 위에서 반영한 프로토콜이 SSH 가 아니면 포트 포워딩 규칙도 지운다 (편집 창과 같음). 승인 창에 보인 개수와 달라도
         // (대기 중 편집 창에서 규칙을 바꿈) SSH 가 아닌 호스트의 규칙은 쓰이지 않으므로 같이 지운다
         ClearForwardsIfNotSsh(original);
@@ -265,6 +297,31 @@ internal static class McpHostRules
         if (jump.JumpHostId != null && jump.Id != target.JumpHostId)
             return $"'{jump.DisplayName}' 도 점프 서버를 거쳐 접속합니다. 점프 서버는 한 단계만 지원합니다.";
         return null;
+    }
+
+    /// <summary>
+    /// 승인 뒤 점프 서버 재확인: 승인을 기다리는 동안 점프 서버가 지워졌거나(jump = null) 쓸 수 없게 됐으면 오류 문구, 괜찮으면 null.
+    /// target 은 이미 새 점프 id 가 들어간 사본이라 JumpError 의 "이미 지정된 점프는 허용" 에 걸려 중첩을 놓친다 — 여기서 직접 본다.
+    /// allowNested = 요청할 때 이미 중첩이던 점프를 그대로 복사하는 경우 (duplicate_host)
+    /// </summary>
+    public static string? JumpRecheckError(HostEntry target, HostEntry? jump, bool allowNested = false)
+    {
+        if (jump == null) return "승인을 기다리는 동안 점프 서버로 고른 호스트가 목록에서 지워져 반영하지 않았습니다.";
+        var err = JumpError(target, jump) ??
+                  (jump.JumpHostId != null && !allowNested ? $"'{jump.DisplayName}' 도 점프 서버를 거쳐 접속합니다. 점프 서버는 한 단계만 지원합니다." : null);
+        return err != null ? "승인을 기다리는 동안 점프 서버 설정이 바뀌었습니다: " + err : null;
+    }
+
+    /// <summary>
+    /// set_group_defaults · cloud_update_profile 에서 "직접 고른 Vault 지정 해제 · 직접 적은 계정 지우기" 는 새 Vault 계정을 지정할 때만 쓰인다.
+    /// 지정하는 계정이 없는데 넘기면 조용히 무시되고 지운 것처럼 보고되므로 오류로 알린다. 괜찮으면 null
+    /// </summary>
+    public static string? ClearOwnError(bool assignsVault, params (string Name, bool Given)[] flags)
+    {
+        var given = flags.Where(f => f.Given).Select(f => f.Name).ToList();
+        return assignsVault || given.Count == 0 ? null
+            : $"{string.Join(" · ", given)} 는 새 Vault 계정을 지정할 때(ssh_vault · rdp_vault 에 계정 이름)만 씁니다. " +
+              "호스트에 직접 적은 사용자명·비밀번호·키만 지우려면 bulk_update_hosts 의 clear_own_credentials 를 쓰세요.";
     }
 
     /// <summary>
@@ -332,7 +389,7 @@ internal static class McpHostParity
     public static string AccountSuffix(HostEntry h, CloudProfile? p)
     {
         var (id, source) = h.ResolveVault(p);
-        return id != null && VaultStore.Get(id) is { } v ? $" | 계정 {McpHelpers.VisibleControlChars(v.Name)}({VaultSourceText(source)})" : "";
+        return id != null && VaultStore.Get(id) is { } v ? $" | 계정 {TextSanitizer.OneLine(v.Name)}({VaultSourceText(source)})" : "";
     }
 
     /// <summary>
@@ -371,7 +428,7 @@ internal static class McpHostParity
 
     /// <summary>빠른 연결 승인 창·감사 로그의 대상 표시: "SSH user@host:port"</summary>
     public static string QuickTargetLabel(HostEntry h) =>
-        $"{h.ProtocolText} {(h.Username.Length > 0 ? McpHelpers.VisibleControlChars(h.Username) + "@" : "")}{h.Address}:{h.Port}";
+        $"{h.ProtocolText} {(h.Username.Length > 0 ? TextSanitizer.OneLine(h.Username) + "@" : "")}{PortForwards.TargetAddress(h.Address, h.Port)}";
 
     /// <summary>JSON 객체에서 몇 개 속성을 뺀 사본 (duplicate_host 가 원본 지정·이름·그룹을 빼고 update_host 인자 처리에 넘길 때)</summary>
     public static JsonElement Without(JsonElement a, params string[] names)
@@ -389,13 +446,13 @@ internal static class McpHostParity
     /// </summary>
     public static string Detail(HostEntry h, CloudProfile? p, string group, string? jump, int jumpUsers, IReadOnlyCollection<int> sessions)
     {
-        static string V(string? s) => string.IsNullOrWhiteSpace(s) ? "-" : McpHelpers.VisibleControlChars(s.Trim());
+        static string V(string? s) => string.IsNullOrWhiteSpace(s) ? "-" : TextSanitizer.OneLine(s.Trim());
         var sb = new StringBuilder();
         sb.AppendLine($"id: {h.Id}");
         sb.AppendLine($"이름: {V(h.DisplayName)}" + (h.Label.Trim().Length == 0 ? " (이름 없음 — 주소로 표시)" : ""));
         sb.AppendLine($"그룹: {V(group)}");
-        sb.AppendLine($"접속: {h.ProtocolText} {h.PrimaryAddress}:{h.Port}" +
-                      (h.HasPublicIp ? $" (공인 {h.PublicIp}{(h.UsePublicIp ? ", 공인으로 접속" : ", 사설로 접속")})" : ""));
+        sb.AppendLine($"접속: {h.ProtocolText} {V(h.PrimaryAddress)}:{h.Port}" +
+                      (h.HasPublicIp ? $" (공인 {V(h.PublicIp)}{(h.UsePublicIp ? ", 공인으로 접속" : ", 사설로 접속")})" : ""));
         if (h.IsCloud)
         {
             sb.AppendLine("클라우드: " + (p != null ? $"[{p.ProviderText}] {V(p.GroupName)} (프로필 {V(p.Name)})" : "(프로필 없음)") +
@@ -415,7 +472,7 @@ internal static class McpHostParity
             : "없음"));
         if (h.VaultId != null && VaultStore.Get(h.VaultId) == null)
             sb.AppendLine("  직접 고른 Vault 계정이 지워져 있음 (호스트 값 → 기본 계정 순으로 쓰임)");
-        sb.AppendLine($"접속 계정 출처: {McpHelpers.CredentialSourceForAudit(h, p) ?? "없음 (접속할 때 묻는다)"}");
+        sb.AppendLine($"접속 계정 출처: {(McpHelpers.CredentialSourceForAudit(h, p) is { } cred ? V(cred) : "없음 (접속할 때 묻는다)")}");
         var hasPw = !string.IsNullOrEmpty(h.ProtectedPassword);
         var hasKey = !string.IsNullOrWhiteSpace(h.KeyPath);
         sb.AppendLine($"{McpHostParity.PasswordLabel}: {(hasPw ? "있음" : "없음")} · {KeyPathLabel}: {(hasKey ? "있음" : "없음")}" +
@@ -431,11 +488,11 @@ internal static class McpHostParity
         }
         if (h.Protocol == Protocol.Rdp)
         {
-            sb.AppendLine($"RD 게이트웨이: {h.RdpGateway ?? "없음"}");
+            sb.AppendLine($"RD 게이트웨이: {(h.RdpGateway != null ? V(h.RdpGateway) : "없음")}");
             sb.AppendLine($"NLA(CredSSP): {(h.RdpDisableNla ? "끔" : "켬")}");
         }
         if (jumpUsers > 0) sb.AppendLine($"이 호스트를 점프 서버로 쓰는 호스트: {jumpUsers}개");
-        sb.AppendLine($"태그: {(h.TagsText.Length > 0 ? McpHelpers.VisibleControlChars(h.TagsText) : "없음")}");
+        sb.AppendLine($"태그: {(h.TagsText.Length > 0 ? TextSanitizer.OneLine(h.TagsText) : "없음")}");
         sb.AppendLine($"즐겨찾기: {(h.Favorite ? "예" : "아니오")}");
         sb.AppendLine($"마지막 접속: {(h.LastConnected is { } last ? last.ToString("yyyy-MM-dd HH:mm", System.Globalization.CultureInfo.InvariantCulture) : "없음")}");
         sb.Append($"열린 탭: {(sessions.Count > 0 ? string.Join(", ", sessions.Select(s => "session " + s)) : "없음")}");

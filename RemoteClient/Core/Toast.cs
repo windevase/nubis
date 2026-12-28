@@ -44,7 +44,7 @@ public static class Toast
     private sealed class Item
     {
         public required Popup Popup;
-        public required Border Body;
+        public required PeerBorder Body;
         public required DispatcherTimer Timer;
         public bool Closing;
     }
@@ -136,7 +136,7 @@ public static class Toast
             peer.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
     }
 
-    private static Border Build(string text, ToastKind kind)
+    private static PeerBorder Build(string text, ToastKind kind)
     {
         var (glyph, colorKey) = kind switch
         {
@@ -171,8 +171,9 @@ public static class Toast
         Grid.SetColumn(msg, 1);
         grid.Children.Add(msg);
 
-        var body = new Border
+        var body = new PeerBorder
         {
+            ControlType = AutomationControlType.Text,
             Width = ToastWidth,
             Background = res["OverlayRaisedBg"] as Brush,
             // Windows 11 은 DWM 이 테두리를 그린다 (RoundCorners). 그 밖에는 WPF 머리카락 테두리
@@ -282,6 +283,12 @@ public static class Toast
             if (w.IsActive) return true;
         return false;
     }
+
+    /// <summary>
+    /// 앱을 닫는 중: 떠 있는 것을 닫고 더 띄우지 않는다. 세션(WebView2)을 막 닫은 뒤 새 팝업 창을 띄우면
+    /// PC 가 바쁠 때 ShowWindow 가 10초쯤 막혔다 (WebView2 의 다른 프로세스 창이 정리되길 기다리는 것으로 추정) — 세션을 닫기 전에 부른다
+    /// </summary>
+    internal static void Stop() => Detach();
 
     private static void OnOwnerClosed(object? sender, EventArgs e) => Detach();
 

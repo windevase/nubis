@@ -1,0 +1,4 @@
+{
+  "목록의 '{0}' 와 주소가 같고 점프 서버가 다른데 둘 다 이름이 없습니다. 같은 서버일 수 있으니 다른 서버일 때만 등록하세요.": "'{0}' in your list has the same address but a different jump host, and neither has a name. It may be the same server, so add it only if it is a different one.",
+  "목록에 주소가 같고 포트가 다른 SSH 서버가 또 있습니다. 점프 서버의 포트를 적으면 그 서버로 연결합니다.": "Your list has another SSH server at the same address on a different port. Write the jump host's port to link to that server."
+}

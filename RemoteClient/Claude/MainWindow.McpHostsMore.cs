@@ -116,12 +116,12 @@ public partial class MainWindow
     // =================== 공통: 대상 해석 ===================
 
     private static string HostTarget(HostEntry h) =>
-        $"{McpHelpers.VisibleControlChars(h.DisplayName)}  ({h.ProtocolText} {h.Address}:{h.Port})";
+        $"{TextSanitizer.OneLine(h.DisplayName)}  ({h.ProtocolText} {TextSanitizer.OneLine(h.Address)}:{h.Port})";
 
     /// <summary>보이지 않는 제어·양방향 문자(U+202E 등)를 거부한 문자열 인자 (앞뒤 공백 제거)</summary>
     private static string VisibleArg(JsonElement a, string name)
     {
-        var v = Arg(a, name).Trim();
+        var v = McpArgs.Text(a, name).Trim();
         if (McpHelpers.HasInvisibleChars(v)) throw new McpToolException($"{name} 에 보이지 않는 제어 문자·양방향 문자가 있습니다: {McpHelpers.VisibleControlChars(v)}");
         if (McpHostRules.LengthError(name, v) is { } lenErr) throw new McpToolException(lenErr);
         return v;
@@ -131,11 +131,11 @@ public partial class MainWindow
     private List<HostEntry> ResolveHostTargets(JsonElement a)
     {
         var list = new List<HostEntry>();
-        foreach (var spec in ListArg(a, "hosts"))
+        foreach (var spec in McpArgs.List(a, "hosts"))
             list.AddRange(spec.TrimStart().StartsWith("group:", StringComparison.OrdinalIgnoreCase)
                 ? GroupMembers(ResolveGroupSpec(spec))
                 : new List<HostEntry> { ResolveOneHost(spec) });
-        if (Arg(a, "group").Trim().Length > 0) list.AddRange(GroupMembers(ResolveGroupSpec(Arg(a, "group"))));
+        if (McpArgs.Text(a, "group") is var group && group.Trim().Length > 0) list.AddRange(GroupMembers(ResolveGroupSpec(group)));
         var targets = list.DistinctBy(h => h.Id).ToList();
         if (targets.Count == 0) throw new McpToolException("대상 호스트가 없습니다. hosts 또는 group 을 지정하세요.");
         return targets;
@@ -160,12 +160,12 @@ public partial class MainWindow
         }
         if (Has(a, "vault"))
         {
-            var spec = Arg(a, "vault").Trim();
+            var spec = McpArgs.Text(a, "vault").Trim();
             vault = spec.Length == 0 || spec.Equals("none", StringComparison.OrdinalIgnoreCase) ? null : ResolveVault(spec);
             edit.SetVault = true;
             edit.VaultId = vault?.Id;
-            Add($"Vault 계정: {vault?.Name ?? "지정 해제 (기본 계정 따르기)"}",
-                vault != null ? L.F("Vault 계정: {0}", vault.Name) : L.T("Vault 계정: 지정 해제 (기본 계정 따르기)"));
+            Add($"Vault 계정: {(vault != null ? TextSanitizer.OneLine(vault.Name) : "지정 해제 (기본 계정 따르기)")}",
+                vault != null ? L.F("Vault 계정: {0}", TextSanitizer.OneLine(vault.Name)) : L.T("Vault 계정: 지정 해제 (기본 계정 따르기)"));
         }
         if (Has(a, "username"))
         {
@@ -181,15 +181,15 @@ public partial class MainWindow
         }
         if (Has(a, "use_public_ip"))
         {
-            edit.UsePublicIp = BoolArg(a, "use_public_ip") ?? throw new McpToolException("use_public_ip 는 true/false 입니다.");
+            edit.UsePublicIp = McpArgs.Flag(a, "use_public_ip");
             Add(edit.UsePublicIp.Value ? "접속 IP: 공인" : "접속 IP: 사설", edit.UsePublicIp.Value ? L.T("접속 IP: 공인") : L.T("접속 IP: 사설"));
         }
         if (Has(a, "favorite"))
         {
-            edit.Favorite = BoolArg(a, "favorite") ?? throw new McpToolException("favorite 은 true/false 입니다.");
+            edit.Favorite = McpArgs.Flag(a, "favorite");
             Add(edit.Favorite.Value ? "즐겨찾기: 추가" : "즐겨찾기: 해제", edit.Favorite.Value ? L.T("즐겨찾기: 추가") : L.T("즐겨찾기: 해제"));
         }
-        if (BoolArg(a, "clear_own_credentials") == true)
+        if (McpArgs.Flag(a, "clear_own_credentials"))
         {
             edit.ClearOwnCredentials = true;
             Add("직접 적은 사용자명·비밀번호·키 파일: 지움", L.T("직접 적은 사용자명·비밀번호·키 파일: 지움"));
@@ -264,7 +264,7 @@ public partial class MainWindow
         if (!await AskApprovalAsync("bulk_update_hosts",
                 edit.ClearOwnCredentials ? L.F("Claude 가 호스트 {0}개 일괄 편집을 요청합니다 (되돌릴 수 없는 항목 포함)", changing.Count)
                                          : L.F("Claude 가 호스트 {0}개 일괄 편집을 요청합니다", changing.Count),
-                desc, labels, string.Join("\n", shown)))
+                desc, labels, string.Join("\n", shown), auditCommand: command))
         {
             AuditLog.Write("bulk_update_hosts", labels, command, "거부");
             throw new McpToolException("사용자가 일괄 편집을 거부했습니다.");
@@ -277,17 +277,18 @@ public partial class MainWindow
         }
         var present = changing.Where(_hosts.Contains).ToList();
         var changed = edit.Apply(present);
+        var saved = true;
         if (changed > 0)
         {
-            SaveHosts();
+            saved = SaveHosts();
             RefreshHosts();
             if (VaultPage.Visibility == Visibility.Visible) RefreshVault();
         }
         var gone = changing.Count - present.Count;
-        AuditLog.Write("bulk_update_hosts", labels, command, gone == 0 ? $"승인·변경 {changed}개" : $"승인·변경 {changed}개 (대기 중 지워짐 {gone}개)");
+        AuditLog.Write("bulk_update_hosts", labels, command, (gone == 0 ? $"승인·변경 {changed}개" : $"승인·변경 {changed}개 (대기 중 지워짐 {gone}개)") + McpSaveNote.Audit(saved));
         return $"호스트 {changed}개를 바꿨습니다:\n{command}" + string.Concat(notesKo.Select(n => "\n" + n)) +
                (gone > 0 ? $"\n승인을 기다리는 동안 목록에서 지워진 {gone}개는 건너뛰었습니다." : "") +
-               "\n대상:\n" + string.Join("\n", present.Take(50).Select(HostTarget)) + (present.Count > 50 ? $"\n... 외 {present.Count - 50}개" : "");
+               "\n대상:\n" + string.Join("\n", present.Take(50).Select(HostTarget)) + (present.Count > 50 ? $"\n... 외 {present.Count - 50}개" : "") + McpSaveNote.Result(saved);
     }
 
     /// <summary>
@@ -306,6 +307,7 @@ public partial class MainWindow
         copy.SshBannerOs = null;
         copy.OsDistro = null;
         copy.Os = null;
+        if (!copy.SameAddresses(src.Address, src.PublicIp)) copy.SharedPublicIp = null;
         if (src.IsCloud) copy.Purpose = null;
     }
 
@@ -313,7 +315,7 @@ public partial class MainWindow
 
     private async Task<string> DuplicateHostFromClaude(JsonElement a)
     {
-        var src = ResolveOneHost(Arg(a, "host"));
+        var src = ResolveOneHost(McpArgs.Text(a, "host"));
         string? label = null, group = null;
         if (Has(a, "label")) { label = VisibleArg(a, "label"); if (label.Length == 0) label = null; }
         if (Has(a, "group")) group = VisibleArg(a, "group");
@@ -339,19 +341,21 @@ public partial class MainWindow
         // 비밀번호는 있음/없음만 (값·암호문은 결과·로그·승인 창에 넣지 않는다)
         var hasPw = !string.IsNullOrEmpty(copy.ProtectedPassword);
         var hasKey = !string.IsNullOrWhiteSpace(copy.KeyPath);
-        var changeText = changes.Count > 0 ? "\n복사본에 함께 바꿀 항목:\n" + string.Join("\n", changes) : "";
+        var changeText = changes.Count > 0 ? "\n복사본에 함께 바꿀 항목:\n" + string.Join("\n", changes.Text) : "";
         var summary = HostSummary(copy) + $"\n저장된 비밀번호: {(hasPw ? "복사됨" : "없음")} · 키 파일: {(hasKey ? "복사됨" : "없음")}" + changeText;
-        var shown = HostSummary(copy) + "\n" + (hasPw ? L.T("저장된 비밀번호: 복사됨") : L.T("저장된 비밀번호: 없음")) + " · " +
+        var shown = HostSummary(copy, ui: true) + "\n" + (hasPw ? L.T("저장된 비밀번호: 복사됨") : L.T("저장된 비밀번호: 없음")) + " · " +
                     (hasKey ? L.T("키 파일: 복사됨") : L.T("키 파일: 없음")) +
-                    (changes.Count > 0 ? "\n" + L.T("복사본에 함께 바꿀 항목:") + "\n" + string.Join("\n", changes) : "");
+                    (changes.Count > 0 ? "\n" + L.T("복사본에 함께 바꿀 항목:") + "\n" + string.Join("\n", changes.Shown) : "");
         var srcLabel = HostTarget(src);
-        var jumpShown = copy.JumpHostId is { } jid && _hosts.Any(x => x.Id == jid);
-        var desc = L.F("'{0}' 를 복제해 새 호스트로 저장합니다. 원본의 계정(사용자명 · Vault 계정 지정 · 저장된 비밀번호)이 복사본에도 그대로 복사됩니다.", McpHelpers.VisibleControlChars(src.DisplayName)) +
+        var jumpNow = copy.JumpHostId is { } jid ? _hosts.FirstOrDefault(x => x.Id == jid) : null;
+        // 원본에서 그대로 복사된 두 단계 점프는 예전처럼 복제한다 (새로 고른 점프 · 대기 중 중첩이 된 점프는 거부)
+        var nestedCopied = copy.JumpHostId == src.JumpHostId && jumpNow?.JumpHostId != null;
+        var desc = L.F("'{0}' 를 복제해 새 호스트로 저장합니다. 원본의 계정(사용자명 · Vault 계정 지정 · 저장된 비밀번호)이 복사본에도 그대로 복사됩니다.", TextSanitizer.OneLine(src.DisplayName)) +
                    (src.IsCloud ? "\n" + L.T("클라우드 호스트의 복사본은 직접 관리하는 호스트가 되며, 원본이 실제로 쓰던 계정(프로필 기본 계정 포함)을 복사본에 옮깁니다.") : "") +
-                   (changes.Any(McpHostRules.IsRisky)
+                   (changes.Text.Any(McpHostRules.IsRisky)
                        ? "\n" + L.T("⚠ 복사본의 주소·포트·Vault 계정·점프 서버·RD 게이트웨이도 함께 바꿉니다. 복사된 계정이 그 서버·경로로 쓰이니 확인하세요.")
                        : "\n" + L.T("나중에 복사본의 주소를 바꾸면 이 계정이 다른 서버에 쓰입니다."));
-        if (!await AskApprovalAsync("duplicate_host", L.T("Claude 가 호스트 복제를 요청합니다"), desc, new[] { srcLabel }, shown))
+        if (!await AskApprovalAsync("duplicate_host", L.T("Claude 가 호스트 복제를 요청합니다"), desc, new[] { srcLabel }, shown, auditCommand: summary))
         {
             AuditLog.Write("duplicate_host", new[] { srcLabel }, summary, "거부");
             throw new McpToolException("사용자가 호스트 복제를 거부했습니다.");
@@ -363,7 +367,7 @@ public partial class MainWindow
         }
         // 승인 창에 보인 점프 서버가 그사이 지워졌거나 쓸 수 없게 됐으면 저장하지 않는다
         // (요청 때 이미 없던 점프 서버 — 원본에서 복사된 끊긴 지정 — 는 예전처럼 그대로 복제)
-        if (jumpShown && JumpStillValid(copy, copy.JumpHostId, null) is { } jumpErr)
+        if (jumpNow != null && JumpStillValid(copy, copy.JumpHostId, null, nestedCopied) is { } jumpErr)
         {
             AuditLog.Write("duplicate_host", new[] { srcLabel }, summary, "승인 후 취소 (점프 서버 변경)");
             throw new McpToolException(jumpErr);
@@ -375,10 +379,10 @@ public partial class MainWindow
             throw new McpToolException("승인을 기다리는 동안 Vault 계정이 지워져 복제하지 않았습니다.");
         }
         _hosts.Add(copy);
-        SaveHosts();
+        var saved = SaveHosts();
         RefreshHosts();
-        AuditLog.Write("duplicate_host", new[] { srcLabel }, summary, $"승인·복제 ({copy.Id.ToString()[..8]})");
-        return $"복제했습니다: {copy.Id.ToString()[..8]} | {summary}" + (note != null ? $"\n참고: {note}" : "");
+        AuditLog.Write("duplicate_host", new[] { srcLabel }, summary, $"승인·복제 ({copy.Id.ToString()[..8]})" + McpSaveNote.Audit(saved));
+        return $"복제했습니다: {copy.Id.ToString()[..8]} | {summary}" + (note != null ? $"\n참고: {note}" : "") + McpSaveNote.Result(saved);
     }
 
     // =================== connect_hosts ===================
@@ -386,13 +390,13 @@ public partial class MainWindow
     private async Task<string> ConnectHostsFromClaude(JsonElement a)
     {
         var all = ResolveHostTargets(a);
-        var mode = Arg(a, "address");
+        var mode = McpArgs.Text(a, "address");
         bool? usePublic = mode switch { "public" => true, "private" => false, "" or "default" => null, _ => throw new McpToolException("address 는 default · private · public 입니다.") };
         var stopped = all.Where(h => h.IsStopped).ToList();
         var noPublic = usePublic == true ? all.Where(h => !h.IsStopped && !h.HasPublicIp).ToList() : new List<HostEntry>();
         var targets = all.Where(h => !h.IsStopped && !noPublic.Contains(h)).ToList();
-        var skipped = (stopped.Count > 0 ? $"\n중지된 서버 {stopped.Count}개는 건너뜀: {string.Join(", ", stopped.Take(20).Select(h => h.DisplayName))}" : "") +
-                      (noPublic.Count > 0 ? $"\n공인 IP 가 없는 {noPublic.Count}개는 건너뜀: {string.Join(", ", noPublic.Take(20).Select(h => h.DisplayName))}" : "");
+        var skipped = (stopped.Count > 0 ? $"\n중지된 서버 {stopped.Count}개는 건너뜀: {string.Join(", ", stopped.Take(20).Select(h => TextSanitizer.OneLine(h.DisplayName)))}" : "") +
+                      (noPublic.Count > 0 ? $"\n공인 IP 가 없는 {noPublic.Count}개는 건너뜀: {string.Join(", ", noPublic.Take(20).Select(h => TextSanitizer.OneLine(h.DisplayName)))}" : "");
         if (targets.Count == 0) return "접속할 호스트가 없습니다." + skipped;
 
         if (targets.Count > McpHostRules.MaxConnectPerCall)
@@ -401,36 +405,42 @@ public partial class MainWindow
         var cmd = "(탭 열기" + (usePublic != null ? $", {mode} 주소" : "") + ")";
         var approved = targets.Count > ConnectApprovalThreshold;
         if (approved && !await AskApprovalAsync("connect_hosts", L.F("Claude 가 호스트 {0}개에 접속을 요청합니다", targets.Count),
-                L.T("호스트마다 세션 탭을 열고 저장된 계정으로 로그인합니다."), labels, L.T("(탭 열기)")))
+                L.T("호스트마다 세션 탭을 열고 저장된 계정으로 로그인합니다."), labels, L.T("(탭 열기)"), auditCommand: cmd))
         {
             AuditLog.Write("connect_hosts", labels, cmd, "거부");
             throw new McpToolException("사용자가 여러 호스트 접속을 거부했습니다.");
         }
+        var how = approved ? McpHelpers.ApprovalForAudit(false) + "·" : "";   // 끝 기록에도 승인 방법을 적는다
         var lines = new List<string>();
         var notOpened = new List<string>();   // 요청 취소로 열지 않은 대상 (감사 로그에 한 건으로)
         foreach (var h in targets)
         {
             var label = HostTarget(h);
-            if (notOpened.Count > 0) { notOpened.Add(label); lines.Add($"{h.DisplayName}: 요청 취소로 열지 않음"); continue; }
+            if (notOpened.Count > 0) { notOpened.Add(label); lines.Add($"{TextSanitizer.OneLine(h.DisplayName)}: 요청 취소로 열지 않음"); continue; }
             try
             {
                 // 진행 중인 RDP 입력이 끝난 뒤, 잠금 안에서 대상 재확인 + 탭 열기 (새 탭이 선택되며 입력을 끊지 않게)
                 var line = await UnderRdpInputSectionAsync(() =>
                 {
-                    if (!_hosts.Contains(h)) return $"{h.DisplayName}: 대기 중 목록에서 지워져 건너뜀";
+                    string Skipped(string why)
+                    {
+                        AuditLog.Write("connect_hosts", new[] { label }, cmd, $"{how}건너뜀 ({why})");
+                        return $"{TextSanitizer.OneLine(h.DisplayName)}: {why} 건너뜀";
+                    }
+                    if (!_hosts.Contains(h)) return Skipped("대기 중 목록에서 지워져");
                     // 승인을 기다리는 동안 동기화로 중지됐거나 공인 IP 가 없어졌으면 건너뛴다 (사용자가 본 대상과 달라지지 않게)
-                    if (h.IsStopped) return $"{h.DisplayName}: 대기 중 중지된 서버가 되어 건너뜀";
-                    if (usePublic == true && !h.HasPublicIp) return $"{h.DisplayName}: 대기 중 공인 IP 가 없어져 건너뜀";
+                    if (h.IsStopped) return Skipped("대기 중 중지된 서버가 되어");
+                    if (usePublic == true && !h.HasPublicIp) return Skipped("대기 중 공인 IP 가 없어져");
                     try
                     {
                         var tab = ConnectCore(h, usePublic);
-                        AuditLog.Write("connect_hosts", new[] { label }, $"(탭 열기: session {tab.Id}{(usePublic != null ? $", {mode} 주소" : "")})", approved ? "승인·실행" : "실행");
-                        return $"session_id={tab.Id} | {h.DisplayName} ({h.ProtocolText} {tab.Host?.Address ?? h.Address}:{tab.Host?.Port ?? h.Port})";
+                        AuditLog.Write("connect_hosts", new[] { label }, $"(탭 열기: session {tab.Id}{(usePublic != null ? $", {mode} 주소" : "")})", how + "실행");
+                        return $"session_id={tab.Id} | {TextSanitizer.OneLine(h.DisplayName)} ({h.ProtocolText} {tab.Host?.Address ?? h.Address}:{tab.Host?.Port ?? h.Port})";
                     }
                     catch (Exception ex)   // 탭 열기 실패는 이 호스트만 실패로 남긴다 (바깥 catch 는 잠금 대기 중 요청 취소만 받음)
                     {
-                        AuditLog.Write("connect_hosts", new[] { label }, cmd, "실패: " + ex.GetType().Name);
-                        return $"{h.DisplayName}: 탭을 열지 못함 ({ex.Message})";
+                        AuditLog.Write("connect_hosts", new[] { label }, cmd, how + "실패: " + ex.GetType().Name);
+                        return $"{TextSanitizer.OneLine(h.DisplayName)}: 탭을 열지 못함 ({ex.Message})";
                     }
                 });
                 lines.Add(line);
@@ -439,10 +449,10 @@ public partial class MainWindow
             {
                 // 잠금을 기다리다 요청이 취소됨 — 이미 연 탭은 결과에 남기고 나머지는 열지 않는다
                 notOpened.Add(label);
-                lines.Add($"{h.DisplayName}: 요청 취소로 열지 않음");
+                lines.Add($"{TextSanitizer.OneLine(h.DisplayName)}: 요청 취소로 열지 않음");
             }
         }
-        if (notOpened.Count > 0) AuditLog.Write("connect_hosts", notOpened, cmd, "취소(요청 취소로 열지 않음)");
+        if (notOpened.Count > 0) AuditLog.Write("connect_hosts", notOpened, cmd, how + "취소(요청 취소로 열지 않음)");
         if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
         Activate();
         return $"세션 탭 {lines.Count(l => l.StartsWith("session_id="))}개를 열었습니다. 연결 결과는 잠시 후 list_sessions 로 확인하세요.\n" +

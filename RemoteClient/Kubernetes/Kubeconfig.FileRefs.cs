@@ -25,14 +25,14 @@ public static partial class Kubeconfig
         var clusterName = Str(ctx, "cluster") ?? "";
         var userName = Str(ctx, "user") ?? "";
         var clusterMap = Named(root, "clusters", clusterName) is { } c ? Map(c, "cluster") : null;
-        var server = clusterMap != null ? Str(clusterMap, "server") : null;
+        var server = clusterMap != null && Str(clusterMap, "server") is { } rawServer ? KubeUrl.MaskUserInfo(rawServer) : null;   // 확인 창 · 감사 로그에 보이는 값
 
         void Collect(YamlMappingNode? m, string prefix, params (string FileKey, string DataKey)[] rules)
         {
             if (m == null) return;
             foreach (var (fileKey, dataKey) in rules)
             {
-                if (Has(m, dataKey)) continue;
+                if (HasData(m, dataKey)) continue;
                 if (Get(m, fileKey) is not YamlScalarNode { Value: { Length: > 0 } p }) continue;
                 list.Add(new KubeFileRef(context, prefix + fileKey, p, ResolvePath(p, baseDir) ?? p, server));
             }

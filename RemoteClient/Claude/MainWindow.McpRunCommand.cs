@@ -34,6 +34,7 @@ public partial class MainWindow
         var command = Arg(a, "command");
         var timeout = Math.Clamp(IntArg(a, "timeout_sec") ?? 60, 5, 1800);
         if (specs.Count == 0 || command.Trim().Length == 0) throw new McpToolException("targets 와 command 가 필요합니다.");
+        if (McpHelpers.TooLongToApprove(command) is { } tooLong) throw new McpToolException(tooLong);
 
         // 대상 해석 (UI 스레드의 호스트 목록 사용).
         // skipped = 실제로 빠진 대상(미일치·중지), notes = 안내(여러 호스트와 일치해 모두 포함) — 승인 창의 '제외 N건' 에 안내를 세지 않는다
@@ -70,6 +71,8 @@ public partial class MainWindow
         var useCmd = Arg(a, "windows_shell").Equals("cmd", StringComparison.OrdinalIgnoreCase);
         var linux = targets.Where(h => h.Protocol == Protocol.Ssh).ToList();
         var windows = targets.Where(h => h.Protocol == Protocol.Rdp).ToList();
+        // 승인 창에는 여러 줄이 보이는데 첫 줄만 실행되는 일이 없게, 승인을 묻기 전에 거른다
+        if (useCmd && windows.Count > 0 && WinRm.IsMultiLineCmd(command)) throw new McpToolException(WinRm.MultiLineCmdError);
         var winLabel = useCmd ? "WinRM cmd" : "WinRM PowerShell";
         // 이 호스트의 SSH 탭이 열려 있으면 그 로그인된 연결로 실행한다 (OTP 서버도 다시 인증하지 않음).
         // 승인 창에 보여 준 것과 같은 연결을 쓰도록 승인 전에 정한다 — 승인을 기다리는 동안 새로 연 탭은 쓰지 않고, 그사이 끊긴 탭은 새 접속(아래 계정)으로
@@ -87,7 +90,7 @@ public partial class MainWindow
             var tabUser = McpHelpers.VisibleControlChars(s.User);
             var hostUser = h.Username.Length > 0 ? McpHelpers.VisibleControlChars(h.Username) : "-";
             var same = string.Equals(s.User, h.Username, StringComparison.Ordinal);
-            return label + "\n      " + (ui
+            return label + "  " + (ui   // 줄을 바꾸지 않는다 — 승인 창은 대상 안의 줄바꿈을 글자로 드러낸다 (TargetsDisplay)
                 ? same ? L.F("→ 열린 터미널 탭의 연결로 실행 (계정 {0})", tabUser)
                        : L.F("→ 열린 터미널 탭의 연결로 실행 — ⚠ 탭 로그인 계정 {0} (호스트 설정 계정 {1} 과 다름)", tabUser, hostUser)
                 : same ? $"→ 열린 터미널 탭의 연결로 실행 (계정 {tabUser})"
@@ -104,16 +107,18 @@ public partial class MainWindow
         // 설정에서 켠 경우, 대상 셸 모두에서 읽기 전용으로 판별되는 명령은 승인 창 없이 실행.
         // 단 OS 가 Windows 로 보이거나 OS 를 모르는(직접 추가한 호스트 등) SSH 대상은 Windows OpenSSH 서버(기본 셸 cmd/PowerShell)일 수 있어
         // sh 기준 판정이 맞지 않으므로 항상 승인 (echo 'x & net user a P1 /add & ' 는 sh 에선 문자열이지만 cmd 에선 net user 가 실행된다)
+        // 그룹이 아닌 지정이 여러 호스트와 일치하면(notes) 자동 승인하지 않고 "여러 호스트와 일치" 경고가 든 승인 창을 띄운다
+        var knownHosts = await OnUi(() => McpHelpers.HostAddresses(_hosts));   // ping · dig 등의 대상으로 자동 승인할 수 있는 이름
         var autoApproved = SettingsStore.Current.AutoApproveReadOnly
-            && !linux.Any(h => McpHelpers.ShellNotKnownSh(McpHelpers.EffectiveOsForShellCheck(h.IsCloud, h.Os), h.SshBannerOs))
-            && (linux.Count == 0 || ReadOnlyCommands.IsReadOnly(command, CommandShell.Sh))
-            && (windows.Count == 0 || ReadOnlyCommands.IsReadOnly(command, useCmd ? CommandShell.Cmd : CommandShell.PowerShell));
+            && notes.Count == 0
+            && McpHelpers.IsReadOnlyOnAll(command, linux, windows, useCmd, knownHosts);
+        var approval = McpHelpers.ApprovalForAudit(autoApproved);   // 이 실행의 모든 감사 기록이 같은 말로 시작한다
         if (!autoApproved)
         {
             var approved = await OnUiAsync(() => AskApprovalAsync("run_command", L.F("Claude 가 서버 {0}대에 명령 실행을 요청합니다", targets.Count),
                 L.T("승인하면 아래 서버들에 접속해 명령을 실행하고 결과를 Claude 에게 돌려줍니다.") + mixed + multi +
                 (skipped.Count > 0 ? L.F("\n제외: {0}건 (중지·미일치)", skipped.Count) : "") +
-                L.F("\n제한 시간: 서버당 {0}초 (넘으면 중단)", timeout), labels, command));
+                L.F("\n제한 시간: 서버당 {0}초 (넘으면 중단)", timeout), labels, command, auditTargets: auditLabels));
             if (!approved)
             {
                 AuditLog.Write("run_command", auditLabels, command, "거부");
@@ -121,7 +126,7 @@ public partial class MainWindow
             }
         }
         // 실행 전에 먼저 기록한다 — 앱이 실행 중에 끝나거나 멈춰도 '무엇을 어디에 실행했는지' 는 남게
-        AuditLog.Write("run_command", auditLabels, command, $"{(autoApproved ? "자동 승인(읽기 전용)" : "승인")}·실행 시작 (제한 {timeout}초)");
+        AuditLog.Write("run_command", auditLabels, command, $"{approval}·실행 시작 (제한 {timeout}초)");
 
         // 실행 중에는 Claude 패널 위에 "실행 중 · 취소" 줄을 보여 준다 (Claude CLI 에서 Esc 를 눌러도 앱의 실행은 계속되므로)
         using var cts = new CancellationTokenSource();
@@ -145,7 +150,7 @@ public partial class MainWindow
             if (all.Status != TaskStatus.RanToCompletion && cts.IsCancellationRequested)
             {
                 _ = all.ContinueWith(t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
-                AuditLog.Write("run_command", auditLabels, command, "승인·실행 후 사용자가 취소");
+                AuditLog.Write("run_command", auditLabels, command, $"{approval}·실행 후 사용자가 취소");
                 throw new McpToolException($"사용자가 실행을 취소했습니다 ({(DateTime.Now - started).TotalSeconds:0}초 경과). " +
                     "아직 시작하지 않은 서버에는 보내지 않았고, 실행 중이던 명령에는 중단 신호(SSH SIGTERM · WinRM 셸 삭제)를 보냈지만 " +
                     "서버가 신호를 무시하거나 이미 일부를 실행했을 수 있습니다.");
@@ -154,7 +159,7 @@ public partial class MainWindow
             try { await all; }
             catch (Exception ex)
             {
-                AuditLog.Write("run_command", auditLabels, command, $"승인·실행 중 오류: {CloudProviders.FirstLine(ex.Message)}");
+                AuditLog.Write("run_command", auditLabels, command, $"{approval}·실행 중 오류: {CloudProviders.FirstLine(ex.Message)}");
                 throw;
             }
             results = sshTask.Result.Concat(winTask.Result).ToList();
@@ -164,20 +169,22 @@ public partial class MainWindow
             await OnUi(() => { EndRunStatus(cts); return 0; });
         }
         var okCount = results.Count(r => r.Ok);
-        AuditLog.Write("run_command", auditLabels, command, $"{(autoApproved ? "자동 승인(읽기 전용)" : "승인")}·실행 (성공 {okCount} / 실패 {results.Count - okCount})");
+        AuditLog.Write("run_command", auditLabels, command, $"{approval}·실행 (성공 {okCount} / 실패 {results.Count - okCount})");
 
         var sb = new StringBuilder($"실행 완료: 성공 {okCount} / 실패 {results.Count - okCount} (총 {results.Count}대)\n");
         if (skipped.Count > 0) sb.AppendLine("제외: " + string.Join("; ", skipped));
         if (notes.Count > 0) sb.AppendLine("참고: " + string.Join("; ", notes));
         // 대수가 많으면 서버당 출력을 줄여 전체를 약 60,000자 안으로 (Claude 컨텍스트 절약)
         var perHost = Math.Clamp(60_000 / Math.Max(1, results.Count), 1_000, 8_000);
+        // 출력은 표식으로 감싼다 — 서버 하나가 "## 다른서버 — exit 0" 을 찍어 다른 서버의 결과처럼 보이게 하지 못하게
+        var mark = McpHelpers.NewRemoteMark();
         foreach (var r in results.OrderBy(r => r.Ok).ThenBy(r => r.Host.DisplayName))
         {
             sb.AppendLine();
-            sb.AppendLine($"## {r.Host.DisplayName} ({r.Host.PrimaryAddress}{(r.Host.HasPublicIp ? $" / 공인 {r.Host.PublicIp}" : "")}) — {(r.ExitCode is { } c ? $"exit {c}" : "실패")}, {r.ElapsedMs / 1000.0:0.0}s");
+            sb.AppendLine($"## {McpHelpers.OneLine(r.Host.DisplayName)} ({r.Host.PrimaryAddress}{(r.Host.HasPublicIp ? $" / 공인 {r.Host.PublicIp}" : "")}) — {(r.ExitCode is { } c ? $"exit {c}" : "실패")}, {r.ElapsedMs / 1000.0:0.0}s");
             if (r.Note is { Length: > 0 } note) sb.AppendLine($"[{note}]");
-            if (r.Output.Length > 0) sb.AppendLine(SshExec.ClipOutput(r.Output.TrimEnd(), perHost));
-            if (r.Error.Length > 0) sb.AppendLine("[stderr/오류] " + SshExec.ClipOutput(r.Error.TrimEnd(), Math.Min(perHost, 4_000)));
+            if (r.Output.Length > 0) sb.AppendLine(McpHelpers.RemoteBlock(SshExec.ClipOutput(r.Output.TrimEnd(), perHost), mark));
+            if (r.Error.Length > 0) sb.AppendLine("[stderr/오류]\n" + McpHelpers.RemoteBlock(SshExec.ClipOutput(r.Error.TrimEnd(), Math.Min(perHost, 4_000)), mark));
         }
         return sb.ToString();
     }

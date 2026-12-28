@@ -1,6 +1,8 @@
 <Window x:Class="Nubis.MessageDialog"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:l="clr-namespace:Nubis"
+        l:DialogFit.Enabled="True"
         Title="Nubis" Width="480" SizeToContent="Height" WindowStyle="None" ResizeMode="NoResize"
         AllowsTransparency="True" Background="Transparent" ShowInTaskbar="False"
         WindowStartupLocation="CenterOwner" FontFamily="{StaticResource UiFont}" Foreground="{StaticResource TextPrimary}"
@@ -12,10 +14,13 @@
             MouseLeftButtonDown="OnDrag">
         <Grid>
             <Grid.RowDefinitions>
+                <RowDefinition Height="*"/>
                 <RowDefinition Height="Auto"/>
                 <RowDefinition Height="Auto"/>
             </Grid.RowDefinitions>
 
+            <!-- 본문만 스크롤 — 긴 내용이어도 창이 화면을 넘지 않고 아래 버튼 줄은 늘 보인다 (DialogFit) -->
+            <ScrollViewer x:Name="Body" VerticalScrollBarVisibility="Auto" Focusable="False">
             <Grid Margin="{StaticResource PadDialog}">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto"/>
@@ -43,9 +48,13 @@
                          Padding="10,8" FontFamily="{StaticResource MonoFont}" FontSize="12" TextWrapping="Wrap"
                          VerticalScrollBarVisibility="Auto" VerticalContentAlignment="Top" Visibility="Collapsed"/>
             </Grid>
+            </ScrollViewer>
+
+            <!-- 아래에 가려진 내용이 있음 (누르면 한 화면 아래로) -->
+            <Button x:Name="MoreBar" Grid.Row="1" Style="{StaticResource MoreBelowButton}" Click="OnMoreBelow" Visibility="Collapsed"/>
 
             <!-- 버튼 띠: 본문보다 한 단계 어두운 바탕, 오른쪽 정렬 (주 동작이 맨 오른쪽) -->
-            <Border Grid.Row="1" Background="{StaticResource Layer2Bg}" BorderBrush="{StaticResource StrokeSubtle}" BorderThickness="0,1,0,0"
+            <Border Grid.Row="2" Background="{StaticResource Layer2Bg}" BorderBrush="{StaticResource StrokeSubtle}" BorderThickness="0,1,0,0"
                     CornerRadius="0,0,11,11" Padding="24,14,24,14">
                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
                     <Button x:Name="ExtraButton" Style="{StaticResource GhostButton}" MinWidth="96" Margin="0,0,8,0"

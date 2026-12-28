@@ -11,68 +11,161 @@ namespace Nubis;
 /// <summary>Claude 가 서버에 명령을 보내기 전 사용자 승인. 거부가 기본(Esc).</summary>
 public partial class ApprovalDialog : Window
 {
-    // 실수로 승인하기 쉬운 위험 명령은 경고 표시
+    // 실수로 승인하기 쉬운 위험 명령은 경고 표시.
+    // NonBacktracking: 입력 길이에 비례하는 시간만 쓴다 — 되돌아가는 방식은 "dd dd dd …" 30KB 에 3초 넘게 UI 가 멈췄다.
+    // 이 방식은 앞뒤 보기(lookaround)를 못 쓰므로 앞 경계는 (?:^|[^\w-]) 로 적는다 (있는지만 보므로 결과는 같다)
     private static readonly Regex Dangerous = new(
-        @"(?<![\w-])(rm\s+(-\w+\s+)*-\w*[rRf]|rm\s+.*--(recursive|force)|rd\s+/s|rmdir\s+/s|find\s.*-delete|shred|wipefs|format\s+[a-z]:|Clear-Content|Clear-Disk|Remove-Partition|mkfs|dd\s+(?:[^\s|;&]+\s+)*?(?:if|of)=|shutdown|reboot|halt|poweroff|init\s+[06]|systemctl\s+(?:-\S+\s+)*(stop|restart|disable|mask|kill)|systemctl\s+(?:[^\s|;&]+\s+)*--now|" +
+        @"(?:^|[^\w-])(?:rm\s+(-\w+\s+)*-\w*[rRf]|rm\s+.*--(recursive|force)|rd\s+/s|rmdir\s+/s|find\s.*-delete|shred|wipefs|format\s+[a-z]:|Clear-Content|Clear-Disk|Remove-Partition|mkfs|dd\s+(?:[^\s|;&]+\s+)*?(?:if|of)=|shutdown|reboot|halt|poweroff|init\s+[06]|systemctl\s+(?:-\S+\s+)*(stop|restart|disable|mask|kill)|systemctl\s+(?:[^\s|;&]+\s+)*--now|" +
         @"kill(all)?\s|pkill|userdel|chmod\s+-R|chown\s+-R|iptables|firewall-cmd|truncate|>\s*/dev/sd|Remove-Item|rmdir|del\s+/[sq]|" +
         @"Stop-Computer|Restart-Computer|Format-Volume|Stop-Service|Restart-Service|Stop-Process|DROP\s+(TABLE|DATABASE)|DELETE\s+FROM|TRUNCATE\s+TABLE|" +
         // 저장소·컨테이너·서비스·클러스터를 지우거나 멈추는 명령
         @"(?:lv|vg|pv)remove|diskpart|/proc/sysrq-trigger|(?:docker|podman)\s+(?:(?:container|image|volume|network|system|builder)\s+)?(?:rm|rmi|prune)\b|" +
         @"git\s+clean\s+(?:[^\s|;&]+\s+)*(?:-\w*f|--force)|git\s+reset\s+(?:[^\s|;&]+\s+)*--hard|reg(?:\.exe)?\s+delete|taskkill\s+(?:[^\s|;&]+\s+)*[/-]f\b|net1?\s+stop|" +
-        @"sc(?:\.exe)?\s+(?:\\\\\S+\s+)?(?:delete|stop)\b|service\s+\S+\s+(?:stop|restart)\b|kubectl\s+(?:-\S+\s+(?:[^\s|;&-]\S*\s+)?)*delete\b|helm\s+(?:-\S+\s+(?:[^\s|;&-]\S*\s+)?)*(?:uninstall|delete)\b|crontab\s+(?:[^\s|;&]+\s+)*-\w*r\b)",
-        RegexOptions.IgnoreCase);
+        @"sc(?:\.exe)?\s+(?:\\\\\S+\s+)?(?:delete|stop)\b|service\s+\S+\s+(?:stop|restart)\b|kubectl\s+(?:-\S+\s+(?:[^\s|;&-]\S*\s+)?)*delete\b|helm\s+(?:-\S+\s+(?:[^\s|;&-]\S*\s+)?)*(?:uninstall|delete)\b|crontab\s+(?:[^\s|;&]+\s+)*-\w*r\b)|" +
+        // 받아 온 내용을 바로 셸로 실행 (curl … | sh · base64 -d | bash · iwr … | iex · bash <(curl …)) · SSH 로그인 키 바꾸기
+        @"\|\s*(?:sudo\s+(?:-\S+\s+)*)?(?:/(?:usr/)?(?:local/)?bin/)?(?:ba|z|da|k|a)?sh(?:$|[\s;|&)])|\|\s*(?:iex|Invoke-Expression)\b|(?:ba|z|da|k|a)?sh\s+<\(|" +
+        @"(?:>|\btee\s)[^|;&\n]*authorized_keys",
+        RegexOptions.IgnoreCase | RegexOptions.NonBacktracking);
 
     /// <summary>
     /// 명령어로서의 passwd · chpasswd (비밀번호 변경). /etc/passwd 같은 경로(앞이 /)·getent passwd(조회 대상 이름)·passwd.txt 는 제외하고,
-    /// /usr/bin/passwd 처럼 시스템 실행 파일 폴더의 경로로 부른 것은 포함한다
+    /// /usr/bin/passwd 처럼 시스템 실행 파일 폴더의 경로로 부른 것은 포함한다.
+    /// 맨 앞의 (?=…) 는 passwd 가 실제로 있는 자리에서만 뒤로 되짚게 한다 — 없으면 "-a -a -a …" 같은 긴 입력에서 자리마다 되짚어 느려진다
     /// </summary>
     private static readonly Regex DangerousPasswd = new(
-        @"(?<!\bgetent\s+(?:-\S+\s+)*)(?<![\w/.\-])(?:/(?:usr/)?(?:local/)?s?bin/)?(?:ch)?passwd(?![\w/.\-])",
+        @"(?=(?:/(?:usr/)?(?:local/)?s?bin/)?(?:ch)?passwd(?![\w/.\-]))(?<!\bgetent\s+(?:-\S+\s+)*)(?<![\w/.\-])(?:/(?:usr/)?(?:local/)?s?bin/)?(?:ch)?passwd(?![\w/.\-])",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     /// <summary>서비스 중단·데이터 삭제 가능성이 있는 명령인지 (경고 표시용)</summary>
     internal static bool IsDangerous(string command) => Dangerous.IsMatch(command) || DangerousPasswd.IsMatch(command);
 
+    private readonly ScrollEndWatcher _scroll;
+    private bool _delayDone;   // 1.5초 잠금이 풀렸는지
+
+    /// <summary>실행 버튼: 1.5초 잠금이 풀리고, 설명 · 대상 · 명령을 끝까지 내려 봤을 때만 (다 보이는 짧은 요청은 스크롤 없이 바로)</summary>
+    private void UpdateOk() => OkButton.IsEnabled = _delayDone && _scroll.EndReached;
+
+    private void UpdateMoreBar()
+    {
+        var show = !_scroll.EndReached && _scroll.LinesBelow > 0;
+        if (show) MoreBar.Content = L.F("▼ 아래에 더 있습니다 (약 {0}줄) — 끝까지 내려 확인해야 실행할 수 있습니다", _scroll.LinesBelow);
+        MoreBar.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        UpdateOk();
+    }
+
+    private void OnMoreBelow(object sender, RoutedEventArgs e) => _scroll.PageDown();
+
+    private void OnPreviewKeys(object sender, KeyEventArgs e)
+    {
+        if (_scroll.HandleKey(e.Key, CommandBox.IsKeyboardFocusWithin)) e.Handled = true;
+    }
+
     private ApprovalDialog()
     {
         InitializeComponent();
+        _scroll = new ScrollEndWatcher(Body);
+        _scroll.Changed += UpdateMoreBar;
         // 창이 뜨자마자 반사적으로/겹친 클릭으로 승인되지 않도록 잠시 실행 버튼을 잠근다.
         // 잠금은 창이 활성화될 때마다 다시 건다 — 다른 프로그램에서 입력 중일 때 활성화 없이(ShowActivated=false) 맨 위에 뜬 창을
-        // 무심코 클릭하면, 그 클릭이 창을 활성화하는 순간 잠금이 시작돼 같은 클릭으로 승인되지 않는다
+        // 무심코 클릭하면, 그 클릭이 창을 활성화하는 순간 잠금이 시작돼 같은 클릭으로 승인되지 않는다.
+        // 활성화만으로는 모자란다: Windows 가 전면으로 올리기를 거부한 창도 앱 안에서는 활성이고, 나중에 정말 앞으로 올 때 Activated 가 다시 오지 않는다 —
+        // 잠금 시간은 이 창이 화면의 맨 앞(전면)일 때만 흐르고, 전면이 아니었으면 처음부터 다시 센다
         var remain = 3;
+        var away = false;
         var timer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
         void Lock()
         {
             timer.Stop();
             remain = 3;
-            OkButton.IsEnabled = false;
+            away = false;
+            _delayDone = false;
+            UpdateOk();
             OkButton.Content = L.F("실행 ({0})", remain);
         }
         Lock();
         timer.Tick += (_, _) =>
         {
+            if (ApprovalFocus.ForegroundWindow() != new System.Windows.Interop.WindowInteropHelper(this).Handle)
+            {
+                if (remain != 3) OkButton.Content = L.F("실행 ({0})", remain = 3);
+                away = true;
+                return;
+            }
+            if (away) { away = false; return; }   // 앞으로 온 지 0.5초가 안 됐을 수 있다 — 다음부터 센다
             if (--remain > 0) { OkButton.Content = L.F("실행 ({0})", remain); return; }
             timer.Stop();
             OkButton.Content = L.T("실행");
-            OkButton.IsEnabled = true;
+            _delayDone = true;
+            UpdateOk();
         };
         Activated += (_, _) =>
         {
             Lock();
             timer.Start();
+            EnsureTopmost();
             // 사용자가 돌아왔으므로 작업 표시줄 깜박임을 멈춘다 (모달이라 소유 창 대신 이 창이 활성화돼 TIMERNOFG 로는 안 멈출 수 있음)
             if (Owner != null) StopFlash(Owner);
+            // 다른 모달 창에 막혀 있는데 작업 표시줄 단추 · Alt+Tab 으로 이 창을 골랐다 — 누를 수 없는 이 창이 답해야 할 창을 가리므로 그 창에 넘긴다.
+            // 활성화를 처리하는 중에 다른 창을 활성화하지 않게 한 박자 늦춘다
+            Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Input, () =>
+            {
+                var hwnd = new System.Windows.Interop.WindowInteropHelper(this).Handle;
+                if (!IsActive || ApprovalFocus.AnswerableOver(hwnd) is not { } modal) return;
+                ApprovalFocus.Give(modal);
+                PlaceBelowModal(hwnd);
+                TypingGuard.CameForward(modal);   // 이 창을 거부하려고 바로 누른 Esc 가 방금 올라온 그 창(호스트 키 확인 등)의 답이 되지 않게
+            });
         };
         Deactivated += (_, _) => Lock();
         Closed += (_, _) => timer.Stop();
+        SourceInitialized += (_, _) =>
+            System.Windows.Interop.HwndSource.FromHwnd(new System.Windows.Interop.WindowInteropHelper(this).Handle)?.AddHook(OnEnabledChanged);
     }
+
+    /// <summary>
+    /// 이 창이 열려 있는 동안 다른 모달 창(서버가 묻는 계정 · OTP · 호스트 키 확인 등)이 뜨면 그 창이 이 창을 비활성으로 만든다.
+    /// 그동안 맨 위(Topmost)를 내려놓는다 — 그대로 두면 답해야 할 창이 뒤에 가려지고, 거부하려고 누른 Esc 를 보이지 않는 그 창이 받아
+    /// 보지도 못한 호스트 키가 거부로 기록된다. 그 창이 닫히면(취소 · 예외 포함) WPF 가 다시 활성으로 돌리므로 그때 맨 위로 되돌린다
+    /// </summary>
+    private IntPtr OnEnabledChanged(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+    {
+        if (msg != 0x000A /* WM_ENABLE */) return IntPtr.Zero;
+        Topmost = wParam != IntPtr.Zero;
+        // 맨 위를 내려도 이 창은 보통 창들 가운데서는 맨 앞이다. 사용자가 다른 프로그램을 쓰고 있어 새 창이 활성화되지 못하면 여전히 뒤에 있을 수 있으므로,
+        // 새 창이 화면에 나온 뒤 그 바로 아래로 옮긴다
+        Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Loaded, Topmost ? EnsureTopmost : () => PlaceBelowModal(hwnd));
+        return IntPtr.Zero;
+    }
+
+    /// <summary>
+    /// 활성 창이 아닐 때 켠 Topmost 는 Windows 가 활성 창 뒤로 바꿔 버려 속성만 켜지고 창은 그대로일 수 있다 — 메시지 처리가 끝난 뒤와 활성화될 때 다시 적용한다
+    /// </summary>
+    private void EnsureTopmost()
+    {
+        var hwnd = new System.Windows.Interop.WindowInteropHelper(this).Handle;
+        if (hwnd != IntPtr.Zero && Topmost && IsWindowEnabled(hwnd)) SetWindowPos(hwnd, new IntPtr(-1) /* HWND_TOPMOST */, 0, 0, 0, 0, KeepPlace);
+    }
+
+    private const uint KeepPlace = 0x0001 | 0x0002 | 0x0010 | 0x0200;   // NOSIZE | NOMOVE | NOACTIVATE | NOOWNERZORDER
+
+    private static void PlaceBelowModal(IntPtr hwnd)
+    {
+        if (ApprovalFocus.AnswerableOver(hwnd) is { } modal)
+            SetWindowPos(hwnd, new System.Windows.Interop.WindowInteropHelper(modal).Handle, 0, 0, 0, 0, KeepPlace);
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool IsWindowEnabled(IntPtr hwnd);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int cx, int cy, uint flags);
 
     /// <summary>
     /// 승인 창의 대상 표시: 항목마다 제어 문자·폭 없는 문자를 드러내고(VisibleControlChars), 항목 안의 줄바꿈·줄/문단 구분자도
     /// \n · \u{2028} 로 바꿔 한 항목이 여러 대상처럼 보이지 않게 한다 (호스트 이름은 클라우드 태그 등 외부 값)
     /// </summary>
     internal static string TargetsDisplay(IReadOnlyList<string> targets) =>
-        string.Join("\n", targets.Select(t => ShowSeparators(McpHelpers.VisibleControlChars(t)).Replace("\n", "\\n")));
+        string.Join("\n", targets.Select(t => McpHelpers.OneLine(t)));
 
     /// <summary>VisibleControlChars 가 그대로 두는 줄 구분자(U+2028)·문단 구분자(U+2029)도 드러낸다 — WPF 는 이것을 줄바꿈으로 그린다</summary>
     internal static string ShowSeparators(string text) =>
@@ -127,6 +220,9 @@ public partial class ApprovalDialog : Window
         catch { }
     }
 
+    /// <summary>대상이 이보다 많으면 명령을 대상보다 위에 보인다</summary>
+    private const int ManyTargets = 8;
+
     /// <param name="tool">요청한 MCP 도구 이름 (배지로 표시, 생략 가능)</param>
     /// <param name="waiting">이 창 뒤에 기다리는 승인 요청 수</param>
     /// <param name="opened">창을 만든 직후(표시 전) 호출 — 호출한 쪽이 이 창을 기억해 대기 수를 갱신하거나 취소 때 닫는다</param>
@@ -148,6 +244,15 @@ public partial class ApprovalDialog : Window
         // 보이지 않는 제어 문자(Ctrl-U·ESC 시퀀스 등)는 \xNN 으로 드러낸다 — 화면에 보이는 명령과 실제로 실행되는 명령이 달라지는 것을 사용자가 알아보게
         var visible = ShowSeparators(McpHelpers.VisibleControlChars(command));
         dlg.CommandBox.Text = visible;
+        var lines = visible.Count(c => c == '\n') + 1;
+        // 길거나 여러 줄이면 분량을 적어 둔다 — 화면에 보이는 것이 전부가 아님을 알아보게
+        if (lines > 1 || visible.Length > 300) dlg.CommandLabel.Text = L.F("명령 · {0}줄 · {1:N0}자", lines, visible.Length);
+        if (targets.Count > ManyTargets)
+        {
+            // 대상이 많으면 명령이 한참 아래로 밀리므로 명령을 먼저 보인다
+            dlg.BodyPanel.Children.Remove(dlg.TargetsSection);
+            dlg.BodyPanel.Children.Add(dlg.TargetsSection);
+        }
         var warnings = new List<string>();
         // 제어 문자를 뺀 형태로도 검사한다 ("r\x15m -rf" 처럼 끼워 넣어 경고를 피하지 못하게)
         var stripped = new string(command.Where(ch => !char.IsControl(ch) || ch is '\n' or '\t').ToArray());
@@ -161,17 +266,16 @@ public partial class ApprovalDialog : Window
             dlg.WarnBox.Visibility = Visibility.Visible;
             dlg.MarkRisky();
         }
-        if (owner.WindowState == WindowState.Minimized) owner.WindowState = WindowState.Normal;
-        if (owner.IsActive || owner.OwnedWindows.Cast<Window>().Any(w => w.IsActive))
-            owner.Activate();
-        else
+        var focus = new ApprovalFocus(owner);
+        focus.Prepare(dlg);
+        // 사용자가 다른 프로그램에서 입력 중이면 창은 위에 떠 있기만 하고 활성화되지 않는다 — 작업 표시줄을 깜박인다
+        if (!focus.UserHere) Flash(owner);
+        try
         {
-            // 사용자가 다른 프로그램에서 입력 중이면 키 입력을 빼앗지 않는다 — 창은 위에 띄우되 활성화하지 않고 작업 표시줄을 깜박인다
-            dlg.ShowActivated = false;
-            Flash(owner);
+            opened?.Invoke(dlg);
+            return dlg.ShowDialog() == true;
         }
-        opened?.Invoke(dlg);
-        return dlg.ShowDialog() == true;
+        finally { focus.Restore(); }
     }
 
     /// <summary>

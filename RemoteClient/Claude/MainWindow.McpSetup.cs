@@ -275,7 +275,7 @@ public partial class MainWindow
         var audit = new[] { "공통 설정: 화면 언어" };
         if (!await AskApprovalAsync("set_language", L.T("Claude 가 화면 언어 변경을 요청합니다"),
                 L.T("모든 프로필이 함께 쓰는 공통 설정입니다. Nubis 를 다시 시작해야 적용됩니다."),
-                new[] { L.F("화면 언어: {0} → {1}", LanguageLabel(cur), LanguageLabel(lang)) }, command))
+                new[] { L.F("화면 언어: {0} → {1}", LanguageLabel(cur), LanguageLabel(lang)) }, command, auditTargets: audit))
         {
             AuditLog.Write("set_language", audit, command, "거부");
             throw new McpToolException("사용자가 화면 언어 변경을 거부했습니다.");

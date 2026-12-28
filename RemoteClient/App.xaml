@@ -232,6 +232,25 @@
                 <Setter Property="l:Ui.HoverBrush" Value="{StaticResource DangerHover}"/>
             </Style>
 
+            <!-- 확인 창(승인 · 경고) 본문이 넘칠 때의 "아래에 더 있음" 띠 (ScrollEndWatcher, 누르면 한 화면 아래로) -->
+            <Style x:Key="MoreBelowButton" TargetType="Button" BasedOn="{StaticResource BaseButton}">
+                <Setter Property="Background" Value="{StaticResource WarningSubtle}"/>
+                <Setter Property="Foreground" Value="{StaticResource Warning}"/>
+                <Setter Property="FontWeight" Value="SemiBold"/>
+                <Setter Property="FontSize" Value="12.5"/>
+                <Setter Property="Padding" Value="12,8"/>
+                <Setter Property="Margin" Value="24,8,24,12"/>
+                <Setter Property="HorizontalAlignment" Value="Stretch"/>
+                <Setter Property="l:Ui.HoverBrush" Value="{StaticResource ControlFillHover}"/>
+                <Setter Property="ContentTemplate">
+                    <Setter.Value>
+                        <DataTemplate>
+                            <TextBlock Text="{Binding}" TextWrapping="Wrap" TextAlignment="Center"/>
+                        </DataTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+
             <Style x:Key="IconButton" TargetType="Button" BasedOn="{StaticResource BaseButton}">
                 <!-- 아이콘만 있는 버튼: 따로 이름을 주지 않으면 툴팁 문구를 화면 낭독기 이름으로 쓴다 (글리프 코드가 읽히지 않게) -->
                 <Setter Property="AutomationProperties.Name" Value="{Binding ToolTip, RelativeSource={RelativeSource Self}}"/>

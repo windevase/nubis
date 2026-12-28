@@ -12,11 +12,38 @@ public partial class MessageDialog : Window
 
     public MessageBoxResult Result { get; private set; } = MessageBoxResult.None;
 
-    private MessageDialog() => InitializeComponent();
+    private readonly ScrollEndWatcher _scroll;
+    // 경고 확인(예/아니요)은 내용을 끝까지 내려 봐야 "예" 가 켜진다 — 긴 목록 뒤쪽(예: 가져올 kubeconfig 의 exec 명령)을 못 본 채 승인하지 않게
+    private bool _mustReadAll;
+    // 경고 선택 창(Choose)에서는 "예" 대신 두 번째 버튼이 위험한 쪽이다 (기본 버튼은 안전한 쪽)
+    private bool _lockSecondary;
+
+    private MessageDialog()
+    {
+        InitializeComponent();
+        _scroll = new ScrollEndWatcher(Body);
+        _scroll.Changed += UpdateMoreBar;
+        PreviewKeyDown += (_, e) => { if (_scroll.HandleKey(e.Key, DetailBox.IsKeyboardFocusWithin)) e.Handled = true; };
+    }
+
+    private void UpdateMoreBar()
+    {
+        var show = !_scroll.EndReached && _scroll.LinesBelow > 0;
+        if (show)
+            MoreBar.Content = _lockSecondary
+                ? L.F("▼ 아래에 더 있습니다 (약 {0}줄) — 끝까지 내려 확인해야 \"{1}\" 를 고를 수 있습니다", _scroll.LinesBelow, SecondaryButton.Content)
+                : _mustReadAll
+                ? L.F("▼ 아래에 더 있습니다 (약 {0}줄) — 끝까지 내려 확인해야 계속할 수 있습니다", _scroll.LinesBelow)
+                : L.F("▼ 아래에 더 있습니다 (약 {0}줄)", _scroll.LinesBelow);
+        MoreBar.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        if (_mustReadAll) (_lockSecondary ? SecondaryButton : PrimaryButton).IsEnabled = !show;
+    }
+
+    private void OnMoreBelow(object sender, RoutedEventArgs e) => _scroll.PageDown();
 
     /// <summary>
     /// 버튼 문구를 직접 정하는 선택 창. 0 = primary, 1 = secondary, 2 = extra, -1 = 닫기(Esc).
-    /// primary 가 Enter 기본 버튼이다.
+    /// primary 가 Enter 기본 버튼이다. 경고 아이콘이면 secondary 가 위험한 쪽 — 상세까지 끝까지 내려 봐야 켜진다.
     /// </summary>
     internal static int Choose(Window? owner, string message, string title, MessageBoxImage icon, string? detail,
         string primary, string secondary, string? extra)
@@ -27,6 +54,11 @@ public partial class MessageDialog : Window
         {
             dlg.ExtraButton.Content = extra;
             dlg.ExtraButton.Visibility = Visibility.Visible;
+        }
+        if (icon == MessageBoxImage.Warning)
+        {
+            dlg._lockSecondary = true;
+            dlg.RequireReadAll();
         }
         // Esc 는 어느 버튼도 아닌 "닫기"
         dlg.SecondaryButton.IsCancel = false;
@@ -43,10 +75,16 @@ public partial class MessageDialog : Window
     private void OnExtra(object sender, RoutedEventArgs e) { _extraChosen = true; Result = _extraResult; DialogResult = false; }
 
     internal static MessageBoxResult Show(Window? owner, string message, string title, MessageBoxButton buttons,
-        MessageBoxImage icon, string? detail)
+        MessageBoxImage icon, string? detail, bool guardTyping = false)
     {
         var dlg = Create(owner, message, title, icon, detail);
         ConfigureButtons(dlg, buttons, icon);
+        if (guardTyping)
+        {
+            // 서버가 정한 순간에 뜨는 질문 — 다른 곳에 치던 Enter · Space 로 답해지지 않게, 치고 있었으면 멈출 때까지 키를 받지 않고 기본 버튼도 두지 않는다
+            dlg.PrimaryButton.IsDefault = false;   // 포커스는 "아니요" 로 (ConfigureButtons 의 Loaded)
+            TypingGuard.Attach(dlg, ready: () => { if (dlg.IsKeyboardFocused || !dlg.IsKeyboardFocusWithin) dlg.SecondaryButton.Focus(); });
+        }
 
         Dialog.RestoreIfMinimized(owner);
         dlg.ShowDialog();
@@ -145,8 +183,17 @@ public partial class MessageDialog : Window
         }
 
         // 경고성 질문은 Enter 로 바로 승인되지 않게 (버튼을 직접 눌러야 함), 그 외에는 Enter = 기본 버튼
-        dlg.PrimaryButton.IsDefault = !(icon == MessageBoxImage.Warning && buttons != MessageBoxButton.OK);
+        if (icon == MessageBoxImage.Warning && buttons != MessageBoxButton.OK) dlg.RequireReadAll();
+        dlg.PrimaryButton.IsDefault = !dlg._mustReadAll;
         dlg.Loaded += (_, _) => (dlg.PrimaryButton.IsDefault ? dlg.PrimaryButton : (UIElement)dlg.SecondaryButton).Focus();
+    }
+
+    private void RequireReadAll()
+    {
+        _mustReadAll = true;
+        // 상세 칸이 따로 스크롤하면 그 안의 가려진 줄은 "끝까지 봤는지" 에 잡히지 않는다 — 승인 창처럼 펼쳐 본문 하나로 스크롤한다
+        DetailBox.MaxHeight = double.PositiveInfinity;
+        DetailBox.VerticalScrollBarVisibility = System.Windows.Controls.ScrollBarVisibility.Hidden;
     }
 
     private void SetButtons(string primary, MessageBoxResult primaryResult, string? secondary, MessageBoxResult secondaryResult)
@@ -178,6 +225,13 @@ public static class Dialog
     public static MessageBoxResult Show(Window? owner, string message, string title = "Nubis",
         MessageBoxButton buttons = MessageBoxButton.OK, MessageBoxImage icon = MessageBoxImage.None, string? detail = null) =>
         MessageDialog.Show(owner, message, title, buttons, icon, detail);
+
+    /// <summary>
+    /// 사용자가 부르지 않은 순간에 뜨는 예/아니요 질문 (서버 호스트키 확인 등): 다른 곳에 치던 키로 답해지지 않는다 (TypingGuard).
+    /// Enter 는 "아니요" 에 있다
+    /// </summary>
+    internal static MessageBoxResult AskUnprompted(Window? owner, string message, string title, MessageBoxImage icon, string? detail = null) =>
+        MessageDialog.Show(owner, message, title, MessageBoxButton.YesNo, icon, detail, guardTyping: true);
 
     /// <summary>버튼 문구를 직접 정하는 선택 창. 0 = primary, 1 = secondary, 2 = extra, -1 = 닫기(Esc)</summary>
     public static int Choose(Window? owner, string message, string title, string primary, string secondary, string? extra = null,

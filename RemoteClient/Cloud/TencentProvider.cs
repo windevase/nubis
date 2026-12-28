@@ -58,12 +58,12 @@ public sealed class TencentProvider : ICloudProvider
 
     private static async Task<Credential> ReadCredentialAsync(CloudProfile p, CancellationToken ct)
     {
-        var safeName = CloudProviders.SafeCliProfileName(p.Name);
+        var safeName = CloudProviders.SafeFileProfileName(p.Name);   // 파일 이름 규칙만 (한글·공백 이름도 읽는다) — CLI 규칙은 로그인 명령에만
         var baseDir = Path.GetFullPath(TccliDir);
         var file = Path.GetFullPath(Path.Combine(baseDir, safeName + ".credential"));
         var prefix = baseDir.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
         if (!file.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
-            throw new InvalidOperationException($"Invalid Tencent profile path: {p.Name}");
+            throw new InvalidOperationException(L.F("프로필 이름 '{0}' 을 인증 파일 이름으로 쓸 수 없습니다.", p.Name));
         if (!File.Exists(file)) throw new InvalidOperationException(L.F("{0} 이 없습니다 (tccli configure --profile {1}).", file, safeName));
         JsonElement cred;
         // Clone: 문서를 바로 Dispose 해 풀 버퍼를 돌려준다

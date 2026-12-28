@@ -1,0 +1,310 @@
+using Xunit;
+
+namespace Nubis.Tests;
+
+/// <summary>루프28 roC28: ps 는 첫 해석이 실패할 수 없는 꼴만 · 컨테이너 라벨 · 마운트 유닛의 명령줄 · 저널 필드 · 별칭 정의 · 리눅스가 아닌 서버의 옵션 (d-01~d-03, d-05, e-01, e-04~e-06, e-08, j-01~j-04)</summary>
+public class ReadOnlyLoop54CTests
+{
+    private static readonly string[] Hosts = { "10.0.0.5", "db.example.com" };
+    private static bool Sh(string c, bool linux = true) => ReadOnlyCommands.IsReadOnly(c, CommandShell.Sh, Hosts, linux);
+
+    /// <summary>procps 3.3.10 은 다시 읽을 때 N 이 --sort 를 삼켜, 그 값이던 -e 가 환경 변수 표시가 된다</summary>
+    [Theory]
+    [InlineData("ps -N --sort -e 1234")]
+    [InlineData("sudo ps -N --sort -e 1234")]
+    [InlineData("ps -aN --sort -e 1234")]
+    [InlineData("ps -N --sort -ef 1234")]
+    [InlineData("ps -N --sort -etime 1")]
+    [InlineData("ps --sort -e")]
+    [InlineData("ps -C xN --sort -e 1234")]
+    [InlineData("ps --format -e")]
+    public void ps_떼어_쓴_값이_옵션처럼_보이면_승인_창(string cmd) => Assert.False(Sh(cmd), cmd);
+
+    /// <summary>첫 해석이 실패할 수 있으면 e 가 없어도 승인 창: 없을 수 있는 계정 · 터미널, 모르는 칸, 부딪치는 꼴</summary>
+    [Theory]
+    [InlineData("ps -aux")]
+    [InlineData("ps -ax")]
+    [InlineData("ps -axo pid,comm")]
+    [InlineData("ps -u deploy")]
+    [InlineData("ps -fu deploy")]
+    [InlineData("ps -t pts/0")]
+    [InlineData("ps -o bogus")]
+    [InlineData("ps -eo pid,bogus")]
+    [InlineData("ps --sort=e")]
+    [InlineData("ps --sort=bogus")]
+    [InlineData("ps 1,2")]
+    [InlineData("ps 1 aux")]
+    [InlineData("ps u -f")]
+    [InlineData("ps aux -o pid")]
+    [InlineData("ps ajl")]
+    [InlineData("ps -a x")]
+    [InlineData("ps axH -m")]
+    [InlineData("ps axfH")]
+    [InlineData("ps h --no-headers")]
+    [InlineData("ps -y")]
+    [InlineData("ps -e o pid,cmd")]
+    [InlineData("ps -ep 1 -N")]
+    [InlineData("ps -o pid:0")]
+    public void ps_실패할_수_있는_꼴은_승인_창(string cmd) => Assert.False(Sh(cmd), cmd);
+
+    [Theory]
+    [InlineData("ps")]
+    [InlineData("ps aux")]
+    [InlineData("ps auxww")]
+    [InlineData("ps auxf")]
+    [InlineData("ps auxZ")]
+    [InlineData("ps axjf")]
+    [InlineData("ps axu")]
+    [InlineData("ps -A")]
+    [InlineData("ps -e")]
+    [InlineData("ps -ef")]
+    [InlineData("ps -efww")]
+    [InlineData("ps -ef --forest")]
+    [InlineData("ps -ejH")]
+    [InlineData("ps -eLf")]
+    [InlineData("ps -ely")]
+    [InlineData("ps -eo pid,ppid,user,%cpu,%mem,etime,cmd")]
+    [InlineData("ps -eo pid,ppid,cmd,%mem,%cpu --sort=-%mem")]
+    [InlineData("ps -eo pid,lstart,cmd")]
+    [InlineData("ps -eo user:20,pid=,comm=NAME")]
+    [InlineData("ps -o \"pid args\" -p 1")]
+    [InlineData("ps axo pid,stat,wchan,cmd")]
+    [InlineData("ps aux --sort=-%cpu")]
+    [InlineData("ps aux --sort=-%mem")]
+    [InlineData("ps ax --sort pid")]
+    [InlineData("ps -p 1234")]
+    [InlineData("ps -fp 1234")]
+    [InlineData("ps -p 1,2 -o pid,etime,args")]
+    [InlineData("ps -T -p 1234")]
+    [InlineData("ps -Lf -p 1234")]
+    [InlineData("ps --ppid 2 -o pid,comm")]
+    [InlineData("ps -C nginx")]
+    [InlineData("ps -C nginx -o pid,cmd")]
+    [InlineData("ps -u root")]
+    [InlineData("ps -u 1000 -f")]
+    [InlineData("ps -N -p 1")]
+    [InlineData("ps --ppid 2 -p 2 --deselect")]
+    [InlineData("ps up 1234")]
+    [InlineData("ps 1 2")]
+    [InlineData("ps -V")]
+    [InlineData("ps --help")]
+    [InlineData("sudo ps aux")]
+    [InlineData("ps aux | grep nginx")]
+    [InlineData("ps -ef | grep [n]ginx | wc -l")]
+    public void ps_흔한_조회는_자동(string cmd) => Assert.True(Sh(cmd), cmd);
+
+    /// <summary>OpenBSD 의 k 는 값을 받지 않아 뒤의 e 가 환경 변수 표시가 된다</summary>
+    [Theory]
+    [InlineData("ps axke")]
+    [InlineData("ps ke")]
+    [InlineData("ps axk -e")]
+    [InlineData("ps axk-pcpu")]
+    [InlineData("ps -Ce")]
+    [InlineData("ps -ue")]
+    public void ps_k_와_e_는_리눅스인지_모르면_승인_창(string cmd) => Assert.False(Sh(cmd, linux: false), cmd);
+
+    /// <summary>ss -e 는 타이머 · uid · inode 만 더한다. TCP-MD5 키는 -i · -m 이 찍는다</summary>
+    [Theory]
+    [InlineData("ss -tulpen")]
+    [InlineData("ss -tunape")]
+    [InlineData("ss -ltnpe")]
+    [InlineData("ss -tne")]
+    [InlineData("sudo ss -tulpen")]
+    [InlineData("ss -t --extended")]
+    [InlineData("ss -e")]
+    public void ss_e_는_자동(string cmd) => Assert.True(Sh(cmd), cmd);
+
+    [Theory]
+    [InlineData("ss -tie")]
+    [InlineData("ss -tmei")]
+    [InlineData("ss -ei")]
+    [InlineData("ss --extended --info")]
+    [InlineData("ss -te -m")]
+    [InlineData("ss -E")]
+    [InlineData("ss --events")]
+    public void ss_i_m_은_묶음에서도_승인_창(string cmd) => Assert.False(Sh(cmd), cmd);
+
+    /// <summary>BSD · Solaris 에서는 -w · -n · -t 가 값을 받아 끝나지 않고, 옛 hostname 은 -f 를 새 이름으로 삼는다</summary>
+    [Theory]
+    [InlineData("netstat -w -4")]
+    [InlineData("netstat -nw -4")]
+    [InlineData("netstat -4 -w -6")]
+    [InlineData("netstat -w")]
+    [InlineData("vmstat -w 1 2")]
+    [InlineData("vmstat -n 1 2")]
+    [InlineData("vmstat -wn 1 2")]
+    [InlineData("iostat -t 1 2")]
+    [InlineData("hostname -f")]
+    [InlineData("hostname -s")]
+    [InlineData("sudo hostname -i")]
+    public void 뜻이_다른_옵션은_리눅스로_확인된_서버에서만_자동(string cmd)
+    {
+        Assert.False(Sh(cmd, linux: false), cmd);
+        Assert.True(Sh(cmd), cmd);
+    }
+
+    [Theory]
+    [InlineData("netstat -an")]
+    [InlineData("netstat -rn")]
+    [InlineData("vmstat")]
+    [InlineData("vmstat 1 2")]
+    [InlineData("iostat 1 2")]
+    [InlineData("iostat -x")]
+    [InlineData("hostname")]
+    [InlineData("ifconfig")]
+    [InlineData("ifconfig -a")]
+    [InlineData("ifconfig eth0")]
+    public void 리눅스인지_몰라도_자동(string cmd) => Assert.True(Sh(cmd, linux: false), cmd);
+
+    /// <summary>Solaris 의 ifconfig -a 는 뒤의 명령을 모든 장치에 적용한다</summary>
+    [Theory]
+    [InlineData("ifconfig -a down")]
+    [InlineData("sudo ifconfig -a down")]
+    [InlineData("ifconfig -a unplumb")]
+    [InlineData("ifconfig -a up")]
+    [InlineData("ifconfig -a dhcp")]
+    [InlineData("ifconfig -a 10.0.0.1")]
+    [InlineData("ifconfig -a eth0")]
+    public void ifconfig_a_뒤의_낱말은_승인_창(string cmd) => Assert.False(Sh(cmd), cmd);
+
+    /// <summary>컨테이너 라벨에는 비밀번호 해시 · API 키가 흔하다</summary>
+    [Theory]
+    [InlineData("docker ps --format json")]
+    [InlineData("docker ps --format '{{json .}}'")]
+    [InlineData("docker ps --format=json")]
+    [InlineData("docker ps --format raw")]
+    [InlineData("docker ps --format '{{.}}'")]
+    [InlineData("docker ps --format '{{print .}}'")]
+    [InlineData("docker ps --format '{{.Labels}}'")]
+    [InlineData("docker ps --format '{{json .Labels}}'")]
+    [InlineData("docker ps --format '{{.Names}} {{.Labels}}'")]
+    [InlineData("docker ps --format 'table {{.Names}}\\t{{.Labels}}'")]
+    [InlineData("docker ps --format '{{.Label \"traefik.http.middlewares.auth.basicauth.users\"}}'")]
+    [InlineData("docker ps --format '{{printf \"%s\" .Labels}}'")]
+    [InlineData("docker ps --format '{{with .}}{{json .}}{{end}}'")]
+    [InlineData("docker ps --format '{{with .State}}x{{else}}{{json .}}{{end}}'")]
+    [InlineData("docker ps --format '{{if .State}}{{json .}}{{end}}'")]
+    [InlineData("docker ps --format '{{range split .Names \",\"}}{{.}}{{end}}{{json .}}'")]
+    [InlineData("sudo docker ps -a --format json")]
+    [InlineData("docker container ls --format '{{.Labels}}'")]
+    [InlineData("docker container ps --format json")]
+    [InlineData("docker compose ps --format json")]
+    [InlineData("docker compose ps --format '{{.Labels}}'")]
+    [InlineData("podman ps --format json")]
+    [InlineData("podman ps --format '{{range .}}{{.Labels}}{{end}}'")]
+    [InlineData("podman ps --format '{{range .}}{{json .}}{{end}}'")]
+    [InlineData("podman ps --format '{{.ListContainer}}'")]
+    [InlineData("docker system df -v --format '{{json .}}'")]
+    [InlineData("docker system df -v --format '{{json .Containers}}'")]
+    [InlineData("docker ps --format '{{.Names}}' --format json")]
+    public void 컨테이너_목록의_라벨은_승인_창(string cmd) => Assert.False(Sh(cmd), cmd);
+
+    [Theory]
+    [InlineData("docker ps")]
+    [InlineData("docker ps -a")]
+    [InlineData("docker ps --format table")]
+    [InlineData("docker ps --format '{{.Names}}'")]
+    [InlineData("docker ps --format 'table {{.ID}}\\t{{.Names}}\\t{{.Image}}\\t{{.Status}}\\t{{.State}}\\t{{.Ports}}'")]
+    [InlineData("docker ps --format '{{json .Names}}'")]
+    [InlineData("docker ps --format '{{range split .Names \",\"}}{{.}} {{end}}'")]
+    [InlineData("docker ps --format '{{with .Ports}}{{.}}{{else}}-{{end}}'")]
+    [InlineData("docker ps --filter label=com.docker.compose.project=web --format '{{.Names}}'")]
+    [InlineData("docker container ls --format '{{.Names}}'")]
+    [InlineData("docker compose ps --format 'table {{.Name}}\\t{{.Service}}\\t{{.Status}}'")]
+    [InlineData("podman ps --format '{{range .}}{{.Names}}{{end}}'")]
+    [InlineData("docker system df --format '{{.Type}} {{.Size}}'")]
+    [InlineData("docker system df -v")]
+    public void 칸을_고른_컨테이너_목록은_자동(string cmd) => Assert.True(Sh(cmd), cmd);
+
+    /// <summary>별칭의 정의와 셸 함수의 본문이 나온다</summary>
+    [Theory]
+    [InlineData("type ll")]
+    [InlineData("type -a ls")]
+    [InlineData("type mysql")]
+    [InlineData("type -t x")]
+    [InlineData("type -P x")]
+    [InlineData("command -V x")]
+    public void type_과_command_V_는_승인_창(string cmd) => Assert.False(Sh(cmd), cmd);
+
+    /// <summary>systemd 238 까지는 마운트 유닛의 상태에 ExecMount= 명령줄(-o password=…)이 나온다</summary>
+    [Theory]
+    [InlineData("systemctl status mnt-nas.mount")]
+    [InlineData("sudo systemctl status mnt-nas.mount")]
+    [InlineData("systemctl status nginx mnt-nas.mount")]
+    [InlineData("systemctl status mnt-nas.automount")]
+    [InlineData("systemctl status 'mnt-*'")]
+    [InlineData("systemctl status '*.mount'")]
+    [InlineData("systemctl status")]
+    [InlineData("systemctl status -a")]
+    [InlineData("systemctl status --type=mount")]
+    [InlineData("systemctl status -t mount")]
+    [InlineData("systemctl status --state=failed")]
+    [InlineData("systemctl status --failed")]
+    [InlineData("systemctl --failed status")]
+    [InlineData("systemctl status nginx --failed")]
+    [InlineData("systemctl status 1234")]
+    [InlineData("systemctl status -n 50")]
+    [InlineData("service mnt-nas.mount status")]
+    [InlineData("service x.automount status")]
+    public void 마운트_유닛의_상태는_승인_창(string cmd) => Assert.False(Sh(cmd), cmd);
+
+    [Theory]
+    [InlineData("systemctl status nginx")]
+    [InlineData("systemctl status nginx.service -l --no-pager")]
+    [InlineData("systemctl status nginx php-fpm")]
+    [InlineData("systemctl status nginx -n 50")]
+    [InlineData("systemctl --no-pager status sshd")]
+    [InlineData("systemctl status getty@tty1")]
+    [InlineData("systemctl --failed")]
+    [InlineData("systemctl list-units --type=mount")]
+    [InlineData("systemctl is-active mnt-nas.mount")]
+    [InlineData("service nginx status")]
+    [InlineData("service --status-all")]
+    public void 서비스의_상태는_자동(string cmd) => Assert.True(Sh(cmd), cmd);
+
+    /// <summary>저널에 남은 과거 프로세스의 명령줄 · 메모리 덤프</summary>
+    [Theory]
+    [InlineData("journalctl -F _CMDLINE")]
+    [InlineData("journalctl --field=_CMDLINE")]
+    [InlineData("journalctl --field _CMDLINE")]
+    [InlineData("journalctl -F COREDUMP")]
+    [InlineData("journalctl -F COREDUMP_CMDLINE")]
+    [InlineData("journalctl -o cat --output-fields=_CMDLINE")]
+    [InlineData("journalctl -o cat --output-fields=MESSAGE,_CMDLINE")]
+    [InlineData("journalctl -F WHATEVER")]
+    public void 저널_필드_나열은_아는_이름만(string cmd) => Assert.False(Sh(cmd), cmd);
+
+    [Theory]
+    [InlineData("journalctl -F _SYSTEMD_UNIT")]
+    [InlineData("journalctl --field=SYSLOG_IDENTIFIER")]
+    [InlineData("journalctl -F PRIORITY")]
+    [InlineData("journalctl -o cat --output-fields=MESSAGE,_PID -n 20")]
+    [InlineData("journalctl -u nginx -n 50 --no-pager")]
+    public void 저널_흔한_필드는_자동(string cmd) => Assert.True(Sh(cmd), cmd);
+
+    /// <summary>history info 는 친 명령줄을, describe sc 는 restuserkey 를, ethtool 장치 는 SecureOn password 를 낸다</summary>
+    [Theory]
+    [InlineData("dnf history info 12")]
+    [InlineData("sudo dnf history info")]
+    [InlineData("yum history info 5")]
+    [InlineData("kubectl describe sc")]
+    [InlineData("kubectl describe storageclass x")]
+    [InlineData("kubectl describe storageclasses.storage.k8s.io")]
+    [InlineData("kubectl describe sc/fast")]
+    [InlineData("ethtool eth0")]
+    [InlineData("sudo ethtool eth0")]
+    public void 저장된_비밀이_나오는_조회는_승인_창(string cmd) => Assert.False(Sh(cmd), cmd);
+
+    [Theory]
+    [InlineData("dnf history")]
+    [InlineData("dnf history list")]
+    [InlineData("yum history")]
+    [InlineData("kubectl get sc")]
+    [InlineData("kubectl describe pvc data")]
+    [InlineData("kubectl describe node n1")]
+    [InlineData("ethtool -i eth0")]
+    [InlineData("ethtool -S eth0")]
+    [InlineData("ethtool -k eth0")]
+    [InlineData("which docker")]
+    public void 비슷한_흔한_조회는_자동(string cmd) => Assert.True(Sh(cmd), cmd);
+}

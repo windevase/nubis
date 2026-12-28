@@ -25,6 +25,11 @@ public interface ISessionView
     System.Threading.Tasks.Task<string?> GetSelectionAsync();
     /// <summary>대화형 세션에 텍스트 입력. 불가능하면 false</summary>
     bool SendText(string text);
+    /// <summary>
+    /// 지금 연결(로컬이면 프로세스)의 번호 — 다시 연결할 때마다 바뀐다. 승인 창이 떠 있는 사이 다시 연결됐으면 폴더·사용자가 다른 새 셸이므로
+    /// 승인 전후 값을 비교해 다르면 입력하지 않는다. UI 스레드에서 읽는다
+    /// </summary>
+    int SessionGeneration => 0;
     /// <summary>끊긴 세션 다시 연결 (연결 중이면 무시)</summary>
     void Reconnect();
     /// <summary>마지막 연결 시도에서 사용자가 계정 입력을 취소했는가 ("끊긴 탭 모두 다시 연결" 이 나머지 탭을 멈추는 데 씀)</summary>
@@ -41,6 +46,13 @@ public interface ISessionView
     System.Threading.Tasks.Task<string?> GetTerminalInfoAsync() => System.Threading.Tasks.Task.FromResult<string?>(null);
     /// <summary>화면에 셸 프롬프트가 보이는가 (명령 입력 대기 중). 모르면 false. UI 스레드에서 호출</summary>
     System.Threading.Tasks.Task<bool> IsAtPromptAsync() => System.Threading.Tasks.Task.FromResult(false);
+    /// <summary>
+    /// 읽기 전용 자동 승인을 해도 되는 셸 프롬프트인가. IsAtPromptAsync 는 명령이 끝났는지만 본다 — SSH 탭은 여기서 어느 서버인지도 읽혀야 한다.
+    /// UI 스레드에서 호출
+    /// </summary>
+    System.Threading.Tasks.Task<bool> IsAtIdentifiedPromptAsync() => IsAtPromptAsync();
+    /// <summary>커서 줄이 비밀번호·OTP 를 묻는 질문인가 (입력을 감사 로그에 원문으로 남기지 않게). 모르면 false. UI 스레드에서 호출</summary>
+    System.Threading.Tasks.Task<bool> IsAtSecretPromptAsync() => System.Threading.Tasks.Task.FromResult(false);
 }
 
 public sealed class SessionTab : INotifyPropertyChanged
@@ -51,7 +63,11 @@ public sealed class SessionTab : INotifyPropertyChanged
     /// <summary>MCP 에서 세션을 가리킬 때 쓰는 번호</summary>
     public int Id { get; init; }
     private string _title = "";
-    public required string Title { get => _title; set { if (_title == value) return; _title = value; OnChanged(); } }
+    public required string Title { get => _title; set { if (_title == value) return; _title = value; OriginalTitle ??= value; TitleSetByClaude = false; OnChanged(); } }
+    /// <summary>탭을 열 때의 이름 (호스트 이름 등) — 이름을 바꾼 탭도 승인 창에서 어느 서버인지 보이게</summary>
+    public string? OriginalTitle { get; private set; }
+    /// <summary>지금 이름을 Claude 가 바꿨는가 (rename_session 이 이름을 바꾼 뒤 켠다. 사용자가 다시 바꾸면 꺼진다)</summary>
+    public bool TitleSetByClaude { get; set; }
     public required Protocol Protocol { get; init; }
     public required System.Windows.FrameworkElement View { get; init; }
     /// <summary>원본 호스트 (로컬 터미널이면 null)</summary>

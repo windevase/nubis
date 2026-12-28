@@ -81,7 +81,7 @@ public partial class MainWindow
             }));
 
         yield return new McpTool("rename_session",
-            $"세션 탭 이름을 바꾼다 (탭 우클릭 '탭 이름 바꾸기'와 같음). 앞뒤 공백은 지우고, 빈 이름·보이지 않는 문자·제어 문자·괄호·{McpSessionLogic.MaxTitleLength}자 초과는 거부한다. 로컬 PowerShell 탭은 바꿀 수 없다.",
+            $"세션 탭 이름을 바꾼다 (탭 우클릭 '탭 이름 바꾸기'와 같음). 앞뒤 공백은 지우고, 빈 이름·보이지 않는 문자·제어 문자·괄호(대괄호 포함)·{McpSessionLogic.MaxTitleLength}자 초과는 거부한다. 로컬 PowerShell 탭은 바꿀 수 없다.",
             Schema(new
             {
                 session_id = new { type = "integer" },
@@ -100,6 +100,7 @@ public partial class MainWindow
                 var old = tab.Title;
                 if (old == title) return $"session {tab.Id} 의 이름이 이미 '{title}' 입니다.";
                 tab.Title = title;
+                tab.TitleSetByClaude = true;   // 승인 창에 원래 이름과 함께 "Claude 가 바꿈" 으로 보인다
                 if (tab.IsSelected || tab.IsBeside) UpdateActiveContext();   // Claude 에게 알려 주는 현재 탭 정보도 새 이름으로 (UI 와 같음, 나란히 보이는 쪽 포함)
                 AuditLog.Write("rename_session", new[] { $"session {tab.Id}" },
                     $"(탭 이름 바꾸기: {McpHelpers.VisibleControlChars(old)} → {title})", "실행");
@@ -276,8 +277,8 @@ public partial class MainWindow
             if (editing > 0) desc += "\n" + L.F("SFTP 로 편집 중인 파일 {0}개는 닫은 뒤 저장해도 서버에 올라가지 않습니다.", editing);
             // 연결된 탭 + SFTP 편집 중인 파일이 있는 탭 (끊긴 탭이라도 편집 중이면 어느 탭인지 보이게)
             var shown = (live.Count > 0 ? closing.Where(t => t.Status != SessionStatus.Disconnected || SftpEditingCount(t) > 0) : closing)
-                .Select(SessionAuditTarget).ToList();
-            if (!await AskApprovalAsync("close_sessions", L.T("Claude 가 세션 탭 여러 개 닫기를 요청합니다"), desc, shown, L.T("(탭 닫기)")))
+                .Select(SessionTargetForUser).ToList();
+            if (!await AskApprovalAsync("close_sessions", L.T("Claude 가 세션 탭 여러 개 닫기를 요청합니다"), desc, shown, L.T("(탭 닫기)"), auditCommand: command, auditTargets: targets))
             {
                 AuditLog.Write("close_sessions", targets, command, "거부");
                 throw new McpToolException("사용자가 탭 닫기를 거부했습니다.");
@@ -324,9 +325,13 @@ public partial class MainWindow
         _ => t.Host != null ? $"{t.Host.Address}:{t.Host.Port}" : null,
     };
 
-    /// <summary>감사 로그·승인 창용 탭 표시 (보이지 않는 문자는 드러낸다, 비밀번호 없음)</summary>
+    /// <summary>감사 로그·도구 결과용 탭 표시 (한 줄, 보이지 않는 문자는 드러낸다, 비밀번호 없음)</summary>
     private static string SessionAuditTarget(SessionTab t) =>
-        McpHelpers.VisibleControlChars($"session {t.Id}: {t.Title}" + (SessionEndpointText(t) is { } ep ? $" ({ep})" : ""));
+        McpSessionLogic.TargetText(t.Id, t.Title, t.OriginalTitle, SessionEndpointText(t), t.TitleSetByClaude, translate: false);
+
+    /// <summary>승인 창용 탭 표시 (SessionAuditTarget 과 같은 내용, 화면 언어로)</summary>
+    private static string SessionTargetForUser(SessionTab t) =>
+        McpSessionLogic.TargetText(t.Id, t.Title, t.OriginalTitle, SessionEndpointText(t), t.TitleSetByClaude, translate: true);
 
     /// <summary>SFTP 패널이 열려 있는가 — 패널은 처음 열 때 만들어지고, 닫으면 Collapsed 로 남는다 (SshSessionView.ToggleSftp)</summary>
     private static bool IsSftpPanelOpen(SshSessionView ssh) =>
@@ -338,15 +343,34 @@ internal static class McpSessionLogic
 {
     public const int MaxTitleLength = 100;
     public static readonly string[] CloseFilters = { "others", "right", "disconnected" };
-    private static readonly char[] TitleForbidden = { '(', ')', '\uFF08', '\uFF09' };
+    private static readonly char[] TitleForbidden = { '(', ')', '\uFF08', '\uFF09', '[', ']', '\uFF3B', '\uFF3D' };
+
+    /// <summary>
+    /// 탭 표시: "session 3: prod-db (10.0.0.5:22)". 이름을 바꾼 탭은 원래 이름(호스트 이름)을 앞에 두고 바꾼 이름을 뒤에 따로 붙인다 —
+    /// 바꾼 이름만 보이면 운영 서버 탭을 'staging' 으로 바꾼 뒤 승인받을 수 있다
+    /// </summary>
+    public static string TargetText(int id, string title, string? originalTitle, string? endpoint, bool renamedByClaude, bool translate)
+    {
+        var original = originalTitle ?? title;
+        var text = $"session {id}: {McpHelpers.OneLine(original)}" + (endpoint != null ? $" ({McpHelpers.OneLine(endpoint)})" : "");
+        if (title == original) return text;
+        var shown = McpHelpers.OneLine(title);
+        return (translate, renamedByClaude) switch
+        {
+            (true, true) => L.F("{0} · 탭 이름 '{1}' (Claude 가 바꿈)", text, shown),
+            (true, false) => L.F("{0} · 탭 이름 '{1}'", text, shown),
+            (false, true) => $"{text} · 탭 이름 '{shown}' (Claude 가 바꿈)",
+            _ => $"{text} · 탭 이름 '{shown}'",
+        };
+    }
 
     /// <summary>탭 제목: 앞뒤 공백 제거, 빈 이름·보이지 않는 문자·제어 문자·너무 긴 이름은 ArgumentException (승인 창에 그대로 나오므로)</summary>
     public static string NormalizeTitle(string? title)
     {
         var t = (title ?? "").Trim();
         if (t.Length == 0) throw new ArgumentException("탭 이름이 비어 있습니다.");
-        if (McpHelpers.HasInvisibleChars(t)) throw new ArgumentException("탭 이름에 보이지 않는 문자·제어 문자는 쓸 수 없습니다.");
-        // 승인 창 대상은 "session N: 제목 (주소)" — 제목에 괄호를 넣어 다른 주소를 꾸미지 못하게 (전각 괄호 포함)
+        if (McpHelpers.HasInvisibleChars(t) || McpHelpers.HasUnusualSpace(t)) throw new ArgumentException("탭 이름에 보이지 않는 문자·제어 문자는 쓸 수 없습니다.");
+        // 승인 창 대상은 "session N: 제목 (주소)" — 제목에 괄호를 넣어 다른 주소를 꾸미지 못하게 (대괄호·전각 괄호 포함)
         if (t.IndexOfAny(TitleForbidden) >= 0) throw new ArgumentException("탭 이름에 괄호는 쓸 수 없습니다 (승인 창의 주소 표시와 헷갈리지 않게).");
         if (t.Length > MaxTitleLength) throw new ArgumentException($"탭 이름은 {MaxTitleLength}자 이하여야 합니다.");
         return t;

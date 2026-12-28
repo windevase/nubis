@@ -14,7 +14,7 @@ namespace Nubis;
 /// 이 클라이언트를 닫을 때는 SFTP 채널만 닫고 세션은 놓아준다 — 세션은 터미널의 것이다.
 /// SSH.NET 이 바뀌어 속성을 찾지 못하면 <see cref="Supported"/> 가 false 이고 호출하는 쪽은 별도 연결로 넘어간다.
 /// </summary>
-public sealed class SharedSftpClient : SftpClient
+public sealed class SharedSftpClient : SftpClient, ISharedConnection
 {
     private static readonly PropertyInfo? SessionProperty =
         typeof(BaseClient).GetProperty("Session", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
@@ -25,7 +25,30 @@ public sealed class SharedSftpClient : SftpClient
     /// <summary>세션 공유가 가능한 SSH.NET 버전인가 (업데이트로 내부 구조가 바뀌었는지 테스트가 확인)</summary>
     public static bool Supported => SessionProperty is { GetMethod: not null, SetMethod: not null };
 
+    /// <summary>sudo 로 바꾼 사용자의 홈 (로그인 계정이면 null). sudo 는 작업 폴더를 바꾸지 않아 WorkingDirectory 는 로그인 계정의 홈이다</summary>
+    internal string? RunAsHome { get; set; }
+
+    /// <summary>이 클라이언트를 쓰는 사용자의 홈</summary>
+    internal static string HomeOf(SftpClient c) => (c as SharedSftpClient)?.RunAsHome ?? c.WorkingDirectory;
+
+    /// <summary>
+    /// 사용자가 준 경로를 그 사용자의 홈 기준으로: 비었으면 홈, 상대 경로면 홈 아래. sudo 로 바꾼 연결은 서버가 상대 경로를
+    /// 로그인 계정의 홈에서 풀어 목록(홈)과 읽기가 다른 폴더를 보게 된다. 로그인 계정이면 서버가 푸는 그대로 둔다
+    /// </summary>
+    internal static string FromHome(SftpClient c, string path) =>
+        path.Length == 0 ? HomeOf(c)
+        : path.StartsWith('/') || c is not SharedSftpClient { RunAsHome: { } home } ? path
+        : SftpPanel.Combine(home, path);
+
     private readonly object _borrowedSession;
+    object ISharedConnection.SharedSession => _borrowedSession;
+
+    /// <summary>이 터미널 연결 위에 연 채널들이 얹혀 있는 세션 — <see cref="ServerWriteGuard"/> 가 채널의 쓰기를 터미널 연결로 찾을 때 쓴다 (모르거나 끊겼으면 null)</summary>
+    internal static object? SessionOf(SshClient? shell)
+    {
+        try { return shell == null ? null : SessionProperty?.GetValue(shell); }
+        catch { return null; }
+    }
 
     private SharedSftpClient(ConnectionInfo info, object borrowedSession) : base(info)
     {

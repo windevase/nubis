@@ -1,0 +1,13 @@
+{
+  "앱을 닫는 중이라 서버의 파일에 쓰기를 시작하지 않았습니다. 서버의 파일은 그대로입니다.": "Nubis is closing, so it did not start writing to the file on the server. The file on the server is unchanged.",
+  "확인하는 사이 서버의 파일이 또 바뀌었습니다. 이번에 '예' 를 누르면 그 뒤에 더 바뀌어도 다시 묻지 않고 덮어씁니다.": "The file on the server changed again while you were deciding. If you choose Yes this time, it is overwritten without asking again, even if it changes further.",
+  "SFTP 연결이 끊겨 다시 열어 올립니다: {0}": "The SFTP connection was lost; reopening it to upload: {0}",
+  "SFTP 연결이 끊겨 올리지 못했습니다: {0} — {1} (SFTP 패널을 새로 고치거나 다시 저장하면 올립니다)": "Not uploaded because the SFTP connection was lost: {0} — {1} (refresh the SFTP panel or save again to upload it)",
+  "{0} 은(는) {1} 권한으로 연 파일이라 지금 계정으로는 올리지 못했습니다: {2} (SFTP 패널을 연 채 Settings 에서 '터미널 폴더 따라가기' 를 켜고 터미널을 {1} 로 전환하면 올립니다)": "{0} was opened as {1}, so it could not be uploaded with the current account: {2} (to upload it, keep the SFTP panel open, turn on 'Follow terminal folder' in Settings and switch the terminal to {1})",
+  "{0} 은(는) {1} 권한으로 연 파일이라 지금 계정으로는 올리지 못했습니다: {2} (SFTP 패널을 열고 터미널을 {1} 로 전환하면 올립니다)": "{0} was opened as {1}, so it could not be uploaded with the current account: {2} (to upload it, open the SFTP panel and switch the terminal to {1})",
+  "서버의 파일에 쓰는 중입니다. 지금 끝내면 파일이 잘리므로 끝날 때까지 기다립니다…": "Writing to a file on the server. Quitting now would leave it cut off, so Nubis is waiting for it to finish…",
+  "서버의 파일에 쓰는 일이 끝나지 않습니다. 지금 끝내면 아래 파일이 잘린 채 서버에 남을 수 있습니다.\n\n그래도 Nubis 를 닫을까요? (아니요를 누르면 더 기다립니다)": "Writing to the server has not finished. Quitting now may leave the files below cut off on the server.\n\nClose Nubis anyway? (Choose No to keep waiting)",
+  "이 PC 에서 편집한 사본: {0}": "Edited copies on this PC: {0}",
+  "서버의 파일에 쓰는 중입니다. 지금 끝내면 파일이 잘립니다.": "Writing to a file on the server. Quitting now would leave it cut off.",
+  "SFTP 로 서버에 파일을 올리는 중이라 다시 시작하지 않았습니다. 업로드가 끝난 뒤 다시 시작하세요.": "Nubis did not restart because files are still being uploaded over SFTP. Restart after the upload finishes."
+}

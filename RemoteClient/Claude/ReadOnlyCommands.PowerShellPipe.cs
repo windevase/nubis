@@ -17,10 +17,10 @@ public static partial class ReadOnlyCommands
         "Get-ChildItem", "Get-Item", "Get-ItemProperty", "Resolve-Path",
     };
 
-    /// <summary>레지스트리 드라이브 · 공급자 드라이브(IIS: · Variable: · Function: · WSMan:). 앞이 영숫자·_ 가 아닐 때의 `이름:` (따옴표 안 · -Path:HKLM:\x 포함)</summary>
-    private static readonly Regex PsProviderDriveRx = new(@"(?<![A-Za-z0-9_])(?:hklm|hkcu|hkcr|hku|hkcc|iis|variable|function|wsman):", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
+    /// <summary>레지스트리 드라이브 · 공급자 드라이브(IIS: · Variable: · Function: · Alias:(ResolvedCommand 로 함수 본문) · WSMan:). 앞이 영숫자·_ 가 아닐 때의 `이름:` (따옴표 안 · -Path:HKLM:\x 포함)</summary>
+    private static readonly Regex PsProviderDriveRx = new(@"(?<![A-Za-z0-9_])(?:hklm|hkcu|hkcr|hku|hkcc|iis|variable|function|alias|wsman):", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
-    /// <summary>속성 이름 안에 이게 들어 있으면 비밀(프로세스 환경 변수 · 암호 · 토큰 · IIS 앱 풀 계정 …)을 펼칠 수 있어 거부. key 는 KeyName 등에 흔해 제외 (apikey · accesskey · secretkey 만)</summary>
+    /// <summary>둘째 방어선 — 판정의 기준은 이름 허용 목록(PsCommonProps · PsNamedPropSources)이다. 속성 이름 안에 이게 들어 있으면 비밀(프로세스 환경 변수 · 암호 · 토큰 · IIS 앱 풀 계정 …)을 펼칠 수 있어 거부. key 는 KeyName 등에 흔해 제외 (apikey · accesskey · secretkey 만)</summary>
     private static readonly string[] PsSecretPropParts =
     {
         "startinfo", "environment", "password", "secret", "token", "credential", "privatekey", "connectionstring",
@@ -64,10 +64,12 @@ public static partial class ReadOnlyCommands
             if (k > 0 && cmdlet == "Select-String" && src != null && PsFileObjectSources.Contains(src))
             { reason = $"파일 객체를 Select-String 으로 파이프하면 파일 내용을 읽는다 ({src})"; return false; }
             if (k == 0 && !PsSourceExtraOk(cmdlet, args, out reason)) return false;
+            if (k == 0 && cmdlet == "Get-Help" && !PsHelpOk(args, pipeline.Count == 1, out reason)) return false;
             if (k > 0 && !PsSinkPropsOk(cmdlet, src, args, out reason)) return false;
+            if (k > 0 && !PsNamedPropsOk(pipeline, cmdlets, k, args, out reason)) return false;
             if (k > 0 && cmdlet is "ConvertTo-Json" or "ConvertTo-Xml" && !PsConvertDeepOk(pipeline, cmdlets, k, args, out reason)) return false;
         }
-        return true;
+        return PsWmiCommandLineOk(pipeline, cmdlets, out reason);
     }
 
     /// <summary>구간의 cmdlet 정식 이름 (별칭 해석). cmdlet 이 아니면 null</summary>
@@ -89,11 +91,14 @@ public static partial class ReadOnlyCommands
         { reason = "공급자 한정 경로(X::)"; return false; }
         // 레지스트리·IIS·변수·함수·WSMan 드라이브 (Test-Path 는 존재 확인만이라 허용)
         if (!cmdlet.Equals("Test-Path", StringComparison.OrdinalIgnoreCase) && texts.Any(t => PsProviderDriveRx.IsMatch(t)))
-        { reason = "레지스트리·공급자 드라이브(HKLM: · HKCU: · IIS: · Variable: · Function: · WSMan:) 는 자동 승인하지 않음"; return false; }
+        { reason = "레지스트리·공급자 드라이브(HKLM: · HKCU: · IIS: · Variable: · Function: · Alias: · WSMan:) 는 자동 승인하지 않음"; return false; }
         // Get-Command · Get-Help 에 스크립트·배치 파일 경로를 주면 그 파일의 본문(ScriptContents · 주석 도움말)을 읽을 수 있다
         if (cmdlet is "Get-Command" or "Get-Help" && args.Any(PsPathLikeArg))
         { reason = $"{cmdlet} 에 경로 모양의 인자(\\ / : · .ps1 .psm1 .psd1 .bat .cmd)는 자동 승인하지 않음"; return false; }
+        if (cmdlet == "Get-Command" && args.Any(a => a.Kind == PsKind.Word && PsParamName(a.Text, out var p) && p.Length >= 2 && "showcommandinfo".StartsWith(p, StringComparison.Ordinal)))
+        { reason = "Get-Command -ShowCommandInfo 는 함수 본문(Definition)을 함께 낸다"; return false; }
         if (cmdlet is "Get-CimInstance" or "Get-WmiObject") return PsWmiOk(cmdlet, args, out reason);
+        if (cmdlet == "Resolve-DnsName") return PsResolveDnsOk(args, out reason);
         if (cmdlet is "Get-WinEvent" or "Get-EventLog") return PsEventLogOk(cmdlet, args, out reason);
         return true;
     }
@@ -135,10 +140,10 @@ public static partial class ReadOnlyCommands
 
     /// <summary>WQL: select (* | 열 목록) from 클래스 [where 조건]. JOIN · ASSOCIATORS · REFERENCES · WITHIN · GROUP 등은 거부</summary>
     private static readonly Regex PsWqlRx = new(
-        @"^\s*select\s+(?:\*|[A-Za-z_][A-Za-z0-9_]*(?:\s*,\s*[A-Za-z_][A-Za-z0-9_]*)*)\s+from\s+([A-Za-z][A-Za-z0-9_]*)(?:\s+where\s+([^*?;]*))?\s*\z",
+        @"^\s*select\s+(?<cols>\*|[A-Za-z_][A-Za-z0-9_]*(?:\s*,\s*[A-Za-z_][A-Za-z0-9_]*)*)\s+from\s+([A-Za-z][A-Za-z0-9_]*)(?:\s+where\s+([^*?;]*))?\s*\z",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
-    private static readonly Regex PsWqlBadWordRx = new(@"\b(?:associators|references|join|within|group|having|isa|union)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
+    private static readonly Regex PsWqlBadWordRx = new(@"(?<![A-Za-z_])(?:associators|references|join|within|group|having|isa|union)(?!\w)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
     private static readonly string[] PsWmiCimParams =
         { "classname", "class", "query", "namespace", "filter", "property", "keyonly", "shallow", "erroraction", "warningaction", "informationaction", "verbose", "debug", "ea", "wa", "infa", "vb", "db" };
@@ -158,11 +163,16 @@ public static partial class ReadOnlyCommands
     /// Get-CimInstance · Get-WmiObject: 클래스는 허용 목록(PsWmiClasses · 성능 카운터 접두)만, -Query 는 위 WQL 형태만(클래스 추출), -Namespace 는 root\cimv2 만.
     /// 알 수 없는 매개변수는 거부 (-List · -EnableAllPrivileges · -QueryDialect …)
     /// </summary>
-    private static bool PsWmiOk(string cmdlet, List<PsTok> args, out string reason)
+    private static bool PsWmiOk(string cmdlet, List<PsTok> args, out string reason) => PsWmiOk(cmdlet, args, out _, out _, out reason);
+
+    /// <summary>위와 같고, 조회하는 클래스 이름과 고른 열(-Property 값 · WQL 의 열 이름, select * 는 뺌)을 함께 돌려준다</summary>
+    private static bool PsWmiOk(string cmdlet, List<PsTok> args, out string? cls, out List<string> columns, out string reason)
     {
         reason = "";
+        columns = new List<string>();
+        cls = null;
         var names = cmdlet.Equals("Get-CimInstance", StringComparison.OrdinalIgnoreCase) ? PsWmiCimParams : PsWmiWmiParams;
-        string? cls = null, query = null, ns = null;
+        string? query = null, ns = null;
         var positional = 0;
         for (var k = 0; k < args.Count; k++)
         {
@@ -215,7 +225,10 @@ public static partial class ReadOnlyCommands
                     if (ns != null || chained) { reason = "WMI 네임스페이스 지정이 둘 이상"; return false; }
                     ns = values[0].Text;
                     break;
-                // filter · property · 공통 매개변수 값: 클래스를 바꾸지 못한다
+                case "property":
+                    columns.AddRange(values.Select(v => v.Text));
+                    break;
+                // filter · 공통 매개변수 값: 클래스를 바꾸지 못한다
             }
         }
         if (ns != null && !ns.Replace('/', '\\').Trim('\\').Equals("root\\cimv2", StringComparison.OrdinalIgnoreCase))
@@ -227,6 +240,7 @@ public static partial class ReadOnlyCommands
             if (!m.Success) { reason = "허용되지 않는 WQL 형태"; return false; }
             if (m.Groups[2].Success && PsWqlBadWordRx.IsMatch(m.Groups[2].Value)) { reason = "WQL 조건의 허용되지 않는 키워드"; return false; }
             cls = m.Groups[1].Value;
+            if (m.Groups["cols"].Value != "*") columns.AddRange(m.Groups["cols"].Value.Split(',').Select(c => c.Trim()));
         }
         if (!PsWmiClassAllowed(cls!)) { reason = $"허용 목록에 없는 WMI 클래스: {cls}"; return false; }
         return true;
@@ -337,29 +351,12 @@ public static partial class ReadOnlyCommands
             foreach (var b in args.Where(a => a.Kind == PsKind.Block))
                 foreach (var w in b.Inner.Where(t => t.Kind == PsKind.Word && PsBlockPropRx.IsMatch(t.Text)))
                     names.AddRange(w.Text.Split('.').Skip(1));
-            if (cmdlet.Equals("Where-Object", StringComparison.OrdinalIgnoreCase) && !args.Any(a => a.Kind == PsKind.Block))
-            {
-                // 단순 형태: 속성 이름은 -Property 값, 없으면 첫 위치 인자 (첫 낱말이 연산자면 어디든 올 수 있어 전부 본다)
-                var words = args.Where(a => a.Kind is PsKind.Word or PsKind.Str).ToList();
-                var hasProp = false;
-                for (var k = 0; k < words.Count; k++)
-                {
-                    if (words[k].Kind != PsKind.Word || !PsParamName(words[k].Text, out var p) || !"property".StartsWith(p, StringComparison.Ordinal)) continue;
-                    hasProp = true;
-                    var colon = words[k].Text.IndexOf(':');
-                    if (colon >= 0 && colon < words[k].Text.Length - 1) names.Add(words[k].Text[(colon + 1)..]);
-                    else if (k + 1 < words.Count) names.Add(words[k + 1].Text);
-                }
-                if (!hasProp && words.Count > 0)
-                {
-                    if (words[0].Kind == PsKind.Word && words[0].Text.StartsWith('-')) names.AddRange(words.Select(w => w.Text));
-                    else names.Add(words[0].Text);
-                }
-            }
-            return PsPropNamesOk(names, src, wildcards: false, out reason);
+            if (cmdlet.Equals("Where-Object", StringComparison.OrdinalIgnoreCase) && !args.Any(a => a.Kind == PsKind.Block)) names.AddRange(PsWhereSimpleNames(args));
+            return PsPropNamesOk(names, src, wildcards: false, out reason) && PsCommonPropsOk(names.Where(n => !n.StartsWith('-')), src, out reason);
         }
         if (!PsPropSinks.Contains(cmdlet)) return true;
-        return PsPropNamesOk(PsPropNameTokens(args), src, wildcards: true, out reason);
+        if (PsExpandsStar(args)) { reason = "-ExpandProperty 의 와일드카드"; return false; }
+        return PsPropNamesOk(PsPropNameTokens(args), src, wildcards: true, out reason) && PsCommonPropsOk(PsPropNameValues(cmdlet, src, args), src, out reason);
     }
 
     /// <summary>인자 중 속성 이름이 될 수 있는 낱말들 (-이름 낱말은 제외, -Property:값 의 값은 포함)</summary>
@@ -386,6 +383,8 @@ public static partial class ReadOnlyCommands
         reason = "";
         foreach (var n in names)
         {
+            // 예약 작업의 Actions(실행 파일 · 인자)는 명령줄에 적은 비밀번호·토큰이 남는 곳이다. 이름이 정확히 이것일 때만 (TransactionsPersec 등은 무관)
+            if (n.Equals("Actions", StringComparison.OrdinalIgnoreCase)) { reason = "예약 작업의 실행 명령줄을 펼치는 속성: Actions"; return false; }
             var low = PsSafePasswordPropRx.Replace(n.ToLowerInvariant(), "");
             var hit = PsSecretPropParts.FirstOrDefault(part => low.Contains(part, StringComparison.Ordinal));
             if (hit != null) { reason = $"비밀을 펼칠 수 있는 속성 이름({hit}): {n}"; return false; }

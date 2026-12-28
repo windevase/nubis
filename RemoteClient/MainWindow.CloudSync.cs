@@ -159,14 +159,17 @@ public partial class MainWindow
             if (!_profiles.Contains(p)) { needRefresh = true; return; }   // 조회 중 제거됨
 
             // 반영 전 주소: 주소가 바뀐 서버 수를 알려 주기 위해 (Id 가 겹치는 이상한 데이터에도 예외 없이)
+            // 사설 주소만이 아니라 공인 IP 도 비교한다 (공인 IP 로 접속하는 서버를 껐다 켜 공인 IP 만 바뀐 경우)
             var beforeAddress = new Dictionary<Guid, string>();
-            foreach (var h in _hosts.Where(h => h.CloudProfileId == p.Id)) beforeAddress.TryAdd(h.Id, h.Address);
+            foreach (var h in _hosts.Where(h => h.CloudProfileId == p.Id)) beforeAddress.TryAdd(h.Id, CloudSync.AddressKey(h));
+            // 주소가 없어 등록하지 못할 새 서버 수 (반영 전에 센다 — 반영 뒤에는 등록 여부로 구별할 수 없다)
+            var unaddressed = CloudSync.CountUnaddressedNew(p, fetched.Items, _hosts);
             var firstSync = p.LastSync == null;   // 처음 동기화하면 서버가 없는 프로필 그룹이 사라지므로 목록을 다시 만든다 (RefreshHosts)
             var beforeSnap = CloudSyncChange.Snapshot(_hosts, p.Id);
             var removedHosts = new List<HostEntry>();
             // 실제 조회 실패가 있으면 지우지 않고, 권한 거부 리전만 있으면 그 리전 서버만 남긴다 (CloudSync.ApplyResult)
             var (added, _, removed) = CloudSync.ApplyResult(p, fetched, _hosts, removedHosts);
-            var addressChanged = _hosts.Count(h => h.CloudProfileId == p.Id && beforeAddress.TryGetValue(h.Id, out var a) && a != h.Address);
+            var addressChanged = _hosts.Count(h => h.CloudProfileId == p.Id && beforeAddress.TryGetValue(h.Id, out var a) && a != CloudSync.AddressKey(h));
             // 저장·목록 재구성은 실제로 바뀐 게 있을 때만. 프로필(LastSync · 미확인 횟수 · 숨긴 인스턴스)은 매번 바뀌므로
             // 바로 쓰지 않고 디바운스로 묶는다 (전체 동기화면 프로필 수만큼 쓰지 않고 끝난 뒤 한 번에).
             // 저장·갱신 표시는 Apply 직후에 — 아래 문구 만들기에서 예외가 나도 반영된 변경이 저장에서 빠지지 않게
@@ -187,7 +190,11 @@ public partial class MainWindow
             if (fetched.HasUnexpectedErrors)
                 status.Add(L.F("일부 조회 실패 {0}건 — 이번엔 삭제하지 않음: {1}", fetched.Errors.Count, errors));
             else if (fetched.IsPartial)
-                status.Add(L.F("권한이 없어 조회하지 못한 리전 {0}개 — 그 리전 서버는 그대로 둠: {1}", fetched.DeniedRegions.Count, errors));
+                status.Add(fetched.DeniedScopes.Count > 0
+                    ? L.F("권한이 없어 조회하지 못한 컴파트먼트 {0}개 — 그 컴파트먼트의 서버는 그대로 둠: {1}", fetched.DeniedCompartments.Count, errors)
+                    : L.F("권한이 없어 조회하지 못한 리전 {0}개 — 그 리전 서버는 그대로 둠: {1}", fetched.DeniedRegions.Count, errors));
+            if (unaddressed > 0)
+                status.Add(L.F("주소를 알 수 없어 등록하지 못한 서버 {0}개 — 네트워크(IP) 조회 권한을 확인하세요", unaddressed));
             // 사라진 서버는 두 번 연속 안 보여야 지운다 (CloudSync 유예) — 첫 번째에는 남겨 두고 알린다
             if (p.PendingRemoval > 0)
                 status.Add(L.F("클라우드 목록에 없는 서버 {0}개 — 다음 동기화에서도 없으면 제거", p.PendingRemoval));
@@ -203,7 +210,17 @@ public partial class MainWindow
                         dangling.Count, NameList(dangling.Select(h => h.DisplayName))));
             }
             // 클러스터도 동기화하는 프로필 (Kubernetes 페이지에서 클러스터를 찾은 프로필) — 실패해도 VM 결과는 그대로
-            if (p.SyncClusters && await SyncProfileClustersAsync(p, cts.Token) is { } k8s) status.Add(k8s);
+            if (p.SyncClusters)
+            {
+                // 클러스터 조회는 수 초~수십 초 걸린다 — VM 결과는 먼저 화면에 반영하고 상태 문구도 단계에 맞춘다 (전체 동기화 중이면 끝에서 한 번)
+                if (needRefresh)
+                {
+                    if (_syncingAll) _syncRefreshPending = true; else RefreshHosts();
+                    needRefresh = false;
+                }
+                p.StatusText = L.T("클러스터 목록을 조회하는 중...");
+                if (await SyncProfileClustersAsync(p, cts.Token) is { } k8s) status.Add(k8s);
+            }
             p.StatusText = string.Join("  ·  ", status);
         }
         catch (Exception ex)

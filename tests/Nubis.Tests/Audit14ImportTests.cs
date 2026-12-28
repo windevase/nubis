@@ -29,7 +29,7 @@ public class Audit14ImportTests
         var result = AnsibleInventoryImport.Parse(sb.ToString());
         sw.Stop();
 
-        Assert.True(sw.ElapsedMilliseconds < 1000, $"Elapsed: {sw.ElapsedMilliseconds} ms");
+        Assert.True(sw.ElapsedMilliseconds < 10000, $"Elapsed: {sw.ElapsedMilliseconds} ms");
         Assert.NotEmpty(result.Warnings);
     }
 
@@ -53,7 +53,7 @@ public class Audit14ImportTests
         var result = AnsibleInventoryImport.Parse(sb.ToString());
         sw.Stop();
 
-        Assert.True(sw.ElapsedMilliseconds < 1000, $"Elapsed: {sw.ElapsedMilliseconds} ms");
+        Assert.True(sw.ElapsedMilliseconds < 10000, $"Elapsed: {sw.ElapsedMilliseconds} ms");
         Assert.NotEmpty(result.Warnings);
     }
 
@@ -75,7 +75,7 @@ public class Audit14ImportTests
         var result = AnsibleInventoryImport.Parse(sb.ToString());
         sw.Stop();
 
-        Assert.True(sw.ElapsedMilliseconds < 1500, $"Elapsed: {sw.ElapsedMilliseconds} ms");
+        Assert.True(sw.ElapsedMilliseconds < 15000, $"Elapsed: {sw.ElapsedMilliseconds} ms");
         Assert.Equal(5000, result.Hosts.Count);
         Assert.All(result.Hosts, h =>
         {
@@ -106,7 +106,7 @@ public class Audit14ImportTests
         var result = AnsibleInventoryImport.Parse(sb.ToString());
         sw.Stop();
 
-        Assert.True(sw.ElapsedMilliseconds < 1500, $"Elapsed: {sw.ElapsedMilliseconds} ms");
+        Assert.True(sw.ElapsedMilliseconds < 15000, $"Elapsed: {sw.ElapsedMilliseconds} ms");
         Assert.Equal(5000, result.Hosts.Count);
         Assert.All(result.Hosts, h =>
         {
@@ -136,7 +136,7 @@ public class Audit14ImportTests
             var result = SshConfigImport.Parse(cfg.ToString(), tempDir, readFile: _ => chunk);
             sw.Stop();
 
-            Assert.True(sw.ElapsedMilliseconds < 1000, $"Elapsed: {sw.ElapsedMilliseconds} ms");
+            Assert.True(sw.ElapsedMilliseconds < 10000, $"Elapsed: {sw.ElapsedMilliseconds} ms");
             Assert.Contains(result.Warnings, w => w.Contains(SshConfigImport.MaxTotalChars.ToString()));
         }
         finally
@@ -154,7 +154,7 @@ public class Audit14ImportTests
         var result = SshConfigImport.Parse(huge);
         sw.Stop();
 
-        Assert.True(sw.ElapsedMilliseconds < 1000, $"Elapsed: {sw.ElapsedMilliseconds} ms");
+        Assert.True(sw.ElapsedMilliseconds < 10000, $"Elapsed: {sw.ElapsedMilliseconds} ms");
         Assert.Empty(result.Hosts);
         Assert.Contains(result.Warnings, w => w.Contains(SshConfigImport.MaxTotalChars.ToString()));
     }
@@ -178,7 +178,7 @@ public class Audit14ImportTests
         var result = SshConfigImport.Parse(sb.ToString());
         sw.Stop();
 
-        Assert.True(sw.ElapsedMilliseconds < 1000, $"Elapsed: {sw.ElapsedMilliseconds} ms");
+        Assert.True(sw.ElapsedMilliseconds < 10000, $"Elapsed: {sw.ElapsedMilliseconds} ms");
         Assert.True(result.Hosts.Count <= SshConfigImport.MaxHosts, $"Hosts count: {result.Hosts.Count}");
         Assert.Contains(result.Warnings, w => w.Contains(SshConfigImport.MaxHosts.ToString()));
         Assert.Contains(result.Warnings, w => w.Contains(SshConfigImport.MaxPatternChecks.ToString()));

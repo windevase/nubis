@@ -93,38 +93,69 @@ public partial class SftpPanel
         // 화면이 멈춘 것처럼 보이지 않게, 그 사이 두 번째 업로드·사용자 전환이 끼어들지 않게
         var ct = BeginTransfer(L.T("업로드 목록 확인 중..."), 0);
         var tseq = _statusSeq;   // 늦게 도착한 진행 보고가 끝난 뒤의 결과 문구를 덮지 않게
+        var uploaded = 0;
+        var planned = 0;
+        // 중간에 멈춰도 그 전까지 올린 것은 서버에 있다 — 몇 개까지 갔는지 알린다
+        string DoneNote() => uploaded > 0 ? " " + L.F("({1}개 중 {0}개는 이미 올렸습니다)", uploaded, planned) : "";
         try
         {
             var c = await ClientAsync();
 
             // 전송 계획: (로컬 파일, 원격 경로, 크기) + 만들 폴더
             var (files, dirs, unreadable) = await Task.Run(() => PlanUpload(localPaths, target, ct), ct);
+            if (DuplicateTargets(files, dirs) is { Count: > 0 } dup)
+                throw new InvalidOperationException(L.F("서버에서 이름이 겹치는 파일이 있어 올리지 않았습니다. 나눠서 올리세요: {0}", FirstNames(dup)));
+            // 폴더 자리에 있는 링크는 따라가지 않는다 — 그 폴더만 빼고 나머지를 올린다
+            var blocked = await Task.Run(() => BlockedUploadDirs(c, dirs, ct), ct);
+            (files, dirs) = ExcludeUnder(files, dirs, blocked);
             var skipNote = unreadable > 0 ? L.F("(읽을 수 없는 폴더·파일·링크 {0}개는 건너뜀)", unreadable) : null;
 
             // 이미 있는 파일 (폴더 안의 파일까지): 덮어쓰기 / 건너뛰기 / 취소.
             // 파일이 많으면 파일마다 묻지 않고 대상 폴더 목록을 한 번씩 읽어 판단한다 (수천 개면 왕복만 수 분 걸렸다)
-            var names = files.Count >= RemoteNameCache.BatchThreshold ? new RemoteNameCache(p => ListNames(c, p)) : null;
-            var existing = await Task.Run(() =>
+            var notFiles = new HashSet<string>(StringComparer.Ordinal);   // 목록에서 본 링크·폴더
+            var names = files.Count >= RemoteNameCache.BatchThreshold ? new RemoteNameCache(p => ListNames(c, p, notFiles, ct)) : null;
+            var (existing, linked) = await Task.Run(() =>
             {
                 var set = new HashSet<string>(StringComparer.Ordinal);
+                var links = new List<string>();
                 foreach (var f in files)
                 {
                     ct.ThrowIfCancellationRequested();
-                    var exists = names?.Exists(f.Remote) ?? (SftpRaw.LStatSupported && f.Remote.StartsWith('/') ? TryLStatAttributes(c, f.Remote) != null : c.Exists(f.Remote));
-                    if (exists) set.Add(f.Remote);
+                    bool exists, notFile = false;
+                    if (names?.Exists(f.Remote) is { } known) { exists = known; notFile = known && notFiles.Contains(f.Remote); }
+                    else if (SftpRaw.LStatSupported && f.Remote.StartsWith('/'))
+                    {
+                        var a = TryLStatAttributes(c, f.Remote);
+                        exists = a != null;
+                        notFile = a is { IsSymbolicLink: true } or { IsDirectory: true };
+                    }
+                    else exists = c.Exists(f.Remote);
+                    if (notFile) links.Add(f.Remote);
+                    else if (exists) set.Add(f.Remote);
                 }
-                return set;
+                return (set, links);
             }, ct);
+            if (linked.Count > 0)
+            {
+                var drop = linked.ToHashSet(StringComparer.Ordinal);
+                files = files.Where(f => !drop.Contains(f.Remote)).ToList();
+                blocked.AddRange(linked);
+            }
+            var blockedNote = blocked.Count > 0 ? L.F("(서버에 같은 이름의 심볼릭 링크·폴더가 있어 {0}개는 올리지 않음: {1})", blocked.Count, FirstNames(blocked)) : null;
             var choice = -1;
             if (existing.Count > 0)
             {
                 choice = Dialog.Choose(Window.GetWindow(this), L.F("서버에 같은 이름의 파일이 {0}개 있습니다.", existing.Count), L.T("업로드"),
                     L.T("덮어쓰기"), L.T("건너뛰기"), L.T("취소"), MessageBoxImage.Question,
-                    string.Join("\n", existing.Take(15)) + (existing.Count > 15 ? "\n..." : ""));
+                    string.Join("\n", existing.Take(15)) + (existing.Count > 15 ? "\n..." : "") + (blockedNote != null ? "\n\n" + blockedNote : ""));
                 if (choice is -1 or 2) { EndTransfer(null); return; }
                 if (choice == 1) files = files.Where(f => !existing.Contains(f.Remote)).ToList();
             }
-            if (files.Count == 0 && dirs.Count == 0) { EndTransfer(skipNote); return; }
+            if (files.Count == 0 && dirs.Count == 0)
+            {
+                EndTransfer(AppendNotice(blockedNote, skipNote), blockedNote != null ? ToastKind.Warning : ToastKind.Info);
+                return;
+            }
 
             var total = files.Sum(f => f.Size);
             long done = 0;
@@ -153,10 +184,14 @@ public partial class SftpPanel
                     names?.Created(d);
                 }
             }, ct);
+            planned = files.Count;
+            long sent = 0;
+            var unopened = new List<string>();   // 열지 못해 건너뛴 로컬 파일
             var meter = new TransferMeter(total);
             var modeNotes = new List<string>();   // 원래 파일의 특수 권한(setuid·setgid·sticky)을 새 파일에 못 건 경우
             for (var n = 0; n < files.Count; n++)
             {
+                if (_closed) throw new OperationCanceledException();   // 앞 파일은 멈추면 잘리므로 끝까지 썼다 — 나머지는 시작하지 않는다
                 var (local, remote, size) = files[n];
                 var label = L.F("업로드 {0}  [{1}/{2}]", Path.GetFileName(local), n + 1, files.Count);
                 TransferText.Text = $"{label}  ({meter.Detail(done)})";
@@ -164,147 +199,78 @@ public partial class SftpPanel
                 // 화면 갱신은 0.25초에 한 번만 UI 스레드로 (보고마다 올리면 빠른 전송에서 UI 스레드가 바빠진다)
                 var progress = ThrottledProgress<Renci.SshNet.UploadFileProgressReport>.OnDispatcher(Dispatcher, r =>
                 {
-                    if (tseq != _statusSeq) return;   // 전송이 이미 끝남
+                    if (tseq != _statusSeq || ct.IsCancellationRequested) return;   // 전송이 이미 끝남 · '취소하는 중'
                     var now = baseDone + (long)r.TotalBytesUploaded;
                     SetProgress(now, total);
                     TransferText.Text = $"{label}  ({meter.Detail(now)})";
                 });
                 // 승인한 기존 파일만 덮어쓰기를 허용하고, 파일 심볼릭 링크는 따라가지 않는다
                 var (knownMissing, allowFallbackOverwrite) = UploadOverwritePolicy(choice, existing.Contains(remote));
-                await UploadOneAsync(c, () => File.OpenRead(local), remote, progress, ct,
-                    knownMissing: knownMissing,
-                    noFollowSymlink: true,
-                    allowFallbackOverwrite: allowFallbackOverwrite,
-                    onSpecialBitsLost: bits => { lock (modeNotes) modeNotes.Add(L.F("{0}: 원래 파일의 특수 권한({1})을 새 파일에 걸지 못했습니다. 필요하면 서버에서 chmod 로 다시 설정하세요.", Path.GetFileName(remote), SpecialBitsText(bits))); });
+                try
+                {
+                    var index = n;
+                    var trace = _uploading = new OverwriteTrace
+                    {
+                        OnFinishing = () => Dispatcher.BeginInvoke(() =>
+                        {
+                            if (tseq == _statusSeq && n == index && !ct.IsCancellationRequested) TransferText.Text = L.F("서버가 저장을 마무리하는 중: {0}", Path.GetFileName(remote));
+                        }),
+                    };
+                    await UploadOneAsync(c, () => OpenLocalForUpload(local), remote, progress, ct, trace: trace,
+                        onRestoring: () => Dispatcher.BeginInvoke(() => { if (tseq == _statusSeq) TransferText.Text = L.F("원래 내용으로 되돌리는 중: {0}", Path.GetFileName(remote)); }),
+                        knownMissing: knownMissing,
+                        noFollowSymlink: true,
+                        allowFallbackOverwrite: allowFallbackOverwrite,
+                        onSpecialBitsLost: bits => { lock (modeNotes) modeNotes.Add(L.F("{0}: 원래 파일의 특수 권한({1})을 새 파일에 걸지 못했습니다. 필요하면 서버에서 chmod 로 다시 설정하세요.", Path.GetFileName(remote), SpecialBitsText(bits))); });
+                    uploaded++;
+                    sent += size;
+                }
+                catch (LocalFileUnreadableException ex) { unopened.Add(Path.GetFileName(ex.LocalPath)); }   // 이 파일만 건너뛰고 계속
+                finally { _uploading = null; }
                 done += size;
                 SetProgress(done, total);
             }
             string? modeNote;
             lock (modeNotes) modeNote = modeNotes.Count == 0 ? null : string.Join(" ", modeNotes.Take(3)) + (modeNotes.Count > 3 ? " ..." : "");
-            EndTransfer(L.F("업로드 완료: {0}개 ({1}) → {2}", files.Count, HumanSize(total), target) + (skipNote != null ? " " + skipNote : "") + (modeNote != null ? " " + modeNote : ""),
-                modeNote != null ? ToastKind.Warning : ToastKind.Success);
+            var openNote = unopened.Count == 0 ? null : L.F("(이 PC 에서 열 수 없는 {0}개는 올리지 않음: {1})", unopened.Count, FirstNames(unopened));
+            var notes = string.Concat(new[] { skipNote, blockedNote, openNote, modeNote }.Where(x => x != null).Select(x => " " + x));
+            if (uploaded == 0 && unopened.Count > 0) { EndTransfer(L.F("업로드 실패: {0}", notes.Trim()), ToastKind.Error); return; }
+            EndTransfer(L.F("업로드 완료: {0}개 ({1}) → {2}", uploaded, HumanSize(sent), target) + notes,
+                modeNote != null || blockedNote != null || openNote != null ? ToastKind.Warning : ToastKind.Success);
         }
-        catch (OperationCanceledException) { EndTransfer(L.T("업로드를 취소했습니다.")); }
-        catch (Exception ex) { EndTransfer(L.F("업로드 실패: {0}", ex.Message), ToastKind.Error); }
+        catch (OperationCanceledException) { EndTransfer(L.T("업로드를 취소했습니다.") + DoneNote()); }
+        catch (SftpCreateUnansweredException ex) when (ct.IsCancellationRequested) { EndTransfer(ex.CancelledMessage + DoneNote(), ToastKind.Warning); }
+        catch (Exception ex)
+        {
+            EndTransfer(L.F("업로드 실패: {0}", ex.Message) + DoneNote(), ToastKind.Error);
+            if (_closed && ex is SftpPartialOverwriteException or SftpTempKeptException) TellCutOffAfterClose(ex.Message);
+        }
         });
         if (!_closed) await NavigateAsync(_cwd);
     }
 
-    /// <summary>업로드 덮어쓰기 정책: 사용자가 덮어쓰기(choice==0)를 승인하고 사전에 존재하던 파일만 fallback 덮어쓰기를 허용한다</summary>
-    internal static (bool KnownMissing, bool AllowFallbackOverwrite) UploadOverwritePolicy(int choice, bool existedBefore)
-    {
-        var approvedOverwrite = choice == 0 && existedBefore;
-        return (!approvedOverwrite, approvedOverwrite);
-    }
+    /// <summary>지금 올리는 파일의 기록 — 닫을 때 멈춰도 되는지 안다 (UI 스레드에서만)</summary>
+    private OverwriteTrace? _uploading;
 
     /// <summary>
-    /// 업로드 계획: 올릴 파일(로컬, 원격 경로, 크기)과 만들 폴더. 폴더는 하위까지 훑는다 (백그라운드 스레드에서).
-    /// 폴더 안에서 읽을 수 없는 하위 폴더·파일과 링크(정션·심볼릭 링크) 폴더는 건너뛰고 개수를 Skipped 로 — 하나 때문에 전체가 실패하지 않게
+    /// 탭이 닫혀 진행 중인 전송을 멈춘다. 되돌릴 수 없는 덮어쓰기 중인 파일은 멈추지 않고(잘린 채 남는다) 그 파일까지만 끝내게 두고 false.
+    /// 사용자가 누른 취소는 여기로 오지 않는다 (<see cref="OnCancelTransfer"/>)
     /// </summary>
-    internal static (List<(string Local, string Remote, long Size)> Files, List<string> Dirs, int Skipped) PlanUpload(string[] localPaths, string target, CancellationToken ct)
+    private bool StopTransferForClose()
     {
-        var files = new List<(string Local, string Remote, long Size)>();
-        var dirs = new List<string>();
-        var skipped = 0;
-        foreach (var p in localPaths)
-        {
-            ct.ThrowIfCancellationRequested();
-            var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(p));
-            var name = Path.GetFileName(full);
-            // 드라이브 루트(C:\)는 이름이 비어 대상 폴더에 드라이브 전체가 풀려 올라간다 — 받지 않는다
-            if (string.IsNullOrEmpty(name))
-                throw new InvalidOperationException(L.F("드라이브 전체는 업로드할 수 없습니다: {0}", p));
-            if (ValidateRemoteName(name) is { } bad)
-                throw new InvalidOperationException(bad);
-            if (IsLocalLink(new DirectoryInfo(full)) || IsLocalLink(new FileInfo(full)))
-            {
-                skipped++;
-                continue;
-            }
-            if (Directory.Exists(full))
-            {
-                var root = Combine(target, name);
-                dirs.Add(root);
-                var scan = ScanLocalFolder(full, ct);
-                dirs.AddRange(scan.Dirs.Select(d => Combine(root, d)));
-                files.AddRange(scan.Files.Select(f => (f.Local, Combine(root, f.Rel), f.Size)));
-                skipped += scan.Skipped;
-            }
-            else if (File.Exists(full)) files.Add((full, Combine(target, name), new FileInfo(full).Length));
-        }
-        return (files, dirs, skipped);
+        if (_cts is not { } cts) return true;
+        if (_uploading is { } file) return file.Stop(cts);
+        try { cts.Cancel(); } catch (ObjectDisposedException) { }
+        return true;
     }
 
-    /// <summary>정션·심볼릭 링크(파일·폴더)인가 — OneDrive 클라우드 파일 같은 다른 재분석 지점은 LinkTarget 이 null 이라 링크가 아니다</summary>
-    internal static bool IsLocalLink(FileSystemInfo e) => (e.Attributes & FileAttributes.ReparsePoint) != 0 && e.LinkTarget != null;
-
-    /// <summary>훑기 한도에 이르렀는가 — 파일과 폴더를 합쳐 센다 (이미 모은 개수가 한도 이상이면 하나 더 담을 수 없다)</summary>
-    internal static bool LocalScanLimitHit(int files, int dirs, int max) => (long)files + dirs >= max;
-
-    /// <summary>ScanLocalFolder 가 파일·폴더 수 한도(maxFiles)를 넘어 멈췄다</summary>
-    public sealed class LocalScanLimitException : Exception;
-
-    /// <summary>
-    /// 로컬 폴더를 하위까지 훑는다. Dirs·Files 의 Rel 은 root 기준 "/" 구분 상대 경로 (폴더는 부모가 먼저).
-    /// 숨김·시스템 파일도 포함한다. 열 수 없는 하위 폴더(권한 없음)·크기를 못 읽는 파일·링크(정션·심볼릭 링크 폴더·파일 — 순환·밖으로 나감)는
-    /// 건너뛰고 Skipped 로 센다. root 자체를 못 열면 예외 (사용자가 고른 폴더라 조용히 비우지 않는다).
-    /// maxFiles 를 넘는 파일·폴더(합계)를 찾으면 더 훑지 않고 <see cref="LocalScanLimitException"/> (MCP 업로드가 수십만 개를 끝까지 세지 않게)
-    /// </summary>
-    public static (List<string> Dirs, List<(string Local, string Rel, long Size)> Files, int Skipped) ScanLocalFolder(string root, CancellationToken ct = default,
-        int maxFiles = int.MaxValue)
-    {
-        var dirs = new List<string>();
-        var files = new List<(string Local, string Rel, long Size)>();
-        var skipped = 0;
-        var opts = new EnumerationOptions { RecurseSubdirectories = false, IgnoreInaccessible = false, AttributesToSkip = 0, ReturnSpecialDirectories = false };
-        string Rel(string path) => Path.GetRelativePath(root, path).Replace('\\', '/');
-
-        var stack = new Stack<string>();
-        stack.Push(root);
-        while (stack.Count > 0)
+    /// <summary>닫은 탭의 업로드가 서버 파일을 자른 채 끝남 — 상태 줄 · 토스트는 이미 없으므로 창으로 알린다 (앱 종료는 이 창을 닫을 때까지 기다린다)</summary>
+    private void TellCutOffAfterClose(string message) =>
+        Dispatcher.BeginInvoke(() =>
         {
-            ct.ThrowIfCancellationRequested();
-            var dir = stack.Pop();
-            List<FileSystemInfo> entries;
-            try { entries = new DirectoryInfo(dir).EnumerateFileSystemInfos("*", opts).ToList(); }
-            catch (Exception ex) when (dir != root && ex is UnauthorizedAccessException or IOException or System.Security.SecurityException)
-            {
-                skipped++;   // 열 수 없는 하위 폴더 — 원격에 빈 폴더도 만들지 않는다
-                continue;
-            }
-            if (dir != root)
-            {
-                if (LocalScanLimitHit(files.Count, dirs.Count, maxFiles)) throw new LocalScanLimitException();   // 폴더도 한도에 포함
-                dirs.Add(Rel(dir));
-            }
-            var subdirs = new List<string>();
-            foreach (var e in entries)
-            {
-                ct.ThrowIfCancellationRequested();
-                try
-                {
-                    if (e is DirectoryInfo d)
-                    {
-                        // 정션·심볼릭 링크 폴더는 따라가지 않는다 (OneDrive 클라우드 파일 같은 다른 재분석 지점은 LinkTarget 이 null 이라 그대로 훑는다)
-                        if (IsLocalLink(d)) { skipped++; continue; }
-                        subdirs.Add(d.FullName);
-                    }
-                    else if (e is FileInfo f)
-                    {
-                        // 파일 심볼릭 링크는 따라가지 않는다 (폴더 링크와 같은 이유 — 링크가 가리키는 밖의 파일(비밀 키 등)이 원격에 올라가지 않게). 건너뛴 수에 포함
-                        if (IsLocalLink(f)) { skipped++; continue; }
-                        if (LocalScanLimitHit(files.Count, dirs.Count, maxFiles)) throw new LocalScanLimitException();
-                        files.Add((f.FullName, Rel(f.FullName), f.Length));
-                    }
-                }
-                catch (Exception ex) when (ex is UnauthorizedAccessException or IOException or System.Security.SecurityException) { skipped++; }
-            }
-            // 이름순으로 훑게 (스택이라 거꾸로 넣는다)
-            subdirs.Sort(StringComparer.OrdinalIgnoreCase);
-            for (var i = subdirs.Count - 1; i >= 0; i--) stack.Push(subdirs[i]);
-        }
-        return (dirs, files, skipped);
-    }
+            try { Dialog.Show(Application.Current?.MainWindow, L.T("탭을 닫을 때 올리던 파일이 중간에 멈췄습니다."), L.T("업로드"), MessageBoxButton.OK, MessageBoxImage.Warning, message); }
+            catch (Exception ex) { Debug.WriteLine($"업로드 실패 알림을 띄우지 못함: {ex.Message}"); }
+        });
 
     // ===================== 다운로드 =====================
 
@@ -347,9 +313,15 @@ public partial class SftpPanel
             // 주소는 경로에 그대로 쓰지 않는다 (IPv6 의 ':' 등)
             var host = SafeLocalName(_getAuth()?.Host.Address ?? "sftp");
             dir = Path.Combine(OpenTempRoot, host, Guid.NewGuid().ToString("N")[..8]);
-            EnsureProtectedTempRoot(dir);
+            await Task.Run(() => EnsureProtectedTempRoot(dir));
         }
         catch (Exception ex) { ShowStatus(L.F("다운로드 실패: {0}", ex.Message), kind: ToastKind.Error); return; }
+        if (_closed || _busy)   // 폴더를 만드는 사이 탭이 닫혔거나 다른 전송이 시작됨
+        {
+            DeleteTempDirs([dir]);
+            if (!_closed) ShowBusyHint();
+            return;
+        }
         TrackTempDir(dir);   // 패널이 닫힐 때 지운다
         await DownloadAsync(new List<SftpItem> { item }, dir, openWhenDone: true);
     }
@@ -372,7 +344,7 @@ public partial class SftpPanel
                 OpenDownloaded(files[0]);
             }
             else if (SettingsStore.Current.SftpOpenFolderAfterDownload)
-                Process.Start(new ProcessStartInfo("explorer.exe", $"\"{localDir}\"") { UseShellExecute = true });
+                Process.Start(new ProcessStartInfo(ExplorerPath, $"\"{localDir}\"") { UseShellExecute = true });
         }
         catch (Exception ex) { ShowStatus(ex.Message, kind: ToastKind.Error); }
     }
@@ -389,6 +361,10 @@ public partial class SftpPanel
         // 연결을 기다리기 전에 전송 중으로 표시 — 그 사이 다른 전송이 끼어들어 서로의 상태(_busy·_cts)를 지우지 않게
         var ct = BeginTransfer(L.T("다운로드 목록 확인 중..."), 0);
         var tseq = _statusSeq;   // 늦게 도착한 진행 보고가 끝난 뒤의 결과 문구를 덮지 않게
+        var received = new List<string>();
+        var planned = 0;
+        // 중간에 멈춰도 그 전까지 받은 것은 이 PC 에 있다 — 폴더가 일부만 채워졌음을 알린다
+        string DoneNote() => received.Count > 0 ? " " + L.F("({1}개 중 {0}개는 이미 받았습니다 → {2})", received.Count, planned, destLabel) : "";
         try
         {
             var c = await ClientAsync();
@@ -396,6 +372,7 @@ public partial class SftpPanel
             var files = new List<(string Remote, string Local, long Size)>();
             var dirs = new List<string>();
             var skipped = new List<string>();
+            var unreadable = new List<(string Path, string Reason)>();   // 권한 없음 등으로 받지 못한 항목 — 그것만 건너뛴다
             await Task.Run(() =>
             {
                 // 직접 고른 파일의 속성 확인은 병렬로 — 하나씩 물으면 수천 개를 골랐을 때(Ctrl+A) 받기 전 왕복만 수 분 걸렸다.
@@ -408,7 +385,8 @@ public partial class SftpPanel
                         try { known[f] = c.GetAttributes(f); } catch { }
                     });
                 foreach (var (i, local) in plan)
-                    Plan(c, i.FullName, i.IsDir, local, files, dirs, skipped, ct, known.GetValueOrDefault(i.FullName));
+                    try { Plan(c, i.FullName, i.IsDir, local, files, dirs, skipped, unreadable, ct, known.GetValueOrDefault(i.FullName)); }
+                    catch (Exception ex) when (IsRemoteItemError(ex)) { unreadable.Add((i.FullName, ex.Message)); }
 
                 // 원격 이름에서 만든 경로가 선택한 폴더 밖으로 나가지 않는지 확인
                 var root = Path.GetFullPath(localDir).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
@@ -424,7 +402,10 @@ public partial class SftpPanel
             }, ct);
 
             var total = files.Sum(f => f.Size);
-            long done = 0;
+            if (DownloadGuardStream.FreeSpace(localDir) is { } free && total > free)
+                throw new IOException(L.F("이 PC 의 디스크 여유 공간이 부족합니다 (여유 {0}, 받을 파일 {1}).", HumanSize(free), HumanSize(total)));
+            long done = 0, got = 0;
+            planned = files.Count;
             var meter = new TransferMeter(total);
             for (var n = 0; n < files.Count; n++)
             {
@@ -434,7 +415,7 @@ public partial class SftpPanel
                 var baseDone = done;
                 var progress = ThrottledProgress<Renci.SshNet.DownloadFileProgressReport>.OnDispatcher(Dispatcher, r =>
                 {
-                    if (tseq != _statusSeq) return;   // 전송이 이미 끝남
+                    if (tseq != _statusSeq || ct.IsCancellationRequested) return;   // 전송이 이미 끝남 · '취소하는 중'
                     var now = baseDone + (long)r.TotalBytesDownloaded;
                     SetProgress(now, total);
                     TransferText.Text = $"{label}  ({meter.Detail(now)})";
@@ -444,27 +425,35 @@ public partial class SftpPanel
                 var part = $"{local}.{Guid.NewGuid().ToString("N")[..8]}.part";
                 try
                 {
-                    await using (var fs = File.Create(part))
+                    await using (var fs = new DownloadGuardStream(File.Create(part), size, () => DownloadGuardStream.FreeSpace(localDir)))
                         await c.DownloadFileAsync(remote, fs, progress, ct);
                     File.Move(part, local, overwrite: true);
                     // 다른 서버에서 받은 파일 — "인터넷에서 받음" 표시로 실행 파일은 SmartScreen, 문서는 보호된 보기가 적용되게 (탐색기로 끌어낸 파일 포함)
                     MarkFromInternet(local);
+                    received.Add(local);
+                    got += size;
                 }
-                catch
+                catch (Exception ex)
                 {
                     try { File.Delete(part); } catch { }
-                    throw;
+                    if (!IsRemoteItemError(ex)) throw;
+                    unreadable.Add((remote, ex.Message));   // 열 수 없는 파일 하나 때문에 나머지를 못 받지 않게
                 }
                 done += size;
                 SetProgress(done, total);
             }
 
-            EndTransfer(L.F("다운로드 완료: {0}개 ({1}) → {2}", files.Count, HumanSize(total), destLabel) +
-                        (skipped.Count > 0 ? " " + L.F("(폴더 링크·끊긴 링크·특수 파일 {0}개는 건너뜀)", skipped.Count) : ""), ToastKind.Success);
-            return files.Select(f => f.Local).ToList();
+            // 하나도 못 받았으면 실패로 — 어느 것이 왜 안 됐는지 함께
+            if (received.Count == 0 && unreadable.Count > 0)
+                throw new InvalidOperationException($"{unreadable[0].Path} — {unreadable[0].Reason}" + (unreadable.Count > 1 ? " " + UnreadableNote(unreadable) : ""));
+            EndTransfer(L.F("다운로드 완료: {0}개 ({1}) → {2}", received.Count, HumanSize(got), destLabel) +
+                        (skipped.Count > 0 ? " " + L.F("(폴더 링크·끊긴 링크·특수 파일 {0}개는 건너뜀)", skipped.Count) : "") +
+                        (UnreadableNote(unreadable) is { } note ? " " + note : ""),
+                unreadable.Count > 0 || (received.Count == 0 && skipped.Count > 0) ? ToastKind.Warning : ToastKind.Success);   // 고른 것을 하나도 못 받았으면 성공으로 보이지 않게
+            return received;
         }
-        catch (OperationCanceledException) { EndTransfer(L.T("다운로드를 취소했습니다.")); }
-        catch (Exception ex) { EndTransfer(L.F("다운로드 실패: {0}", ex.Message), ToastKind.Error); }
+        catch (OperationCanceledException) { EndTransfer(L.T("다운로드를 취소했습니다.") + DoneNote()); }
+        catch (Exception ex) { EndTransfer(L.F("다운로드 실패: {0}", ex.Message) + DoneNote(), ToastKind.Error); }
         return null;
         });
     }

@@ -2,6 +2,7 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:l="clr-namespace:Nubis"
+        l:DialogFit.Enabled="True"
         Title="{l:Tr 'Nubis 로그인'}" Width="480" SizeToContent="Height" WindowStyle="None" ResizeMode="NoResize"
         AllowsTransparency="True" Background="Transparent" WindowStartupLocation="CenterScreen"
         FontFamily="{StaticResource UiFont}" Foreground="{StaticResource TextPrimary}" FontSize="13"
@@ -12,9 +13,11 @@
             MouseLeftButtonDown="OnDrag">
         <Grid>
             <Grid.RowDefinitions>
-                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="*"/>
                 <RowDefinition Height="Auto"/>
             </Grid.RowDefinitions>
+            <!-- 본문만 스크롤 — 화면이 작아도 아래 버튼 줄은 늘 보인다 (DialogFit) -->
+            <ScrollViewer VerticalScrollBarVisibility="Auto" Focusable="False">
             <StackPanel Margin="32,30,32,24">
                 <Image Source="/Assets/nubis-256.png" Width="52" Height="52" HorizontalAlignment="Center" RenderOptions.BitmapScalingMode="HighQuality"/>
                 <TextBlock Text="Nubis" Style="{StaticResource TextTitle}" HorizontalAlignment="Center" Margin="0,10,0,0"/>
@@ -74,6 +77,7 @@
                     </Grid>
                 </Border>
             </StackPanel>
+            </ScrollViewer>
 
             <!-- 버튼 띠: (해당될 때만) 오프라인 진입 한 줄, 그 아래 오른쪽 종료/취소 · 로그인 -->
             <Border Grid.Row="1" Background="{StaticResource Layer2Bg}" BorderBrush="{StaticResource StrokeSubtle}" BorderThickness="0,1,0,0"

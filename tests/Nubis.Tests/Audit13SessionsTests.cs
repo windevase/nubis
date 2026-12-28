@@ -95,17 +95,15 @@ public class Audit13SessionsTests
     }
 
     [Fact]
-    public void SshSessionView_MatchingLoginPromptHost_RequiresCursorLineText()
+    public void SshSessionView_LoginHostFromScreen_RequiresCursorLineText()
     {
-        Assert.Equal("web01", SshSessionView.MatchingLoginPromptHost("ubuntu@web01:~$", "ubuntu"));
-        Assert.Equal("db01", SshSessionView.MatchingLoginPromptHost("[ubuntu@db01 ~]$", "ubuntu"));
+        Assert.Equal("web01", SshSessionView.LoginHostFromScreen("ubuntu@web01:~$", mayHaveLeft: false));
+        Assert.Equal("db01", SshSessionView.LoginHostFromScreen("[ubuntu@db01 ~]$", mayHaveLeft: false));
 
         // 빈 커서 줄(명령 출력 뒤)은 로그인 프롬프트로 오탐하지 않는다
-        Assert.Null(SshSessionView.MatchingLoginPromptHost("ubuntu@web01:~$\n", "ubuntu"));
-        Assert.Null(SshSessionView.MatchingLoginPromptHost("[ubuntu@db01 ~]$\r\n", "ubuntu"));
-        Assert.Null(SshSessionView.MatchingLoginPromptHost("root@web01:/#", "ubuntu"));
-        Assert.Null(SshSessionView.MatchingLoginPromptHost("ubuntu@web01:~$", null));
-        Assert.Null(SshSessionView.MatchingLoginPromptHost("ubuntu@web01:~$", ""));
+        Assert.Null(SshSessionView.LoginHostFromScreen("ubuntu@web01:~$\n", mayHaveLeft: false));
+        Assert.Null(SshSessionView.LoginHostFromScreen("[ubuntu@db01 ~]$\r\n", mayHaveLeft: false));
+        Assert.Null(SshSessionView.LoginHostFromScreen("plain output line", mayHaveLeft: false));
     }
 
     [Fact]

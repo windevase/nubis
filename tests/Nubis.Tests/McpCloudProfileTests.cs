@@ -38,7 +38,7 @@ public class McpCloudProfileTests
 
             Assert.True(follow.UsePublicIp);
             Assert.True(custom.UsePublicIp);           // 이미 공인 → 그대로
-            Assert.False(noPublic.UsePublicIp);        // 공인 IP 없는 서버는 건드리지 않음
+            Assert.True(noPublic.UsePublicIp);         // 공인 IP 가 아직 없는 서버도 기본값을 따라감 (생기면 공인으로)
             Assert.False(other.UsePublicIp);           // 다른 프로필 서버는 건드리지 않음
 
             // 되돌릴 때: custom 이었던(따로 고른) 서버는 override 일 때만 바뀐다
@@ -201,7 +201,8 @@ public class McpCloudProfileTests
     {
         var dir = AppContext.BaseDirectory;
         while (dir != null && !File.Exists(Path.Combine(dir, "RemoteClient", "Nubis.csproj"))) dir = Path.GetDirectoryName(dir);
-        var src = File.ReadAllText(Path.Combine(dir!, "RemoteClient", "Claude", "MainWindow.McpCloudProfiles.cs"), Encoding.UTF8);
+        var src = string.Join("\n", new[] { "MainWindow.McpCloudProfiles.cs", "MainWindow.McpCloudProfileUpdate.cs" }
+            .Select(n => File.ReadAllText(Path.Combine(dir!, "RemoteClient", "Claude", n), Encoding.UTF8)));
         Assert.DoesNotContain("default_password = new", src);
         Assert.DoesNotContain("DefaultPassword =", src);
         Assert.DoesNotContain("DefaultPassword}", src);

@@ -9,7 +9,7 @@ namespace Nubis;
 
 public static partial class ReadOnlyCommands
 {
-    // ================================================================ ping · traceroute · host (끝나고 상한이 있는 형태만)
+    // ================================================================ ping · traceroute · host (끝나고 상한이 있는 형태만, 대상은 NetTargetOk — Egress.cs)
 
     private static readonly Regex DecimalRx = new(@"^(?:[0-9]+\.?[0-9]*|\.[0-9]+)\z", RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
@@ -35,7 +35,7 @@ public static partial class ReadOnlyCommands
         for (var i = 0; i < a.Count; i++)
         {
             var x = a[i];
-            if (x.Length < 2 || x[0] != '-') { targets++; continue; }
+            if (x.Length < 2 || x[0] != '-') { if (!NetTargetOk(x)) return false; targets++; continue; }
             if (x[1] == '-') return false;
             for (var k = 1; k < x.Length; k++)
             {
@@ -70,7 +70,7 @@ public static partial class ReadOnlyCommands
         for (var i = 0; i < a.Count; i++)
         {
             var x = a[i];
-            if (x.Length < 2 || x[0] != '-') { targets++; continue; }
+            if (x.Length < 2 || x[0] != '-') { if (!NetTargetOk(x)) return false; targets++; continue; }
             if (x[1] == '-') return false;
             for (var k = 1; k < x.Length; k++)
             {
@@ -95,6 +95,8 @@ public static partial class ReadOnlyCommands
         return targets == 1;
     }
 
+    private static readonly Regex TracepathPortRx = new(@"/[0-9]{1,5}\z", RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
     /// <summary>tracepath: -n -b -4 -6 와 -m (1~30) · -l (≤1500) · -p (포트) 만, 대상 하나</summary>
     private static bool ShTracepathOk(List<string> a)
     {
@@ -102,7 +104,7 @@ public static partial class ReadOnlyCommands
         for (var i = 0; i < a.Count; i++)
         {
             var x = a[i];
-            if (x.Length < 2 || x[0] != '-') { targets++; continue; }
+            if (x.Length < 2 || x[0] != '-') { if (!NetTargetOk(TracepathPortRx.Replace(x, ""))) return false; targets++; continue; }
             if (x[1] == '-') return false;
             for (var k = 1; k < x.Length; k++)
             {
@@ -125,8 +127,14 @@ public static partial class ReadOnlyCommands
 
     private static readonly Regex StatValueRx = new(@"^[A-Za-z0-9_,.:/%=+-]+\z", RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
+    /// <summary>top -o -%MEM (거꾸로 정렬)</summary>
+    private static readonly Regex TopSortRx = new(@"^-%[A-Z]+\z", RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
+    /// <summary>sar -s · -e 의 시각. 판에 따라 값이 선택이라 수만 적으면 간격으로 읽혀 끝나지 않을 수 있다</summary>
+    private static readonly Regex SarTimeRx = new(@"^[0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?\z", RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
     /// <summary>
-    /// top: 배치 모드(-b)이고 반복 횟수(-n N, 1~10)가 있어야 끝난다. 지연(-d)은 ≤10초. 값 받는 옵션 -p -u -U -o -O -e -E 만 더 허용, 긴 옵션 · 위치 인자 거부
+    /// top: 배치 모드(-b)이고 반복 횟수(-n N, 1~10)가 있어야 끝난다. 지연(-d)은 ≤10초. 너비(-w)는 수를 적을 때만. 값 받는 옵션 -p -u -U -o -O -e -E 만 더 허용, 긴 옵션 · 위치 인자 거부
     /// </summary>
     private static bool ShTopOk(List<string> a)
     {
@@ -141,14 +149,15 @@ public static partial class ReadOnlyCommands
                 var c = x[k];
                 if (c == 'b') { batch = true; continue; }
                 if ("cHiSs1".IndexOf(c) >= 0) continue;
-                if ("ndpuUoOeE".IndexOf(c) < 0) return false;
+                if ("ndpuUoOeEw".IndexOf(c) < 0) return false;
                 string val;
                 if (k + 1 < x.Length) val = x[(k + 1)..];
                 else if (i + 1 < a.Count) val = a[++i];
                 else return false;
                 if (c == 'n') { if (!PositiveAtMost(val, 10)) return false; counted = true; }
                 else if (c == 'd') { if (!DecimalAtMost(val, 10)) return false; }
-                else if (!StatValueRx.IsMatch(val)) return false;
+                else if (c == 'w') { if (!PositiveAtMost(val, 999)) return false; }
+                else if (!StatValueRx.IsMatch(val) || (val[0] == '-' && !(c == 'o' && TopSortRx.IsMatch(val)))) return false;   // -O 처럼 값을 받는지가 판마다 다른 옵션이 뒤의 옵션을 숨기지 못하게
                 break;
             }
         }
@@ -200,13 +209,15 @@ public static partial class ReadOnlyCommands
                 if (k + 1 < x.Length) val = x[(k + 1)..];
                 else if (i + 1 < a.Count) val = a[++i];
                 else return false;
-                if (!StatValueRx.IsMatch(val) || val[0] == '-') return false;
+                if (!StatValueRx.IsMatch(val) || val[0] == '-' || (cmd == "sar" && c is 's' or 'e' && !SarTimeRx.IsMatch(val))) return false;
                 break;
             }
         }
         var first = positionals.FindIndex(p => p.All(char.IsAsciiDigit));
         if (first < 0) return positionals.Count == 0 || (cmd == "iostat" && positionals.All(p => StatValueRx.IsMatch(p)));   // 간격 없음 = 한 번만 출력
         if (first > 0 && (cmd != "iostat" || !positionals.Take(first).All(p => StatValueRx.IsMatch(p)))) return false;
+        // BSD 의 vmstat · iostat 은 -w · -n · -t 등이 값을 받아 간격이 그 값으로 먹히고, 남은 횟수가 간격이 되어 끝나지 않는다 (vmstat -w 1 2)
+        if (_notLinux && (cmd is "vmstat" or "iostat") && a.Any(x => x.StartsWith('-'))) return false;
         var nums = positionals.Skip(first).ToList();
         return nums.Count == 2 && nums.All(n => PositiveAtMost(n, 10));
     }
@@ -262,7 +273,7 @@ public static partial class ReadOnlyCommands
         for (var i = 0; i < a.Count; i++)
         {
             var x = a[i];
-            if (x.Length < 2 || x[0] != '-') { targets++; continue; }
+            if (x.Length < 2 || x[0] != '-') { if (!NetTargetOk(x)) return false; targets++; continue; }
             if (x is "-a" or "-v" or "-d" or "-r" or "-4" or "-6") continue;
             if (x == "-t") { if (i + 1 >= a.Count || !Regex.IsMatch(a[++i], @"^[A-Za-z0-9]+\z")) return false; continue; }
             if (x is "-W" or "-R") { if (i + 1 >= a.Count || !IntAtMost(a[++i], 10)) return false; continue; }
@@ -303,4 +314,31 @@ public static partial class ReadOnlyCommands
         if ((inc > 0 && last < first) || (inc < 0 && last > first)) return true;   // 출력 없음
         return Math.Floor((last - first) / inc + 1e-9) + 1 <= 100000;
     }
+
+    // ================================================================ sysctl · lsb_release
+
+    private static readonly Regex SysctlNameRx = new(@"^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+\z", RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
+    /// <summary>
+    /// 커널 매개변수 이름 하나 (점 구분, 두 단계 이상). 비밀 키(net.ipv6.conf.*.stable_secret · net.ipv4.tcp_fastopen_key)와,
+    /// 폴더 이름이라 그 키까지 한꺼번에 출력하는 것(net.ipv4 · net.ipv6.conf.eth0)은 거부
+    /// </summary>
+    private static bool SysctlNameOk(string n)
+    {
+        if (!SysctlNameRx.IsMatch(n) || n.Contains("secret", StringComparison.Ordinal) || n.Contains("_key", StringComparison.Ordinal)) return false;
+        if (n is "net.ipv4" or "net.ipv6" or "net.ipv6.conf") return false;
+        if (!n.StartsWith("net.ipv6.conf.", StringComparison.Ordinal)) return true;
+        var parts = n.Split('.');
+        return parts.Length >= 5 && (parts[^1].Contains('_') || parts[^1].All(char.IsAsciiLetterLower));   // eth0.100(VLAN) 은 폴더
+    }
+
+    /// <summary>sysctl: -n · -e 와 이름만 (-w · -p · --system · 이름=값 은 쓰기, -a 는 root 면 위의 비밀 키까지 출력)</summary>
+    private static bool ShSysctlOk(List<string> a)
+    {
+        var names = a.Where(x => x is not ("-n" or "-e")).ToList();
+        return names.Count > 0 && names.All(SysctlNameOk);
+    }
+
+    private static bool ShLsbReleaseOk(List<string> a) =>
+        a.All(x => Regex.IsMatch(x, @"^(?:-[asdicrvh]+|--(?:all|short|description|id|codename|release|version|help))\z", RegexOptions.CultureInvariant));
 }

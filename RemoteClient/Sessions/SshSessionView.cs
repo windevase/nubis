@@ -105,17 +105,7 @@ public sealed partial class SshSessionView : UserControl, ISessionView
         _term.Ready += () => SendResize(_term.Cols, _term.Rows);
         _term.Resized += SendResize;
         _term.Input += OnInput;
-        _term.CwdChanged += (cwd, host) =>
-        {
-            // 터미널 안에서 ssh 로 다른 서버에 들어가면 그 서버의 OSC 7 이 온다 — 이 서버의 경로가 아니므로 따라가지 않는다
-            if (host.Length > 0)
-            {
-                _osc7Host ??= host;
-                if (!string.Equals(host, _osc7Host, StringComparison.OrdinalIgnoreCase)) return;
-            }
-            _lastCwd = cwd;
-            if (SettingsStore.Current.SftpFollowTerminal && _sftp is { IsVisible: true }) _ = _sftp.FollowAsync(cwd);
-        };
+        _term.CwdChanged += OnShellCwd;   // OSC 7 (SshSessionView.Follow.cs)
         _term.PromptScreen += OnPromptScreen;
         // 화면의 절대 경로를 Ctrl+클릭하면 SFTP 패널로 보여 준다 (SshSessionView.Sftp.cs)
         _term.PathLinks = true;
@@ -134,12 +124,23 @@ public sealed partial class SshSessionView : UserControl, ISessionView
     {
         if (_shell != null && _status == SessionStatus.Connected)
         {
+            if (d.Contains('\r')) NoteEnterLine(_term.EnterLine);
+            _userSwitch.Input(d, _term.EnterLine);
             SendRaw(d);
-            if (d.Contains('\r')) OnCommandEntered();
+            if (d.Contains('\r'))
+            {
+                LearnLoginHost(_term.EnterLine);
+                _commandEntered = true;
+                _cwdSinceEnter = false;
+                OnCommandEntered();
+            }
         }
         else if (_status == SessionStatus.Disconnected && !_connecting && d.Contains('\r'))
+        {
+            TypingActivity.EndFlow();   // 사용자가 스스로 다시 연결함 — 바로 뜨는 계정 입력 창에 이어서 칠 수 있게
             // 키 입력은 WebView2 의 WebMessageReceived 처리 중에 온다 — 계정 입력 창(모달)을 그 안에서 띄우지 않게 한 박자 늦춘다
             Dispatcher.BeginInvoke(() => { if (!_closed && _status == SessionStatus.Disconnected && !_connecting) _ = ConnectAsync(); });
+        }
     }
 
     /// <summary>
@@ -258,6 +259,7 @@ public sealed partial class SshSessionView : UserControl, ISessionView
         }
         Dispatcher.BeginInvoke(NotifyStatusChanged);
         _forwards.Detach();   // 셸만 닫혀(exit) 연결이 남아 있어도 포워딩은 닫는다 — 다시 연결되면 다시 연다
+        _term.ResetModes();   // vim·htop·tmux 중에 끊겼으면 대체 화면·마우스 추적 등이 켜진 채 남는다
         _term.Write("\r\n");
         if (reason != null) _term.Info(L.F("오류: {0}", reason), "31");
         _term.Info(L.T("연결이 종료되었습니다. Enter 키를 누르면 다시 연결합니다. (탭 우클릭 → 다시 연결)"), "33");
@@ -284,11 +286,23 @@ public sealed partial class SshSessionView : UserControl, ISessionView
         }
         _forwards.Detach();   // 리스너는 바로 닫는다 (연결을 닫기 전에)
         var fwdStopping = _forwards.Stopping;
-        Task.Run(() =>
+        Task.Run(() => CloseSshConnection(shell, client, tunnel, fwdStopping));
+    }
+
+    /// <summary>
+    /// SSH 연결을 닫는다. 이 연결 위의 SFTP 채널(Claude 의 session_id · 패널)이 서버의 원본에 쓰는 중이면 그 쓰기나 되돌리기가 끝난 뒤에 —
+    /// 먼저 끊으면 되돌리기도 함께 끊겨 서버의 파일이 잘린다. 쓰기가 없으면 바로 닫고, 서버가 멈춰 나아가지 않으면 소켓을 끊는다
+    /// </summary>
+    internal static async Task CloseSshConnection(ShellStream? shell, SshClient? client, JumpTunnel? tunnel, Task? forwardsStopping)
+    {
+        var shellClosed = shell == null ? Task.CompletedTask : Task.Run(() => { try { shell.Dispose(); } catch { } });
+        if (SharedSftpClient.SessionOf(client) is { } session && !await ServerWriteGuard.App.FinishAsync(session).ConfigureAwait(false))
+            SshSocket.Abort(client);
+        SshSocket.CloseBounded(client, () =>
         {
-            try { shell?.Dispose(); } catch { }
+            shellClosed.Wait();
             // 포워딩 포트를 목록에서 빼는 중에 Disconnect 가 같은 목록을 훑으면 예외로 끝나 세션이 남는다 — 끝나길 기다린다 (보통 바로 끝남)
-            try { fwdStopping.Wait(TimeSpan.FromSeconds(10)); } catch { }
+            try { forwardsStopping?.Wait(TimeSpan.FromSeconds(10)); } catch { }
             DisposeSshConnection(null, client, tunnel);   // 점프 서버 연결은 대상 서버 연결을 닫은 뒤에
         });
     }
@@ -306,9 +320,18 @@ public sealed partial class SshSessionView : UserControl, ISessionView
     public bool SendText(string text)
     {
         if (_shell == null || _status != SessionStatus.Connected) return false;
-        SendRaw(text);
+        var data = McpHelpers.ToTerminalNewlines(text);
+        _userSwitch.Input(data);
+        if (data.AsSpan().IndexOfAny('\r', '\n') >= 0)
+        {
+            _commandEntered = true;
+            _cwdSinceEnter = false;
+        }
+        SendRaw(data);
         return true;
     }
+
+    public int SessionGeneration => _gen;
 
     public void CloseSession() => _ = CloseSessionAsync();
 
@@ -332,7 +355,8 @@ public sealed partial class SshSessionView : UserControl, ISessionView
         }
         if (shell != null) _ = Task.Run(() => { try { shell.Dispose(); } catch { } });
         // SFTP 패널은 이 SSH 연결 위의 채널을 쓴다 — 편집 파일 자동 업로드(마지막 저장분 포함)가 끝난 뒤에 SSH 를 닫는다
-        // (Close 의 Task 는 최대 2분 안에 끝난다. DisposeSsh 는 잠금 + 백그라운드 해제라 어느 스레드에서 불러도 된다)
+        // (Close 의 Task 는 보통 최대 2분 안에 끝난다 — 서버의 원본에 쓰는 중이면 그 쓰기가 끝날 때까지. DisposeSsh 는 잠금 + 백그라운드 해제라
+        //  어느 스레드에서 불러도 되고, 패널이 모르는 Claude 의 session_id 쓰기는 DisposeSsh 가 기다린다)
         var sftpClosed = _sftp?.Close() ?? Task.CompletedTask;
         _term.Close();
         StatusChanged = null;

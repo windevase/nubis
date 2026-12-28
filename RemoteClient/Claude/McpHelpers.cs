@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
@@ -8,7 +9,7 @@ using System.Text.RegularExpressions;
 namespace Nubis;
 
 /// <summary>MCP 도구의 화면과 무관한 판단 로직 (테스트 대상)</summary>
-public static class McpHelpers
+public static partial class McpHelpers
 {
     /// <summary>텍스트에서 패턴이 나오는 횟수 (regex 가 아니면 대소문자 무시 문자열 검색). 잘못된 정규식은 ArgumentException</summary>
     public static int CountMatches(string text, string pattern, bool regex)
@@ -67,14 +68,77 @@ public static class McpHelpers
     /// <summary>
     /// wait_for_output 시작 때 '패턴이 이미 나와 있으니 바로 끝냄' 을 적용할지. 셸 프롬프트로 돌아와 있을 때(명령이 끝남)만 —
     /// 마지막 명령 이후 출력(OutputSinceLastCommand, 못 찾으면 마지막 '프롬프트+명령' 줄 뒤)에 패턴이 있으면 true.
+    /// 그보다 아래에 같은 사용자·호스트의 프롬프트에서 친 명령이 있으면 그 뒤만 본다 (OutputAfterSameHostCommand).
     /// 아직 실행 중이면 false: tail -f 의 첫 줄에 남은 옛 ERROR 등 '이미 있던' 일치로 끝내지 않고 새로 나타나길 기다린다.
     /// </summary>
     public static bool AlreadyPresentAtPrompt(string screen, string pattern, bool regex, bool atPrompt)
     {
         if (!atPrompt || pattern.Length == 0) return false;
         var recent = OutputSinceLastCommand(screen) ?? OutputAfterLastPromptCommand(screen);
+        // 둘 다 화면의 뒷부분이다 — 짧은 쪽이 더 나중 명령의 것
+        if (OutputAfterSameHostCommand(screen) is { } later && (recent == null || later.Length < recent.Length)) recent = later;
         return recent != null && CountMatches(recent, pattern, regex) > 0;
     }
+
+    /// <summary>
+    /// 지금 프롬프트와 사용자·호스트가 같은 프롬프트에서 친 마지막 명령 줄 뒤의 출력 + 지금 프롬프트 줄. 없으면 null.
+    /// 명령이 git 상태나 폴더를 바꾸면 꼬리가 "(main)" → "(main *)" 로 달라져 글자 비교로는 그 줄을 놓치고 더 앞 명령의 출력까지 '이번 결과' 로 본다.
+    /// 사용자·호스트가 다른 줄(출력에 섞인 남의 프롬프트)과 명령 없이 Enter 만 친 줄은 세지 않는다.
+    /// PowerShell 과 호스트를 읽지 못하는 프롬프트("root@(none):/#")는 폴더 앞의 글자(PromptHead)가 같은 줄을 찾는다.
+    /// PowerShell 은 그 글자가 늘 "PS " 라, 지금 폴더(git 상태 꼬리는 떼고 비교)에서 쳤거나 폴더를 옮기는 명령인 줄을 먼저 찾는다 — 문서의 예시나 다른 PC 의 기록이 출력에 섞여 있을 수 있다.
+    /// </summary>
+    private static string? OutputAfterSameHostCommand(string screen)
+    {
+        var lines = ScreenLines(screen).Select(l => l.TrimEnd()).ToList();
+        while (lines.Count > 0 && lines[^1].Length == 0) lines.RemoveAt(lines.Count - 1);
+        if (lines.Count < 2) return null;
+        int idx;
+        if (TerminalCwd.LeadingPrompt(lines[^1]) is not { } now)
+        {
+            if (!TerminalCwd.IsCommandDone(lines[^1]) || PromptHead.Match(lines[^1]) is not { Success: true } head) return null;
+            bool SameHead(string l) => PromptHead.Match(l) is { Success: true } m
+                && m.Groups["k"].Value == head.Groups["k"].Value && PromptCommandLine.IsMatch(l);
+            idx = -1;
+            if (PowerShellPrompt.Match(lines[^1]) is { Success: true } here)
+            {
+                var folder = WithoutPromptTail(here.Groups["dir"].Value);
+                idx = lines.FindLastIndex(lines.Count - 2, l => SameHead(l) && PowerShellPrompt.Match(l) is { Success: true } m
+                    && (WithoutPromptTail(m.Groups["dir"].Value) == folder || ChangesFolder.IsMatch(m.Groups["cmd"].Value)));
+            }
+            if (idx < 0) idx = lines.FindLastIndex(lines.Count - 2, SameHead);
+            return idx < 0 ? null : string.Join("\n", lines.Skip(idx + 1)) + " ";
+        }
+        var name = now.User + "@" + now.Host;
+        idx = lines.FindLastIndex(lines.Count - 2, l => l.Contains(name, StringComparison.Ordinal) && TerminalCwd.LeadingPrompt(l) == now
+            && !TerminalCwd.IsPromptLine(l) && TerminalCwd.PromptUser(l) == null);
+        return idx < 0 ? null : string.Join("\n", lines.Skip(idx + 1)) + " ";
+    }
+
+    // 프롬프트에서 폴더 앞까지: "PS " · "root@web(prod):" · "[root@(none) "
+    private static readonly Regex PromptHead = new(
+        @"^(?:\([^)]*\)\s*)?(?<k>PS (?=" + TerminalCwd.PowerShellPath + @">)|[^@\s\[]+@[^:\s]+:(?=[~/])|\[[^@\s\]]+@[^:\s\]]+[ :])", RegexOptions.Compiled);
+
+    private static readonly Regex PowerShellPrompt = new(@"^(?:\([^)]*\)\s*)?PS (?<dir>" + TerminalCwd.PowerShellPath + @")>(?<cmd>.*)$", RegexOptions.Compiled);
+
+    /// <summary>
+    /// PowerShell 프롬프트의 폴더에서 끝에 붙은 git 상태(<c>C:\r (main *)</c> · <c>C:\r [main ↑1]</c>)를 뗀다 — 같은 폴더인지 비교할 때만 쓴다.
+    /// 이름이 그렇게 끝나는 폴더(<c>C:\a (x86)</c>)도 떼지만 양쪽에 똑같이 하므로, 틀려도 더 가까운 줄을 고를 뿐이다
+    /// </summary>
+    private static string WithoutPromptTail(string folder)
+    {
+        var rest = folder.AsSpan().TrimEnd();
+        while (rest.Length > 0 && rest[^1] is (')' or ']'))
+        {
+            var open = rest.LastIndexOf(rest[^1] == ')' ? '(' : '[');
+            if (open < 2 || rest[open - 1] != ' ') break;
+            rest = rest[..open].TrimEnd();
+        }
+        return rest.ToString();
+    }
+
+    // PowerShell 에서 폴더를 옮기는 명령이 들어 있는가: cd .. · npm ci; cd\ · Set-Location x · D:
+    private static readonly Regex ChangesFolder = new(
+        @"(?i)(?:^|[\s;|&({])(?:(?:cd|chdir|sl|set-location|pushd|push-location|popd|pop-location)(?![\w-])|[a-z]:\s*(?:$|;))", RegexOptions.Compiled);
 
     /// <summary>
     /// 앞 화면(previous) 뒤에 새로 붙은 부분에서 패턴이 나온 횟수 — 화면을 마지막 N 줄씩 읽어 오래된 줄이 창 밖으로 밀려날 때 쓴다
@@ -108,9 +172,10 @@ public static class McpHelpers
         return 0;
     }
 
-    // 프롬프트 뒤에 명령이 입력된 줄: "user@host:~/app$ make", "[root@db ~]# yum install", "PS C:\work> npm ci"
+    // 프롬프트 뒤에 명령이 입력된 줄: "user@host:~/app$ make", "[root@db ~]# yum install", "[u@web:~]$ ls", "PS C:\work> npm ci"
+    // SSH 의 모양은 TerminalCwd.PosixPrompt(PowerShell 은 PowerShellPath)가 알아보는 것만 — 아니면 끝난 명령을 알아보지 못하고 제한 시간까지 기다린다
     private static readonly Regex PromptCommandLine = new(
-        @"^(?:\([^)]*\)\s*)?(?:[^@\s\[]+@[^:\s]+:(?:~\S*|/\S*)\s*[$#]|\[[^@\s\]]+@[^\s\]]+ [^\]]+\][$#]|PS (?:[A-Za-z]:\\[^>]*|\\\\[^>]+|[A-Za-z]+::[^>]*)>) +\S",
+        @"^(?:\([^)]*\)\s*)?(?:[^@\s\[]+@[^:\s]+:(?:~\S*|/\S*)\s*[$#]|\[[^@\s\]]+@(?:[^\s\]]+ [^\]]+|[^:\s\[\]]+:[~/][^\]]*)\][$#]|PS " + TerminalCwd.PowerShellPath + @">) +\S",
         RegexOptions.Compiled);
 
     /// <summary>
@@ -228,6 +293,28 @@ public static class McpHelpers
         return stored.Os;
     }
 
+    /// <summary>세션이 연결된 서버의 배포판(OsDistro): 저장된 호스트가 여전히 같은 대상을 가리킬 때만. 아니면 모름(null)</summary>
+    public static string? DistroForSession(string sessionAddress, int sessionPort, Guid? sessionJumpHostId, HostEntry? stored) =>
+        stored != null && SessionMatchesHostTarget(sessionAddress, sessionPort, sessionJumpHostId, stored) ? stored.OsDistro : null;
+
+    /// <summary>
+    /// run_command 의 명령이 모든 대상의 셸에서 읽기 전용인가 (자동 승인 판정). sh 인지 모르는 SSH 서버가 있으면 false,
+    /// ps -e 처럼 BSD 에서 뜻이 다른 것은 SSH 대상이 모두 리눅스로 확인됐을 때만
+    /// </summary>
+    internal static bool IsReadOnlyOnAll(string command, IReadOnlyCollection<HostEntry> ssh, IReadOnlyCollection<HostEntry> windows,
+        bool useCmd, IEnumerable<string>? knownHosts) =>
+        !ssh.Any(h => ShellNotKnownSh(EffectiveOsForShellCheck(h.IsCloud, h.Os), h.SshBannerOs))
+        && (ssh.Count == 0 || ReadOnlyCommands.IsReadOnly(command, CommandShell.Sh, knownHosts,
+            linux: ssh.All(h => ServerOsKind.IsConfirmedLinux(h.OsDistro, EffectiveOsForShellCheck(h.IsCloud, h.Os), h.SshBannerOs, SshServerOs.LinuxSeen(h)))))
+        && (windows.Count == 0 || ReadOnlyCommands.IsReadOnly(command, useCmd ? CommandShell.Cmd : CommandShell.PowerShell, knownHosts));
+
+    /// <summary>send_to_terminal 의 입력이 그 탭의 셸에서 읽기 전용인가. distro 는 <see cref="DistroForSession"/>, seen 은 <see cref="SshServerOs.LinuxSeen"/>, os 는 <see cref="EffectiveOsForShellCheck"/> 를 거친 값</summary>
+    internal static bool IsReadOnlyInSession(string text, CommandShell shell, string? distro, bool seen, string? os, string? bannerOs, IEnumerable<string>? knownHosts) =>
+        ReadOnlyCommands.IsReadOnly(text, shell, knownHosts, linux: ServerOsKind.IsConfirmedLinux(distro, os, bannerOs, seen), terminal: true);
+
+    /// <summary>감사 기록에 적는 승인 방법 — 사용자가 승인 창을 보지 않은 것을 "승인" 으로 적지 않는다</summary>
+    internal static string ApprovalForAudit(bool autoApproved) => autoApproved ? "자동 승인(읽기 전용)" : "승인";
+
     /// <summary>승인 대기 뒤 다시 확인: 아직 목록에 있는 항목과 이미 사라진 항목으로 나눈다 (순서 유지)</summary>
     public static (System.Collections.Generic.List<T> Present, System.Collections.Generic.List<T> Gone) SplitStillPresent<T>(
         System.Collections.Generic.IEnumerable<T> items, Func<T, bool> stillPresent)
@@ -283,7 +370,8 @@ public static class McpHelpers
     /// <summary>
     /// 승인 창 표시용: 보이지 않는 제어 문자를 \xNN 으로 드러낸다 (줄바꿈 \n·\r\n 과 탭은 그대로, 단독 \r 은 \r 로 표시).
     /// showTabs 이면 탭도 \t 로 드러낸다 (send_to_terminal 의 감사 로그 — 탭은 셸 자동 완성이 된다).
-    /// 폭 없는 문자·양방향 제어·줄/문단 구분자(IsInvisibleFormatChar)도 \u{XXXX} 로 보인다. 이모지 시퀀스 안의 ZWJ 는 그대로 둔다.
+    /// 폭 없는 문자·양방향 제어·줄/문단 구분자(IsInvisibleFormatChar)와 보통 공백과 구분되지 않는 공백(IsLookalikeSpace)도 \u{XXXX} 로 보인다.
+    /// 이모지 시퀀스 안의 ZWJ 는 그대로 둔다.
     /// </summary>
     public static string VisibleControlChars(string text) => VisibleControlChars(text, showTabs: false);   // 메서드 그룹(Select(VisibleControlChars))으로도 쓰이므로 선택 인자 대신 오버로드
 
@@ -299,8 +387,12 @@ public static class McpHelpers
             else if (ch is '\n' or '\t') sb.Append(ch);
             else if (ch == '\r') sb.Append("\\r");
             else if (ch < 0x20 || ch is >= '\x7f' and <= '\x9f') sb.Append("\\x").Append(((int)ch).ToString("x2", CultureInfo.InvariantCulture));
-            else if (IsInvisibleFormatChar(text, i))
-                sb.Append("\\u{").Append(((int)ch).ToString("X4", CultureInfo.InvariantCulture)).Append('}');
+            else if (IsLookalikeSpace(ch) || IsInvisibleFormatChar(text, i))
+            {
+                // 서로게이트 쌍(유니코드 태그 문자 등)은 코드 포인트 하나로
+                var cp = char.IsHighSurrogate(ch) ? char.ConvertToUtf32(ch, text[++i]) : ch;
+                sb.Append("\\u{").Append(cp.ToString("X4", CultureInfo.InvariantCulture)).Append('}');
+            }
             else sb.Append(ch);
         }
         return sb.ToString();
@@ -309,13 +401,16 @@ public static class McpHelpers
     /// <summary>
     /// text[i] 가 폭 없는·보이지 않는 서식 문자이거나 표시 순서를 바꾸는 문자인가:
     /// 소프트 하이픈(U+00AD), 아랍 문자 표시(U+061C), 몽골 모음 구분자(U+180E), U+200B~U+200F(폭 없는 공백·ZWNJ·ZWJ·LRM·RLM),
-    /// 줄·문단 구분자(U+2028·U+2029), U+202A~U+202E(양방향 내장·재정의), U+2060~U+2064(단어 결합자 등), U+2066~U+2069(양방향 격리), U+FEFF.
+    /// 줄·문단 구분자(U+2028·U+2029), U+202A~U+202E(양방향 내장·재정의), U+2060~U+206F(단어 결합자 · 양방향 격리 · 옛 서식 문자), U+FEFF.
     /// 단 이모지 시퀀스(가족·무지개 깃발 등) 안의 ZWJ(U+200D) 는 정상 글자로 본다 — 앞이 이모지(서로게이트 쌍의 뒷부분·U+FE0F·기호 블록)이고
-    /// 뒤가 이모지(서로게이트 쌍의 앞부분·기호 블록)일 때만. 글자 사이(pro{ZWJ}d)의 ZWJ 는 그대로 걸린다
+    /// 뒤가 이모지(서로게이트 쌍의 앞부분·기호 블록)일 때만. 글자 사이(pro{ZWJ}d)의 ZWJ 는 그대로 걸린다.
+    /// 빈칸처럼 보이는 글자·유니코드 태그 문자는 IsBlankLookingChar (McpHelpers.Remote.cs)
     /// </summary>
     public static bool IsInvisibleFormatChar(string text, int i)
     {
         var ch = text[i];
+        // 대부분의 글자(ASCII · 한글 음절 · 한자)는 여기서 끝난다 — 긴 메타데이터를 글자마다 검사하는 가져오기에서 느려지지 않게
+        if (ch < '\u00AD' || ch is > '\u3164' and < '\uD800') return false;
         if (ch == '\u200D')
         {
             static bool EmojiLike(char c) => c is >= '\u2600' and <= '\u27BF' or >= '\u2B00' and <= '\u2BFF';
@@ -324,7 +419,8 @@ public static class McpHelpers
             return !(prevOk && nextOk);
         }
         return ch is '\u00AD' or '\u061C' or '\u180E' or '\uFEFF' or '\u2028' or '\u2029'
-            or >= '\u200B' and <= '\u200F' or >= '\u202A' and <= '\u202E' or >= '\u2060' and <= '\u2064' or >= '\u2066' and <= '\u2069';
+            or >= '\u200B' and <= '\u200F' or >= '\u202A' and <= '\u202E' or >= '\u2060' and <= '\u206F'
+            || IsBlankLookingChar(text, i);
     }
 
     /// <summary>보이지 않거나 표시 순서를 바꾸는 문자: 제어 문자(C0·DEL·C1, 탭·줄바꿈 포함)와 IsInvisibleFormatChar (이모지 시퀀스 안의 ZWJ 는 제외)</summary>
@@ -368,6 +464,11 @@ public static class McpHelpers
         return null;
     }
 
+    /// <summary>등록된 호스트의 주소 전부 (Address · 사설 IP · 공인 IP). 읽기 전용 자동 승인에서 ping · dig 등의 대상으로 받는 이름 (ReadOnlyCommands.NetTargetOk)</summary>
+    public static List<string> HostAddresses(IEnumerable<HostEntry> hosts) =>
+        hosts.SelectMany(h => new[] { h.Address, h.PrivateIp, h.PublicIp }).Where(a => !string.IsNullOrWhiteSpace(a)).Select(a => a!.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+
     /// <summary>
     /// send_to_terminal 을 승인 없이 입력해도 되는가. 모두 만족할 때만:
     ///  - 사용자가 '읽기 전용 명령은 승인 없이 실행'(AutoApproveReadOnly) 을 켰다
@@ -380,11 +481,13 @@ public static class McpHelpers
     ///    비ASCII 바이트는 readline convert-meta 로 M-. 같은 편집 명령이 될 수 있다
     ///  - OS 가 Windows 로 보이거나 OS 를 모르는 SSH 대상이 아니다 (windowsHost — 호출부는 ShellNotKnownSh 로 넘김) —
     ///    셸이 cmd/PowerShell 일 수 있어 sh 기준 판정이 맞지 않는다
+    ///  - 비밀 값으로 표시한 입력 · 비밀번호 질문이 보이는 화면 · 다른 서버 안에 들어간 터미널이 아니다 (mustAsk) —
+    ///    기록에서 가리는 입력은 사용자가 꼭 봐야 하고, 다른 서버의 셸은 탭의 서버로 판정할 수 없다
     /// </summary>
     public static bool CanAutoApproveTerminalInput(bool settingOn, string text, bool pressEnter, bool atPrompt, Func<string, bool> isReadOnly,
-        bool localTerminal = false, bool windowsHost = false)
+        bool localTerminal = false, bool windowsHost = false, bool mustAsk = false)
     {
-        if (!settingOn || localTerminal || windowsHost || !atPrompt || !pressEnter) return false;
+        if (mustAsk || !settingOn || localTerminal || windowsHost || !atPrompt || !pressEnter) return false;
         // 끝의 줄바꿈 하나는 Enter 와 같으니 떼고 본다 (그 안에 줄바꿈이 더 있으면 여러 줄이라 아래 검사에서 걸린다)
         var line = StripOneTrailingNewline(text);
         return line.Trim().Length > 0 && IsPrintableAscii(line) && isReadOnly(line);
@@ -449,7 +552,7 @@ public static class McpHelpers
     {
         if (string.IsNullOrWhiteSpace(dir)) return false;
         string d;
-        try { d = Path.GetFullPath(dir); }
+        try { d = RawPath.Long(dir); }
         catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { return false; }
         var dFinal = FinalPath(d);
         return PathIsUnder(full, d) || PathIsUnder(final, d) || PathIsUnder(full, dFinal) || PathIsUnder(final, dFinal);
@@ -508,16 +611,19 @@ public static class McpHelpers
             return $"클라우드 자격 증명 경로의 파일은 {verb} 수 없습니다.";
         if (SettingsStore.Current.CloudPaths?.Values is { } cloudPaths)
             foreach (var cp in cloudPaths)
-                if (!string.IsNullOrWhiteSpace(cp) && PathIsUnderAny(full, final, cp.Trim()))
+                if (!string.IsNullOrWhiteSpace(cp) && PathIsUnderAny(full, final, cp))
                     return $"클라우드 자격 증명 경로의 파일은 {verb} 수 없습니다.";
         if (KubeFileGuard.IsCustomOciSecretPath(full, final))
             return $"클라우드 자격 증명 경로의 파일은 {verb} 수 없습니다.";
 
         foreach (var p in new[] { full, final })
         {
-            var name = Path.GetFileName(p).TrimEnd('.', ' ').ToLowerInvariant();
+            var name = Path.GetFileName(p.TrimEnd()).TrimEnd('.', ' ').ToLowerInvariant();
             if ((name.StartsWith("id_", StringComparison.Ordinal) && !name.EndsWith(".pub", StringComparison.Ordinal)) ||
                 name is ".git-credentials" or ".netrc" or "_netrc" or ".vault-token" or ".npmrc" or ".pypirc" or ".pgpass" or ".my.cnf" or "credentials.tfrc.json" ||
+                // Claude Code 로그인 · 셸/PowerShell/DB 클라이언트 기록 (명령줄에 친 비밀번호가 남는다 — IsSensitiveRemotePath 와 같은 이름)
+                name is ".credentials.json" or ".claude.json" or ".bash_history" or ".zsh_history" or ".sh_history" or ".ash_history" or
+                    ".mysql_history" or ".psql_history" or ".rediscli_history" or ".python_history" or ".node_repl_history" or "consolehost_history.txt" ||
                 name.EndsWith(".ppk", StringComparison.Ordinal) || name.EndsWith(".pem", StringComparison.Ordinal) ||
                 name.EndsWith(".key", StringComparison.Ordinal) || name.EndsWith(".pfx", StringComparison.Ordinal) ||
                 name.EndsWith(".p12", StringComparison.Ordinal) || name.EndsWith(".kdbx", StringComparison.Ordinal) ||
@@ -537,7 +643,7 @@ public static class McpHelpers
     {
         // 장치 경로(\\?\, \\.\, \??\)와 이 PC 를 가리키는 UNC(\\localhost\c$ 등)는 받지 않는다 — 문자열 비교를 돌아가는 우회로가 된다.
         // 다른 서버의 일반 공유(네트워크 드라이브)는 허용
-        var trimmed = localPath.Trim();
+        var trimmed = localPath.Trim();   // 앞부분의 모양을 볼 때만 — 링크와 폴더는 실제로 여는 localPath 로 본다
         if (IsDevicePathPrefix(trimmed))
             return "장치 경로는 업로드할 수 없습니다. 드라이브 경로(C:\\...)나 일반 네트워크 공유 경로를 쓰세요.";
         if (IsLocalOrAdminUnc(trimmed))
@@ -545,19 +651,22 @@ public static class McpHelpers
         // 드라이브 문자 뒤의 ':' 는 대체 데이터 스트림(file.txt:stream) — 이름 검사를 돌아갈 수 있어 거부
         if (trimmed.Length > 2 && trimmed.IndexOf(':', 2) >= 0) return "잘못된 경로입니다.";
         string full;
-        try { full = Path.GetFullPath(trimmed); }
+        try { full = RawPath.Long(localPath); }
         catch { return "잘못된 경로입니다."; }
         if (IsLocalOrAdminUnc(full))
             return "이 PC 를 가리키는 네트워크 경로나 관리 공유($)는 업로드할 수 없습니다. 드라이브 경로(C:\\...)를 쓰세요.";
-        // 실제 경로: 8.3 짧은 이름(ABCDEF~1)·심볼릭 링크·정션을 풀어 최종 경로로 비교한다. 파일이 없으면 GetFullPath 값
+        // 실제 경로: 8.3 짧은 이름(ABCDEF~1)·심볼릭 링크·정션을 풀어 최종 경로로 비교한다. 파일이 없으면 full 그대로
         var final = FinalPath(full);
         if (IsLocalOrAdminUnc(final))
             return "이 PC 를 가리키는 네트워크 경로나 관리 공유($)로 이어지는 링크는 업로드할 수 없습니다.";
+        if (IsDevicePathPrefix(final)) return "어디로 이어지는지 알 수 없는 링크 아래의 파일은 업로드할 수 없습니다.";
         if (PathIsUnderAny(full, final, dataDir)) return "Nubis 데이터 폴더(계정·Vault·설정)의 파일은 업로드할 수 없습니다.";
         // 계정별 프로필을 쓰면 dataDir 은 users\<계정> 이고, 공통 폴더(login.json, 다른 계정의 users\**)는 따로 막는다
         if (rootDir != null && PathIsUnderAny(full, final, rootDir)) return "Nubis 데이터 폴더(로그인 설정·계정별 프로필)의 파일은 업로드할 수 없습니다.";
         if (PathIsUnderAny(full, final, ClaudeGuard.LegacyDataDir)) return "이전 Nubis 데이터 폴더(계정·설정)의 파일은 업로드할 수 없습니다.";
         if (PathIsUnderAny(full, final, ClaudeGuard.TempDataDir)) return "Nubis 임시 폴더(편집·전송 중인 파일)의 파일은 업로드할 수 없습니다.";
+        // %LOCALAPPDATA%\Nubis — 복호화한 임시 kubeconfig(k8s-run)·WebView2 캐시
+        if (PathIsUnderAny(full, final, AppPaths.LocalDir)) return "Nubis 로컬 폴더(임시 kubeconfig·캐시)의 파일은 업로드할 수 없습니다.";
         return BlockedLocalCredentialReason(full, final, sshDir: null, allowSshDir: false, allowKubeDir: false, verb: "업로드할");
     }
 
@@ -616,9 +725,11 @@ public static class McpHelpers
     /// <summary>
     /// 있는 파일·폴더의 최종 경로 (GetFinalPathNameByHandle: 8.3 짧은 이름·심볼릭 링크·정션을 푼 실제 경로).
     /// \\?\C:\... 는 C:\..., \\?\UNC\srv\share 는 \\srv\share 로 돌려준다. 열 수 없으면(없는 경로 등) 받은 경로 그대로.
+    /// 로컬 링크가 네트워크로 이어지면(어디로 가는지 모르면 장치 경로) 열지 않고 그 네트워크 경로를 돌려준다 — 여는 순간 그 서버로 NTLM 인증이 가므로 (NetworkLinkGuard)
     /// </summary>
     internal static string FinalPath(string fullPath)
     {
+        if (NetworkLinkGuard.TargetOrUnknown(fullPath) is { } network) return network;
         try
         {
             using var h = CreateFileW(fullPath, 0, 7 /* 읽기·쓰기·삭제 공유 */, IntPtr.Zero, 3 /* OPEN_EXISTING */,
@@ -750,7 +861,11 @@ public static class McpHelpers
     /// UTF-8 바이트 조각을 글자로. 파일 중간에서 잘린 조각이면(cutStart: 앞이 잘림, cutEnd: 뒤가 잘림) 경계에서 반쯤 잘린 글자를 버린다
     /// (끝 읽기가 한글 글자 중간에서 시작해 맨 앞에 깨진 글자 '�' 가 나오던 문제)
     /// </summary>
-    public static string DecodeUtf8Slice(ReadOnlySpan<byte> data, bool cutStart, bool cutEnd)
+    public static string DecodeUtf8Slice(ReadOnlySpan<byte> data, bool cutStart, bool cutEnd) =>
+        System.Text.Encoding.UTF8.GetString(TrimUtf8Slice(data, cutStart, cutEnd));
+
+    /// <summary>DecodeUtf8Slice 가 실제로 글자로 바꾸는 부분 — 잘린 경계의 반쪽 글자를 뺀 바이트</summary>
+    internal static ReadOnlySpan<byte> TrimUtf8Slice(ReadOnlySpan<byte> data, bool cutStart, bool cutEnd)
     {
         if (cutStart)
         {
@@ -768,7 +883,7 @@ public static class McpHelpers
             var need = lead >= 0xF0 ? 4 : lead >= 0xE0 ? 3 : lead >= 0xC0 ? 2 : 1;
             if (need > 1 && data.Length - i < need) data = data[..i];
         }
-        return System.Text.Encoding.UTF8.GetString(data);
+        return data;
     }
 
     /// <summary>
@@ -783,12 +898,14 @@ public static class McpHelpers
     {
         var raw = path.Replace('\\', '/').Trim();
         var rawSegs = raw.Split('/');
+        // /sys 의 장치 폴더 이름에는 PCI 주소가 들어간다 (/sys/devices/pci0000:00/0000:00:05.0/net/eth0/…) — ':' 는 Windows 경로의 대체 스트림 · 장치 이름일 때만 의심한다
+        var sysfs = path.StartsWith("/sys/", StringComparison.Ordinal) && Array.IndexOf(rawSegs, "..") < 0;
         var strippedSegs = new string[rawSegs.Length];
         for (var i = 0; i < rawSegs.Length; i++)
         {
             var seg = rawSegs[i];
             if (Regex.IsMatch(seg, @"~\d")) return true;
-            if (seg.Contains(':') && !(i == 0 && seg.Length == 2 && char.IsAsciiLetter(seg[0]) && seg[1] == ':')) return true;
+            if (seg.Contains(':') && !sysfs && !(i == 0 && seg.Length == 2 && char.IsAsciiLetter(seg[0]) && seg[1] == ':')) return true;
             strippedSegs[i] = seg is "." or ".." ? seg : seg.TrimEnd('.', ' ');
         }
         var stripped = string.Join("/", strippedSegs);

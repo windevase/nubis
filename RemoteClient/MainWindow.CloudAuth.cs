@@ -59,8 +59,8 @@ public partial class MainWindow
         section.NotifyPath();
         section.Message = path == null
             ? L.T("기본 경로로 되돌렸습니다. 프로필 추가·동기화부터 적용됩니다.")
-            // GCP(gcloud auth application-default login)·Tencent(tccli configure)의 로그인 버튼은 항상 CLI 기본 위치에 쓴다
-            : section.Provider is CloudProvider.Gcp or CloudProvider.Tencent
+            // GCP(gcloud auth application-default login)·Tencent(tccli configure)·OCI(oci session authenticate)의 로그인 버튼은 항상 CLI 기본 위치에 쓴다
+            : section.Provider is CloudProvider.Gcp or CloudProvider.Tencent or CloudProvider.Oci
                 ? L.T("경로를 바꿨습니다. 프로필 추가·동기화에만 적용됩니다. 로그인 버튼은 CLI 기본 위치에 저장합니다.")
                 : L.T("경로를 바꿨습니다. 프로필 추가·동기화와 로그인 버튼에 바로 적용됩니다.");
     }

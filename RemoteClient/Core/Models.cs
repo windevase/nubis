@@ -117,6 +117,8 @@ public sealed class HostEntry : INotifyPropertyChanged
     public string? CloudInstanceId { get; set; }
     public string? CloudState { get; set; }
     public string? CloudRegion { get; set; }
+    /// <summary>OCI 컴파트먼트 ID (동기화로 채움). 권한이 없어 조회하지 못한 컴파트먼트의 호스트를 지우지 않으려고 쓴다 — 다른 클라우드는 비어 있다</summary>
+    public string? CloudCompartment { get; set; }
     /// <summary>동기화로 받은 클라우드 이름. 사용자가 Label 을 이 값과 다르게 바꿨으면 동기화가 덮어쓰지 않는다</summary>
     public string? CloudName { get; set; }
     public string? Purpose { get; set; }
@@ -158,6 +160,11 @@ public sealed class HostEntry : INotifyPropertyChanged
     public string? PrivateIp { get; set; }
     /// <summary>공인 IP (EIP 등). 클라우드 동기화로 채워지고, 직접 등록한 호스트는 사용자가 입력</summary>
     public string? PublicIp { get; set; }
+    /// <summary>
+    /// 가져온 표에 적혀 있었지만 여러 서버가 함께 써서 접속에는 쓰지 않는 공인 IP (NAT · L4). 다시 가져올 때 사설 IP 가 겹치는 다른 곳의 서버와
+    /// 구별하는 데만 쓴다(ImportMerge) — 접속 주소로 쓰지 않는다. 주소 · 공인 IP 를 바꾸면 지운다 (포트 · 점프 서버만 바꾸면 남긴다)
+    /// </summary>
+    public string? SharedPublicIp { get; set; }
     /// <summary>접속할 때 공인 IP 사용 (공인 IP 가 있을 때만)</summary>
     public bool UsePublicIp { get; set; }
     /// <summary>
@@ -347,12 +354,24 @@ public sealed class HostEntry : INotifyPropertyChanged
         return port is >= 1 and <= 65535 ? port : DefaultPort(p);
     }
 
-    /// <summary>접속 대상(주소·포트)이 바뀔 때 이전 서버에서 알아낸 OS 판별 값과 탐색 기록을 지운다. 클라우드 호스트의 Os 는 유지한다.</summary>
-    public void ResetDetectedOsOnTargetChange()
+    /// <summary>접속 대상(주소·포트)이 바뀔 때 이전 서버에서 알아낸 OS 판별 값과 탐색 기록, 가져온 표의 공유 공인 IP 를 지운다. 클라우드 호스트의 Os 는 유지한다.</summary>
+    public void ResetDetectedOsOnTargetChange() => ResetDetectedOs(keepSharedPublicIp: false);
+
+    /// <summary>〃 — 바꾸기 전의 주소 · 공인 IP 와 비교해, 포트 · 점프 서버 · 종류만 바뀌었으면 공유 공인 IP(어느 지점의 서버인지)는 남긴다</summary>
+    public void ResetDetectedOsOnTargetChange(string prevAddress, string? prevPublicIp) =>
+        ResetDetectedOs(SameAddresses(prevAddress, prevPublicIp));
+
+    /// <summary>주소 · 공인 IP 가 그대로인가 (대소문자 무시, 빈 공인 IP 는 없는 것과 같음)</summary>
+    internal bool SameAddresses(string address, string? publicIp) =>
+        string.Equals(Address, address, StringComparison.OrdinalIgnoreCase)
+        && string.Equals(PublicIp ?? "", publicIp ?? "", StringComparison.OrdinalIgnoreCase);
+
+    private void ResetDetectedOs(bool keepSharedPublicIp)
     {
         SshBannerOs = null;
         OsDistro = null;
         if (!IsCloud) Os = null;
+        if (!keepSharedPublicIp) SharedPublicIp = null;
         SshServerOs.ForgetProbes(Id);
     }
 
@@ -479,8 +498,10 @@ public sealed class HostGroup : INotifyPropertyChanged
     public bool IsCollapsed
     {
         get => _isCollapsed;
-        set { _isCollapsed = value; OnChanged(); OnChanged(nameof(Chevron)); }
+        set { _isCollapsed = value; OnChanged(); OnChanged(nameof(Chevron)); OnChanged(nameof(AccessibleName)); }
     }
+    /// <summary>화면 읽기 프로그램용 이름 (이름 · 호스트 수 · 접힘 상태)</summary>
+    public string AccessibleName => IsCollapsed ? L.F("{0} 그룹, 호스트 {1}개, 접힘", Name, Hosts.Count) : L.F("{0} 그룹, 호스트 {1}개, 펼침", Name, Hosts.Count);
     public string Chevron => IsCollapsed ? "" : "";
 
     public event PropertyChangedEventHandler? PropertyChanged;
@@ -497,6 +518,8 @@ public sealed class HostGroup : INotifyPropertyChanged
 public sealed class CardRow : INotifyPropertyChanged
 {
     public required List<HostEntry> Hosts { get; init; }
+    /// <summary>이 줄이 속한 그룹(HostGroup.Key) — 같은 호스트가 즐겨찾기·최근 접속과 원래 그룹에 함께 있어도 구별한다</summary>
+    public string GroupKey { get; init; } = "";
 
     event PropertyChangedEventHandler? INotifyPropertyChanged.PropertyChanged { add { } remove { } }
 }

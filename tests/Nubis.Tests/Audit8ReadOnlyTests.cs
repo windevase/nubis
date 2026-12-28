@@ -101,7 +101,7 @@ public class Audit8ReadOnlyTests
 
     [Theory]
     [InlineData("podman ps -a")]
-    [InlineData("podman ps --format json")]
+    [InlineData("podman ps --format '{{.Names}}'")]
     [InlineData("podman logs --tail 50 web")]
     [InlineData("docker ps --filter status=running")]
     [InlineData("docker logs --since 1h web")]
@@ -110,21 +110,21 @@ public class Audit8ReadOnlyTests
     // ---------------------------------------------------------------- 5. dnf/yum
 
     [Theory]
-    [InlineData("dnf list --seto=pluginpath=/tmp/x")]
-    [InlineData("dnf list --set=pluginpath=/tmp/x")]
-    [InlineData("dnf list --setopt=pluginpath=/tmp/x")]
-    [InlineData("dnf list -qc /tmp/evil.conf")]
-    [InlineData("yum list -c /tmp/evil.conf")]
-    [InlineData("dnf list -cq /tmp/evil.conf")]
-    [InlineData("dnf list --conf=/tmp/evil.conf")]
-    [InlineData("dnf list --debugsolver")]
+    [InlineData("dnf -C list --seto=pluginpath=/tmp/x")]
+    [InlineData("dnf -C list --set=pluginpath=/tmp/x")]
+    [InlineData("dnf -C list --setopt=pluginpath=/tmp/x")]
+    [InlineData("dnf -C list -qc /tmp/evil.conf")]
+    [InlineData("yum -C list -c /tmp/evil.conf")]
+    [InlineData("dnf -C list -cq /tmp/evil.conf")]
+    [InlineData("dnf -C list --conf=/tmp/evil.conf")]
+    [InlineData("dnf -C list --debugsolver")]
     public void dnf_설정_옵션_약어와_묶음은_거부(string cmd) => Assert.False(Sh(cmd));
 
     [Theory]
-    [InlineData("dnf -q info nginx")]
+    [InlineData("dnf -C -q info nginx")]
     [InlineData("dnf list installed")]
     [InlineData("yum -C list")]
-    [InlineData("yum list --showduplicates kernel")]
+    [InlineData("yum -C list --showduplicates kernel")]
     public void dnf_정상_조회는_허용(string cmd) => Assert.True(Sh(cmd));
 
     // ---------------------------------------------------------------- 6. base64 -o

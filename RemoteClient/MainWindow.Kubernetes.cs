@@ -167,23 +167,41 @@ public partial class MainWindow
     private void OnK8sImport(object sender, RoutedEventArgs e)
     {
         if (KubeconfigImportDialog.Ask(this) is not { Count: > 0 } list) return;
+        // 이미 있는 클러스터의 인증 갱신(같은 Id)은 추가가 아니라 갱신으로 센다
+        var refreshed = list.Count(c => K8sStore.Get(c.Id) != null);
         var (added, error) = AddK8sClusters(list);
         if (error != null) Dialog.Show(this, L.F("저장 실패: {0}", error), "Kubernetes", MessageBoxButton.OK, MessageBoxImage.Error);
         RefreshK8s();
-        if (added > 0) FlashHostStatus(L.F("클러스터 {0}개를 추가했습니다", added), ToastKind.Success);
+        if (added > 0)
+        {
+            if (error != null) refreshed = Math.Min(refreshed, added);
+            if (refreshed == 0) FlashHostStatus(L.F("클러스터 {0}개를 추가했습니다", added), ToastKind.Success);
+            else if (refreshed == added) FlashHostStatus(L.F("클러스터 {0}개의 인증을 갱신했습니다", refreshed), ToastKind.Success);
+            else FlashHostStatus(L.F("클러스터 {0}개를 추가하고 {1}개의 인증을 갱신했습니다", added - refreshed, refreshed), ToastKind.Success);
+        }
     }
 
     /// <summary>
-    /// 가져온 클러스터를 저장한다 (UI 가져오기 · MCP import_k8s_clusters 공용). 하나씩 저장하다 실패하면 멈추고 (추가한 수, 오류)를 돌려준다
+    /// 가져온 클러스터를 저장한다 (UI 가져오기 · MCP import_k8s_clusters 공용). 사본 목록에 모아 한 번에 저장한다 —
+    /// 하나씩 저장하면 매번 전체 목록 직렬화·DPAPI·파일 쓰기가 UI 스레드에서 돌아 context 가 많으면 멈춘다. 전부 저장되거나 하나도 저장되지 않는다
+    /// (같은 Id 는 바꾸고, 없으면 추가). (저장한 수, 오류)를 돌려준다
     /// </summary>
     private (int Added, string? Error) AddK8sClusters(IEnumerable<K8sCluster> list)
     {
         var added = 0;
         string? error = null;
-        foreach (var c in list)
+        var items = list.ToList();
+        if (items.Count > 0)
         {
-            try { K8sStore.Upsert(c); added++; }
-            catch (Exception ex) { error = ex.Message; break; }
+            var all = K8sStore.All();
+            foreach (var c in items)
+            {
+                var index = all.FindIndex(x => x.Id == c.Id);
+                if (index >= 0) all[index] = c;
+                else all.Add(c);
+            }
+            try { K8sStore.ReplaceAll(all); added = items.Count; }
+            catch (Exception ex) { error = ex.Message; }
         }
         RefreshK8sIfVisible();
         return (added, error);
@@ -433,10 +451,11 @@ public partial class MainWindow
     /// <summary>auth can-i list pods 결과 해석: (권한 있음, 확인 못 함). 시간 초과이거나 출력이 yes/no 가 아니면(오류 메시지 등) 확인 못 함</summary>
     internal static (bool Allowed, bool Unknown) ParseCanI(Kubectl.Result r)
     {
-        var text = r.Output.Trim();
         if (r.TimedOut) return (false, true);
+        // 첫 줄만 본다. kubectl 은 거부 사유가 있으면 "no - requires one of [...] permission(s)." 처럼 사유를 붙인다 (GKE · AKS 등)
+        var text = r.Output.Trim().Split('\n')[0].Trim();
         if (text.Equals("yes", StringComparison.OrdinalIgnoreCase)) return (true, false);
-        if (text.Equals("no", StringComparison.OrdinalIgnoreCase)) return (false, false);
+        if (text.Equals("no", StringComparison.OrdinalIgnoreCase) || text.StartsWith("no - ", StringComparison.OrdinalIgnoreCase)) return (false, false);
         return (false, true);
     }
 

@@ -51,8 +51,13 @@ public static class CloudStore
             p.MissCounts ??= new();
         }
         LoadFailed = failed;
+        Saved.Remember(FilePath, Secrets(profiles));
         return profiles;
     }
+
+    // 지운 기본 비밀번호를 .bak 에서도 지우기 위한 기록
+    private static readonly SavedSecrets Saved = new();
+    private static IEnumerable<(Guid, string?)> Secrets(IEnumerable<CloudProfile> profiles) => profiles.Select(p => (p.Id, p.ProtectedDefaultPassword));
 
     public static void Save(IEnumerable<CloudProfile> profiles)
     {
@@ -60,6 +65,7 @@ public static class CloudStore
         if (!SafeFile.EnsureOriginalPreserved(FilePath))
             throw new IOException(SafeFile.BlockedSaveMessage(FilePath, L.T("cloud_profiles.json 을 읽지 못했고 원본 사본도 만들지 못해, 덮어쓰지 않도록 저장하지 않았습니다. 파일을 복구하거나 다른 곳으로 옮긴 뒤 Nubis 를 다시 시작하세요.")));
         SafeFile.WriteProtected(FilePath, JsonSerializer.Serialize(profiles, Options));
+        Saved.AfterSave(FilePath, Secrets(profiles));
         LoadFailed = false;   // 저장했으면 지금 목록이 원본이다 (읽지 못한 원본은 .corrupt 사본에 있다)
     }
 }
@@ -75,7 +81,28 @@ public static class CloudSync
     public static (int added, int updated, int removed) ApplyResult(CloudProfile p, CloudFetchResult result, List<HostEntry> hosts,
         ICollection<HostEntry>? removedHosts = null) =>
         Apply(p, result.Items, hosts, removeMissing: !result.HasUnexpectedErrors, removedHosts: removedHosts,
-            protectedRegions: result.DeniedRegions, missGrace: SyncMissGrace);
+            protectedRegions: result.DeniedRegions, missGrace: SyncMissGrace, protectedCompartments: result.DeniedCompartments);
+
+    /// <summary>호스트의 접속 주소 비교용 키 (사설 주소 + 공인 IP) — 동기화로 어느 쪽이 바뀌었는지 센다</summary>
+    internal static string AddressKey(HostEntry h) => h.Address + "|" + h.PublicIp;
+
+    /// <summary>
+    /// 이번 조회 결과 중 주소(사설·공인)가 하나도 없어 Apply 가 새 호스트로 등록하지 못할 서버 수 (이미 호스트가 있거나 숨긴 인스턴스,
+    /// 중지 제외 설정의 중지 서버는 제외). 인스턴스는 보이지만 네트워크 조회 권한이 없을 때 "0대 · 변경 없음" 으로 보이는 것을 알리는 데 쓴다
+    /// </summary>
+    public static int CountUnaddressedNew(CloudProfile p, IEnumerable<CloudInstance> instances, IEnumerable<HostEntry> hosts)
+    {
+        var known = new HashSet<string>(hosts.Where(h => h.CloudProfileId == p.Id && h.CloudInstanceId != null).Select(h => h.CloudInstanceId!), StringComparer.Ordinal);
+        var counted = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var i in instances)
+        {
+            if (i.InstanceId.Length == 0 || i.PrivateIp.Length > 0 || i.PublicIp.Length > 0) continue;
+            if (known.Contains(i.InstanceId) || p.HiddenInstances.Contains(i.InstanceId)) continue;
+            if (!p.IncludeStopped && !i.IsRunning) continue;
+            counted.Add(i.InstanceId);
+        }
+        return counted.Count;
+    }
 
     /// <summary>실제 동기화(ApplyResult)에서 호스트·숨긴 인스턴스를 지우기 전에 필요한 "빠짐없는 조회에서 연속으로 안 보인" 횟수</summary>
     public const int SyncMissGrace = 2;
@@ -88,7 +115,7 @@ public static class CloudSync
     /// </summary>
     public static (int added, int updated, int removed) Apply(CloudProfile p, List<CloudInstance> instances, List<HostEntry> hosts,
         bool removeMissing = true, ICollection<HostEntry>? removedHosts = null, IReadOnlyCollection<string>? protectedRegions = null,
-        int missGrace = 1)
+        int missGrace = 1, IReadOnlyCollection<string>? protectedCompartments = null)
     {
         // 이번 조회에 보인 인스턴스는 (부분 조회여도) 존재하는 것이므로 연속 미확인 횟수를 지운다
         var present = new HashSet<string>(instances.Select(i => i.InstanceId).Where(id => id.Length > 0), StringComparer.Ordinal);
@@ -119,9 +146,18 @@ public static class CloudSync
         // 숨긴 인스턴스는 인스턴스마다 목록을 훑지 않게 집합으로 (숨긴 수 × 인스턴스 수 → 인스턴스 수)
         var hidden = new HashSet<string>(p.HiddenInstances, StringComparer.Ordinal);
 
-        foreach (var inst in instances)
+        foreach (var raw in instances)
         {
-            if (inst.InstanceId.Length == 0) continue;
+            if (raw.InstanceId.Length == 0) continue;
+            // 이름·태그·상태·리전·OS 는 클라우드 계정 사용자가 정하는 값 — 줄바꿈·양방향 문자 등을 정리해 저장 (프롬프트 인젝션·이름 위장 방지)
+            var inst = raw with
+            {
+                Name = CloudText.Clean(raw.Name, CloudText.MaxName),
+                Purpose = CloudText.Clean(raw.Purpose),
+                State = CloudText.Clean(raw.State),
+                Region = CloudText.Clean(raw.Region),
+                Os = CloudText.Clean(raw.Os),
+            };
             if (hidden.Contains(inst.InstanceId)) continue;
             if (!processed.Add(inst.InstanceId)) continue;
             // "중지된 서버 제외" 여도 이미 있는 호스트는 지우지 않는다 (호스트별 설정 유지, 목록에서만 숨김). 새로 추가하지는 않는다
@@ -157,7 +193,8 @@ public static class CloudSync
                     Protocol = inst.IsWindows ? Protocol.Rdp : Protocol.Ssh,
                     Port = inst.IsWindows ? p.EffectiveRdpPort : p.EffectiveSshPort,
                 };
-                h.UsePublicIp = p.UsePublicIp && inst.PublicIp.Length > 0;   // 새 호스트는 프로필 기본값을 따름
+                // 새 호스트는 프로필 기본값을 따름. 공인 IP 가 지금 없어도(중지·EIP 미연결) 기본값을 저장한다 — 나중에 공인 IP 가 생기면 그대로 공인으로 접속하고, 그동안은 EffectiveAddress 가 사설로 떨어진다
+                h.UsePublicIp = p.UsePublicIp;
                 hosts.Add(h);
                 existing[inst.InstanceId] = h;
                 added++;
@@ -165,7 +202,7 @@ public static class CloudSync
             else
             {
                 // 사설/공인 IP 를 처음 저장하는 경우(이전 버전에서 동기화된 호스트)엔 프로필 기본값으로
-                if (h.PrivateIp == null && h.PublicIp == null) h.UsePublicIp = p.UsePublicIp && inst.PublicIp.Length > 0;
+                if (h.PrivateIp == null && h.PublicIp == null) h.UsePublicIp = p.UsePublicIp;
                 updated++;
             }
 
@@ -174,7 +211,10 @@ public static class CloudSync
             h.CloudName = inst.Name;
             // 새 호스트: 프로필 기본 Vault 는 접속 때 적용되므로 여기서 따로 넣지 않는다
             if (h.Address != address) h.SshBannerOs = null;   // 주소가 바뀌면 다음 접속 때 다시 판별
-            // OsDistro(접속해 알아낸 배포판)는 동기화가 덮어쓰지 않는다 — 같은 인스턴스라 주소가 바뀌어도 OS 는 같다 (로고에만 쓰는 값).
+            // 접속하던 주소가 바뀌면 이번 실행에서 리눅스로 본 기록도 버린다 — 새 주소에서 같은 배너를 받으면 확인 없이 이어지지 않게 (OsDistro 는 유지)
+            if (h.Address != address || !string.IsNullOrEmpty(h.PublicIp) && h.PublicIp != inst.PublicIp) SshServerOs.ForgetProbes(h.Id);
+            // OsDistro(접속해 알아낸 배포판)는 동기화가 덮어쓰지 않는다 — 같은 인스턴스라 주소가 바뀌어도 OS 는 같다.
+            // 로고뿐 아니라 ps -e 자동 승인의 근거이기도 하므로(ServerOsKind.IsConfirmedLinux) 지우는 조건을 느슨하게 하지 않는다.
             // 다만 클라우드가 주는 OS 가 다른 종류로 바뀌었으면(Tencent "시스템 재설치" 등 같은 인스턴스에 OS 를 새로 깜) 지워 다음 접속 때 다시 읽는다
             if (ServerOsKind.CloudOsReplaced(h.Os, inst.Os))
             {
@@ -188,6 +228,7 @@ public static class CloudSync
             h.Purpose = inst.Purpose;
             h.CloudState = inst.State;
             h.CloudRegion = inst.Region;
+            if (inst.Compartment.Length > 0) h.CloudCompartment = inst.Compartment;
             h.Os = inst.Os;
         }
 
@@ -200,10 +241,16 @@ public static class CloudSync
         // 넓게 맞으면 지우지 않는 쪽이라 안전하다
         bool IsProtected(HostEntry h) => denied != null && (string.IsNullOrEmpty(h.CloudRegion) || denied.Contains(h.CloudRegion) ||
                                                             denied.Any(r => h.CloudRegion.StartsWith(r + "-", StringComparison.OrdinalIgnoreCase)));
+        // OCI: 권한이 없어 조회하지 못한 컴파트먼트의 호스트(와 컴파트먼트를 아직 모르는 호스트)도 이번에 보지 못한 것이므로 남긴다
+        var deniedCompartments = protectedCompartments is { Count: > 0 }
+            ? new HashSet<string>(protectedCompartments, StringComparer.Ordinal)
+            : null;
+        bool IsProtectedCompartment(HostEntry h) => deniedCompartments != null &&
+                                                    (string.IsNullOrEmpty(h.CloudCompartment) || deniedCompartments.Contains(h.CloudCompartment));
         var removed = removeMissing
             ? hosts.RemoveAll(h =>
             {
-                if (h.CloudProfileId != p.Id || IsProtected(h)) return false;
+                if (h.CloudProfileId != p.Id || IsProtected(h) || IsProtectedCompartment(h)) return false;
                 if (h.CloudInstanceId != null && seen.Contains(h.CloudInstanceId) && !duplicates.Contains(h)) return false;
                 // 조회 결과에 아예 없는 서버는 연속으로 안 보였을 때만 지운다 — 목록 API 가 잠깐 빠뜨린 경우 보호.
                 // 중복 호스트·ID 없는 옛 호스트·결과에는 있지만 숨긴 인스턴스의 호스트는 사라진 것이 아니므로 바로 지운다
@@ -217,7 +264,7 @@ public static class CloudSync
         // 숨긴 인스턴스 목록 정리: 빠짐없이 조회된 경우에만, 클라우드에서 없어진(종료된) 인스턴스 ID 를 뺀다 (목록이 계속 커지지 않게).
         // 인스턴스 ID 는 다시 쓰이지 않으므로 지워도 숨긴 서버가 다시 나타나지 않는다.
         // 잠깐 빠진 것을 종료로 오인해 숨김이 풀리면 다음 동기화에 지운 서버가 다시 생기므로 호스트 삭제와 같은 연속 미확인 기준을 쓴다
-        if (removeMissing && denied == null && p.HiddenInstances.Count > 0)
+        if (removeMissing && denied == null && deniedCompartments == null && p.HiddenInstances.Count > 0)
         {
             p.HiddenInstances.RemoveAll(id => !present.Contains(id) && MissedEnough(id));
         }

@@ -129,6 +129,34 @@ public static class ServerOsKind
         return Linux;
     }
 
+    /// <summary>
+    /// 리눅스로 확인된 서버인가 — 로고 짐작(<see cref="FromDistro"/> · <see cref="FromCloudOs"/>)보다 엄격하다. 모르는 배포판 ID 는 아니라고 보고,
+    /// 클라우드의 "Linux/UNIX"(AWS) · "Linux"(Azure)는 FreeBSD 에도 붙으므로 배포판 이름이 있을 때만 믿는다. 저장된 배포판이 Linux 가 아니거나 모르는 것이면 아니고,
+    /// 클라우드 글이나 배너가 Linux 가 아니라고 해도(서로 어긋남 — OS 를 다시 깔았을 수 있다) 확인되지 않은 것이다.
+    /// 저장된 배포판만으로는 확인되지 않는다 — 배너에 OS 이름이 없는 OpenBSD 로 다시 깔면 옛 "ubuntu" 가 그대로 남는다
+    /// </summary>
+    /// <param name="bannerOs">배너 판별값 (<see cref="HostEntry.SshBannerOs"/>)</param>
+    /// <param name="seen">이번 실행에서 접속해 리눅스임을 직접 봤는가 (<see cref="SshServerOs.LinuxSeen"/>)</param>
+    public static bool IsConfirmedLinux(string? distro, string? cloudOs, string? bannerOs, bool seen)
+    {
+        bool Has(string s) => cloudOs?.Contains(s, StringComparison.OrdinalIgnoreCase) == true;
+        if (bannerOs == SshServerOs.Windows || Has("bsd") || Has("windows")) return false;
+        if (Tokens(distro).Length > 0)
+        {
+            if (!IsKnownLinux(distro)) return false;
+            if (seen) return true;
+        }
+        var kind = FromCloudOs(cloudOs);
+        return kind == Linux ? Has("tencentos") || Has("opencloudos") || Has("oracle linux") || Has("oracle-linux") : kind != null && kind != Windows;
+    }
+
+    /// <summary>앱이 아는 리눅스 배포판인가 (낱말 하나라도 표에 있고 Linux 가 아닌 OS 가 아님)</summary>
+    internal static bool IsKnownLinux(string? distro) => !IsNonLinux(distro) && Array.Exists(Tokens(distro), Known.ContainsKey);
+
+    /// <summary>배포판 낱말이 Linux 가 아닌 OS(FreeBSD 등)를 가리키는가. 모르면 false</summary>
+    private static bool IsNonLinux(string? distro) =>
+        Array.Exists(Tokens(distro), t => NonLinux.Contains(t) || t.Contains("bsd", StringComparison.Ordinal));
+
     private static string[] Tokens(string? distro) =>
         string.IsNullOrWhiteSpace(distro) ? Array.Empty<string>() : distro.Split(' ', StringSplitOptions.RemoveEmptyEntries);
 
@@ -167,25 +195,33 @@ public static class ServerOsKind
     public static bool CloudOsReplaced(string? oldOs, string? newOs) =>
         !string.IsNullOrWhiteSpace(oldOs) && !string.IsNullOrWhiteSpace(newOs) && FromCloudOs(oldOs) != FromCloudOs(newOs);
 
-    private static readonly Regex BannerDistroRx = new(@"\b(ubuntu|debian|raspbian|freebsd)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    private static readonly Regex BannerDistroRx = new(@"\b(ubuntu|debian|raspbian)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    // "FreeBSD-20240806" · "NetBSD_Secure_Shell-…" — _ 는 \b 로 끊기지 않는다
+    private static readonly Regex BannerNonLinuxRx = new("(?<![a-z0-9])(" + string.Join('|', NonLinux) + ")(?![a-z0-9])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     /// <summary>
     /// SSH 배너(예: "SSH-2.0-OpenSSH_8.9p1 Ubuntu-3ubuntu0.6")에 적힌 배포판 → 배포판 낱말. 없으면 null.
-    /// os-release 를 읽지 못하는 서버(제한 셸 · SFTP 없음)를 위한 짐작 — os-release 결과가 있으면 그것이 이긴다
+    /// os-release 를 읽지 못하는 서버(제한 셸 · SFTP 없음)를 위한 짐작 — os-release 결과가 있으면 그것이 이긴다 (Linux 가 아니라는 배너는 예외 — <see cref="ShouldStore"/> · <see cref="AgreesWithBanner"/>)
     /// </summary>
     public static string? FromBanner(string? serverVersion)
     {
         if (string.IsNullOrWhiteSpace(serverVersion)) return null;
-        var m = BannerDistroRx.Match(serverVersion);
+        var m = BannerNonLinuxRx.Match(serverVersion);
+        if (!m.Success) m = BannerDistroRx.Match(serverVersion);
         return m.Success ? m.Groups[1].Value.ToLowerInvariant() : null;
     }
 
     /// <summary>
     /// 접속해 알아낸 배포판을 저장할지: os-release 에서 읽은 값은 다르면 저장, 배너 짐작은 저장된 값이 없을 때만
-    /// (os-release 로 알아낸 "linuxmint ubuntu debian" 을 배너의 "ubuntu" 로 덮지 않게)
+    /// (os-release 로 알아낸 "linuxmint ubuntu debian" 을 배너의 "ubuntu" 로 덮지 않게).
+    /// 다만 저장된 값과 배너가 하나는 Linux, 하나는 아니라고 하면(FreeBSD 등) 저장된 값은 다시 깔기 전의 것이다 — 이 값은 ps -e 자동 승인의 근거라 남겨 두지 않는다
     /// </summary>
     public static bool ShouldStore(string? current, string? detected, bool fromOsRelease) =>
-        !string.IsNullOrEmpty(detected) && current != detected && (fromOsRelease || string.IsNullOrEmpty(current));
+        !string.IsNullOrEmpty(detected) && current != detected && (fromOsRelease || string.IsNullOrEmpty(current) || IsNonLinux(detected) != IsNonLinux(current));
+
+    /// <summary>os-release 에서 읽은 배포판이 배너와 어긋나지 않는가 — 배너는 FreeBSD 인데 Linux 배포판이 읽혔으면(SFTP 가 다른 루트를 보여 줌 등) 버린다</summary>
+    public static bool AgreesWithBanner(string distro, string? serverVersion) => !IsNonLinux(FromBanner(serverVersion)) || IsNonLinux(distro);
 
     /// <summary>호스트의 로고 종류 (우선순위는 클래스 설명). 모르면 null</summary>
     public static string? Resolve(string? distro, string? cloudOs, string? bannerOs)

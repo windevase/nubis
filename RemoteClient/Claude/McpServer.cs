@@ -24,7 +24,7 @@ public sealed record McpTool(string Name, string Description, object InputSchema
 /// <summary>이미지를 돌려주는 도구 결과 (MCP image content)</summary>
 public sealed record McpImage(byte[] Data, string MimeType, string Caption);
 
-public sealed class McpToolException(string message) : Exception(message);
+public sealed class McpToolException(string message, Exception? inner = null) : Exception(message, inner);
 
 /// <summary>
 /// 지금 처리 중인 MCP 요청의 취소 토큰. Claude 에서 Esc 등으로 요청을 취소하면(notifications/cancelled) 취소된다.
@@ -40,7 +40,7 @@ public static class McpRequest
 /// 최소 구현 MCP 서버 (Streamable HTTP, JSON 응답만 사용).
 /// 127.0.0.1 에서만 열고 Bearer 토큰으로 인증한다. Claude Code 가 --mcp-config 로 접속한다.
 /// </summary>
-public sealed class McpServer : IDisposable
+public sealed partial class McpServer : IDisposable
 {
     public const string ServerName = "nubis";
 
@@ -104,7 +104,9 @@ public sealed class McpServer : IDisposable
                 try { listener.Close(); } catch { }
             }
         }
-        _ = AcceptLoop();
+        // 스레드 풀에서 돌린다 — 생성자는 UI 스레드에서 불리므로 그대로 기다리면 수락이 WPF 컨텍스트로 이어져,
+        // UI 가 바쁜 동안 요청·취소 알림이 밀리고 재시작 뒤에야 받은 옛 요청에 새 세대가 찍힌다
+        _ = Task.Run(AcceptLoop);
     }
 
     /// <summary>initialize 의 protocolVersion 협상: 지원하는 버전이면 그대로, 아니면(없음·문자열 아님 포함) 지원하는 최신 버전</summary>
@@ -121,41 +123,6 @@ public sealed class McpServer : IDisposable
         var port = ((IPEndPoint)l.LocalEndpoint).Port;
         l.Stop();
         return port;
-    }
-
-    /// <summary>claude --mcp-config 에 넘길 설정 JSON 파일을 쓰고 경로를 반환</summary>
-    public string WriteClientConfig(string path)
-    {
-        var cfg = new Dictionary<string, object>
-        {
-            ["mcpServers"] = new Dictionary<string, object>
-            {
-                [ServerName] = new { type = "http", url = Url, headers = new Dictionary<string, string> { ["Authorization"] = $"Bearer {Token}" } },
-            },
-        };
-        File.WriteAllText(path, JsonSerializer.Serialize(cfg, new JsonSerializerOptions { WriteIndented = true }));
-        try
-        {
-            var fi = new FileInfo(path);
-            var sec = fi.GetAccessControl();
-            sec.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
-            var user = System.Security.Principal.WindowsIdentity.GetCurrent().User;
-            if (user != null)
-                sec.AddAccessRule(new System.Security.AccessControl.FileSystemAccessRule(
-                    user, System.Security.AccessControl.FileSystemRights.FullControl, System.Security.AccessControl.AccessControlType.Allow));
-            var system = new System.Security.Principal.SecurityIdentifier(System.Security.Principal.WellKnownSidType.LocalSystemSid, null);
-            sec.AddAccessRule(new System.Security.AccessControl.FileSystemAccessRule(
-                system, System.Security.AccessControl.FileSystemRights.FullControl, System.Security.AccessControl.AccessControlType.Allow));
-            fi.SetAccessControl(sec);
-        }
-        catch { }
-        return path;
-    }
-
-    /// <summary>앱 종료 때 토큰이 든 클라이언트 설정 파일을 지운다 (서버가 닫힌 뒤에는 쓸모없는 비밀 값)</summary>
-    public static void DeleteClientConfig(string path)
-    {
-        try { if (File.Exists(path)) File.Delete(path); } catch { }
     }
 
     private async Task AcceptLoop()
@@ -335,6 +302,10 @@ public sealed class McpServer : IDisposable
                 await WriteJson(res, ErrorReply(id, -32603, "Request cancelled"));
                 return;
             }
+            // 오래 걸리는 도구(승인 대기 포함)는 처리하는 동안 응답을 미리 열어 둔다 — 클라이언트가 끊겼는지 알 수 있게 (McpServer.KeepAlive.cs)
+            var responseStarted = false;
+            using var keepAliveStop = new CancellationTokenSource();
+            var keepAlive = method == "tools/call" ? KeepAliveAsync(res, cts, keepAliveStop.Token) : Task.FromResult(false);
             try
             {
                 var result = await Dispatch(method, p, cts.Token);
@@ -352,11 +323,14 @@ public sealed class McpServer : IDisposable
             }
             finally
             {
+                // 본문을 쓰기 전에 멈추고 기다린다 (같은 응답 스트림에 겹쳐 쓰지 않게)
+                keepAliveStop.Cancel();
+                responseStarted = await keepAlive;
                 lock (_inflightLock)
                     _inflight.TryRemove(new KeyValuePair<string, CancellationTokenSource>(key, cts));
             }
 
-            await WriteJson(res, reply);
+            await WriteJson(res, reply, responseStarted);
         }
         catch (Exception ex)
         {
@@ -401,11 +375,15 @@ public sealed class McpServer : IDisposable
     private static object ErrorReply(JsonElement? id, int code, string message) =>
         new { jsonrpc = "2.0", id, error = new { code, message } };
 
-    private static async Task WriteJson(HttpListenerResponse res, object reply)
+    /// <param name="started">KeepAliveAsync 가 이미 응답을 열었는가 — 헤더는 보냈으므로 본문만 이어 쓴다</param>
+    private static async Task WriteJson(HttpListenerResponse res, object reply, bool started = false)
     {
         var bytes = JsonSerializer.SerializeToUtf8Bytes(reply);
-        res.ContentType = "application/json";
-        res.ContentLength64 = bytes.Length;
+        if (!started)
+        {
+            res.ContentType = "application/json";
+            res.ContentLength64 = bytes.Length;
+        }
         await res.OutputStream.WriteAsync(bytes);
     }
 
@@ -465,6 +443,9 @@ public sealed class McpServer : IDisposable
             {
                 try { cts.Cancel(); } catch (ObjectDisposedException) { }
             }
+            // 새 claude 도 요청 번호를 0 부터 매긴다 — 취소를 바로 따르지 않는 옛 요청이 남아 있으면 같은 번호의 새 요청이
+            // "Duplicate in-flight request id" 로 거부되므로 목록에서도 뺀다 (옛 요청이 끝날 때의 제거는 id+토큰 쌍이라 새 요청을 건드리지 않는다)
+            _inflight.Clear();
         }
     }
 
@@ -540,11 +521,8 @@ public sealed class McpServer : IDisposable
     private static object ToolResult(string text, bool isError) =>
         new { content = new[] { new { type = "text", text } }, isError };
 
-    private static void Log(string msg)
-    {
-        try { LogFiles.Rotate(Path.Combine(AppPaths.DataDir, "error.log"));
-            File.AppendAllText(Path.Combine(AppPaths.DataDir, "error.log"), $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] {msg}\r\n"); } catch { }
-    }
+    // 감사 로그가 대신 쓰는 error.log 와 같은 잠금을 쓴다 (따로 열면 겹친 순간 한쪽 기록이 공유 위반으로 사라진다)
+    private static void Log(string msg) => ErrorLog.Write(msg);
 
     private volatile bool _disposed;
 

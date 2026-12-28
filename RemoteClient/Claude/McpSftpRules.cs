@@ -20,7 +20,7 @@ public static class McpSftpRules
     public static string? ValidateRemotePath(string? path, out string normalized)
     {
         normalized = "";
-        var p = (path ?? "").Trim();
+        var p = RawPath.Trim(path ?? "");   // CollectPaths(받기 · 삭제 목록)와 같은 이름을 가리키게
         if (p.Length == 0) return "경로가 필요합니다.";
         if (HasBadChars(p)) return "경로에 제어 문자(줄바꿈 등)나 보이지 않는 문자(양방향 제어 등)가 있습니다.";
         if (!p.StartsWith('/')) return $"절대 경로('/' 로 시작)를 쓰세요: {p}";
@@ -136,49 +136,6 @@ public static class McpSftpRules
             ? DateTime.SpecifyKind(t, DateTimeKind.Utc) : null;
     }
 
-    /// <summary>
-    /// sftp_write 승인 창에 보일 바뀜 요약: 크기 변화 · 줄 수 변화 · 처음 바뀐 줄 부근(앞뒤 몇 줄). 이전 내용이 없으면(새 파일) 앞 몇 줄.
-    /// 승인 창에 보이는 글이라 줄 길이를 자르고 보이지 않는 문자는 드러낸다. oldText 가 null 이면 이전 내용을 읽지 않음(너무 큼 · 바이너리)
-    /// </summary>
-    public static string DiffSummary(string? oldText, long oldSize, string newText, long newSize, int maxLines = 8)
-    {
-        var sb = new StringBuilder();
-        var delta = newSize - oldSize;
-        sb.Append(oldSize < 0 ? $"새 파일: {SftpPanel.HumanSize(newSize)}" :
-            $"크기: {SftpPanel.HumanSize(oldSize)} → {SftpPanel.HumanSize(newSize)} ({(delta >= 0 ? "+" : "-")}{Math.Abs(delta)} B)");
-        var newLines = SplitLines(newText);
-        if (oldText == null)
-        {
-            if (oldSize >= 0) sb.Append("\n(이전 내용은 크거나 텍스트가 아니어서 비교하지 않음)");
-            sb.Append($"\n새 내용 {newLines.Length}줄 — 앞 {Math.Min(maxLines, newLines.Length)}줄:");
-            foreach (var l in newLines.Take(maxLines)) sb.Append("\n+ ").Append(Clip(l));
-            return sb.ToString();
-        }
-        var oldLines = SplitLines(oldText);
-        sb.Append($"\n줄 수: {oldLines.Length} → {newLines.Length}");
-        var first = 0;
-        while (first < oldLines.Length && first < newLines.Length && oldLines[first] == newLines[first]) first++;
-        if (first == oldLines.Length && first == newLines.Length) { sb.Append("\n(내용이 같음)"); return sb.ToString(); }
-        // 끝에서부터 같은 줄을 빼 바뀐 구간만
-        var oe = oldLines.Length; var ne = newLines.Length;
-        while (oe > first && ne > first && oldLines[oe - 1] == newLines[ne - 1]) { oe--; ne--; }
-        sb.Append($"\n처음 바뀐 줄: {first + 1} (바뀐 구간 - {oe - first}줄 / + {ne - first}줄)");
-        var half = Math.Max(1, maxLines / 2);
-        foreach (var l in oldLines.Skip(first).Take(Math.Min(half, oe - first))) sb.Append("\n- ").Append(Clip(l));
-        if (oe - first > half) sb.Append($"\n- … ({oe - first - half}줄 더)");
-        foreach (var l in newLines.Skip(first).Take(Math.Min(half, ne - first))) sb.Append("\n+ ").Append(Clip(l));
-        if (ne - first > half) sb.Append($"\n+ … ({ne - first - half}줄 더)");
-        return sb.ToString();
-    }
-
-    private static string[] SplitLines(string s) => s.Length == 0 ? Array.Empty<string>() : s.Replace("\r\n", "\n").TrimEnd('\n').Split('\n');
-
-    private static string Clip(string line)
-    {
-        var l = McpHelpers.VisibleControlChars(line.TrimEnd('\r'));
-        return l.Length > 160 ? l[..160] + "…" : l;
-    }
-
     /// <summary>삭제 승인 창의 항목 수 문구 — 세다가 한도에 걸렸으면 "N개 이상"</summary>
     public static string CountText(int files, int dirs, int links, bool capped) =>
         $"파일 {files}개 · 폴더 {dirs}개 · 링크 {links}개{(capped ? " 이상 (너무 많아 세다 멈춤)" : "")}";
@@ -190,7 +147,7 @@ public static class McpSftpRules
 
     /// <summary>
     /// 단일 인자(single)와 목록 인자(many) 중 하나만 받아 목록으로. 둘 다 · 둘 다 없음 · 빈 항목 · 너무 많음은 사유를 돌려준다.
-    /// 앞뒤 공백은 지우고, 글자가 같은 항목(대소문자 구분은 ignoreCase)은 하나로 합친다 (순서 유지)
+    /// 앞뒤 공백(RawPath.Trim)은 지우고, 글자가 같은 항목(대소문자 구분은 ignoreCase)은 하나로 합친다 (순서 유지)
     /// </summary>
     public static string? CollectPaths(string singleName, string? single, string manyName, IReadOnlyList<string>? many, bool ignoreCase, out List<string> paths)
     {
@@ -203,7 +160,7 @@ public static class McpSftpRules
         var seen = new HashSet<string>(ignoreCase ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
         foreach (var raw in src)
         {
-            var p = (raw ?? "").Trim();
+            var p = RawPath.Trim(raw ?? "");
             if (p.Length == 0) return $"{manyName} 에 빈 항목이 있습니다.";
             if (HasBadChars(p)) return $"경로에 제어 문자(줄바꿈 등)나 보이지 않는 문자(양방향 제어 등)가 있습니다: {McpHelpers.VisibleControlChars(p)}";
             if (seen.Add(p)) paths.Add(p);
@@ -229,13 +186,42 @@ public static class McpSftpRules
     }
 
     /// <summary>
+    /// 올릴 로컬 경로를 열면 접속하게 될 네트워크 경로: UNC 로 적은 것, 또는 네트워크로 가는 로컬 링크 · 정션 아래. 이 PC 의 파일이면 null. 접속하지 않는다.
+    /// 링크가 어디로 가는지 알 수 없으면 장치 경로(\\?\…)를 돌려준다 — 부른 쪽은 거부한다
+    /// </summary>
+    internal static string? UploadNetworkTarget(string local)
+    {
+        var unc = McpImport.IsUncLike(local);
+        try
+        {
+            if (!unc && !Path.IsPathFullyQualified(local)) return null;
+            var full = RawPath.Full(local);
+            return unc ? full : NetworkLinkGuard.TargetOrUnknown(full);
+        }
+        catch (Exception e) when (e is ArgumentException or NotSupportedException or PathTooLongException) { return unc ? local : null; }   // 열 수도 없는 글자
+    }
+
+    /// <summary>local 이 사용자가 승인하지 않은 네트워크로 이어지면 거부 사유, 아니면 null. approved 는 승인된 <see cref="UploadNetworkTarget"/> 의 값 — 확인한 뒤 링크로 바뀐 것도 열기 전에 막는다</summary>
+    internal static string? UnapprovedNetworkReason(string local, IReadOnlyCollection<string> approved) =>
+        UploadNetworkTarget(local) is { } network && !approved.Any(a => ImportPathGuard.IsSameOrUnder(network, a))
+            ? $"승인받지 않은 네트워크 경로로 이어져 중단했습니다: {McpHelpers.OneLine(local)} → {McpHelpers.OneLine(network)}" : null;
+
+    /// <summary>승인된 업로드의 로컬 파일을 연다 — 처음이든 다시 열 때든 sftp_upload 는 이것으로만 연다. 승인하지 않은 네트워크로 바뀌었으면 접속하기 전에 거부</summary>
+    internal static System.IO.FileStream OpenApprovedUpload(string localFile, IReadOnlyCollection<string> approvedNetworks)
+    {
+        if (UnapprovedNetworkReason(localFile, approvedNetworks) is { } moved) throw new McpToolException(moved);
+        try { return McpHelpers.OpenUploadFile(localFile, AppPaths.DataDir, AppPaths.RootDir); }
+        catch (InvalidOperationException ex) { throw new McpToolException($"{ex.Message} — {localFile}"); }
+    }
+
+    /// <summary>
     /// 올릴 로컬 항목이 원격 폴더 안에서 가질 이름 — 정리하지 않은 "C:\a\.." 는 ".." 가 되어 원격 지정 폴더 밖에 쓰이므로
     /// 전체 경로로 정리한 뒤 마지막 이름을 쓰고, 드라이브 루트·빈 이름·"."·".."·구분자가 남으면 null (올리지 않음)
     /// </summary>
     public static string? UploadTopName(string local)
     {
         string full;
-        try { full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(local)); }
+        try { full = Path.TrimEndingDirectorySeparator(RawPath.Long(local)); }
         catch (Exception e) when (e is ArgumentException or NotSupportedException or PathTooLongException) { return null; }
         var name = Path.GetFileName(full);
         return string.IsNullOrEmpty(name) || name is "." or ".." || name.IndexOfAny(new[] { '/', '\\' }) >= 0 ? null : name;
@@ -358,7 +344,7 @@ public static class McpSftpRules
     }
 
     /// <summary>
-    /// sftp_read: 서버가 푼 실제 경로(realpath)가 요청 경로와 다르고 비밀 경로면, 그 실제 경로를 보여 주는 승인을 한 번 더 받아야 하는가.
+    /// 서버가 푼 실제 경로(realpath)가 요청 경로와 다르고 비밀 경로면, 그 실제 경로를 보여 주는 승인을 한 번 더 받아야 하는가 (sftp_list, 이미 승인받은 sftp_read).
     /// 요청 경로를 이미 승인받았어도(요청 경로가 비밀이라 물음) 링크 너머의 실제 경로는 사용자가 못 본 것이다. 끝의 '/' 차이는 무시
     /// </summary>
     public static bool NeedsRealPathApproval(string requested, string? real)
@@ -366,17 +352,79 @@ public static class McpSftpRules
         if (string.IsNullOrEmpty(real)) return false;
         var a = requested.TrimEnd('/');
         var b = real.TrimEnd('/');
-        return a != b && McpHelpers.IsSensitiveRemotePath(real);
+        return a != b && (McpHelpers.IsSensitiveRemotePath(real) || LooksLikeNetworkPath(real));
+    }
+
+    /// <summary>
+    /// 네트워크 공유(//서버/공유 · \\서버\공유)나 장치 경로(\??\… · /??/UNC/…)로 풀릴 수 있는 원격 경로인가. 대상이 Windows OpenSSH 서버면 경로를 묻기만 해도
+    /// 그 서버가 로그인 계정으로 공유에 접속할 수 있다(NTLM). 리눅스에서는 '/' 하나로 쓰면 되고, 역슬래시로 시작하는 이름은 사실상 없다
+    /// </summary>
+    public static bool LooksLikeNetworkPath(string path)
+    {
+        var p = path.TrimStart();
+        if (p.StartsWith('\\') || p.Length >= 2 && p[0] == '/' && p[1] is '/' or '\\') return true;
+        // Windows 는 / 를 \ 로 바꿔 여니 /??/UNC/서버/공유 도 \??\UNC\… 다. . · .. 를 정리한 뒤에 맨 앞에 올 수 있어 어느 조각이든 본다 (이름이 ?? 인 폴더는 없다시피 하다)
+        return p.Split('/', '\\') is var parts && Array.IndexOf(parts, "??") is >= 0 and var at && at < parts.Length - 1;
+    }
+
+    /// <summary>
+    /// sftp_read 를 승인 없이(읽기 전용 자동 승인) 읽어도 되는 파일인가 — run_command 의 cat 과 같은 허용 위치 규칙
+    /// (ReadOnlyCommands.ReadAllowedLinux: /var/log · 로그 모양 이름 · 지정된 /proc · /sys · /etc 파일)에 더해 비밀 경로 거부 목록도 통과해야 한다.
+    /// 거부 목록만 쓰지 않는다 (/opt/app/config.yml · /etc/mysql/debian.cnf 처럼 비밀번호가 든 앱 설정을 다 적을 수 없음)
+    /// </summary>
+    public static bool ReadAutoApprovable(string path) =>
+        path is not ("-" or "/dev/null") && !LooksLikeNetworkPath(path) && ReadOnlyCommands.ReadAllowedLinux(path, null) && !McpHelpers.IsSensitiveRemotePath(path);
+
+    /// <summary>허용 위치의 시스템 파일이 배포판에서 흔히 가리키는 실제 파일 (/etc/os-release → /usr/lib/os-release, RHEL 9 의 /etc/nsswitch.conf → /etc/authselect/nsswitch.conf, /proc/net → /proc/PID/net 등) — 실제 경로 판단에만 쓴다</summary>
+    private static readonly System.Text.RegularExpressions.Regex SystemLinkTargetRx = new(
+        @"^(?:/usr/lib/(?:[a-z][a-z0-9-]*-release|issue|issue\.net)|/etc/authselect/nsswitch\.conf|/run/systemd/resolve/(?:stub-)?resolv\.conf|/run/(?:resolvconf|NetworkManager)/resolv\.conf|/proc/[0-9]+/(?:mounts|net/(?:dev|tcp6?|udp6?|route|arp|sockstat|bonding/[^/]+)))\z",
+        System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+    /// <summary>
+    /// sftp_read: 요청 경로를 확인한 뒤 서버가 푼 실제 경로를 보고 승인을 (더) 받아야 하는가.
+    /// 자동 승인으로 온 요청(asked=false)은 실제 경로도 허용 위치여야 한다 (/var/log/x.log → /opt/app/config.yml, 실제 경로를 모르면 물음).
+    /// 이미 사용자가 승인한 요청(asked=true)은 실제 경로가 비밀 경로일 때만 다시 묻는다
+    /// </summary>
+    public static bool ReadNeedsRealPathApproval(string requested, string? real, bool asked)
+    {
+        if (asked) return NeedsRealPathApproval(requested, real);
+        return string.IsNullOrEmpty(real) || !ReadAutoApprovable(real) && !SystemLinkTargetRx.IsMatch(real);
+    }
+
+    /// <summary>한 번에 읽는 원격 목록의 최대 항목 수 (sftp_list · 폴더 받기) — 끝없이 이어지는 목록에서 메모리가 고갈되지 않게</summary>
+    public const int MaxListItems = 20000;
+
+    /// <summary>sftp_list 머리줄의 개수 문구: 앞 500개만 보일 때 · 한도에서 읽기를 멈췄을 때</summary>
+    public static string ListCountText(int count, bool more, int shown = 500) =>
+        more ? $"{count}개 이상 (너무 많아 {count}개까지만 읽고 멈춤, 그중 {shown}개만 표시 — 정렬은 읽은 것만 기준)"
+             : $"{count}개{(count > shown ? $" (앞 {shown}개)" : "")}";
+
+    /// <summary>
+    /// 파일 하나 받기 (sftp_download): 새로 만들어 fill 로 채우고, 끝나면 "인터넷에서 받음" 표시를 남긴다 — SFTP 패널로 받은 파일과 같이
+    /// Office 보호된 보기 · SmartScreen 이 적용되게. 도중에 실패해 일부만 남은 파일에도 표시한다. 받은 바이트 수를 돌려준다
+    /// </summary>
+    internal static long ReceiveFile(string local, Action<Stream> fill)
+    {
+        var fs = File.Create(local);
+        try
+        {
+            using (fs)
+            {
+                fill(fs);
+                return fs.Length;
+            }
+        }
+        finally { SftpPanel.MarkFromInternet(local); }
     }
 
     /// <summary>sftp_upload: 로컬 폴더를 훑으며 건너뛴 항목(정션·심볼릭 링크 폴더·열 수 없는 항목) 안내 — 없으면 빈 문자열</summary>
     public static string LocalSkipText(int skipped) =>
         skipped <= 0 ? "" : $"정션·심볼릭 링크 폴더·파일이나 열 수 없는 항목 {skipped}개는 건너뜀 (링크는 따라가지 않음)";
 
-    /// <summary>서버가 '/' 가 든 이름을 돌려줘 중단 — MCP 결과·감사 로그용 한국어 원문 (이름의 제어 문자는 드러낸다). SftpRaw 의 예외 문구는 패널용(번역됨)이라 쓰지 않는다</summary>
-    public static string UnsafeNameMessage(string name) => $"서버가 '/' 가 든 이름을 돌려줘 중단했습니다: {McpHelpers.VisibleControlChars(name)}";
+    /// <summary>서버가 '/' 가 든 이름을 돌려줘 중단 — MCP 결과·감사 로그용 한국어 원문 (이름은 한 줄로 — 서버가 다른 줄을 꾸미지 못하게). SftpRaw 의 예외 문구는 패널용(번역됨)이라 쓰지 않는다</summary>
+    public static string UnsafeNameMessage(string name) => $"서버가 '/' 가 든 이름을 돌려줘 중단했습니다: {McpHelpers.OneLine(name)}";
 
     /// <summary>폴더 삭제 도중 폴더가 바뀌어(없어짐 · 링크로 바뀜 · 목록이 다른 곳의 것) 중단 — MCP 결과·감사 로그용 한국어 원문</summary>
     public static string TreeChangedMessage(string path) =>
-        $"지우는 도중 폴더가 바뀌어(없어짐 · 링크로 바뀜 · 목록이 다른 폴더의 것) 중단했습니다: {McpHelpers.VisibleControlChars(path)} — 이미 지운 항목은 되돌릴 수 없으니 상태를 다시 확인하세요.";
+        $"지우는 도중 폴더가 바뀌어(없어짐 · 링크로 바뀜 · 목록이 다른 폴더의 것) 중단했습니다: {McpHelpers.OneLine(path)} — 이미 지운 항목은 되돌릴 수 없으니 상태를 다시 확인하세요.";
 }

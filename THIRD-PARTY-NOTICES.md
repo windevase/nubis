@@ -37,7 +37,7 @@ THE SOFTWARE.
 
 https://github.com/sshnet/SSH.NET
 
-수정본(`2026.0.1.1-nubis`)을 사용함: SFTP 를 "sftp" 서브시스템 대신 지정한 명령(sudo sftp-server 등)으로 여는 옵션 추가.
+수정본(`2026.0.1.2-nubis`)을 사용함: SFTP 를 "sftp" 서브시스템 대신 지정한 명령(sudo sftp-server 등)으로 여는 옵션 추가.
 변경 내용은 `third_party/SSH.NET/nubis-sftp-exec.patch`, 빌드는 `tools/build-sshnet.ps1`.
 SSH.NET 의존성인 BouncyCastle.Cryptography 도 함께 배포됩니다 (아래 "그 밖의 의존성" 표).
 
@@ -64,7 +64,7 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-## Microsoft.Web.WebView2 SDK 1.0.4314.35
+## Microsoft.Web.WebView2 SDK
 
 ```
 Copyright (C) Microsoft Corporation. All rights reserved.
@@ -100,8 +100,8 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 | 패키지 | 라이선스 | 출처 |
 |---|---|---|
-| AWSSDK.Core / AWSSDK.EC2 / AWSSDK.SSO / AWSSDK.SSOOIDC | Apache-2.0 | https://github.com/aws/aws-sdk-net |
-| AWSSDK.EKS 4.0.108.3 (EKS 클러스터 조회) | Apache-2.0 | https://github.com/aws/aws-sdk-net |
+| AWSSDK.Core / AWSSDK.EC2 / AWSSDK.SSO / AWSSDK.SSOOIDC / AWSSDK.Extensions.Numerics (AWSSDK.Core 의존성) | Apache-2.0 | https://github.com/aws/aws-sdk-net |
+| AWSSDK.EKS (EKS 클러스터 조회) | Apache-2.0 | https://github.com/aws/aws-sdk-net |
 | Azure.Identity, Azure.Core | MIT | https://github.com/Azure/azure-sdk-for-net |
 | System.ClientModel (Azure.Core 의존성) | MIT | https://github.com/Azure/azure-sdk-for-net |
 | Microsoft.Identity.Client, Microsoft.Identity.Client.Extensions.Msal (MSAL, Azure.Identity 의존성) | MIT | https://github.com/AzureAD/microsoft-authentication-library-for-dotnet |
@@ -127,6 +127,7 @@ OCI(Oracle Cloud) API 도 SDK 없이 공개된 HTTP Signature(rsa-sha256) 규격
 |---|---|---|
 | BouncyCastle.Cryptography (SSH.NET 의존성) | MIT | https://www.bouncycastle.org — Copyright (c) Legion of the Bouncy Castle Inc. |
 | Microsoft.Extensions.* Abstractions · Options · Primitives, Microsoft.Bcl.AsyncInterfaces, System.Memory.Data, System.Management (SSH.NET · Azure · Google 라이브러리 의존성) | MIT | https://github.com/dotnet/runtime — Copyright (c) .NET Foundation and Contributors |
+| System.IO.Hashing (AWSSDK.Core 의존성) | MIT | https://github.com/dotnet/runtime — Copyright (c) .NET Foundation and Contributors |
 | .NET 런타임 · WPF · Windows Forms (자체 포함 배포에 함께 들어감) | MIT | https://github.com/dotnet/runtime, https://github.com/dotnet/wpf, https://github.com/dotnet/winforms — Copyright (c) .NET Foundation and Contributors |
 
 ## 서버 OS 로고

@@ -105,7 +105,7 @@ public partial class MainWindow
         (ProtoRdp.IsChecked == true).ToString(), EdAddress.Text, EdPort.Text, EdPublicIp.Text, (EdUsePublic.IsChecked == true).ToString(),
         EdLabel.Text, EdGroup.Text, EdUser.Text, EdPassword.Password, EdKey.Text, EdGateway.Text,
         _edVaultId?.ToString() ?? "", _edClearAnswers.ToString(), _edJumpId?.ToString() ?? "", EdTags.Text, (EdNoNla.IsChecked == true).ToString(),
-        PortForwards.Snapshot(_edForwards), _edForwardForm?.HasInput == true ? "dirty" : "",
+        PortForwards.Snapshot(_edForwards), _edForwardForm?.HasPending == true ? "dirty" : "",
     };
 
     /// <summary>편집 칸 값 전체 (닫을 때 바뀐 게 있는지 비교)</summary>
@@ -129,12 +129,17 @@ public partial class MainWindow
     /// <summary>저장하지 않은 변경이 있으면 물어보고 닫는다 (Esc · 바깥 클릭 · X)</summary>
     private void TryCloseEditor()
     {
-        if (!_editorOpen) return;
-        if (EditorSnapshot() != _editorSnapshot &&
-            Dialog.Show(this, L.T("저장하지 않은 변경 내용이 있습니다. 버리고 닫을까요?"), L.T("호스트 편집"),
-                MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
-        CloseEditor();
+        if (_editorOpen && ConfirmDiscardEditor()) CloseEditor();
     }
+
+    /// <summary>
+    /// 편집 패널에 저장하지 않은 변경이 있으면 버릴지 묻는다. 없거나 버리기로 했으면 true.
+    /// 패널 닫기 · 앱 닫기 · 다시 시작이 함께 쓴다
+    /// </summary>
+    private bool ConfirmDiscardEditor() =>
+        !IsHostEditorDirty() ||
+        Dialog.Show(this, L.T("저장하지 않은 변경 내용이 있습니다. 버리고 닫을까요?"), L.T("호스트 편집"),
+            MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes;
 
     private void CloseEditor()
     {
@@ -265,7 +270,7 @@ public partial class MainWindow
             Protocol = ssh ? Protocol.Ssh : Protocol.Rdp,
             // ResolveVault 는 비밀번호가 있는지만 본다 — Password 에 넣으면 입력 글자마다 DPAPI 로 암호화했다
             ProtectedPassword = EdPassword?.Password.Length > 0 ? "set" : null,
-            KeyPath = ssh && EdKey?.Text.Trim().Length > 0 ? EdKey.Text.Trim() : null,
+            KeyPath = ssh && EdKey?.Text.Trim().Length > 0 ? RawPath.Trim(EdKey.Text) : null,
             CloudProfileId = _editing?.CloudProfileId,
         };
         var profile = _profiles.FirstOrDefault(p => p.Id == probe.CloudProfileId);
@@ -340,7 +345,20 @@ public partial class MainWindow
             EdAddress.Focus();
             return null;
         }
+        // "10.0.0.5:2222" — 그대로 저장하면 그런 이름의 서버에 '포트' 칸의 포트로 접속을 시도한다 (IPv6 는 콜론이 둘 이상)
+        if (McpHostRules.HasPortSuffix(address))
+        {
+            EditorError.Text = L.T("주소에 포트를 붙이지 마세요. 포트는 '포트' 칸에 넣습니다.");
+            EdAddress.Focus();
+            return null;
+        }
         var publicIp = EdPublicIp.Text.Trim();
+        if (McpHostRules.HasPortSuffix(publicIp))
+        {
+            EditorError.Text = L.T("공인 IP 에 포트를 붙이지 마세요. 포트는 '포트' 칸에 넣습니다.");
+            EdPublicIp.Focus();
+            return null;
+        }
         if (publicIp.Any(c => char.IsWhiteSpace(c) || char.IsControl(c)) || publicIp.Contains('@'))
         {
             // 주소 칸과 같은 검사 — 걸러 내지 않으면 "공인 IP로 접속" 이 "user@1.2.3.4" 같은 주소로 연결을 시도했다
@@ -417,7 +435,7 @@ public partial class MainWindow
         if (changed[FUser]) h.Username = EdUser.Text.Trim();
         // 평문이 같으면 다시 암호화하지 않는다 (암호문이 바뀌면 열린 탭이 "계정이 바뀜" 으로 보고 세션에서 입력한 계정을 버렸다)
         if (changed[FPassword] && h.Password != EdPassword.Password) h.Password = EdPassword.Password;
-        if (changed[FKey] || changed[FProto]) h.KeyPath = ssh && EdKey.Text.Trim().Length > 0 ? EdKey.Text.Trim() : null;
+        if (changed[FKey] || changed[FProto]) h.KeyPath = ssh && EdKey.Text.Trim().Length > 0 ? RawPath.Trim(EdKey.Text) : null;
         if (changed[FNoNla] || changed[FProto]) h.RdpDisableNla = !ssh && EdNoNla.IsChecked == true;
         if (changed[FGateway] || changed[FProto]) h.RdpGateway = !ssh && EdGateway.Text.Trim().Length > 0 ? EdGateway.Text.Trim() : null;
         if (_edClearAnswers) h.PromptAnswers = null;
@@ -434,7 +452,7 @@ public partial class MainWindow
                 prevProtocol, prevAddress, prevPublicIp, prevUsePublicIp, prevPort, prevJumpHostId,
                 h.Protocol, h.Address, h.PublicIp, h.UsePublicIp, h.Port, h.JumpHostId))
         {
-            h.ResetDetectedOsOnTargetChange();
+            h.ResetDetectedOsOnTargetChange(prevAddress, prevPublicIp);
         }
         if (editing == null || readd) _hosts.Add(h);
         _template = null;

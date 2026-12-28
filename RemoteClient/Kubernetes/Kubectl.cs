@@ -211,7 +211,7 @@ public static class KubectlArgs
         {
             var raw = args[i];
             if (raw.Any(c => c == '\0' || c == '\r' || c == '\n')) return L.T("kubectl 인자에 줄바꿈·NUL 문자를 넣을 수 없습니다.");
-            var a = raw.Trim();
+            var a = RawPath.Trim(raw);   // 붙여 쓴 경로(--filename=… · -f…)도 kubectl 이 여는 이름으로 검사하게
             var next = i + 1 < args.Count ? args[i + 1] : null;
             if (a.StartsWith("--", StringComparison.Ordinal))
             {
@@ -221,7 +221,7 @@ public static class KubectlArgs
                 var value = eq < 0 ? next : a[(eq + 1)..];
                 if (fixedCluster && FixedLocalLong.Contains(name))
                     return L.F("{0} 은(는) 쓸 수 없습니다 — 이 PC 의 파일을 읽거나 쓰거나 프로그램을 실행할 수 있습니다.", name);
-                if (fixedCluster && FileLong.Contains(name) && FileArgReason(value ?? "") is { } fileWhy) return fileWhy;
+                if (fixedCluster && FileLong.Contains(name) && FileArgReason(value ?? "", ProtectedDirs(), list: name == "--filename") is { } fileWhy) return fileWhy;
                 if (fixedCluster && !FileLong.Contains(name) && FileLikeLong(name))
                     return L.F("{0} 은(는) 쓸 수 없습니다 — 이 PC 의 파일을 읽거나 쓰거나 프로그램을 실행할 수 있습니다.", name);
                 if (name == "--profile")
@@ -459,23 +459,31 @@ public static class KubectlArgs
     /// -f/--filename · --patch-file 값 검사 (run_kubectl). 이 값은 이 PC 의 파일·폴더(-R 이면 하위까지)를 읽어
     /// label/set env --local -f ... -o yaml 처럼 내용이 그대로 출력되거나 클러스터로 간다. 그래서
     /// Nubis 데이터 폴더(복호화한 임시 kubeconfig 가 있는 k8s-run 포함)·~/.ssh 와 그 위 폴더(-f C:\Users\나 -R)는 받지 않는다.
-    /// 쉼표 목록(pflag StringSlice — CSV)은 하나씩, URL(http·https)·- (표준 입력 — 앱이 닫아 둔다)은 허용.
+    /// 쉼표 목록(pflag StringSlice — CSV)은 하나씩, URL(http·https — kubectl 처럼 소문자만)·- (표준 입력 — 앱이 닫아 둔다)은 허용.
+    /// 와일드카드는 받지 않는다: kubectl 은 그 이름의 파일이 없으면 펼쳐서 읽으므로 .[k]ube\config 가 ~/.kube/config 가 된다 (검사 뒤에 파일을 지울 수 있어 있는지는 보지 않는다).
     /// 링크는 지금 가리키는 실제 경로로 비교하지만 하드 링크·실행 직전에 바뀐 링크까지 막지는 못한다 (2차 안전장치 — 1차는 승인 창)
     /// </summary>
     internal static string? FileArgReason(string value) => FileArgReason(value, ProtectedDirs());
 
-    internal static string? FileArgReason(string value, IReadOnlyList<string> protectedDirs)
+    private static readonly System.Text.RegularExpressions.Regex UrlLikeRx = new(@"^\s*[A-Za-z][A-Za-z0-9+.-]+://", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+    /// <param name="list">쉼표 목록 · URL · 와일드카드를 받는 옵션인지 (-f/--filename). --patch-file 은 값 전체를 파일 이름 하나로 연다(펼치지 않음) — http://x/../../.kube/config 도 이 PC 의 파일이다</param>
+    internal static string? FileArgReason(string value, IReadOnlyList<string> protectedDirs, bool list = true)
     {
-        var v = value.Trim();
+        var v = RawPath.Trim(value);
         if (v.Length == 0 || v == "-") return null;
         var bad = L.F("파일 경로 '{0}' 은(는) 쓸 수 없습니다 — Nubis 데이터 폴더·자격 증명 폴더(~/.ssh · ~/.kube · ~/.aws 등, 또는 그 위 폴더)의 파일은 kubectl 로 읽지 않습니다.", v);
         if (v.Contains('"')) return bad;   // CSV 따옴표 묶음은 해석이 엇갈릴 수 있다
-        foreach (var raw in v.Split(','))
+        foreach (var p in list ? value.Split(',') : [value])   // kubectl 은 공백을 떼지 않고 연다
         {
-            var p = raw.Trim();
-            if (p.Length == 0 || p == "-") continue;
-            if (p.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || p.StartsWith("https://", StringComparison.OrdinalIgnoreCase)) continue;
+            if (RawPath.Trim(p).Length == 0 || p == "-") continue;
+            if (list && (p.StartsWith("http://", StringComparison.Ordinal) || p.StartsWith("https://", StringComparison.Ordinal))) continue;
+            // 이런 값은 아래에서도 늘 거부된다(드라이브 문자 뒤의 :) — 이유만 맞게 알린다
+            if (UrlLikeRx.IsMatch(p))
+                return L.F("파일 경로 '{0}' 은(는) 쓸 수 없습니다 — 주소(URL)는 -f 에 소문자 http:// · https:// 로만 적을 수 있습니다. kubectl 은 그 밖의 표기를 이 PC 의 파일 이름으로 엽니다.", v);
             if (IsProtectedPath(p, protectedDirs)) return bad;
+            if (list && p.IndexOfAny(['[', '*', '?']) >= 0)
+                return L.F("파일 경로 '{0}' 은(는) 쓸 수 없습니다 — kubectl 이 와일드카드([ · * · ?)를 펼쳐 다른 파일을 읽을 수 있습니다. 펼치지 않을 이름을 적으세요. 이름에 [ 가 실제로 들어 있으면 [ 가 없는 이름으로 복사해 그 경로를 적으세요.", v);
         }
         return null;
     }
@@ -488,21 +496,21 @@ public static class KubectlArgs
         // 자격 증명 폴더도 — -f 로 읽은 JSON·YAML 이 kubectl 디코드 오류 메시지에 내용째 찍힐 수 있다
         var dirs = new List<string>
         {
-            AppPaths.DataDir, AppPaths.RootDir, ClaudeGuard.LegacyDataDir, ClaudeGuard.TempDataDir, Path.Combine(appData, "Nubis"), Path.Combine(home, ".ssh"),
+            AppPaths.DataDir, AppPaths.RootDir, AppPaths.LocalDir, ClaudeGuard.LegacyDataDir, ClaudeGuard.TempDataDir, Path.Combine(appData, "Nubis"), Path.Combine(home, ".ssh"),
             Path.Combine(home, ".kube"), Path.Combine(home, ".aws"), Path.Combine(home, ".azure"), Path.Combine(home, ".oci"),
             Path.Combine(home, ".tccli"), Path.Combine(home, ".docker"), Path.Combine(home, ".config", "gcloud"), Path.Combine(appData, "gcloud"),
         };
         void AddIfValid(string? raw, bool isAws = false)
         {
             if (string.IsNullOrWhiteSpace(raw)) return;
-            var p = raw.Trim().Trim('"').Trim();
+            var p = RawPath.Trim(RawPath.Trim(raw).Trim('"'));
             if (p == "~") p = home;
             else if (p.StartsWith("~/", StringComparison.Ordinal) || p.StartsWith("~\\", StringComparison.Ordinal))
                 p = Path.Combine(home, p[2..].TrimStart('/', '\\'));
-            p = Environment.ExpandEnvironmentVariables(p).Trim();
+            p = RawPath.Trim(Environment.ExpandEnvironmentVariables(p));
             if (p.Length == 0 || !Path.IsPathFullyQualified(p) || McpImport.IsUncLike(p) || McpHelpers.IsDevicePathPrefix(p)) return;
             string full;
-            try { full = Path.GetFullPath(p); } catch { return; }
+            try { full = RawPath.Long(p); } catch { return; }
             if (Path.GetPathRoot(full) is { } pr && string.Equals(pr.TrimEnd('\\', '/'), full.TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase)) return;
             dirs.Add(full);
             if (isAws)
@@ -537,14 +545,14 @@ public static class KubectlArgs
     private static bool IsProtectedPath(string path, IReadOnlyList<string> protectedDirs)
     {
         static bool Sep(char c) => c is '\\' or '/';
-        var t = path.Trim();
+        var t = path.Trim();   // 앞부분의 모양을 볼 때만 — 그 밖에는 kubectl 이 여는 path 로 본다
         if (McpHelpers.IsDevicePathPrefix(t) || McpImport.IsUncLike(t)) return true;
         if (t.Length >= 2 && Sep(t[0]) && Sep(t[1])) return true;                                  // \\srv\share · \\?\ · //
         if (t.StartsWith(@"\??\", StringComparison.Ordinal) || t.StartsWith("/??/", StringComparison.Ordinal)) return true; // \??\ NT device path
         if (t.Length >= 2 && t[1] == ':' && (t.Length == 2 || !Sep(t[2]))) return true;             // C: · C:상대
         if (t.IndexOf(':', Math.Min(2, t.Length)) >= 0) return true;                                // file:stream
         string full;
-        try { full = Path.GetFullPath(t, Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)); }
+        try { full = RawPath.Long(path, Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)); }
         catch { return true; }
         if (McpImport.IsUncLike(full) || McpHelpers.IsDevicePathPrefix(full)) return true;
         var final = McpHelpers.FinalPath(full);
@@ -559,10 +567,10 @@ public static class KubectlArgs
         }
         foreach (var dir in protectedDirs)
         {
-            var trimmed = dir?.Trim() ?? "";
+            var trimmed = RawPath.Trim(dir ?? "");
             if (trimmed.Length == 0 || !Path.IsPathFullyQualified(trimmed) || McpImport.IsUncLike(trimmed) || McpHelpers.IsDevicePathPrefix(trimmed)) continue;
             string d;
-            try { d = Path.GetFullPath(trimmed); } catch { continue; }
+            try { d = RawPath.Long(trimmed); } catch { continue; }
             if (Path.GetPathRoot(d) is { } pr && string.Equals(pr.TrimEnd('\\', '/'), d.TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase)) continue;
             var dFinal = McpHelpers.FinalPath(d);
             foreach (var p in new[] { full, final })
@@ -667,7 +675,7 @@ public static class Kubectl
     {
         if (!string.IsNullOrWhiteSpace(configured))
         {
-            var p = Environment.ExpandEnvironmentVariables(configured.Trim().Trim('"').Trim()).Trim().Trim('"').Trim();
+            var p = RawPath.Trim(RawPath.Trim(Environment.ExpandEnvironmentVariables(RawPath.Trim(RawPath.Trim(configured).Trim('"')))).Trim('"'));
             if (p.Length == 0 || !Path.IsPathFullyQualified(p) || McpImport.IsUncLike(p) || McpHelpers.IsDevicePathPrefix(p) || p.StartsWith("file:", StringComparison.OrdinalIgnoreCase))
                 return null;
             return File.Exists(p) ? p : null;
@@ -676,7 +684,7 @@ public static class Kubectl
         {
             try
             {
-                var d = dir.Trim().Trim('"').Trim();
+                var d = RawPath.Trim(RawPath.Trim(dir).Trim('"'));
                 if (d.Length == 0 || !Path.IsPathFullyQualified(d) || McpImport.IsUncLike(d) || McpHelpers.IsDevicePathPrefix(d) || d.StartsWith("file:", StringComparison.OrdinalIgnoreCase))
                     continue;
                 var p = Path.Combine(d, "kubectl.exe");
@@ -718,6 +726,8 @@ public static class Kubectl
         // 가져오기 확인 창 전에 불리는 곳(배지)이라 악성 kubeconfig 가 확인 전에 유출시키지 못하게 즉시 false
         if (t.Length == 0 || McpImport.IsUncLike(t) || McpHelpers.IsDevicePathPrefix(t) || t.StartsWith("file:", StringComparison.OrdinalIgnoreCase))
             return false;
+        t = RawPath.Trim(command);
+        if (t.LastIndexOf(':') is not (-1 or 1)) return false;   // 드라이브 문자 뒤의 : 는 스트림 표기 — 플러그인 경로에는 없다
         var now = Environment.TickCount64;
         if (CommandCache.TryGetValue(t, out var hit) && now - hit.At < CommandCacheMs) return hit.Exists;
         var exists = CommandExistsUncached(t);
@@ -732,12 +742,16 @@ public static class Kubectl
         // 절대 경로: 그대로 있거나, 확장자가 없으면(C:\tools\kubelogin — 실제 파일은 kubelogin.exe) 같은 확장자로도 찾는다
         if (Path.IsPathRooted(command))
         {
-            try { return File.Exists(command) || (!Path.HasExtension(command) && CommandExts.Any(ext => File.Exists(command + ext))); }
+            // 네트워크로 가는 링크도 확인하지 않는다 (위와 같은 이유). 확장자를 붙인 이름마다 따로 본다 — 링크는 x 가 아니라 x.exe 일 수 있다
+            static bool Exists(string file) => NetworkLinkGuard.NetworkTarget(RawPath.Full(file)) == null && File.Exists(file);
+            try { return Exists(command) || (!Path.HasExtension(command) && CommandExts.Any(ext => Exists(command + ext))); }
             catch { return false; }
         }
+        // 구분자가 든 상대 경로는 PATH 에서 찾는 명령이 아니다 (kubectl 도 PATH 를 쓰지 않는다) — 이어 붙이면 ~\..\.. 로 올라가 아무 링크나 지나간다
+        if (command.IndexOfAny(['\\', '/']) >= 0) return false;
         foreach (var dir in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(';', StringSplitOptions.RemoveEmptyEntries))
         {
-            var d = dir.Trim().Trim('"').Trim();
+            var d = RawPath.Trim(RawPath.Trim(dir).Trim('"'));
             if (d.Length == 0 || McpImport.IsUncLike(d) || McpHelpers.IsDevicePathPrefix(d) || d.StartsWith("file:", StringComparison.OrdinalIgnoreCase)) continue;
             foreach (var ext in exts)
             {
@@ -792,7 +806,7 @@ public static class Kubectl
 
     /// <summary>
     /// kubectl 을 셸 없이 실행한다 (인자는 ArgumentList, kubeconfig 는 KUBECONFIG 임시 파일, --context 고정).
-    /// 출력은 앞뒤만 남기고 자른다. 시간이 넘거나 취소하면 프로세스 트리를 끝낸다
+    /// 출력은 앞뒤만 남기고 자르고, kubeconfig 주소의 비밀번호는 가린다 (KubeOutputMask). 시간이 넘거나 취소하면 프로세스 트리를 끝낸다
     /// </summary>
     /// <param name="kubeconfigPath">
     /// 이미 만들어 둔 임시 kubeconfig 경로 (탭이 쥔 것). 주어지고 파일이 있으면 복호화·임시 파일 생성을 건너뛰고 그 경로를 쓴다.
@@ -851,10 +865,28 @@ public static class Kubectl
         }
         var output = await outTask.ConfigureAwait(false);
         var error = await errTask.ConfigureAwait(false);
-        return new Result(timedOut ? -1 : p.ExitCode, output.Text, error.Text, timedOut) { Truncated = output.Truncated };
+        string outText, errText;
+        // kubectl 은 잘못된 proxy-url · server 를 오류에 원문 그대로 찍는다 — 결과는 화면 · Claude · 로그로 가므로 비밀번호를 여기서 가린다
+        if (error.Text.Length > 0 || output.Truncated || output.Text.Contains('@'))   // 잘렸으면 @ 없이 비밀번호의 앞부분만 남았을 수 있다
+        {
+            var mask = KubeOutputMask.For(cluster.Kubeconfig);
+            (outText, errText) = (mask.Output(output), mask.Error(error));
+        }
+        else (outText, errText) = (output.Text, error.Text);
+        return new Result(timedOut ? -1 : p.ExitCode, outText, errText, timedOut) { Truncated = output.Truncated };
     }
 
-    internal static async Task<(string Text, bool Truncated)> ReadCappedAsync(TextReader reader, int max)
+    /// <summary>
+    /// 읽은 출력. Dropped 가 0 보다 크면 Head 와 Tail 사이의 그만큼을 버렸다 —
+    /// 자른 자리를 글에서 다시 찾지 않게 나눠 둔다 (출력에 생략 표시와 같은 글자가 있을 수 있다)
+    /// </summary>
+    internal readonly record struct Capped(string Head, string Tail, long Dropped)
+    {
+        public bool Truncated => Dropped > 0;
+        public string Text => Truncated ? Head + $"\n... (출력이 길어 가운데 {Dropped}자 생략) ...\n" + Tail : Head + Tail;
+    }
+
+    internal static async Task<Capped> ReadCappedAsync(TextReader reader, int max)
     {
         // 앞부분과 뒷부분만 남긴다 (SshExec.ClipOutput 과 같은 모양)
         var head = new StringBuilder();
@@ -871,6 +903,6 @@ public static class Kubectl
             if (tail.Length > keep * 2) { dropped += tail.Length - keep; tail.Remove(0, tail.Length - keep); }
         }
         if (tail.Length > max - max / 4) { dropped += tail.Length - (max - max / 4); tail.Remove(0, tail.Length - (max - max / 4)); }
-        return dropped > 0 ? (head + $"\n... (출력이 길어 가운데 {dropped}자 생략) ...\n" + tail, true) : (head.ToString() + tail, false);
+        return new Capped(head.ToString(), tail.ToString(), dropped);
     }
 }

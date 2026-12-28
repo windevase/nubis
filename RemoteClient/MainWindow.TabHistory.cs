@@ -41,13 +41,28 @@ public partial class MainWindow
     /// <summary>
     /// 다시 시작(App.Restart: 언어·로그인 설정 뒤)해도 되는지. 열린 탭에 SFTP 로 편집 중인 파일이 있으면 알리고 true(막음) —
     /// 다시 시작은 창 닫기 확인·편집 업로드 대기를 거치지 않고 앱을 끄므로, 닫은 뒤 편집기에서 저장한 내용이 조용히 사라진다.
+    /// 호스트 편집 패널에 저장하지 않은 변경이 있으면 버릴지 묻고, 버리지 않기로 하면 true. 버리기로 하면 패널을 닫아 다시 묻지 않는다
     /// </summary>
-    internal bool RestartBlockedBySftpEdits()
+    internal bool RestartBlockedByEdits() => RestartBlocked(_tabs.Sum(SftpEditingCount),
+        editing => Dialog.Show(this, L.F("SFTP 로 편집 중인 파일이 {0}개 있어 다시 시작하지 않았습니다. 편집을 마치고 탭을 닫은 뒤 다시 시작하세요.", editing),
+            "Nubis", MessageBoxButton.OK, MessageBoxImage.Warning),
+        () =>
+        {
+            if (!ConfirmDiscardEditor()) return false;
+            if (_editorOpen) CloseEditor();
+            return true;
+        },
+        // 닫은 탭의 마지막 업로드 · 원본에 바로 쓰는 전송 — 다시 시작하면 중간에 끊겨 서버 파일이 잘리거나 저장분이 올라가지 않는다
+        SftpPanel.PendingEditFlushes().Count > 0 || ServerWrites.Writing.Count > 0,
+        () => Dialog.Show(this, L.T("SFTP 로 서버에 파일을 올리는 중이라 다시 시작하지 않았습니다. 업로드가 끝난 뒤 다시 시작하세요."),
+            "Nubis", MessageBoxButton.OK, MessageBoxImage.Warning));
+
+    /// <summary>SFTP 편집을 먼저 본다 — 그 때문에 어차피 다시 시작하지 않을 때 호스트 편집 내용을 묻거나 버리지 않게</summary>
+    internal static bool RestartBlocked(int sftpEditing, Action<int> tellEditing, Func<bool> discardHostEditor, bool uploading = false, Action? tellUploading = null)
     {
-        var editing = _tabs.Sum(SftpEditingCount);
-        if (editing == 0) return false;
-        Dialog.Show(this, L.F("SFTP 로 편집 중인 파일이 {0}개 있어 다시 시작하지 않았습니다. 편집을 마치고 탭을 닫은 뒤 다시 시작하세요.", editing),
-            "Nubis", MessageBoxButton.OK, MessageBoxImage.Warning);
+        if (sftpEditing == 0 && !uploading) return !discardHostEditor();
+        if (sftpEditing > 0) tellEditing(sftpEditing);
+        else tellUploading?.Invoke();
         return true;
     }
 

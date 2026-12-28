@@ -14,7 +14,7 @@ public static partial class ReadOnlyCommands
     // 그래서 자동 승인(run_command 읽기 전용)에서 "파일 내용을 읽는 명령"(cat · head · grep · type · Get-Content · findstr …)의 파일 인자는
     //   ① 비밀 경로가 아니고(Secrets.cs)  ② 아래 허용 위치 안일 때만 통과시킨다. 둘 중 하나라도 아니면 승인 창으로 보낸다(= false).
     // 이름 · 크기 · 해시 · 존재만 보는 메타 명령(ls · stat · wc · find …)은 대상이 아니다 (단 file -f · wc/du --files0-from · find -files0-from 은 파일 내용을 읽는다).
-    // 경로 판정은 문자열 기준이다 — 심볼릭 링크 · 마운트는 알 수 없다. 와일드카드는 마지막 구성 요소에서만 허용한다.
+    // 경로 판정은 문자열 기준이다 — 심볼릭 링크 · 마운트는 알 수 없다 (커널이 링크를 만드는 /sys · /proc 안의 .. 만 따로 거부: ClimbsInKernelFs). 와일드카드는 마지막 구성 요소에서만 허용한다.
 
     private const RegexOptions ReadOpts = RegexOptions.CultureInvariant | RegexOptions.Compiled;
 
@@ -29,21 +29,34 @@ public static partial class ReadOnlyCommands
         @"^(?:.*\.log(?:\.[0-9]+)?(?:\.gz)?|.*\.log-[0-9]{8}(?:\.gz)?|.*\.log\.[0-9]{4}-[0-9]{2}-[0-9]{2}(?:\.gz)?|catalina\.out|nohup\.out)$",
         ReadOpts | RegexOptions.IgnoreCase);
 
-    /// <summary>Linux 에서 정확히 이 경로(또는 이 모양)만 허용하는 목록 (대소문자 구분)</summary>
+    /// <summary>
+    /// Linux 에서 정확히 이 경로(또는 이 모양)만 허용하는 목록 (대소문자 구분). 본문에 비밀이 적힐 수 있는 설정 파일은 넣지 않는다:
+    /// apt/sources.list · yum.repos.d(주소 속 계정 · 토큰) · nginx · httpd(Authorization 헤더 · LDAP 비밀번호 · SetEnv) · logrotate.d · cron(스크립트) ·
+    /// sysctl.conf(stable_secret · tcp_fastopen_key) · ssh_config(ProxyCommand · SetEnv) · environment · default · sysconfig · fstab · pip.conf · npmrc · wgetrc · curlrc
+    /// </summary>
     private static readonly Regex LinuxFixedRx = new("^(?:" + string.Join("|", new[]
     {
-        @"/proc/(?:cpuinfo|meminfo|loadavg|uptime|version|mounts|partitions|stat|vmstat|diskstats|swaps|filesystems)",
+        @"/proc/(?:cpuinfo|meminfo|loadavg|uptime|version|mounts|partitions|stat|vmstat|diskstats|swaps|filesystems|mdstat|interrupts|softirqs)",
         @"/proc/net/(?:dev|tcp6?|udp6?|route|arp|sockstat)",
+        @"/proc/net/bonding/[^/]+",
         @"/proc/sys/kernel/hostname", @"/proc/sys/fs/file-nr",
         @"/proc/pressure/[^/]+",
         @"/proc/self/(?:status|limits)",
         @"/proc/[0-9]+/(?:status|limits|cmdline|stat|io)",
-        @"/etc/(?:os-release|lsb-release|redhat-release|centos-release|system-release|debian_version|issue|issue\.net|hostname|hosts|resolv\.conf|" +
-            @"nsswitch\.conf|timezone|passwd|group|services|protocols|shells|motd|machine-id|sysctl\.conf|selinux/config|apt/sources\.list)",
-        @"/etc/ssh/(?:sshd_config|ssh_config)",
-        @"/etc/nginx/(?:nginx\.conf|conf\.d/[^/]*\.conf|sites-enabled/[^/]+|sites-available/[^/]+)",
-        @"/etc/httpd/conf/httpd\.conf", @"/etc/security/limits\.conf", @"/etc/logrotate\.d/[^/]+",
+        @"/etc/(?:os-release|[a-z][a-z0-9-]*-release|debian_version|issue|issue\.net|hostname|hosts|resolv\.conf|" +
+            @"nsswitch\.conf|timezone|passwd|group|services|protocols|shells|motd|machine-id|selinux/config)",
+        @"/etc/\*-?release",   // 이 글롭 글자 그대로만: cat /etc/*release · /etc/*-release (배포판 정보 파일들)
+        @"/etc/ssh/sshd_config", @"/etc/security/limits\.conf",
     }) + ")$", ReadOpts);
+
+    /// <summary>/proc/sys 의 메모리 · 네트워크 · 파일 시스템 설정값 (와일드카드 없이, 비밀 키 제외 — SysctlNameOk)</summary>
+    private static readonly Regex ProcSysRx = new(@"^/proc/sys/((?:vm|net|fs)/[A-Za-z0-9_./-]+)$", ReadOpts);
+
+    /// <summary>/sys 안의 비밀 파일 이름: iSCSI CHAP 비밀번호(…/password · password_in) · NVMe 인증 키(dhchap_secret)</summary>
+    private static readonly Regex SysSecretNameRx = new(@"passw|passphrase|secret|_key$|chap", ReadOpts | RegexOptions.IgnoreCase);
+
+    /// <summary>위의 파일이 들어 있는 폴더 (…/iscsi_session/session1 · …/nvme/nvme0) — 이 안의 와일드카드는 거부</summary>
+    private static readonly Regex SysSecretDirRx = new(@"/(?:session|connection|nvme|host)[0-9]+$", ReadOpts);
 
     private static readonly Regex SysExcludedRx = new(@"^/sys/(?:firmware|kernel/(?:debug|security|config))(?:/|$)", ReadOpts);
 
@@ -62,15 +75,27 @@ public static partial class ReadOnlyCommands
         return !rx.IsMatch("..") && !rx.IsMatch(".");
     }
 
+    /// <summary>
+    /// 접기 전 경로의 어느 조각이든 와일드카드가 .. 이나 . 로 펼쳐질 수 있다 (.? · .* · .[.]). dash 와 bash 5.1 이하는 실제로 펼친다 —
+    /// NormalizeSecretPath 는 이것을 보통 이름으로 보고 뒤의 .. 과 함께 지워, /var/log/.?/../etc 를 /var/log/etc 로 읽는다 (실제로는 /etc).
+    /// 접은 경로에는 흔적이 남지 않으므로 GlobShapeOk 와 따로 적힌 글자를 본다. 앞의 cd 폴더에는 와일드카드가 없다 (NextShCwd)
+    /// </summary>
+    private static bool GlobClimbs(string raw) => raw.IndexOfAny(GlobChars) >= 0 && raw.Split('/').Any(p =>
+        p.Length > 0 && p[0] is '.' or '[' && p.IndexOfAny(GlobChars) >= 0 && (GlobMayBe(p, "..") || GlobMayBe(p, ".")));
+
     private static bool IsUnderVarLog(string n) => n == "/var/log" || n.StartsWith("/var/log/", StringComparison.Ordinal);
 
-    private static bool LinuxLocationOk(string n)
+    private static bool LinuxLocationOk(string n, bool recursive)
     {
-        if (IsUnderVarLog(n) || LinuxFixedRx.IsMatch(n)) return true;
-        if (n.StartsWith("/etc/ssl/certs/", StringComparison.Ordinal) || n.StartsWith("/usr/share/doc/", StringComparison.Ordinal)) return true;
-        if (!n.StartsWith("/sys/", StringComparison.Ordinal) || SysExcludedRx.IsMatch(n)) return false;
+        if (IsUnderVarLog(n)) return recursive ? !VarLogNotLog(n) : VarLogNameOk(n);
+        if (LinuxFixedRx.IsMatch(n)) return true;
+        if (ProcSysRx.Match(n) is { Success: true } sys) return SysctlNameOk(sys.Groups[1].Value.Replace('/', '.'));
+        // /etc/ssl/certs 는 넣지 않는다: 레드햇 계열에서는 /etc/pki/tls/certs 의 링크고, 개인키와 인증서를 한 .pem 에 넣는 설치(vsftpd · stunnel · haproxy)가 흔하다
+        if (n.StartsWith("/usr/share/doc/", StringComparison.Ordinal)) return true;
+        if (!n.StartsWith("/sys/", StringComparison.Ordinal) || SysExcludedRx.IsMatch(n) || SysSecretNameRx.IsMatch(n[(n.LastIndexOf('/') + 1)..])) return false;
         if (n.IndexOfAny(GlobChars) >= 0)
         {
+            if (SysSecretDirRx.IsMatch(n[..n.LastIndexOf('/')])) return false;
             // /sys/f* · /sys/kernel/d* 처럼 제외 폴더로 펼쳐질 수 있는 이름
             var slash = n.LastIndexOf('/');
             var rx = new Regex("^" + GlobToRegex(n[(slash + 1)..]) + "$", RegexOptions.CultureInvariant);
@@ -92,24 +117,49 @@ public static partial class ReadOnlyCommands
     }
 
     /// <summary>
-    /// Linux: 파일 내용을 읽어도 되는 위치인가. 비밀 경로가 아니고 (/var/log 하위 · 로그 형태 이름 · /proc · /sys · /etc · /etc/ssl/certs · /usr/share/doc 의 지정 파일).
-    /// 상대 경로와 ~ 아래는 로그 형태 이름만 (cd 가 절대 경로였으면 합쳐서 같은 규칙)
+    /// Linux: 파일 내용을 읽어도 되는 위치인가. 비밀 경로가 아니고 (/var/log 하위 · 로그 형태 이름 · /proc · /sys · /etc · /usr/share/doc 의 지정 파일). 장치 · 끝나지 않는 파일(ReachesDevice)은 어디서든 아니다.
+    /// 상대 경로와 ~ 아래는 로그 형태 이름만 (cd 가 절대 경로였으면 합쳐서 같은 규칙). recursive 는 재귀 검색의 대상(보통 폴더)인지
     /// </summary>
-    internal static bool ReadAllowedLinux(string raw, string? cwd)
+    internal static bool ReadAllowedLinux(string raw, string? cwd, bool recursive = false)
     {
         if (raw is "-" or "/dev/null") return true;   // 표준 입력 · 버리는 곳
         if (raw.Length == 0) return false;
         var n = LinuxResolve(raw, cwd);
-        if (n.Length == 0 || SecretPathHit(n, windows: false) || !GlobShapeOk(n)) return false;
-        if (n.StartsWith('/') && LinuxLocationOk(n)) return true;
+        if (n.Length == 0 || SecretPathHit(n, windows: false) || !GlobShapeOk(n) || GlobClimbs(raw) || ReachesAutomount(raw, cwd)) return false;
+        // 장치 · 끝나지 않는 파일(/sys/kernel/tracing/trace_pipe · trace_p*). sftp_read 는 명령 글자를 보는 규칙(EndlessSourceRx)을 거치지 않으므로 여기서 본다.
+        // 링크 뒤의 .. 는 글자대로 접히지 않아 접기 전 경로도 본다
+        if (n.StartsWith('/') && (ReachesDevice(n, quotedClose: true) || ReachesDevice(raw, cwd, quotedClose: true))) return false;
+        if (n.StartsWith('/') && LinuxLocationOk(n, recursive) && !ClimbsInKernelFs(raw, cwd) &&
+            !(cwd != null && cwd == _shCwd && ShCwdRetry() is { } retry && ClimbsInKernelFs(raw, retry))) return true;
         return LinuxLogNameRx.IsMatch(n[(n.LastIndexOf('/') + 1)..]);
+    }
+
+    /// <summary>
+    /// 접기 전 경로가 /sys · /proc 안에서 .. 로 올라간다. 커널이 만든 링크를 지난 .. 는 글자대로 접히지 않아 허용 위치 밖으로 나갈 수 있다
+    /// (/sys/class/net/lo/subsystem 은 /sys/class/net → 그 뒤의 ../../../opt/app/config.yml 은 /opt/app/config.yml)
+    /// </summary>
+    private static bool ClimbsInKernelFs(string raw, string? cwd)
+    {
+        var p = ExpandHomeVar(raw);
+        if (p.StartsWith('~')) { var s = p.IndexOf('/'); p = "/home/u" + (s < 0 ? "" : p[s..]); }   // NormalizeSecretPath 와 같은 자리
+        else if (!p.StartsWith('/') && cwd != null) p = cwd + "/" + p;
+        var stack = new List<string>();
+        foreach (var part in p.Split('/'))
+        {
+            if (part.Length == 0 || part == ".") continue;
+            if (!GlobMayBe(part, "..")) { stack.Add(part); continue; }
+            if (stack.Count == 0) continue;
+            if (stack[0] is "sys" or "proc") return true;
+            stack.RemoveAt(stack.Count - 1);
+        }
+        return false;
     }
 
     /// <summary>Linux 재귀 검색(grep -r · diff -r) 대상: /var/log 하위만</summary>
     private static bool RecursiveAllowedLinux(string raw, string? cwd)
     {
         var n = LinuxResolve(raw, cwd);
-        return n.StartsWith('/') && IsUnderVarLog(n) && !SecretPathHit(n, windows: false) && GlobShapeOk(n);
+        return n.StartsWith('/') && IsUnderVarLog(n) && !SecretPathHit(n, windows: false) && GlobShapeOk(n) && !GlobClimbs(raw);
     }
 
     // ---------------------------------------------------------------- sh: 내용을 읽는 명령의 인자 분류
@@ -235,41 +285,28 @@ public static partial class ReadOnlyCommands
         return hits[0].Kind;
     }
 
-    /// <summary>입력 리디렉션(&lt;파일 · 0&lt;파일 · &lt; 파일)의 대상을 꺼내고 나머지 낱말을 돌려준다. 대상에 &gt; 가 있으면 따옴표 안 검색어(&lt;/div&gt;)로 보고 낱말로 둔다</summary>
-    private static List<string> ShTakeInputRedirects(List<string> a, List<string> targets)
-    {
-        var rest = new List<string>();
-        for (var i = 0; i < a.Count; i++)
-        {
-            var x = a[i];
-            var lt = x.Length > 0 && x[0] == '<' ? 0 : x.Length > 1 && char.IsAsciiDigit(x[0]) && x[1] == '<' ? 1 : -1;
-            if (lt < 0) { rest.Add(x); continue; }
-            var t = x[(lt + 1)..];
-            if (t.Length > 0 && t.Contains('>')) { rest.Add(x); continue; }
-            if (t.Length > 0) targets.Add(t);
-            else if (i + 1 < a.Count) targets.Add(a[++i]);
-        }
-        return rest;
-    }
-
     /// <summary>명령 한 구간의 파일 인자(내용을 읽는 것)와 재귀 여부를 뽑는다</summary>
     private static List<string> ShReadOperands(ReadSpec sp, List<string> a, out bool recursive) =>
-        ShReadOperands(sp, a, out recursive, out _);
+        ShReadOperands(sp, a, out recursive, out _, out _);
 
-    /// <summary>명령 한 구간의 파일 인자(내용을 읽는 것), 재귀 여부, 그리고 표준 입력을 대체하는 데이터 입력(dataInputs)을 뽑는다</summary>
-    private static List<string> ShReadOperands(ReadSpec sp, List<string> a, out bool recursive, out List<string> dataInputs)
+    /// <summary>
+    /// 명령 한 구간의 파일 인자(내용을 읽는 것), 재귀 여부, 표준 입력을 대체하는 데이터 입력(dataInputs), 그리고 파일이 아닌 낱말(texts —
+    /// 검색어 · 프로그램 · 짧은 옵션의 값. 값이 옵션에 붙어 있으면 그 낱말 전체)을 뽑는다
+    /// </summary>
+    private static List<string> ShReadOperands(ReadSpec sp, List<string> a, out bool recursive, out List<string> dataInputs, out List<string> texts)
     {
+        texts = new List<string>();
         recursive = false;
         var paths = new List<string>();
         dataInputs = new List<string>();
         var positional = new List<string>();
         var patternByOpt = false;
         var endOpts = false;
-        var rest = ShTakeInputRedirects(a, paths);
-        dataInputs.AddRange(paths);
-        for (var i = 0; i < rest.Count; i++)
+        // 따옴표 밖의 < 는 CheckSh 가 이미 거부했다 → 여기 오는 < 는 항상 따옴표 안의 글자(grep '<' 파일)다. 리디렉션으로 보고 다음 낱말을 떼면
+        // 검색어 자리가 밀려 첫 파일이 검사를 빠져나간다 (grep -hv '<' /var/log/syslog /opt/app/application.yml)
+        for (var i = 0; i < a.Count; i++)
         {
-            var x = rest[i];
+            var x = a[i];
             if (endOpts || x.Length < 2 || x[0] != '-')
             {
                 positional.Add(x);
@@ -283,7 +320,7 @@ public static partial class ReadOnlyCommands
                 var hasEq = eq >= 0;
                 var name = hasEq ? body[..eq] : body;
                 var val = hasEq ? body[(eq + 1)..] : null;
-                string? Next() => i + 1 < rest.Count ? rest[++i] : null;
+                string? Next() => i + 1 < a.Count ? a[++i] : null;
                 switch (ResolveLong(sp, name, out var full))
                 {
                     case LongKind.Path:
@@ -296,7 +333,7 @@ public static partial class ReadOnlyCommands
                         break;
                     case LongKind.PathPattern: patternByOpt = true; val ??= Next(); if (val != null) paths.Add(val); break;
                     case LongKind.Path2: if (!hasEq) Next(); val = hasEq ? val : Next(); if (val != null) paths.Add(val); break;
-                    case LongKind.Pattern: patternByOpt = true; if (!hasEq) Next(); break;
+                    case LongKind.Pattern: patternByOpt = true; texts.Add(hasEq ? x : Next() ?? ""); break;
                     case LongKind.Value2: if (!hasEq) { Next(); Next(); } break;
                     case LongKind.Value:
                         val ??= Next();
@@ -317,7 +354,8 @@ public static partial class ReadOnlyCommands
                 var kind = sp.ShortPattern.IndexOf(c) >= 0 ? 'e' : sp.ShortPathPattern.IndexOf(c) >= 0 ? 'F' : sp.ShortPath.IndexOf(c) >= 0 ? 'f'
                     : sp.ShortValue.IndexOf(c) >= 0 ? 'v' : '-';
                 if (kind == '-') continue;
-                var val = k + 1 < x.Length ? x[(k + 1)..] : (i + 1 < rest.Count ? rest[++i] : null);
+                var val = k + 1 < x.Length ? x[(k + 1)..] : (i + 1 < a.Count ? a[++i] : null);
+                if (kind is 'e' or 'v') texts.Add(k + 1 < x.Length ? x : val ?? "");
                 if (kind == 'e') patternByOpt = true;
                 else if (kind == 'F') { patternByOpt = true; if (val != null) paths.Add(val); }
                 else if (kind == 'f') { if (val != null) paths.Add(val); }
@@ -325,7 +363,7 @@ public static partial class ReadOnlyCommands
                 break;
             }
         }
-        if (sp.FirstIsPattern && !patternByOpt && positional.Count > 0) positional.RemoveAt(0);
+        if (sp.FirstIsPattern && !patternByOpt && positional.Count > 0) { texts.Add(positional[0]); positional.RemoveAt(0); }
         paths.AddRange(positional);
         dataInputs.AddRange(positional);
         return paths;
@@ -333,16 +371,16 @@ public static partial class ReadOnlyCommands
 
     /// <summary>
     /// 내용을 읽는 명령이 아니어도 "이 옵션의 값은 파일" 인 것 (last -f · dmesg -F · ss -F) 과, 메타 명령이라도 파일 내용을 읽는 옵션
-    /// (file -f · wc/du --files0-from · find -files0-from)
+    /// (file -f · wc/du --files0-from · du -X/--exclude-from · find -files0-from). du 는 제외 목록을 끝까지 메모리에 읽는다 (cd /dev 뒤의 du -Xzero)
     /// </summary>
     private static List<string> ShExtraPathOptions(string cmd, List<string> a)
     {
         var res = new List<string>();
-        var shortLetters = cmd switch { "last" or "lastb" => "f", "file" => "f", "dmesg" or "ss" => "F", _ => "" };
+        var shortLetters = cmd switch { "last" or "lastb" => "f", "file" => "f", "dmesg" or "ss" => "F", "du" => "X", _ => "" };
         var longNames = cmd switch
         {
             "last" or "lastb" or "dmesg" => new[] { "file" }, "file" => new[] { "files-from" }, "ss" => new[] { "filter" },
-            "wc" or "du" or "sort" => new[] { "files0-from" }, _ => Array.Empty<string>(),
+            "wc" or "sort" => new[] { "files0-from" }, "du" => new[] { "files0-from", "exclude-from" }, _ => Array.Empty<string>(),
         };
         for (var i = 0; i < a.Count; i++)
         {
@@ -354,7 +392,7 @@ public static partial class ReadOnlyCommands
                 var body = x[2..];
                 var eq = body.IndexOf('=');
                 var name = eq >= 0 ? body[..eq] : body;
-                if (name.Length == 0 || !longNames.Any(n => n.StartsWith(name, StringComparison.Ordinal))) continue;
+                if (name.Length == 0 || (cmd == "du" && name == "exclude") || !longNames.Any(n => n.StartsWith(name, StringComparison.Ordinal))) continue;
                 if (eq >= 0) res.Add(body[(eq + 1)..]); else res.Add(i + 1 < a.Count ? a[++i] : "");
                 continue;
             }
@@ -367,41 +405,43 @@ public static partial class ReadOnlyCommands
 
     [ThreadStatic] private static string? _shCwd;
 
-    /// <summary>cd 뒤의 현재 폴더: 절대 경로를 알면 그것(상대면 앞의 폴더와 합침), 홈 · cd - · 와일드카드 · 모르면 null</summary>
+    /// <summary>
+    /// cd 뒤의 현재 폴더: 절대 경로를 알면 그것(상대면 앞의 폴더와 합침), 홈 · cd - · 와일드카드 · 모르면 null.
+    /// 옵션이 있어도 null — cd -P 는 링크를 푼 실제 폴더로 가서 글자로 계산한 폴더와 다르다 (cd -P /var/run/.. 는 /var 가 아니라 /)
+    /// </summary>
     private static string? NextShCwd(List<string> a)
     {
-        var args = a.Where(x => !x.StartsWith('-') || x == "-").ToList();
+        var args = a;
         // $변수 · ~ 가 든 인자는 실제 폴더를 알 수 없다 (홈이 어디인지·변수 값이 무엇인지 모른다) → 모름
-        if (args.Count != 1 || args[0] == "-" || args[0].IndexOfAny(GlobChars) >= 0 || args[0].Contains('$') || args[0].StartsWith('~')) return null;
+        if (args.Count != 1 || args[0].StartsWith('-') || args[0].IndexOfAny(GlobChars) >= 0 || args[0].Contains('$') || args[0].StartsWith('~')) return null;
         var n = NormalizeSecretPath(args[0], false);
         if (n.StartsWith('/')) return n;
         return _shCwd != null ? NormalizeSecretPath(_shCwd + "/" + args[0], false) : null;
     }
 
     /// <summary>이름 · 크기 · 해시만 보는 메타 명령 중 파일 내용을 읽는 옵션을 쓴 것을 가려낸다</summary>
-    private static bool ShMetaReadsOk(string cmd, List<string> a, out string why)
+    private static bool ShMetaReadsOk(string cmd, List<string> a, HashSet<string> bareGlobs, bool quotedClose, out string why)
     {
         why = "";
         foreach (var p in ShExtraPathOptions(cmd, a))
             if (p == "-" || !ReadAllowedLinux(p, _shCwd)) { why = $"파일 목록·내용을 읽는 옵션의 대상이 허용 위치가 아님: {p}"; return false; }
-        return ShDevPathsOk(cmd, a, out why);
+        return ShDevPathsOk(cmd, a, bareGlobs, quotedClose, out why);
     }
 
-    /// <summary>내용을 읽는 명령(또는 입력 리디렉션)의 파일 인자가 모두 허용 위치이고, 재귀 검색이면 /var/log 하위이다</summary>
+    /// <summary>내용을 읽는 명령의 파일 인자가 모두 허용 위치이고, 재귀 검색이면 /var/log 하위이다</summary>
     private static bool ShContentReadOk(string cmd, List<string> a, out string why)
     {
         why = "";
         var paths = new List<string>();
         var recursive = false;
         if (ShReadSpecs.TryGetValue(cmd, out var spec)) paths = ShReadOperands(spec, a, out recursive);
-        else ShTakeInputRedirects(a, paths);
         var extraPaths = ShExtraPathOptions(cmd, a);
         if (extraPaths.Any(p => p == "-")) { why = "파일 목록·내용을 읽는 옵션의 대상에 표준 입력(-)은 허용하지 않음"; return false; }
         paths.AddRange(extraPaths);
         var cwd = _shCwd;
         foreach (var p in paths)
         {
-            if (!ReadAllowedLinux(p, cwd)) { why = $"파일 내용을 읽는데 허용 위치(로그 · 시스템 정보)가 아님: {p}"; return false; }
+            if (!ReadAllowedLinux(p, cwd, recursive)) { why = $"파일 내용을 읽는데 허용 위치(로그 · 시스템 정보)가 아님: {p}"; return false; }
             if (recursive && !RecursiveAllowedLinux(p, cwd)) { why = $"재귀 검색은 /var/log 하위만: {p}"; return false; }
         }
         return true;

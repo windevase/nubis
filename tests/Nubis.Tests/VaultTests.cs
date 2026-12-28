@@ -1,20 +1,102 @@
 using System;
 using System.IO;
 using System.Runtime.CompilerServices;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using Nubis;
 using Xunit;
 
 namespace Nubis.Tests;
 
-/// <summary>테스트가 사용자 데이터(%APPDATA%\Nubis)를 건드리지 않게 데이터 폴더를 임시 폴더로 바꾼다 (AppPaths 초기화 전에 실행)</summary>
+/// <summary>
+/// 테스트가 사용자 데이터(%APPDATA%\Nubis)를 건드리지 않게 데이터 폴더를 임시 폴더로 바꾼다 (AppPaths 초기화 전에 실행).
+/// SFTP 임시 폴더(%TEMP%\Nubis — 사용자가 편집 중인 파일이 있을 수 있다)는 NUBIS_DATA_DIR 로 바뀌지 않으므로 TEMP · TMP 도 이 프로세스에서만 바꾼다
+/// </summary>
 internal static class TestDataDir
 {
+    /// <summary>바꾸기 전의 진짜 임시 폴더 — 테스트가 그 아래 Nubis 폴더를 쓰지 않는지 확인하는 데만 쓴다</summary>
+    internal static string UserTemp { get; private set; } = "";
+
     [ModuleInitializer]
     internal static void Init()
     {
-        var dir = Path.Combine(Path.GetTempPath(), "Nubis.Tests", Guid.NewGuid().ToString("N")[..8]);
+        var parent = Path.Combine(Path.GetTempPath(), "Nubis.Tests");
+        PruneOldDirs(parent);
+        // 데이터 폴더를 임시 폴더 아래에 둔다 (반대로 두면 테스트가 임시 폴더에 만든 파일이 "데이터 폴더 안" 으로 거부된다)
+        var temp = Path.Combine(parent, Guid.NewGuid().ToString("N")[..8]);
+        CreatePrivate(temp);
+        var dir = Path.Combine(temp, "Nubis.Tests", "data");
         Directory.CreateDirectory(dir);
         Environment.SetEnvironmentVariable("NUBIS_DATA_DIR", dir);
+        UserTemp = Path.GetTempPath();
+        Environment.SetEnvironmentVariable("TEMP", temp);
+        Environment.SetEnvironmentVariable("TMP", temp);
+        // 데이터 폴더 밖(%LOCALAPPDATA%\Nubis)에 두는 기록 — 사용자 폴더를 건드리지 않게 (AppPaths 를 처음 쓰기 전에)
+        DataDirTrust.StoreDir = Path.Combine(temp, "Nubis.Tests", "trust");
+        // 정규식의 매칭 코드를 만드는 시간도 한도(500ms)에 들어간다 — 부하가 걸린 PC 에서 처음 맞춰 보는 테스트가 "프롬프트 아님" 을 받지 않게 미리 만든다
+        ShellPrompt.Warm();
+        // 이 실행의 폴더는 끝날 때 지운다. 아직 열린 파일이 있거나 강제로 끝나 남은 것은 하루 뒤 PruneOldDirs 가 치운다
+        AppDomain.CurrentDomain.ProcessExit += (_, _) => DeleteDir(new DirectoryInfo(temp));
+    }
+
+    /// <summary>
+    /// 이 사용자 · SYSTEM · Administrators 만 쓸 수 있는 폴더를 만든다. %TEMP% 가 다른 사용자도 쓰는 폴더(D:\Temp · 서버의 공용 임시 폴더)여도
+    /// 그 권한을 물려받지 않아, 신뢰 테스트의 "닫혀 있는 폴더" 전제가 맞다. 권한이 없는 파일 시스템이면 보통 폴더로 만든다
+    /// </summary>
+    internal static void CreatePrivate(string dir)
+    {
+        var acl = new DirectorySecurity();
+        acl.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+        using var me = WindowsIdentity.GetCurrent();
+        foreach (var sid in new[] { me.User!, new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null), new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null) })
+            acl.AddAccessRule(new FileSystemAccessRule(sid, FileSystemRights.FullControl, InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
+        try { new DirectoryInfo(dir).Create(acl); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Directory.CreateDirectory(dir); }
+    }
+
+    /// <summary>
+    /// 실행할 때마다 쌓이는 이전 실행의 임시 데이터 폴더를 치운다. 지금 돌고 있는 다른 테스트 실행(동시 실행 · 다른 worktree)의
+    /// 폴더를 지우지 않도록 하루 넘게 손대지 않은 것만 지운다. 이 폴더 밖은 건드리지 않는다
+    /// </summary>
+    internal static void PruneOldDirs(string parent, TimeSpan? olderThan = null)
+    {
+        try
+        {
+            if (!Directory.Exists(parent)) return;
+            var limit = DateTime.UtcNow - (olderThan ?? TimeSpan.FromDays(1));
+            foreach (var d in new DirectoryInfo(parent).EnumerateDirectories())
+            {
+                try
+                {
+                    // 링크는 따라가지 않는다 (링크 대상이 지워지지 않게)
+                    if (d.Attributes.HasFlag(FileAttributes.ReparsePoint) || d.LastWriteTimeUtc > limit) continue;
+                }
+                catch { continue; }
+                DeleteDir(d);
+            }
+        }
+        catch { }
+    }
+
+    private static void DeleteDir(DirectoryInfo d)
+    {
+        try
+        {
+            ClearReadOnly(d);   // 읽기 전용 파일이 있으면 Delete 가 거부돼 폴더가 계속 쌓인다
+            d.Delete(recursive: true);
+        }
+        catch { }   // 쓰는 중이거나 권한이 없으면 남겨 둔다
+    }
+
+    /// <summary>폴더 아래의 읽기 전용 속성을 푼다 (링크는 따라가지 않는다)</summary>
+    internal static void ClearReadOnly(DirectoryInfo dir)
+    {
+        foreach (var e in dir.EnumerateFileSystemInfos())
+        {
+            if (e.Attributes.HasFlag(FileAttributes.ReparsePoint)) continue;
+            if (e.Attributes.HasFlag(FileAttributes.ReadOnly)) e.Attributes &= ~FileAttributes.ReadOnly;
+            if (e is DirectoryInfo sub) ClearReadOnly(sub);
+        }
     }
 }
 
@@ -43,9 +125,9 @@ public class VaultTests
     public void Ed25519_키도_ssh_keygen_과_같은_공개키를_만든다()
     {
         // ssh-keygen 이 없는 PC 에서는 건너뜀
-        if (TestKeys.Ed25519() is not { } plain) return;
+        if (TestKeys.Ed25519() is not { } plain) { TestEnvironment.CannotRun("ssh-keygen 없음"); return; }
         Assert.Equal(plain.Public, VaultStore.ReadPublicKey(plain.Private, null));
-        if (TestKeys.Ed25519("pw-123") is not { } enc) return;
+        if (TestKeys.Ed25519("pw-123") is not { } enc) { TestEnvironment.CannotRun("ssh-keygen 없음"); return; }
         Assert.Equal(enc.Public, VaultStore.ReadPublicKey(enc.Private, "pw-123"));
         Assert.ThrowsAny<Exception>(() => VaultStore.ReadPublicKey(enc.Private, null));
         Assert.Equal("ssh-ed25519", VaultStore.BlobType(Convert.FromBase64String(plain.Public.Split(' ')[1])));

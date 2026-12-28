@@ -74,7 +74,7 @@ public partial class MainWindow
                 throw new McpToolException($"session_id={sid0} 은(는) 클러스터 '{c.Name}' 의 클러스터 탭이 아닙니다.");
             var target = K8sPortForward.ParseTarget(Arg(a, "target"))
                          ?? throw new McpToolException("target 은 pod/이름 · svc/이름 · deploy/이름 이어야 합니다 (쿠버네티스 이름: 소문자·숫자·-·.).");
-            var n = Arg(a, "namespace").Trim();
+            var n = McpArgs.Text(a, "namespace").Trim();
             if (n.Length == 0) n = c.NamespaceOrDefault;
             if (!K8sPortForward.IsK8sName(n)) throw new McpToolException("namespace 는 쿠버네티스 이름(소문자·숫자·-·.)이어야 합니다.");
             var r = IntArg(a, "remote_port") is { } rp && K8sPortForward.ValidPort(rp) ? rp : throw new McpToolException("remote_port(1~65535)가 필요합니다.");
@@ -93,17 +93,18 @@ public partial class MainWindow
 
         var label = K8sLabel(cluster);
         var what = K8sPortForward.Label(local, K8sPortForward.TargetRef(kind, name), remote);
+        var audit = new McpAudit("k8s_port_forward", new[] { label }, line, autoApproved: false);
         var approved = await OnUiAsync(() => AskApprovalAsync("k8s_port_forward",
-            L.F("Claude 가 클러스터 '{0}' 의 포트 포워딩을 요청합니다", McpHelpers.VisibleControlChars(cluster.Name)),
+            L.F("Claude 가 클러스터 '{0}' 의 포트 포워딩을 요청합니다", McpHelpers.OneLine(cluster.Name)),
             L.F("승인하면 이 PC 의 127.0.0.1:{0} 이(가) 클러스터 안의 {1} (네임스페이스 {2}) 포트 {3} 으로 연결됩니다. 이 PC 의 프로그램이 그 포트로 클러스터에 접속할 수 있습니다 (다른 PC 는 불가). 클러스터 탭의 목록에서 중지하거나 탭을 닫으면 멈춥니다.",
                 local, K8sPortForward.TargetRef(kind, name), ns, remote),
             new[] { label }, line));
         if (!approved)
         {
-            AuditLog.Write("k8s_port_forward", new[] { label }, line, "거부");
+            audit.Denied();
             throw new McpToolException("사용자가 포트 포워딩을 거부했습니다.");
         }
-        AuditLog.Write("k8s_port_forward", new[] { label }, line, "승인·시작");
+        audit.Write("시작");
 
         int sessionId;
         K8sForward forward;
@@ -136,10 +137,10 @@ public partial class MainWindow
                 catch (Exception ex) when (ex is ArgumentException or InvalidOperationException) { throw new McpToolException(ex.Message); }
             });
         }
-        catch (McpToolException ex)
+        catch (Exception ex)
         {
             // 승인 뒤 시작하지 못했으면 그것도 감사 로그에 (승인·시작만 남지 않게)
-            AuditLog.Write("k8s_port_forward", new[] { label }, line, "실패: " + ex.Message);
+            audit.Failed(ex);
             throw;
         }
 
@@ -157,7 +158,7 @@ public partial class MainWindow
         }
         catch (OperationCanceledException) { }   // Claude 가 요청을 취소해도 승인된 포워딩은 그대로, 감사 로그는 남긴다
         var (state, status) = await OnUi(() => (forward.State, Describe(forward)));
-        AuditLog.Write("k8s_port_forward", new[] { label }, line, $"결과: {status}");
+        audit.Write($"결과: {status}");
         var sb = new StringBuilder($"{what} (네임스페이스 {ns}) — {status}\nsession_id={sessionId} (클러스터 탭 위 목록에 보임)");
         if (state == PortForwardState.Active)
             sb.Append($"\n이 PC 에서 {K8sPortForward.LocalAddress(local)} 로 접속하면 됩니다. 닫기: k8s_port_forward action=stop local_port={local}");

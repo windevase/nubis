@@ -40,14 +40,14 @@ public static class KubeFileGuard
     {
         if (HasEnvNotation(raw) || HasEnvNotation(path))
             return L.T("환경 변수 표기(%X% · $X)가 든 경로는 읽지 않습니다. 실제 경로로 바꿔 주세요.");
-        var tPath = path.Trim();
+        var tPath = path.Trim();   // 앞부분의 모양을 볼 때만 — 그 밖에는 실제로 여는 path 로 본다
         if (tPath.StartsWith(@"\??\", StringComparison.Ordinal) || tPath.StartsWith("/??/", StringComparison.Ordinal))
             return L.T("네트워크 경로(UNC)·장치 경로의 인증 파일은 읽지 않습니다.");
         var sshDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".ssh");
         // UNC·장치 경로 · 상대 경로 · 데이터 폴더 · ~/.ssh — MCP 가져오기와 같은 기본 검사 (여는 순간 접속이 일어나지 않게 FinalPath 보다 먼저)
         if (McpK8sRules.BlockedReferencedFile(path, dataDir, rootDir, sshDir) is { } basic) return Localize(basic);
         string full;
-        try { full = Path.GetFullPath(tPath); }
+        try { full = RawPath.Long(path); }
         catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { return L.T("잘못된 경로입니다."); }
         var final = McpHelpers.FinalPath(full);
         var isTokenFile = field == "tokenFile";
@@ -72,10 +72,10 @@ public static class KubeFileGuard
         foreach (var root in roots)
         {
             string d;
-            try { d = Path.GetFullPath(root); }
+            try { d = RawPath.Folder(root); }
             catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { continue; }
             if (IsBroadContainerDir(d)) continue;
-            var dFinal = McpHelpers.FinalPath(d);
+            var dFinal = RawPath.FolderFinal(d);
             if (IsBroadContainerDir(dFinal)) continue;
             // 이름 경로와 최종 경로(링크를 푼 실제 위치)가 모두 허용 폴더 안이어야 한다 — 폴더 안 링크로 밖의 파일을 가리키는 것을 막는다
             if ((IsUnder(full, d) || IsUnder(full, dFinal)) && (IsUnder(final, d) || IsUnder(final, dFinal))) return true;
@@ -110,15 +110,15 @@ public static class KubeFileGuard
     private static string? ExpandLocalCloudPath(string? raw)
     {
         if (string.IsNullOrWhiteSpace(raw)) return null;
-        var p = raw.Trim().Trim('"').Trim();
+        var p = RawPath.Trim(RawPath.Trim(raw).Trim('"'));
         var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         if (p == "~") p = home;
         else if (p.StartsWith("~/", StringComparison.Ordinal) || p.StartsWith("~\\", StringComparison.Ordinal))
             p = Path.Combine(home, p[2..].TrimStart('/', '\\'));
-        p = Environment.ExpandEnvironmentVariables(p).Trim();
+        p = RawPath.Trim(Environment.ExpandEnvironmentVariables(p));
         if (p.Length == 0 || !Path.IsPathFullyQualified(p)) return null;
         if (McpImport.IsUncLike(p) || McpHelpers.IsDevicePathPrefix(p)) return null;
-        try { return Path.GetFullPath(p); }
+        try { return RawPath.Long(p); }
         catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { return null; }
     }
 
@@ -191,7 +191,7 @@ public static class KubeFileGuard
                             if (!map.TryGetValue(key, out var val) || string.IsNullOrWhiteSpace(val)) continue;
                             var trimmedVal = val.Trim().Trim('"', '\'').Trim();
                             if (trimmedVal.Length == 0 || McpImport.IsUncLike(trimmedVal) || McpHelpers.IsDevicePathPrefix(trimmedVal)) continue;
-                            var expanded = OciConfig.ExpandPath(trimmedVal, baseDir);
+                            var expanded = OciConfig.ExpandPath(val, baseDir);
                             var secretFull = ExpandLocalCloudPath(expanded);
                             if (secretFull == null || IsBroadContainerDir(secretFull)) continue;
                             var secretFinal = McpHelpers.FinalPath(secretFull);
@@ -256,8 +256,8 @@ public static class KubeFileGuard
     /// <summary>경로 조각으로 보는 민감 위치 검사 (디렉터리 · 파일 이름 · 확장자 · 연속 조각)</summary>
     private static string? SegmentReason(string p, bool isTokenFile = false)
     {
-        // Windows 는 조각 끝의 점·공백을 무시한다 (".ssh." 도 .ssh)
-        var seg = p.Split(new[] { '\\', '/' }, StringSplitOptions.RemoveEmptyEntries).Select(s => s.TrimEnd(' ', '.')).ToArray();
+        // Windows 는 조각 끝의 점·공백을 무시한다 (".ssh." 도 .ssh). 이름 끝의 유니코드 공백은 다른 파일이지만 사람이 구분할 수 없어 같이 막는다
+        var seg = p.TrimEnd().Split(new[] { '\\', '/' }, StringSplitOptions.RemoveEmptyEntries).Select(s => s.TrimEnd(' ', '.')).ToArray();
         if (seg.Length == 0) return null;
         var name = seg[^1];
         foreach (var s in seg)
@@ -313,7 +313,7 @@ public static class KubeFileGuard
     /// <summary>화면에 보일 경로: 전체 경로로 정규화한 것 (.. 등을 풀어 실제로 읽을 위치를 보인다). 정규화할 수 없으면 그대로</summary>
     private static string Shown(string p)
     {
-        try { return Path.IsPathFullyQualified(p) ? Path.GetFullPath(p) : p; }
+        try { return Path.IsPathFullyQualified(p) ? RawPath.Long(p) : p; }
         catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { return p; }
     }
 
@@ -351,7 +351,7 @@ public static class KubeFileGuard
     /// <summary>확인 문구의 파일 한 줄: "context · 필드: 경로 → 서버". 보이지 않는 문자는 드러내고, 경로는 전체 경로로 정규화해 보인다</summary>
     public static string ConfirmLine(KubeFileRef r, int contexts = 1)
     {
-        static string One(string v) => McpHelpers.VisibleControlChars(v).Replace("\n", "\\n").Replace("\t", "\\t");
+        static string One(string v) => McpHelpers.OneLine(v);
         var line = $"{One(r.Context)} · {r.Field}: {One(Shown(r.Path))} → {(r.Server is { Length: > 0 } s ? One(s) : "?")}";
         return contexts > 1 ? line + " " + L.F("(외 context {0}개 동일)", contexts - 1) : line;
     }

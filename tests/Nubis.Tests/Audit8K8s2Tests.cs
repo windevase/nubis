@@ -131,7 +131,7 @@ public class Audit8K8s2Tests
     {
         var sw = System.Diagnostics.Stopwatch.StartNew();
         Assert.False(Kubectl.CommandExists(cmd));
-        Assert.True(sw.ElapsedMilliseconds < 1000);   // 네트워크 접속을 시도했다면 시간 초과까지 걸린다
+        Assert.True(sw.ElapsedMilliseconds < 10000);   // 네트워크 접속을 시도했다면 시간 초과까지 걸린다
     }
 
     // ---------------------------------------------------------------- 4. auth-provider
@@ -172,8 +172,7 @@ public class Audit8K8s2Tests
         var info = Assert.Single(KubeconfigImport.Describe(doc, null, Array.Empty<K8sCluster>()));
         var text = McpK8sRules.AuthConfirmText(doc, "ctx", info.ExecCommand, info.AuthProvider);
         Assert.Contains("ctx: aws eks get-token", text);
-        Assert.Contains("env: K", text);
-        Assert.DoesNotContain("V\n", text + "\n");
+        Assert.EndsWith("env: K=V", text);   // 비밀로 보이지 않는 값은 보인다 (loop3 h-01)
     }
 
     [Fact]

@@ -32,13 +32,45 @@ public sealed partial class OciProvider : ICloudProvider
     public CloudProvider Kind => CloudProvider.Oci;
     public string AuthHint => L.T("~/.oci/config 프로필 · 브라우저 로그인은 oci session authenticate");
 
+    /// <summary>
+    /// 브라우저 로그인 명령. oci session authenticate 는 대상 프로필을 config 에서 지우고 세션 프로필로 다시 쓰므로
+    /// API 키 프로필(user · fingerprint · key_file)을 대상으로는 명령을 만들지 않는다 (<see cref="ResolveLoginProfile"/>).
+    /// </summary>
     public string LoginCommand(CloudProfile? p)
     {
-        var name = SafeProfileName(p?.Name);
+        var all = new List<List<OciProfile>>();
+        foreach (var path in OciConfig.LoginConfigPaths())
+        {
+            try { all.Add(OciConfig.ReadProfiles(path)); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                throw new InvalidOperationException(L.F("OCI config 를 읽지 못해 로그인 대상 프로필을 확인할 수 없습니다: {0}", ex.Message));
+            }
+        }
+        var name = ResolveLoginProfile(p?.Name, all);
         string? region = null;
-        try { region = OciConfig.Get(name)?.Region; } catch { }
+        foreach (var list in all)
+        {
+            region = list.FirstOrDefault(x => string.Equals(x.Name, name, StringComparison.Ordinal))?.Region;
+            if (!string.IsNullOrEmpty(region)) break;
+        }
+        if (string.IsNullOrEmpty(region))
+            region = all.Select(l => l.FirstOrDefault(x => x.Name == "DEFAULT")?.Region).FirstOrDefault(r => !string.IsNullOrEmpty(r));
+        EnsureLoginTargetSafe(name, all);   // 최종 검증: 어떤 경로로 이름이 정해졌든 기존 API 키 프로필은 덮지 않는다
         return BuildLoginCommand(name, region);
     }
+
+    /// <summary>로그인 명령의 대상 이름이 유효하고 config(들)의 API 키 프로필과 겹치지 않는지 확인한다</summary>
+    internal static void EnsureLoginTargetSafe(string name, IEnumerable<IReadOnlyList<OciProfile>> configs)
+    {
+        if (string.IsNullOrEmpty(name) || !ProfileNamePattern.IsMatch(name))
+            throw new InvalidOperationException(L.T("OCI 프로필 이름을 로그인 명령에 쓸 수 없습니다. 터미널에서 직접 로그인하세요."));
+        if (IsApiKeyProfile(name, configs.ToList()))
+            throw new InvalidOperationException(L.F("OCI 프로필 '{0}' 은 API 키 프로필이라 브라우저 로그인이 필요 없습니다. 로그인하면 ~/.oci/config 의 user · fingerprint · key_file 설정이 세션 토큰 설정으로 바뀝니다.", name));
+    }
+
+    private static bool IsApiKeyProfile(string name, List<IReadOnlyList<OciProfile>> lists) =>
+        lists.Any(l => l.Any(x => string.Equals(x.Name, name, StringComparison.Ordinal) && (x.OwnApiKey || !x.IsSession)));
 
     public Task<List<CloudCandidate>> DiscoverAsync(CancellationToken ct)
     {
@@ -58,14 +90,15 @@ public sealed partial class OciProvider : ICloudProvider
         using var s = await OpenAsync(p, ct);
         var errors = s.Errors;
 
-        // 3. 리전 × 컴파트먼트 인스턴스
+        // 3. 리전 × 컴파트먼트 인스턴스. 컴파트먼트 권한이 없는 범위(목록 404/403)는 따로 모아 그 호스트를 지우지 않는다
+        var deniedScopes = new ConcurrentBag<string>();
         var (items, scopeErrors) = await CloudProviders.ParallelCollect(s.Scopes, 8,
-            x => FetchScopeAsync(s.Ctx, x, ct), x => $"{x.Region} · {x.CompartmentName}", ct);
+            x => FetchScopeAsync(s.Ctx, x, deniedScopes, ct), x => $"{x.Region} · {x.CompartmentName}", ct);
         ct.ThrowIfCancellationRequested();
         errors.AddRange(scopeErrors);
 
         if (items.Count == 0 && errors.Count > 0) throw new InvalidOperationException(errors[0]);
-        return new CloudFetchResult(items, errors);
+        return new CloudFetchResult(items, errors) { DeniedScopes = deniedScopes.Distinct().OrderBy(x => x, StringComparer.Ordinal).ToList() };
     }
 
     // ----- 조회 -----
@@ -84,12 +117,19 @@ public sealed partial class OciProvider : ICloudProvider
         public void Dispose() { Signer.Dispose(); Gate.Dispose(); }
     }
 
-    private static async Task<IEnumerable<CloudInstance>> FetchScopeAsync(Ctx ctx, Scope s, CancellationToken ct)
+    private static async Task<IEnumerable<CloudInstance>> FetchScopeAsync(Ctx ctx, Scope s, ConcurrentBag<string> deniedScopes, CancellationToken ct)
     {
         var iaas = $"https://iaas.{s.Region}.{ctx.Domain}/{ApiVersion}";
         var comp = Uri.EscapeDataString(s.CompartmentId);
-        var instances = (await ListAllAsync(ctx, $"{iaas}/instances?compartmentId={comp}", ct))
-            .Where(i => !IsGone(i.Str("lifecycleState"))).ToList();
+        List<JsonElement> listed;
+        try { listed = await ListAllAsync(ctx, $"{iaas}/instances?compartmentId={comp}", ct); }
+        catch (OciApiException ex) when (ex.Status is 403 or 404 && !ex.IsAuth)
+        {
+            // 권한이 없는 컴파트먼트는 NotAuthorizedOrNotFound(404) 로 온다 — 루트에 권한이 없는 (관리자가 아닌) 사용자. 오류 줄은 그대로 남기되 삭제 판단을 막지 않게 표시
+            deniedScopes.Add(DeniedScopeKey(s));
+            throw;
+        }
+        var instances = listed.Where(i => !IsGone(i.Str("lifecycleState"))).ToList();
         if (instances.Count == 0) return Array.Empty<CloudInstance>();
 
         // VNIC 연결은 인스턴스마다가 아니라 컴파트먼트 단위로 한 번에 받는다
@@ -110,6 +150,9 @@ public sealed partial class OciProvider : ICloudProvider
         });
         return await Task.WhenAll(tasks);
     }
+
+    internal static string DeniedScopeKey(string region, string compartmentId) => region + "|" + compartmentId;
+    private static string DeniedScopeKey(Scope s) => DeniedScopeKey(s.Region, s.CompartmentId);
 
     /// <summary>부트 볼륨의 원본 이미지 ID. 없거나 볼 권한이 없으면 ""</summary>
     private static async Task<string> BootVolumeImageIdAsync(Ctx ctx, string iaas, string bootVolumeId, CancellationToken ct)
@@ -296,13 +339,46 @@ public sealed partial class OciProvider : ICloudProvider
     }
 
     private static InvalidOperationException LoginNeeded(OciProfile prof, string detail) =>
-        prof.IsSession
+        prof.IsSession && !ProfileNamePattern.IsMatch(prof.Name ?? "")
+            ? new InvalidOperationException(L.F("OCI 로그인이 필요합니다 — {0}", CloudProviders.FirstLine(detail)))   // 이름이 명령줄에 맞지 않으면 DEFAULT 로 떨어뜨리지 않는다
+        : prof.IsSession
             ? new InvalidOperationException(L.F("OCI 로그인이 필요합니다 ({0}) — {1}",
                 BuildLoginCommand(SafeProfileName(prof.Name), prof.Region), CloudProviders.FirstLine(detail)))
             : new InvalidOperationException(L.F("OCI API 키 인증에 실패했습니다 (user · fingerprint · key_file 확인) — {0}",
                 CloudProviders.FirstLine(detail)));
 
     // ----- 순수 함수 (테스트 대상) -----
+
+    /// <summary>등록한 프로필이 없을 때 로그인 대상 후보 (앞에서부터, 기존 API 키 프로필과 겹치지 않는 첫 이름)</summary>
+    private static readonly string[] LoginFallbackNames =
+        { "NUBIS", "NUBIS-2", "NUBIS-3", "NUBIS-4", "NUBIS-5", "NUBIS-6", "NUBIS-7", "NUBIS-8", "NUBIS-9" };
+
+    /// <summary>
+    /// 로그인 명령이 덮어쓸 프로필 이름을 정한다. config(들)에 같은 이름의 **API 키 프로필**이 있으면 oci 가 그 키 설정을 지우고
+    /// 세션으로 바꿔 쓰므로: 이름을 지정했으면 거부(InvalidOperationException), 없는 이름이거나 이미 세션 프로필이면 그대로 쓴다 (세션 갱신).
+    /// 명령줄에 쓸 수 없는 이름을 지정했을 때도 거부한다 — 다른 프로필로 로그인하면 원래 프로필은 만료된 채 남는다.
+    /// 지정하지 않았으면 DEFAULT 가 이미 세션 프로필일 때만 DEFAULT, 그 밖에는 NUBIS → NUBIS-2 … 중 API 키 프로필이 아닌 첫 이름.
+    /// DEFAULT 를 새로 만들지 않는다: [DEFAULT] 값은 다른 프로필이 물려받으므로 세션 값이 들어가면 API 키 프로필의 설정을 잃는다
+    /// </summary>
+    internal static string ResolveLoginProfile(string? requested, IEnumerable<IReadOnlyList<OciProfile>> configs)
+    {
+        var lists = configs.ToList();
+        bool IsApiKey(string n) => IsApiKeyProfile(n, lists);
+        if (!string.IsNullOrEmpty(requested))
+        {
+            if (!ProfileNamePattern.IsMatch(requested))
+                throw new InvalidOperationException(L.T("OCI 프로필 이름을 로그인 명령에 쓸 수 없습니다. 터미널에서 직접 로그인하세요."));
+            if (IsApiKey(requested))
+                throw new InvalidOperationException(L.F("OCI 프로필 '{0}' 은 API 키 프로필이라 브라우저 로그인이 필요 없습니다. 로그인하면 ~/.oci/config 의 user · fingerprint · key_file 설정이 세션 토큰 설정으로 바뀝니다.", requested));
+            return requested;
+        }
+        // 이미 있는 세션 DEFAULT 는 갱신한다. 그 밖에는 DEFAULT 를 고르지 않는다 — 새 DEFAULT 가 세션 값이면
+        // 다른 프로필이 그 값을 물려받아 오해되기 때문 (NUBIS 계열 새 이름을 쓴다)
+        if (lists.Any(l => l.Any(x => x.Name == "DEFAULT" && x.IsSession && !x.OwnApiKey)) && !IsApiKey("DEFAULT")) return "DEFAULT";
+        foreach (var n in LoginFallbackNames)
+            if (!IsApiKey(n)) return n;
+        throw new InvalidOperationException(L.T("OCI config 에 로그인 대상으로 쓸 수 있는 빈 프로필 이름이 없습니다. 터미널에서 직접 로그인하세요."));
+    }
 
     /// <summary>명령줄에 넣어도 안전한 프로필 이름. 허용 문자 밖이면 DEFAULT</summary>
     internal static string SafeProfileName(string? name) =>
@@ -429,7 +505,7 @@ public sealed partial class OciProvider : ICloudProvider
         if (tagPurpose.Length > 0) purpose = tagPurpose;
         var ad = ShortAd(inst.Str("availabilityDomain"));
         return new CloudInstance(id, name.Length > 0 ? name : id, purpose, inst.Str("lifecycleState"),
-            ad.Length > 0 ? ad : region, privateIp, publicIp, IsWindowsOs(os), os);
+            ad.Length > 0 ? ad : region, privateIp, publicIp, IsWindowsOs(os), os) { Compartment = inst.Str("compartmentId") };
     }
 
     internal static string? NextPage(HttpResponseMessage resp) =>

@@ -18,7 +18,7 @@ namespace Nubis;
 
 /// <summary>~/.oci/config 의 한 프로필 (DEFAULT 상속 적용 후 값, 경로는 절대 경로로 펼친 상태)</summary>
 public sealed record OciProfile(string Name, string Tenancy, string Region, string? User, string? Fingerprint,
-    string KeyFile, string? PassPhrase, string? SecurityTokenFile)
+    string KeyFile, string? PassPhrase, string? SecurityTokenFile, bool OwnApiKey = false)
 {
     /// <summary>oci session authenticate 로 만든 세션 토큰 프로필인지</summary>
     public bool IsSession => !string.IsNullOrWhiteSpace(SecurityTokenFile);
@@ -43,6 +43,13 @@ public static class OciConfig
 
     private static string Home => Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
 
+    /// <summary>oci CLI 기본 위치 (%USERPROFILE%\.oci\config)</summary>
+    internal static string DefaultConfigPath => Path.Combine(Home, ".oci", "config");
+
+    /// <summary>로그인 명령이 건드릴 수 있는 config 들: 앱이 읽는 경로 + oci 기본 위치 (경로 설정을 바꿔도 oci 는 기본 위치에 쓰므로 둘 다 본다)</summary>
+    internal static IEnumerable<string> LoginConfigPaths() =>
+        new[] { ConfigPath, DefaultConfigPath }.Distinct(StringComparer.OrdinalIgnoreCase);
+
     /// <summary>설정 파일의 모든 프로필 (DEFAULT 포함, 나온 순서). 파일이 없으면 빈 목록</summary>
     public static List<OciProfile> ReadProfiles(string? path = null)
     {
@@ -63,6 +70,11 @@ public static class OciConfig
 
             string? Val(string key) => v.TryGetValue(key, out var s) && !string.IsNullOrWhiteSpace(s) ? s : null;
             var tokenFile = Val("security_token_file");
+            // 자기 섹션에 API 키 값(user, 또는 fingerprint + key_file)이 있고 자기 security_token_file 이 없으면 API 키 프로필이다.
+            // DEFAULT 가 세션 프로필이어도 그 security_token_file 을 물려받아 세션으로 오판하지 않는다 (로그인이 키 설정을 지우는 사고 방지)
+            bool OwnHas(string key) => own.TryGetValue(key, out var s) && !string.IsNullOrWhiteSpace(s);
+            var ownApiKey = !OwnHas("security_token_file") && (OwnHas("user") || (OwnHas("fingerprint") && OwnHas("key_file")));
+            if (ownApiKey) tokenFile = null;
             result.Add(new OciProfile(
                 name,
                 Val("tenancy") ?? "",
@@ -71,7 +83,8 @@ public static class OciConfig
                 Val("fingerprint"),
                 ExpandPath(Val("key_file"), configDir),
                 Val("pass_phrase"),
-                tokenFile == null ? null : ExpandPath(tokenFile, configDir)));
+                tokenFile == null ? null : ExpandPath(tokenFile, configDir),
+                ownApiKey));
         }
         return result;
     }
@@ -117,14 +130,14 @@ public static class OciConfig
     internal static string ExpandPath(string? value, string baseDir)
     {
         if (string.IsNullOrWhiteSpace(value)) return "";
-        var p = value.Trim();
+        var p = RawPath.Trim(value);
         if (p.Length >= 2 && (p[0] == '"' && p[^1] == '"' || p[0] == '\'' && p[^1] == '\'')) p = p[1..^1];
         if (p == "~") p = Home;
         else if (p.StartsWith("~/", StringComparison.Ordinal) || p.StartsWith("~\\", StringComparison.Ordinal))
             p = Path.Combine(Home, p[2..].TrimStart('/', '\\'));
         p = Environment.ExpandEnvironmentVariables(p);
         if (!Path.IsPathRooted(p)) p = Path.Combine(baseDir, p);
-        try { return Path.GetFullPath(p); }
+        try { return RawPath.Long(p); }
         catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { return p; }
     }
 }
