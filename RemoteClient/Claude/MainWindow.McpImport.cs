@@ -116,7 +116,7 @@ public partial class MainWindow
         var sshDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".ssh");
         if (McpImport.BlockedPathReason(args.Path!, AppPaths.DataDir, AppPaths.RootDir, sshDir, args.Source == McpImportSource.SshConfig) is { } why)
             throw new McpToolException(why);
-        var full = Path.GetFullPath(args.Path!.Trim());
+        var full = Path.GetFullPath(RawPath.Trim(args.Path!));
         var name = McpImport.SourceName(args.Source);
         var key = $"{name}|{full}";
         await OnUiAsync(async () =>
@@ -238,7 +238,7 @@ public partial class MainWindow
         var allowSsh = source == McpImportSource.SshConfig;
         if (McpImport.BlockedPathReason(path, AppPaths.DataDir, AppPaths.RootDir, sshDir, allowSsh) is { } why)
             throw new McpToolException(why);
-        var full = Path.GetFullPath(path.Trim());
+        var full = Path.GetFullPath(RawPath.Trim(path));
         if (!File.Exists(full))
             throw new McpToolException(Directory.Exists(full) ? $"폴더가 아니라 파일 경로를 지정하세요: {full}" : $"파일을 찾을 수 없습니다: {full}");
         try
@@ -284,7 +284,7 @@ public partial class MainWindow
     private static string ReadFollowedImportFile(string path, Func<string, string?> includeGuard, long maxBytes)
     {
         if (includeGuard(path) is { } why) throw new McpToolException(why);
-        var full = Path.GetFullPath(path.Trim());
+        var full = Path.GetFullPath(RawPath.Trim(path));
         using var fs = McpHelpers.OpenReadNoHardLinks(full);
         var final = McpHelpers.FinalPathOfHandle(fs.SafeFileHandle);
         if (final != null && includeGuard(final) is { } finalWhy) throw new McpToolException(finalWhy);

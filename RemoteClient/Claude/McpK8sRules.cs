@@ -166,15 +166,15 @@ internal static class McpK8sRules
     /// </summary>
     public static string? BlockedReferencedFile(string path, string dataDir, string? rootDir, string sshDir)
     {
-        var t = path.Trim();
+        var t = path.Trim();   // 앞부분의 모양을 볼 때만 — 그 밖에는 실제로 여는 path 로 본다
         if (McpImport.IsUncLike(t) || t.StartsWith(@"\??\", StringComparison.Ordinal) || t.StartsWith("/??/", StringComparison.Ordinal))
             return "네트워크 경로(UNC)·장치 경로의 인증 파일은 읽지 않습니다.";
-        if (!Path.IsPathRooted(t)) return "상대 경로 인증 파일은 kubeconfig 파일 위치를 알 때만 읽습니다.";
+        if (!Path.IsPathRooted(path)) return "상대 경로 인증 파일은 kubeconfig 파일 위치를 알 때만 읽습니다.";
         // 해석한 뒤에도 전체 경로가 아니면(드라이브 상대 C:x · 루트 상대 \Users\x) 읽는 순간의 현재 드라이브·폴더에 따라 가리키는 곳이 달라진다
-        if (!Path.IsPathFullyQualified(t)) return "드라이브·루트 기준 상대 경로(C:x · \\x)는 읽지 않습니다. 전체 경로로 적어 주세요.";
+        if (!Path.IsPathFullyQualified(path)) return "드라이브·루트 기준 상대 경로(C:x · \\x)는 읽지 않습니다. 전체 경로로 적어 주세요.";
         if (t.Length > 2 && t.IndexOf(':', 2) >= 0) return "잘못된 경로입니다.";
         string full;
-        try { full = RawPath.Long(t); }
+        try { full = RawPath.Long(path); }
         catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { return "잘못된 경로입니다."; }
         if (McpImport.IsUncLike(full)) return "네트워크 경로(UNC)의 인증 파일은 읽지 않습니다.";
         var final = McpHelpers.FinalPath(full);

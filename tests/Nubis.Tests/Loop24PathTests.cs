@@ -199,7 +199,7 @@ public sealed class Loop24SudoTests : IDisposable
     [Fact]
     public void f01_만료되면_알리고_푼_뒤에는_같은_비밀번호를_다시_받는다()
     {
-        Assert.Contains(L.T("서버의 계정이나 비밀번호가 만료되어 sudo 를 쓸 수 없습니다. 터미널에서 비밀번호를 바꾸거나 서버 관리자에게 문의하세요."),
+        Assert.Contains(L.T("서버의 계정이나 비밀번호가 만료되었거나 서버의 sudo PAM 설정에 문제가 있어 sudo 를 쓸 수 없습니다. 터미널에서 비밀번호를 바꿨으면 다시 연결하세요. 그래도 안 되면 서버 관리자에게 문의하세요."),
             Assert.Throws<SudoSftp.SudoException>(() => { Open("right"); }).Message);
         Assert.Empty(_asked);   // 틀렸다며 다시 묻지 않는다
         Assert.Throws<SudoSftp.SudoException>(() => { Open("right"); });
@@ -219,6 +219,6 @@ public sealed class Loop24SudoTests : IDisposable
     public void f01_만료_안내는_틀린_비밀번호가_아니다(string stderr, bool wrong)
     {
         Assert.Equal(wrong, SudoSftp.IsWrongPassword(stderr));
-        Assert.Equal(!wrong, SudoSftp.Explain(stderr).Contains(L.T("서버의 계정이나 비밀번호가 만료되어 sudo 를 쓸 수 없습니다. 터미널에서 비밀번호를 바꾸거나 서버 관리자에게 문의하세요.")));
+        Assert.Equal(!wrong, SudoSftp.Explain(stderr).Contains(L.T("서버의 계정이나 비밀번호가 만료되었거나 서버의 sudo PAM 설정에 문제가 있어 sudo 를 쓸 수 없습니다. 터미널에서 비밀번호를 바꿨으면 다시 연결하세요. 그래도 안 되면 서버 관리자에게 문의하세요.")));
     }
 }

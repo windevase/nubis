@@ -147,7 +147,7 @@ public static class McpSftpRules
 
     /// <summary>
     /// 단일 인자(single)와 목록 인자(many) 중 하나만 받아 목록으로. 둘 다 · 둘 다 없음 · 빈 항목 · 너무 많음은 사유를 돌려준다.
-    /// 앞뒤 공백은 지우고, 글자가 같은 항목(대소문자 구분은 ignoreCase)은 하나로 합친다 (순서 유지)
+    /// 앞뒤 공백(RawPath.Trim)은 지우고, 글자가 같은 항목(대소문자 구분은 ignoreCase)은 하나로 합친다 (순서 유지)
     /// </summary>
     public static string? CollectPaths(string singleName, string? single, string manyName, IReadOnlyList<string>? many, bool ignoreCase, out List<string> paths)
     {
@@ -160,7 +160,7 @@ public static class McpSftpRules
         var seen = new HashSet<string>(ignoreCase ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
         foreach (var raw in src)
         {
-            var p = (raw ?? "").Trim();
+            var p = RawPath.Trim(raw ?? "");
             if (p.Length == 0) return $"{manyName} 에 빈 항목이 있습니다.";
             if (HasBadChars(p)) return $"경로에 제어 문자(줄바꿈 등)나 보이지 않는 문자(양방향 제어 등)가 있습니다: {McpHelpers.VisibleControlChars(p)}";
             if (seen.Add(p)) paths.Add(p);

@@ -116,11 +116,12 @@ internal static partial class ClaudeWorkFolder
         {
             foreach (var part in name == PluginDirVariables[0] ? new[] { value } : value.Split(Path.PathSeparator))
             {
-                var dir = part.Trim();
-                if (dir.Length == 0) continue;
+                // CLI 는 CLAUDE_CODE_PLUGIN_DIRS 만 공백을 떼고 나머지는 적힌 이름 그대로 연다 (CLI 2.1.331 의 소스로 확인)
+                var dir = name == PluginDirVariables[2] ? part.Trim() : part;
+                if (string.IsNullOrWhiteSpace(dir)) continue;
                 if (dir == "~" || dir.StartsWith("~/", StringComparison.Ordinal) || dir.StartsWith(@"~\", StringComparison.Ordinal))
                     dir = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) + dir[1..];
-                try { dirs.Add(Path.TrimEndingDirectorySeparator(RawPath.Long(dir, RawPath.Long(workDir)))); }
+                try { dirs.Add(RawPath.Exact(RawPath.Folder(dir, RawPath.Long(workDir)))); }
                 catch (Exception ex) when (ex is ArgumentException or NotSupportedException or IOException) { }   // 경로가 아닌 값 — claude 도 열지 못한다
             }
         }
@@ -302,8 +303,18 @@ internal static partial class ClaudeWorkFolder
     /// <summary>claude 가 쓰는 사용자 전체 설정 폴더 (CLAUDE_CONFIG_DIR 또는 ~/.claude)</summary>
     internal static string UserConfigDir => UserConfigDirIn(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
 
-    internal static string UserConfigDirIn(string home) =>
-        Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR")?.Trim() is { Length: > 0 } dir ? dir : Path.Combine(home, ".claude");
+    internal static string UserConfigDirIn(string home) => ConfigDirVariable ?? Path.Combine(home, ".claude");
+
+    /// <summary>CLAUDE_CONFIG_DIR 이 가리키는 폴더 (없으면 null). 이름 끝의 공백을 떼지 않는다 — 떼면 옆의 다른 폴더를 점검한다</summary>
+    internal static string? ConfigDirVariable
+    {
+        get
+        {
+            var dir = Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR");
+            if (string.IsNullOrWhiteSpace(dir)) return null;
+            return Path.IsPathFullyQualified(dir) && RawPath.IsOddName(Path.GetFileName(Path.TrimEndingDirectorySeparator(dir))) ? RawPath.Exact(RawPath.Folder(dir)) : dir;
+        }
+    }
 
     /// <summary>
     /// 사용자 전체 설정에서 지금 다른 사용자가 고칠 수 있는 것. 스킬 하나만 링크로 둔 것(skills\x → D:\shared\x)도 읽히므로 링크 안까지 본다.

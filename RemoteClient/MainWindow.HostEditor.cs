@@ -270,7 +270,7 @@ public partial class MainWindow
             Protocol = ssh ? Protocol.Ssh : Protocol.Rdp,
             // ResolveVault 는 비밀번호가 있는지만 본다 — Password 에 넣으면 입력 글자마다 DPAPI 로 암호화했다
             ProtectedPassword = EdPassword?.Password.Length > 0 ? "set" : null,
-            KeyPath = ssh && EdKey?.Text.Trim().Length > 0 ? EdKey.Text.Trim() : null,
+            KeyPath = ssh && EdKey?.Text.Trim().Length > 0 ? RawPath.Trim(EdKey.Text) : null,
             CloudProfileId = _editing?.CloudProfileId,
         };
         var profile = _profiles.FirstOrDefault(p => p.Id == probe.CloudProfileId);
@@ -435,7 +435,7 @@ public partial class MainWindow
         if (changed[FUser]) h.Username = EdUser.Text.Trim();
         // 평문이 같으면 다시 암호화하지 않는다 (암호문이 바뀌면 열린 탭이 "계정이 바뀜" 으로 보고 세션에서 입력한 계정을 버렸다)
         if (changed[FPassword] && h.Password != EdPassword.Password) h.Password = EdPassword.Password;
-        if (changed[FKey] || changed[FProto]) h.KeyPath = ssh && EdKey.Text.Trim().Length > 0 ? EdKey.Text.Trim() : null;
+        if (changed[FKey] || changed[FProto]) h.KeyPath = ssh && EdKey.Text.Trim().Length > 0 ? RawPath.Trim(EdKey.Text) : null;
         if (changed[FNoNla] || changed[FProto]) h.RdpDisableNla = !ssh && EdNoNla.IsChecked == true;
         if (changed[FGateway] || changed[FProto]) h.RdpGateway = !ssh && EdGateway.Text.Trim().Length > 0 ? EdGateway.Text.Trim() : null;
         if (_edClearAnswers) h.PromptAnswers = null;

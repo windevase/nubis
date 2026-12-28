@@ -130,7 +130,7 @@ public static class OciConfig
     internal static string ExpandPath(string? value, string baseDir)
     {
         if (string.IsNullOrWhiteSpace(value)) return "";
-        var p = value.Trim();
+        var p = RawPath.Trim(value);
         if (p.Length >= 2 && (p[0] == '"' && p[^1] == '"' || p[0] == '\'' && p[^1] == '\'')) p = p[1..^1];
         if (p == "~") p = Home;
         else if (p.StartsWith("~/", StringComparison.Ordinal) || p.StartsWith("~\\", StringComparison.Ordinal))

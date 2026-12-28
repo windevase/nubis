@@ -171,7 +171,7 @@ public partial class ImportHostsDialog : Window
 
     private void OnLoadFile(object sender, RoutedEventArgs e)
     {
-        var path = FilePathBox.Text.Trim().Trim('"');
+        var path = RawPath.Trim(FilePathBox.Text).Trim('"');
         if (path.Length == 0) { ShowStatus(L.T("파일 경로를 입력하세요."), true); return; }
         if (_fileIsSsh) Load(() =>
         {
@@ -195,7 +195,7 @@ public partial class ImportHostsDialog : Window
     {
         var text = AnsibleTextBox.Text;
         if (text.Trim().Length > 0) { Load(() => AnsibleInventoryImport.Parse(text), L.T("Ansible 인벤토리")); return; }
-        var path = AnsiblePathBox.Text.Trim().Trim('"');
+        var path = RawPath.Trim(AnsiblePathBox.Text).Trim('"');
         if (path.Length == 0) { ShowStatus(L.T("인벤토리 파일을 고르거나 내용을 붙여 넣으세요."), true); return; }
         Load(() =>
         {
@@ -209,7 +209,7 @@ public partial class ImportHostsDialog : Window
         var dlg = new Microsoft.Win32.OpenFileDialog { Filter = filter, CheckFileExists = true };
         try
         {
-            var dir = Path.GetDirectoryName(current.Trim().Trim('"'));
+            var dir = Path.GetDirectoryName(RawPath.Trim(current).Trim('"'));
             if (!string.IsNullOrEmpty(dir) && !McpImport.IsUncLike(dir) && Directory.Exists(dir)) dlg.InitialDirectory = dir;
         }
         catch (ArgumentException) { /* 경로에 쓸 수 없는 글자 — 기본 위치에서 연다 */ }

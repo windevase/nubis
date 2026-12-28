@@ -589,14 +589,14 @@ public static partial class McpHelpers
             return $"클라우드 자격 증명 경로의 파일은 {verb} 수 없습니다.";
         if (SettingsStore.Current.CloudPaths?.Values is { } cloudPaths)
             foreach (var cp in cloudPaths)
-                if (!string.IsNullOrWhiteSpace(cp) && PathIsUnderAny(full, final, cp.Trim()))
+                if (!string.IsNullOrWhiteSpace(cp) && PathIsUnderAny(full, final, cp))
                     return $"클라우드 자격 증명 경로의 파일은 {verb} 수 없습니다.";
         if (KubeFileGuard.IsCustomOciSecretPath(full, final))
             return $"클라우드 자격 증명 경로의 파일은 {verb} 수 없습니다.";
 
         foreach (var p in new[] { full, final })
         {
-            var name = Path.GetFileName(p).TrimEnd('.', ' ').ToLowerInvariant();
+            var name = Path.GetFileName(p.TrimEnd()).TrimEnd('.', ' ').ToLowerInvariant();
             if ((name.StartsWith("id_", StringComparison.Ordinal) && !name.EndsWith(".pub", StringComparison.Ordinal)) ||
                 name is ".git-credentials" or ".netrc" or "_netrc" or ".vault-token" or ".npmrc" or ".pypirc" or ".pgpass" or ".my.cnf" or "credentials.tfrc.json" ||
                 // Claude Code 로그인 · 셸/PowerShell/DB 클라이언트 기록 (명령줄에 친 비밀번호가 남는다 — IsSensitiveRemotePath 와 같은 이름)
@@ -621,7 +621,7 @@ public static partial class McpHelpers
     {
         // 장치 경로(\\?\, \\.\, \??\)와 이 PC 를 가리키는 UNC(\\localhost\c$ 등)는 받지 않는다 — 문자열 비교를 돌아가는 우회로가 된다.
         // 다른 서버의 일반 공유(네트워크 드라이브)는 허용
-        var trimmed = localPath.Trim();
+        var trimmed = localPath.Trim();   // 앞부분의 모양을 볼 때만 — 링크와 폴더는 실제로 여는 localPath 로 본다
         if (IsDevicePathPrefix(trimmed))
             return "장치 경로는 업로드할 수 없습니다. 드라이브 경로(C:\\...)나 일반 네트워크 공유 경로를 쓰세요.";
         if (IsLocalOrAdminUnc(trimmed))
@@ -629,7 +629,7 @@ public static partial class McpHelpers
         // 드라이브 문자 뒤의 ':' 는 대체 데이터 스트림(file.txt:stream) — 이름 검사를 돌아갈 수 있어 거부
         if (trimmed.Length > 2 && trimmed.IndexOf(':', 2) >= 0) return "잘못된 경로입니다.";
         string full;
-        try { full = RawPath.Long(trimmed); }
+        try { full = RawPath.Long(localPath); }
         catch { return "잘못된 경로입니다."; }
         if (IsLocalOrAdminUnc(full))
             return "이 PC 를 가리키는 네트워크 경로나 관리 공유($)는 업로드할 수 없습니다. 드라이브 경로(C:\\...)를 쓰세요.";
