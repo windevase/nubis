@@ -65,7 +65,7 @@ public class Review7ClaudeTests
     [InlineData("hostnamectl")]
     [InlineData("timedatectl status")]
     [InlineData("podman ps -a")]
-    [InlineData("docker images --format json")]
+    [InlineData("docker images --format '{{.Repository}}:{{.Tag}}'")]
     [InlineData("docker logs --tail 50 web")]
     [InlineData("kubectl get pods -o wide")]
     public void 리눅스_조회는_여전히_읽기_전용(string cmd) =>

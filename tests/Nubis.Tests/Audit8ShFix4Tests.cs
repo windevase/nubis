@@ -374,7 +374,6 @@ public class Audit8ShFix4Tests
     [InlineData("kubectl get configmap -n x")]
     [InlineData("kubectl describe node n1")]
     [InlineData("kubectl describe svc web")]
-    [InlineData("kubectl describe ingress web")]
     [InlineData("kubectl describe namespace x")]
     [InlineData("kubectl --context prod get pods")]
     [InlineData("docker --context prod ps")]

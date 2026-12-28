@@ -117,8 +117,7 @@ public static partial class ReadOnlyCommands
                                       a.Skip(ei + 1).Any(x => x.StartsWith("--no-stream", StringComparison.Ordinal) && x is not ("--no-stream" or "--no-stream=true")))) return false;
                 // ps -w/--watch (podman) 는 목록을 끝없이 갱신한다
                 if (es == "ps" && a.Skip(ei + 1).Any(x => ShortHas(x, "w") || LongPrefix(x, "watch"))) return false;
-                // 컨테이너 라벨에는 비밀값이 흔하다 (Traefik basicauth.users · API 키) → 컨테이너를 나열하는 조회의 --format 은 라벨이 나오지 않는 것만
-                if ((es == "ps" || (sub == "container" && es == "ls")) && !OptionValues(a, "", "", "format").All(DockerRowFormatOk)) return false;
+                if (!DockerFormatOk(sub, es, a)) return false;
                 if (sub == "system" && es == "df" && a.Any(x => ShortHas(x, "v") || LongPrefix(x, "verbose")) && a.Any(x => LongPrefix(x, "format"))) return false;
                 if (es == "top")
                 {
@@ -174,7 +173,7 @@ public static partial class ReadOnlyCommands
                     if (outs.Count > 0 && KubectlKindIn(rest, k => k is "configmap" or "configmaps" or "cm")) return false;
                 }
                 // describe 는 Pod 계열의 환경 변수(Environment: 값)·ConfigMap 데이터를 그대로 보여 준다 (Secret 만 가려진다)
-                // → 거부 목록이 아니라 허용 목록: 노드 · 네임스페이스 · 서비스 · 인그레스 · PV/PVC · 이벤트 등 값이 없는 종류만
+                // → 거부 목록이 아니라 허용 목록: 노드 · 네임스페이스 · 서비스 · PVC · 이벤트 등 값이 없는 종류만
                 if (sub == "describe" && !KubectlDescribeOk(a, i + 1)) return false;
                 return sub is "get" or "describe" or "logs" or "top" or "version" or "explain" or "api-resources" or "api-versions" or "cluster-info" or "events"
                        && NoMutating(a, i + 1);
@@ -328,8 +327,13 @@ public static partial class ReadOnlyCommands
             case "lsb_release":
                 return ShLsbReleaseOk(a);
             case "type":
+                return false;   // 셸 함수의 본문(적어 둔 비밀번호 · 토큰)을 보여 준다. 레드햇의 ~/.bashrc 는 대화형이 아니어도 읽힌다
+            case "which":
+                // 레드햇 계열의 대화형 셸에서는 별칭과 함수의 본문을 찾아 주는 함수다 (/etc/profile.d/which2.sh — 터미널이 아니면 둘 다 보지 않는다)
+                return !_terminal;
             case "command":
-                return false;   // type 이름 · command -v 이름 은 별칭의 정의와 셸 함수의 본문(적어 둔 비밀번호 · 토큰)을 보여 준다. 실행 파일의 자리는 which 로 본다
+                // command -v 이름 하나만 (그 밖은 실행하거나 본문을 낸다). 대화형 셸에서는 별칭의 정의가 나온다
+                return !_terminal && a.Count == 2 && a[0] == "-v" && !a[1].StartsWith('-');
             case "sleep":
                 return ShSleepOk(a);
             case "free":

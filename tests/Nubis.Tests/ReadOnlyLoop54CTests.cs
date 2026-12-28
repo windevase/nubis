@@ -16,7 +16,6 @@ public class ReadOnlyLoop54CTests
     [InlineData("ps -N --sort -ef 1234")]
     [InlineData("ps -N --sort -etime 1")]
     [InlineData("ps --sort -e")]
-    [InlineData("ps aux --sort -rss")]
     [InlineData("ps -C xN --sort -e 1234")]
     [InlineData("ps --format -e")]
     public void ps_떼어_쓴_값이_옵션처럼_보이면_승인_창(string cmd) => Assert.False(Sh(cmd), cmd);
@@ -215,8 +214,6 @@ public class ReadOnlyLoop54CTests
     [InlineData("podman ps --format '{{range .}}{{.Names}}{{end}}'")]
     [InlineData("docker system df --format '{{.Type}} {{.Size}}'")]
     [InlineData("docker system df -v")]
-    [InlineData("docker images --format json")]
-    [InlineData("docker stats --no-stream --format json")]
     public void 칸을_고른_컨테이너_목록은_자동(string cmd) => Assert.True(Sh(cmd), cmd);
 
     /// <summary>별칭의 정의와 셸 함수의 본문이 나온다</summary>
@@ -226,10 +223,8 @@ public class ReadOnlyLoop54CTests
     [InlineData("type mysql")]
     [InlineData("type -t x")]
     [InlineData("type -P x")]
-    [InlineData("command -v mysql")]
-    [InlineData("command -v docker")]
     [InlineData("command -V x")]
-    public void type_과_command_v_는_승인_창(string cmd) => Assert.False(Sh(cmd), cmd);
+    public void type_과_command_V_는_승인_창(string cmd) => Assert.False(Sh(cmd), cmd);
 
     /// <summary>systemd 238 까지는 마운트 유닛의 상태에 ExecMount= 명령줄(-o password=…)이 나온다</summary>
     [Theory]

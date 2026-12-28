@@ -33,9 +33,9 @@ public static partial class ReadOnlyCommands
     /// <summary>출력하거나 정렬할 수 있는 칸: procps 가 아는 이름 가운데 흔한 것 (environ 은 환경 변수라 없다)</summary>
     private static readonly HashSet<string> PsColumns = new(S(
         "%cpu %mem args blocked bsdstart bsdtime c caught cgroup class cls cmd comm command cp cputime cputimes egid egroup etime etimes euid euser f fgid fgroup flag flags " +
-        "fname fuid fuser gid group ignored label lstart lwp maj_flt majflt min_flt minflt ni nice nlwp nwchan pagein pcpu pending pgid pgrp pid pmem policy ppid pri priority psr " +
+        "fname fuid fuser gid group ignored label lstart lwp maj_flt majflt min_flt minflt ni nice nlwp nwchan oom_score pagein pcpu pending pgid pgrp pid pmem policy ppid pri priority psr " +
         "rgid rgroup rss rssize rsz rtprio ruid ruser s sched sess session sgid sgroup sid size spid start start_time stat state stime suid suser sz thcount tid time tname " +
-        "tpgid tt tty ucmd ucomm uid uname user vsize vsz wchan"), StringComparer.Ordinal);
+        "tpgid tt tty ucmd ucomm uid uname unit user vsize vsz wchan"), StringComparer.Ordinal);
 
     private static readonly Regex PsColumnRx = new(@"^(?<name>[a-z%_]+)(?::[1-9][0-9]{0,2})?(?:=[A-Za-z0-9_%./-]*)?\z", RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
@@ -48,6 +48,12 @@ public static partial class ReadOnlyCommands
     private static bool PsFormatOk(string value) =>
         value.Split(',', ' ').All(c => PsColumnRx.Match(c) is { Success: true } m && PsColumns.Contains(m.Groups["name"].Value));
 
+    /// <summary>
+    /// 떼어 쓴 정렬 값(--sort -rss)은 다시 읽힐 때 옵션이 될 수 있다 → 환경 변수 표시인 e 가 없거나, % 로 시작해 BSD 해석이 오류로 끝나는 것만
+    /// (parse_bsd_option 의 default 갈래). 값을 삼키게 하는 -N 과 같이 쓰는 것은 ShPsOk 가 거부한다
+    /// </summary>
+    private static bool PsLooseSortOk(string value) => value.StartsWith("-%", StringComparison.Ordinal) || !value.Contains('e');
+
     private static bool PsSortOk(string value) => value.Split(',').All(c => PsColumns.Contains(c.Length > 0 && c[0] is '+' or '-' ? c[1..] : c));
 
     /// <summary>값이 어느 서버에서나 맞는 값이다. 이름은 짧은 옵션의 글자나 긴 옵션의 이름</summary>
@@ -56,7 +62,8 @@ public static partial class ReadOnlyCommands
         "o" or "format" => PsFormatOk(value),
         "sort" => PsSortOk(value),
         "p" or "pid" or "ppid" => PsPidsRx.IsMatch(value),
-        "C" => PsNamesRx.IsMatch(value),   // 없는 이름이어도 오류가 아니다
+        // 없는 이름이어도 오류가 아니다. 다시 읽힐 때 N 으로 끝난 낱말은 다음 낱말을 삼켜, 그 판이 모르는 칸(-ocputimes)을 없애고 해석을 성공시킨다
+        "C" => PsNamesRx.IsMatch(value) && !value.EndsWith('N'),
         "u" or "U" or "user" or "User" => PsSureUserRx.IsMatch(value),
         "cols" or "columns" or "width" or "rows" or "lines" => PsNumberRx.IsMatch(value),
         _ => false,
@@ -64,13 +71,14 @@ public static partial class ReadOnlyCommands
 
     /// <summary>
     /// ps: 환경 변수는 BSD 낱말의 e (ps e · auxe) · environ 칸 · 다시 읽힌 -e 로 나온다 → 낱말마다 아는 글자와 어디서나 맞는 값만 받고, 조합은 PsRereadSafe 가 본다.
-    /// 값을 받는 옵션 바로 뒤의 낱말은 언제나 그 값이고, - 로 시작하면 거부한다 (--sort -rss 는 --sort=-rss 로 쓴다).
+    /// 값을 받는 옵션 바로 뒤의 낱말은 언제나 그 값이고, - 로 시작하면 거부한다 (정렬 값만 PsLooseSortOk).
     /// BSD 의 ps 는 -e 가 처음부터 환경 변수 표시다 (배너의 OpenSSH 로는 구별되지 않는다) → 리눅스로 확인된 서버에서만 받는다
     /// </summary>
     private static bool ShPsOk(List<string> a)
     {
         if (a.Count == 1 && a[0] is "-V" or "--version" or "--help") return true;
         var opts = new List<string>();   // '-' 옵션은 글자, 긴 옵션은 이름, BSD 글자는 앞에 ' ' 를 붙인다
+        var looseSort = false;   // --sort -값
         for (var i = 0; i < a.Count; i++)
         {
             var x = a[i];
@@ -88,7 +96,12 @@ public static partial class ReadOnlyCommands
                 if (PsLongValues.Contains(name))
                 {
                     var value = eq >= 0 ? x[(eq + 1)..] : At(a, ++i);
-                    if ((eq < 0 && value.StartsWith('-')) || !PsValueOk(name, value)) return false;
+                    if (eq < 0 && value.StartsWith('-'))
+                    {
+                        if (name != "sort" || !PsLooseSortOk(value)) return false;
+                        looseSort = true;
+                    }
+                    if (!PsValueOk(name, value)) return false;
                 }
                 else if (eq >= 0 || !(PsLongFlags.Contains(name) || PsHeadings.Contains(name))) return false;
                 opts.Add(name);
@@ -111,7 +124,7 @@ public static partial class ReadOnlyCommands
             }
             if (!dash) opts.Add(" ");
         }
-        return PsRereadSafe(opts);
+        return !(looseSort && opts.Contains("N")) && PsRereadSafe(opts);
     }
 
     /// <summary>첫 해석이 실패할 수 없는 옵션 조합이다 (procps parser.c · sortformat.c · select.c 의 오류 조건)</summary>

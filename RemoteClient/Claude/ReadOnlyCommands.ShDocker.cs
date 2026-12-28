@@ -152,17 +152,41 @@ public static partial class ReadOnlyCommands
         return true;
     }
 
-    /// <summary>컨테이너 목록의 --format 에 쓸 수 있는 칸 (docker · compose · podman). 라벨과, 모르는 이름(podman 의 ListContainer 는 행 전체)은 없다</summary>
-    private static readonly HashSet<string> DockerRowFields = new(S(
-        "ID Id Names Name Image ImageID State Status Ports Publishers Networks Mounts LocalVolumes Command CreatedAt Created CreatedHuman RunningFor StartedAt Size " +
-        "Service Project ExitCode Exited ExitedAt Health Pid Pod PodName Restarts IsInfra"), StringComparer.Ordinal);
+    private static HashSet<string> Fields(string names) => new(S(names), StringComparer.Ordinal);
 
     /// <summary>
-    /// 컨테이너를 나열하는 조회(ps · container ls · compose ps)의 --format 값에 라벨이 나올 수 없다. json 과 raw 는 라벨까지 내므로 {{ }} 없는 값은 table 만.
+    /// 목록 조회마다 --format 에 쓸 수 있는 칸 (docker · compose · podman). 비밀이 들 수 있는 것은 없다: 라벨 · 드라이버 옵션(podman 볼륨의 Options 는 CIFS 비밀번호) ·
+    /// 명령줄 · 볼륨의 Status(드라이버가 정하는 값) · 행 전체를 품은 이름(podman 의 ListContainer · InspectVolumeData · ImageSummary · ContainerStats)
+    /// </summary>
+    private static readonly Dictionary<string, HashSet<string>> DockerFields = new(StringComparer.Ordinal)
+    {
+        ["ps"] = Fields("ID Id Names Name Image ImageID State Status Ports Publishers Networks Mounts LocalVolumes CreatedAt Created CreatedHuman RunningFor StartedAt Size " +
+                        "Service Project ExitCode Exited ExitedAt Health Pid Pod PodName Restarts IsInfra"),
+        ["images"] = Fields("ID Id Repository Tag Digest Size VirtualSize SharedSize UniqueSize CreatedAt CreatedSince CreatedTime Created Containers Names RepoTags RepoDigests Dangling ReadOnly ParentId"),
+        ["network"] = Fields("ID Id Name Driver Scope Internal IPv4 IPv6 IPv6Enabled DNSEnabled CreatedAt Created NetworkInterface Subnets"),
+        ["volume"] = Fields("Name Driver Scope Mountpoint CreatedAt Size Links Availability Group Anonymous MountCount UID GID"),
+        ["stats"] = Fields("ID Name Container CPUPerc CPU AvgCPU MemUsage MemUsageBytes MemPerc NetIO BlockIO PIDs PIDS UpTime"),
+        ["df"] = Fields("Type Total TotalCount Active Size RawSize Reclaimable RawReclaimable"),
+        ["compose"] = Fields("Name Status ConfigFiles"),
+    };
+
+    /// <summary>
+    /// docker · podman 조회의 --format 을 한 곳에서 본다: 목록은 DockerFields 의 칸만, 표에 없는 조회에 형식이 있으면 false.
+    /// version · info · network inspect 는 형식이 없어도 같은 값을 내므로 문법(DockerTemplateOk)만 본다. sub 는 첫 하위 명령, es 는 실제 조회(ls · ps …)
+    /// </summary>
+    private static bool DockerFormatOk(string sub, string es, List<string> a)
+    {
+        if (es is "" or "version" or "info" or "inspect") return true;
+        var kind = es != "ls" ? es : sub switch { "container" => "ps", "image" => "images", _ => sub };
+        return OptionValues(a, "", "", "format").All(f => DockerFields.TryGetValue(kind, out var fields) && DockerRowFormatOk(f, fields));
+    }
+
+    /// <summary>
+    /// 목록 조회의 --format 값이 허용한 칸만 낸다. json 과 raw 는 라벨 · 옵션까지 내므로 {{ }} 없는 값은 table 만.
     /// 템플릿은 아는 칸만 고르고, 행 전체인 . 은 쓰지 않는다 ({{json .}} · {{.}}). podman 의 {{range .}} 는 안에서 칸을 고를 때만.
     /// 문법은 DockerTemplateOk 가 이미 봤다
     /// </summary>
-    private static bool DockerRowFormatOk(string template)
+    private static bool DockerRowFormatOk(string template, HashSet<string> fields)
     {
         if (!template.Contains("{{", StringComparison.Ordinal)) return template == "table";
         var rows = new Stack<bool>();   // 열린 블록 안의 . 이 행 전체인지
@@ -182,7 +206,7 @@ public static partial class ReadOnlyCommands
                 tokens.Add(text);
                 if (t.Groups["text"].Success || t.Groups["num"].Success || t.Groups["word"].Success || t.Groups["op"].Success) continue;
                 if (text == ".") { if (row && !(tokens.Count == 2 && tokens[0] == "range")) return false; }
-                else if (!text.Split('.').Skip(1).All(DockerRowFields.Contains)) return false;
+                else if (!text.Split('.').Skip(1).All(fields.Contains)) return false;
             }
             at += end.Length;
             var first = tokens.FirstOrDefault();

@@ -395,10 +395,11 @@ public static partial class ReadOnlyCommands
 
     /// <summary>describe 가 환경 변수·ConfigMap 값을 내지 않는 리소스 종류 (이름 · 단수/복수 · 약칭)</summary>
     // storageclass 는 뺐다: Parameters 를 그대로 찍는다 (glusterfs 의 restuserkey 는 비밀번호)
+    // ingress · ingressclass · pv 도 뺐다: 주석(nginx snippet 의 Authorization 헤더)과 FlexVolume · CSI 옵션을 그대로 찍는다. 목록은 kubectl get 으로 본다
     private static readonly HashSet<string> KubectlDescribeKinds = new(StringComparer.Ordinal)
     {
-        "node", "nodes", "no", "namespace", "namespaces", "ns", "service", "services", "svc", "ingress", "ingresses", "ing",
-        "persistentvolume", "persistentvolumes", "pv", "persistentvolumeclaim", "persistentvolumeclaims", "pvc",
+        "node", "nodes", "no", "namespace", "namespaces", "ns", "service", "services", "svc",
+        "persistentvolumeclaim", "persistentvolumeclaims", "pvc",
         "endpoints", "ep", "event", "events", "ev",
         "networkpolicy", "networkpolicies", "netpol", "resourcequota", "resourcequotas", "quota", "limitrange", "limitranges", "limits",
         "poddisruptionbudget", "poddisruptionbudgets", "pdb", "horizontalpodautoscaler", "horizontalpodautoscalers", "hpa",
@@ -410,7 +411,15 @@ public static partial class ReadOnlyCommands
         "-n", "--namespace", "-l", "--selector", "--context", "--cluster", "--user", "--chunk-size", "--field-selector", "--request-timeout", "-v", "--v",
     };
 
-    private static bool KubectlDescribeKindOk(string kind) => KubectlDescribeKinds.Contains(kind.Split('.', 2)[0].ToLowerInvariant());
+    /// <summary>종류 뒤에 적은 판 · 그룹 (svc.v1 · hpa.v2.autoscaling). 다른 그룹의 같은 이름(Knative 의 services.serving.knative.dev)은 spec 의 환경 변수까지 나온다</summary>
+    private static readonly Regex KubectlCoreGroupRx = new(@"^(?:v[0-9][a-z0-9]*(?:\.|\z))?(?:(?:networking|discovery|events|scheduling)\.k8s\.io|policy|autoscaling)?\z",
+        RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
+    private static bool KubectlDescribeKindOk(string kind)
+    {
+        var parts = kind.ToLowerInvariant().Split('.', 2);
+        return KubectlDescribeKinds.Contains(parts[0]) && (parts.Length == 1 || KubectlCoreGroupRx.IsMatch(parts[1]));
+    }
 
     /// <summary>
     /// kubectl describe 는 허용한 리소스 종류만: 첫 위치 인자가 종류(쉼표 목록 · 종류.그룹)이거나, 모든 위치 인자가 종류/이름 꼴. 이름에는 , · / 가 없어야 한다

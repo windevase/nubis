@@ -80,7 +80,6 @@ public class ReadOnlyLoop54DTests
     [InlineData("cat /etc/selinux/config")]
     [InlineData("cat /etc/security/limits.conf")]
     [InlineData("grep -v '^#' /etc/ssh/sshd_config")]
-    [InlineData("cat /etc/ssl/certs/ca-certificates.crt")]
     [InlineData("tail -n 50 /var/log/nginx/error.log")]
     [InlineData("cat /proc/sys/vm/swappiness")]
     // 막힌 파일을 대신하는 조회: 이름 · 크기만 보거나 도구가 비밀을 빼고 보여 준다
