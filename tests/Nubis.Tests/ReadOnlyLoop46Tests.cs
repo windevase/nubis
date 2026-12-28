@@ -143,12 +143,12 @@ public class ReadOnlyLoop46Tests
     private static readonly Dictionary<string, string?> OwnBase = new()
     {
         ["test"] = "test -f /etc/hosts", ["["] = "[ -f /etc/hosts ]", ["printf"] = "printf 'x'", ["ulimit"] = "ulimit -n", ["sleep"] = "sleep 1", ["seq"] = "seq 1 5",
-        ["command"] = "command -v ls", ["arch"] = "arch", ["history"] = null, ["printenv"] = null, ["crontab"] = null,
+        ["type"] = null, ["command"] = null, ["arch"] = "arch", ["history"] = null, ["printenv"] = null, ["crontab"] = null,
         ["awk"] = "awk '{print $1}' /var/log/syslog", ["gawk"] = "gawk '{print $1}' /var/log/syslog", ["mawk"] = "mawk '{print $1}' /var/log/syslog",
         ["jq"] = "jq . /var/log/app.json", ["find"] = "find /var/log", ["lsof"] = "lsof -n", ["mount"] = "mount", ["swapon"] = "swapon -s", ["free"] = "free -m",
         ["date"] = "date -u", ["hostname"] = "hostname -f", ["top"] = "top -bn1", ["vmstat"] = "vmstat 1 2", ["iostat"] = "iostat -x", ["mpstat"] = "mpstat -A",
         ["sar"] = "sar -u", ["pidstat"] = "pidstat -d", ["lsb_release"] = "lsb_release -a", ["sysctl"] = "sysctl vm.swappiness", ["lspci"] = "lspci -nn",
-        ["ethtool"] = "ethtool eth0", ["chronyc"] = "chronyc tracking", ["ntpq"] = "ntpq -p", ["ping"] = "ping -c 1 10.0.0.5", ["traceroute"] = "traceroute 10.0.0.5",
+        ["ethtool"] = "ethtool -i eth0", ["chronyc"] = "chronyc tracking", ["ntpq"] = "ntpq -p", ["ping"] = "ping -c 1 10.0.0.5", ["traceroute"] = "traceroute 10.0.0.5",
         ["tracepath"] = "tracepath 10.0.0.5", ["nslookup"] = "nslookup 10.0.0.5", ["dig"] = "dig db.example.com", ["host"] = "host 10.0.0.5", ["route"] = "route -n",
         ["ifconfig"] = "ifconfig", ["ip"] = "ip addr show", ["service"] = "service nginx status", ["rpm"] = "rpm -qa", ["dpkg"] = "dpkg -l", ["journalctl"] = "journalctl -b",
     };

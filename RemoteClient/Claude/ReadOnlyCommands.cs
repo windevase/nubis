@@ -49,7 +49,7 @@ public static partial class ReadOnlyCommands
         finally { _knownHosts = null; _notLinux = false; }
     }
 
-    /// <summary>대상이 리눅스로 확인되지 않았다 (ShPsOk 가 본다)</summary>
+    /// <summary>대상이 리눅스로 확인되지 않았다 (ps · netstat · vmstat · iostat · hostname 이 본다)</summary>
     [ThreadStatic] private static bool _notLinux;
 
     private static bool IsReadOnlyCore(string command, CommandShell shell, out string reason)

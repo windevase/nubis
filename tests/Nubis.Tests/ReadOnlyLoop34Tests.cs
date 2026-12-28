@@ -74,6 +74,6 @@ public class ReadOnlyLoop34Tests
     [InlineData("docker ps --format '{{join (split .Names \",\") \" \"}}'")]
     [InlineData("docker ps --format '{{printf \"%-30s\" (index (split .Image \":\") 0)}}'")]
     [InlineData("docker ps --format '{{with index (split .Names \",\") 0}}{{.}}{{end}}'")]
-    [InlineData("docker ps --format '{{.Label \"x\" | printf \"%-20s\"}}'")]
+    [InlineData("docker ps --format '{{.Networks | printf \"%-20s\"}}'")]
     public void 이어_쓴_range_와_흔한_꼴은_자동(string cmd) => Assert.True(Sh(cmd), cmd);
 }

@@ -13,7 +13,7 @@ public static partial class ReadOnlyCommands
     /// <summary>
     /// 한 도구의 조회 옵션. Flags · Values · Optional 은 짧은 옵션 글자(값 없음 · 값 필요 · 붙여 쓴 값만), Long* 은 긴 옵션의 정확한 이름.
     /// 값을 다음 낱말로 받을 때 그 낱말이 - 로 시작하면 거부한다: 판이나 하위 명령마다 값을 받는지가 다른 옵션(podman logs -n)이
-    /// 뒤의 위험한 옵션을 값으로 숨기지 못하게. DashValue 는 값이 - 로 시작해도 되는 옵션(grep -e -x · ps --sort -rss)
+    /// 뒤의 위험한 옵션을 값으로 숨기지 못하게. DashValue 는 값이 - 로 시작해도 되는 옵션(grep -e -x)
     /// </summary>
     private sealed class OptSpec
     {
@@ -170,7 +170,7 @@ public static partial class ReadOnlyCommands
         {
             Flags = "AacdefFHjlLmMNPTVwyZx", Values = "CgGoOpqstuU",
             LongFlags = S("forest headers headings deselect cumulative context no-headers no-heading no-headings no-header noheader noheaders noheading noheadings"),
-            LongValues = S("sort format pid ppid quick-pid tty sid user User group Group cols columns lines rows width date-format"), DashValue = S("sort"),
+            LongValues = S("sort format pid ppid quick-pid tty sid user User group Group cols columns lines rows width date-format"),
         },
         ["pgrep"] = new()
         {
@@ -192,11 +192,11 @@ public static partial class ReadOnlyCommands
             LongValues = S("protocol"),
         },
         // -K 소켓 종료 · -D 파일로 덤프 · -E 끝없이 지켜봄 · -N 이름 공간 바꾸기(마운트) · -F 조건 파일은 없다
-        // -i · -m 은 root 에게 TCP-MD5 비밀번호(md5keys:)를 찍는다. -e 도 연결 속 정보라 함께 뺐다
+        // -i · -m 은 root 에게 TCP-MD5 비밀번호(md5keys:)를 찍는다 (-e 는 타이머 · uid · inode 만 더한다)
         ["ss"] = new()
         {
-            Flags = "nrlaBopsbTtudwxS0460ZzMOQHh", Values = "fA",
-            LongFlags = S("numeric resolve listening all bound-inactive options processes threads summary tos cgroup tcp mptcp sctp udp dccp raw unix tipc vsock xdp packet " +
+            Flags = "nrlaBoepsbTtudwxS0460ZzMOQHh", Values = "fA",
+            LongFlags = S("numeric resolve listening all bound-inactive options extended processes threads summary tos cgroup tcp mptcp sctp udp dccp raw unix tipc vsock xdp packet " +
                           "ipv4 ipv6 oneline no-header no-queues context contexts tipcinfo inet-sockopt bpf"),
             LongValues = S("family query socket"),
         },
@@ -213,7 +213,6 @@ public static partial class ReadOnlyCommands
         },
         ["which"] = new() { Flags = "as", LongFlags = S("all skip-alias skip-functions skip-dot skip-tilde show-dot show-tilde") },
         ["whereis"] = new() { Flags = "bmsuglfBMS" },
-        ["type"] = new() { Flags = "afptP" },
         ["stat"] = new() { Flags = "LftZ", Values = "c", LongFlags = S("dereference file-system terse context"), LongValues = S("format printf cached") },
         ["w"] = new() { Flags = "husfoip", LongFlags = S("no-header no-current short from old-style ip-addr pids") },
         ["who"] = new()
@@ -317,7 +316,7 @@ public static partial class ReadOnlyCommands
     /// </summary>
     private static readonly HashSet<string> ShOwnOptionCheck = new(StringComparer.Ordinal)
     {
-        "echo", "true", "false", "test", "[", "printf", "ulimit", "sleep", "seq", "command", "arch", "history", "printenv", "crontab",
+        "echo", "true", "false", "test", "[", "printf", "ulimit", "sleep", "seq", "type", "command", "arch", "history", "printenv", "crontab",
         "awk", "gawk", "mawk", "jq", "find", "lsof", "mount", "swapon", "free", "date", "hostname", "top",
         "vmstat", "iostat", "mpstat", "sar", "pidstat", "lsb_release", "sysctl", "lspci", "ethtool", "chronyc", "ntpq",
         "ping", "traceroute", "tracepath", "nslookup", "dig", "host", "route", "ifconfig", "ip", "service", "rpm", "dpkg", "journalctl",

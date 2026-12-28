@@ -79,11 +79,11 @@ public static partial class ReadOnlyCommands
                 // 유닛 이름은 경로·.. 없는 이름만 (systemctl 은 /경로/유닛 파일도 받는다 · service 는 /etc/init.d/<이름> 을 실행한다)
                 return At(a, i) is "" or "status" or "is-active" or "is-enabled" or "is-failed" or "list-units" or "list-unit-files"
                     or "list-timers" or "list-sockets" or "list-jobs" or "list-dependencies" or "get-default"
-                    && SystemctlOutputOk(a, At(a, i)) && NoMutating(a, i + 1) && a.Skip(i + 1).Where(x => !x.StartsWith('-')).All(UnitPatternOk);
+                    && (At(a, i) != "status" || SystemctlStatusOk(a, operands)) && SystemctlOutputOk(a, At(a, i)) && NoMutating(a, i + 1) && a.Skip(i + 1).Where(x => !x.StartsWith('-')).All(UnitPatternOk);
             }
             case "service":
                 // 서비스 이름은 /etc/init.d/<이름> 으로 실행된다 → ../../usr/sbin/useradd · nginx/../../../bin/sh 같은 경로 이름은 거부
-                return (a.Count == 1 && a[0] == "--status-all") || (a.Count == 2 && UnitNameOk(a[0]) && a[1] == "status");
+                return (a.Count == 1 && a[0] == "--status-all") || (a.Count == 2 && StatusUnitOk(a[0]) && a[1] == "status");
             case "docker":
             case "podman":
             {
@@ -117,6 +117,9 @@ public static partial class ReadOnlyCommands
                                       a.Skip(ei + 1).Any(x => x.StartsWith("--no-stream", StringComparison.Ordinal) && x is not ("--no-stream" or "--no-stream=true")))) return false;
                 // ps -w/--watch (podman) 는 목록을 끝없이 갱신한다
                 if (es == "ps" && a.Skip(ei + 1).Any(x => ShortHas(x, "w") || LongPrefix(x, "watch"))) return false;
+                // 컨테이너 라벨에는 비밀값이 흔하다 (Traefik basicauth.users · API 키) → 컨테이너를 나열하는 조회의 --format 은 라벨이 나오지 않는 것만
+                if ((es == "ps" || (sub == "container" && es == "ls")) && !OptionValues(a, "", "", "format").All(DockerRowFormatOk)) return false;
+                if (sub == "system" && es == "df" && a.Any(x => ShortHas(x, "v") || LongPrefix(x, "verbose")) && a.Any(x => LongPrefix(x, "format"))) return false;
                 if (es == "top")
                 {
                     var rest = a.Skip(ei + 1).ToList();
@@ -239,7 +242,8 @@ public static partial class ReadOnlyCommands
                 if (a.Any(x => LongPrefix(x, "setopt", "config", "installroot", "downloaddir", "destdir", "debugsolver", "repofrompath", "assumeyes", "randomwait") || ShortHas(x, "cyR"))) return false;
                 if (!SubStart(a, out var i, new[] { "-q", "--quiet", "-C", "--cacheonly" })) return false;
                 var sub = At(a, i);
-                if (sub == "history") return At(a, i + 1) is "" or "list" or "info" or "summary" && NoMutating(a, i + 1);
+                // history info 는 그때 친 명령줄 전체를 보여 준다 (주소에 적은 토큰 · --setopt=…password=)
+                if (sub == "history") return At(a, i + 1) is "" or "list" or "summary" && NoMutating(a, i + 1);
                 return sub is "list" or "info" or "search" or "check-update" or "repolist" or "provides" && NoMutating(a, i + 1);
             }
             case "pip":
@@ -283,7 +287,8 @@ public static partial class ReadOnlyCommands
                 }
                 return true;
             case "hostname":
-                return a.All(x => x is "-f" or "-s" or "-d" or "-i" or "-I" or "-a" or "-A" or "-y" or "--fqdn" or "--long" or "--short"
+                // 옵션을 모르는 옛 유닉스(Solaris 10 · HP-UX)의 hostname 은 -f 를 새 이름으로 삼는다
+                return (a.Count == 0 || !_notLinux) && a.All(x => x is "-f" or "-s" or "-d" or "-i" or "-I" or "-a" or "-A" or "-y" or "--fqdn" or "--long" or "--short"
                     or "--domain" or "--ip-address" or "--all-ip-addresses" or "--alias" or "--all-fqdns" or "--nis");
             case "hostnamectl":
             {
@@ -322,16 +327,17 @@ public static partial class ReadOnlyCommands
                 return ShSysctlOk(a);
             case "lsb_release":
                 return ShLsbReleaseOk(a);
+            case "type":
             case "command":
-                // command -v 이름: 어느 파일이 실행되는지만 알려 준다. -v 없이는 그 명령을 실행한다
-                return a.Count == 2 && a[0] == "-v" && Regex.IsMatch(a[1], @"^[A-Za-z0-9_][A-Za-z0-9_.+-]*\z", RegexOptions.CultureInvariant);
+                return false;   // type 이름 · command -v 이름 은 별칭의 정의와 셸 함수의 본문(적어 둔 비밀번호 · 토큰)을 보여 준다. 실행 파일의 자리는 which 로 본다
             case "sleep":
                 return ShSleepOk(a);
             case "free":
                 return ShFreeOk(a);
             case "netstat":
                 // -c 는 1초마다 계속 출력. 위치 인자는 레드햇 계열에서 반복 간격이다 (netstat -an 5 는 끝나지 않는다). -I 의 값은 생략될 수 있어 뒤의 수도 간격일 수 있고, BSD 의 -w4 는 4초마다
-                return operands.Count == 0 && !a.Any(x => ShortHas(x, "c") || LongPrefix(x, "continuous") || Regex.IsMatch(x, @"^-[A-Za-z0-9]*w[0-9]", RegexOptions.CultureInvariant))
+                // BSD 의 -w 는 간격이라(-w -4 도) 끝나지 않는다 → 리눅스로 확인된 서버에서만
+                return operands.Count == 0 && !(_notLinux && a.Any(x => ShortHas(x, "w"))) && !a.Any(x => ShortHas(x, "c") || LongPrefix(x, "continuous") || Regex.IsMatch(x, @"^-[A-Za-z0-9]*w[0-9]", RegexOptions.CultureInvariant))
                        && !OptionValues(a, "IA", "").Any(x => !NetstatNameRx.IsMatch(x));
             case "lsof":
                 return ShLsofOk(a);
@@ -362,8 +368,8 @@ public static partial class ReadOnlyCommands
             case "route":
                 return a.All(x => x is "-n" or "-e" or "-ee" or "-v" or "-F" or "-C" or "--numeric" or "--extend" or "--verbose");
             case "ifconfig":
-                // 값을 주면(ifconfig eth0 down) 설정이다 → 보기 옵션 하나 · 장치 하나까지만
-                return a.Count == 0 || (a.Count == 1 && a[0] is "-a" or "-s" or "-v" or "-l" || (a.Count == 1 || (a.Count == 2 && a[0] == "-a")) && !a[^1].StartsWith('-'));
+                // 값을 주면(ifconfig eth0 down) 설정이다 → 보기 옵션 하나나 장치 하나만. Solaris 의 -a 는 뒤의 명령을 모든 장치에 적용한다 (ifconfig -a down)
+                return a.Count == 0 || (a.Count == 1 && (a[0] is "-a" or "-s" or "-v" or "-l" || !a[0].StartsWith('-')));
             case "find":
                 return ShFindOk(a) && !a.Any(x => x is "-delete" or "-exec" or "-execdir" or "-ok" or "-okdir" or "-fprint" or "-fprint0" or "-fprintf" or "-fls");
             case "sort":
@@ -387,8 +393,8 @@ public static partial class ReadOnlyCommands
             case "swapon":
                 return a.All(x => x is "-s" or "--show" or "--summary" || SwaponShowRx.IsMatch(x));
             case "ethtool":
-                return (a.Count == 1 && !a[0].StartsWith('-')) ||
-                       (a.Count == 2 && a[0] is "-i" or "-S" or "-k" or "-g" or "-a" or "-c" or "-T" or "--driver" or "--statistics" or "--show-features" && !a[1].StartsWith('-'));
+                // 옵션 없는 ethtool 장치 는 Wake-on-LAN 비밀번호(SecureOn password)를 보여 준다
+                return (a.Count == 2 && a[0] is "-i" or "-S" or "-k" or "-g" or "-a" or "-c" or "-T" or "--driver" or "--statistics" or "--show-features" && !a[1].StartsWith('-'));
             case "chronyc":
             {
                 // -m (여러 명령) 등 다른 옵션 거부, 조회 명령 하나만

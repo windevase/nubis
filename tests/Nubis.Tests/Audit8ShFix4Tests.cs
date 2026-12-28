@@ -84,7 +84,7 @@ public class Audit8ShFix4Tests
     [InlineData("ps -ef --forest")]
     [InlineData("ps -eo pid,comm,args")]
     [InlineData("ps -C nginx -o pid,cmd")]
-    [InlineData("ps -u deploy")]
+    [InlineData("ps -u root")]
     [InlineData("ps -p 1 -o args")]
     [InlineData("ps aux --sort=-%mem")]
     public void ps_정상은_허용(string cmd) => Assert.True(Sh(cmd));

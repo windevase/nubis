@@ -394,11 +394,12 @@ public static partial class ReadOnlyCommands
     // ================================================================ kubectl describe (허용 목록)
 
     /// <summary>describe 가 환경 변수·ConfigMap 값을 내지 않는 리소스 종류 (이름 · 단수/복수 · 약칭)</summary>
+    // storageclass 는 뺐다: Parameters 를 그대로 찍는다 (glusterfs 의 restuserkey 는 비밀번호)
     private static readonly HashSet<string> KubectlDescribeKinds = new(StringComparer.Ordinal)
     {
         "node", "nodes", "no", "namespace", "namespaces", "ns", "service", "services", "svc", "ingress", "ingresses", "ing",
         "persistentvolume", "persistentvolumes", "pv", "persistentvolumeclaim", "persistentvolumeclaims", "pvc",
-        "storageclass", "storageclasses", "sc", "endpoints", "ep", "event", "events", "ev",
+        "endpoints", "ep", "event", "events", "ev",
         "networkpolicy", "networkpolicies", "netpol", "resourcequota", "resourcequotas", "quota", "limitrange", "limitranges", "limits",
         "poddisruptionbudget", "poddisruptionbudgets", "pdb", "horizontalpodautoscaler", "horizontalpodautoscalers", "hpa",
         "priorityclass", "priorityclasses", "pc",

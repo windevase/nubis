@@ -235,7 +235,6 @@ public class ReadOnlyLoop48Tests
     [InlineData("cd /dev && uptime")]
     [InlineData("cd /dev && id root")]
     [InlineData("file /var/log/syslog")]
-    [InlineData("ps -t /dev/pts/0")]
     [InlineData("systemctl status dev-sda1.device")]
     [InlineData("systemctl list-units '*.mount'")]
     [InlineData("journalctl /dev/sda")]
@@ -250,7 +249,7 @@ public class ReadOnlyLoop48Tests
     [InlineData("cd ../app; date +%F")]
     [InlineData("cd ../app; sar 1 2")]
     [InlineData("cd ../app; getent passwd root")]
-    [InlineData("cd ..; ethtool eth0")]
+    [InlineData("cd ..; ethtool -i eth0")]
     public void 흔한_점검_명령은_자동(string cmd) => Assert.True(Sh(cmd), cmd);
 
     [Theory]

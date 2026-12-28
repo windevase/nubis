@@ -438,8 +438,6 @@ public class Audit8ShFix5Tests
     [InlineData("kubectl describe pv")]
     [InlineData("kubectl describe persistentvolume x")]
     [InlineData("kubectl describe pvc data -n shop")]
-    [InlineData("kubectl describe sc")]
-    [InlineData("kubectl describe storageclass x")]
     [InlineData("kubectl describe endpoints web")]
     [InlineData("kubectl describe ep web")]
     [InlineData("kubectl describe events")]
