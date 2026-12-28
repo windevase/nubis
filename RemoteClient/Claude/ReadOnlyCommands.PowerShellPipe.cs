@@ -140,7 +140,7 @@ public static partial class ReadOnlyCommands
 
     /// <summary>WQL: select (* | 열 목록) from 클래스 [where 조건]. JOIN · ASSOCIATORS · REFERENCES · WITHIN · GROUP 등은 거부</summary>
     private static readonly Regex PsWqlRx = new(
-        @"^\s*select\s+(?:\*|[A-Za-z_][A-Za-z0-9_]*(?:\s*,\s*[A-Za-z_][A-Za-z0-9_]*)*)\s+from\s+([A-Za-z][A-Za-z0-9_]*)(?:\s+where\s+([^*?;]*))?\s*\z",
+        @"^\s*select\s+(?<cols>\*|[A-Za-z_][A-Za-z0-9_]*(?:\s*,\s*[A-Za-z_][A-Za-z0-9_]*)*)\s+from\s+([A-Za-z][A-Za-z0-9_]*)(?:\s+where\s+([^*?;]*))?\s*\z",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
     private static readonly Regex PsWqlBadWordRx = new(@"(?<![A-Za-z_])(?:associators|references|join|within|group|having|isa|union)(?!\w)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
@@ -163,12 +163,13 @@ public static partial class ReadOnlyCommands
     /// Get-CimInstance · Get-WmiObject: 클래스는 허용 목록(PsWmiClasses · 성능 카운터 접두)만, -Query 는 위 WQL 형태만(클래스 추출), -Namespace 는 root\cimv2 만.
     /// 알 수 없는 매개변수는 거부 (-List · -EnableAllPrivileges · -QueryDialect …)
     /// </summary>
-    private static bool PsWmiOk(string cmdlet, List<PsTok> args, out string reason) => PsWmiOk(cmdlet, args, out _, out reason);
+    private static bool PsWmiOk(string cmdlet, List<PsTok> args, out string reason) => PsWmiOk(cmdlet, args, out _, out _, out reason);
 
-    /// <summary>위와 같고, 조회하는 클래스 이름을 함께 돌려준다</summary>
-    private static bool PsWmiOk(string cmdlet, List<PsTok> args, out string? cls, out string reason)
+    /// <summary>위와 같고, 조회하는 클래스 이름과 고른 열(-Property 값 · WQL 의 열 이름, select * 는 뺌)을 함께 돌려준다</summary>
+    private static bool PsWmiOk(string cmdlet, List<PsTok> args, out string? cls, out List<string> columns, out string reason)
     {
         reason = "";
+        columns = new List<string>();
         cls = null;
         var names = cmdlet.Equals("Get-CimInstance", StringComparison.OrdinalIgnoreCase) ? PsWmiCimParams : PsWmiWmiParams;
         string? query = null, ns = null;
@@ -224,7 +225,10 @@ public static partial class ReadOnlyCommands
                     if (ns != null || chained) { reason = "WMI 네임스페이스 지정이 둘 이상"; return false; }
                     ns = values[0].Text;
                     break;
-                // filter · property · 공통 매개변수 값: 클래스를 바꾸지 못한다
+                case "property":
+                    columns.AddRange(values.Select(v => v.Text));
+                    break;
+                // filter · 공통 매개변수 값: 클래스를 바꾸지 못한다
             }
         }
         if (ns != null && !ns.Replace('/', '\\').Trim('\\').Equals("root\\cimv2", StringComparison.OrdinalIgnoreCase))
@@ -236,6 +240,7 @@ public static partial class ReadOnlyCommands
             if (!m.Success) { reason = "허용되지 않는 WQL 형태"; return false; }
             if (m.Groups[2].Success && PsWqlBadWordRx.IsMatch(m.Groups[2].Value)) { reason = "WQL 조건의 허용되지 않는 키워드"; return false; }
             cls = m.Groups[1].Value;
+            if (m.Groups["cols"].Value != "*") columns.AddRange(m.Groups["cols"].Value.Split(',').Select(c => c.Trim()));
         }
         if (!PsWmiClassAllowed(cls!)) { reason = $"허용 목록에 없는 WMI 클래스: {cls}"; return false; }
         return true;

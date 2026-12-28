@@ -77,7 +77,7 @@ public static partial class ReadOnlyCommands
             names = args.Where(a => a.Kind == PsKind.Block).SelectMany(b => b.Inner).Where(t => t.Kind == PsKind.Word && PsBlockPropRx.IsMatch(t.Text))
                 .Select(t => t.Text.IndexOf('.') is var dot and >= 0 ? t.Text[(dot + 1)..] : "").Where(n => n.Length > 0);
         else if (cmdlet == "Where-Object") names = PsWhereSimpleNames(args);
-        else if (PsPropSinks.Contains(cmdlet)) names = PsPropNameTokens(args).Where(n => !n.All(char.IsAsciiDigit));   // -First 5 의 값
+        else if (PsPropSinks.Contains(cmdlet)) names = PsPropNameTokens(PsWithoutActionParams(args)).Where(n => !n.All(char.IsAsciiDigit));   // -First 5 의 값
         else return true;
         foreach (var n in names)
         {
@@ -171,7 +171,7 @@ public static partial class ReadOnlyCommands
         // 날짜 · 기간
         "DateTime", "Year", "Month", "Day", "Hour", "Minute", "Second", "DayOfWeek", "DayOfYear", "Days", "Hours", "Minutes", "Seconds", "TotalDays", "TotalHours", "TotalMinutes", "TotalSeconds", "Ticks",
         // 시스템 · 하드웨어
-        "BuildNumber", "OSArchitecture", "InstallDate", "LastBootUpTime", "LocalDateTime", "FreePhysicalMemory", "TotalVisibleMemorySize", "FreeVirtualMemory", "TotalVirtualMemorySize",
+        "BuildNumber", "ServicePackMajorVersion", "OSArchitecture", "InstallDate", "LastBootUpTime", "LocalDateTime", "FreePhysicalMemory", "TotalVisibleMemorySize", "FreeVirtualMemory", "TotalVirtualMemorySize",
         "CSName", "Domain", "PartOfDomain", "Workgroup", "DomainRole", "Manufacturer", "Model", "SystemType", "TotalPhysicalMemory", "NumberOfProcessors", "NumberOfLogicalProcessors", "NumberOfCores",
         "NumberOfEnabledCore", "LoadPercentage", "MaxClockSpeed", "CurrentClockSpeed", "SocketDesignation", "L2CacheSize", "L3CacheSize", "SMBIOSBIOSVersion", "ReleaseDate", "Capacity", "Speed", "PartNumber",
         "BankLabel", "DeviceLocator", "DriverVersion", "AdapterRAM", "AllocatedBaseSize", "CurrentUsage", "PeakUsage", "Bias", "StandardName", "BaseUtcOffset", "SupportsDaylightSavingTime",
@@ -180,11 +180,11 @@ public static partial class ReadOnlyCommands
         "CsNumberOfProcessors", "CsNumberOfLogicalProcessors", "CsTotalPhysicalMemory", "CsPartOfDomain", "BiosVersion", "BiosReleaseDate", "BiosSMBIOSBIOSVersion", "HyperVisorPresent",
         "HotFixID", "InstalledOn", "InstalledBy", "Installed", "InstallState", "FeatureType", "Depth", "Parent",
         // 성능 카운터
-        "CounterSamples", "CookedValue", "RawValue", "InstanceName", "Timestamp", "CounterSetName", "CounterSetType", "PercentProcessorTime", "PercentIdleTime", "PercentDiskTime", "AvailableMBytes", "AvailableBytes",
+        "CounterSamples", "CookedValue", "RawValue", "InstanceName", "Timestamp", "CounterSetName", "CounterSetType", "PercentProcessorTime", "PercentPrivilegedTime", "PercentCommittedBytesInUse", "PercentIdleTime", "PercentDiskTime", "AvailableMBytes", "AvailableBytes",
         "CommittedBytes", "PagesPersec", "DiskReadsPersec", "DiskWritesPersec", "DiskReadBytesPersec", "DiskWriteBytesPersec", "CurrentDiskQueueLength", "AvgDiskQueueLength",
         "BytesReceivedPersec", "BytesSentPersec", "BytesTotalPersec", "IDProcess", "WorkingSetPrivate", "PrivateBytes",
         // 디스크
-        "DeviceID", "DriveLetter", "DriveType", "FileSystem", "FileSystemType", "FileSystemLabel", "VolumeName", "Label", "FreeSpace", "SizeRemaining", "AllocationUnitSize", "BlockSize", "Used", "Free", "Provider", "Root",
+        "DeviceID", "DriveLetter", "DriveType", "FileSystem", "FileSystemType", "FileSystemLabel", "VolumeName", "VolumeSerialNumber", "UniqueId", "Label", "FreeSpace", "SizeRemaining", "AllocationUnitSize", "BlockSize", "Used", "Free", "Provider", "Root",
         "HealthStatus", "OperationalStatus", "Number", "DiskNumber", "PartitionNumber", "PartitionStyle", "NumberOfPartitions", "Partitions", "AllocatedSize", "LargestFreeExtent", "Offset", "GptType",
         "IsBoot", "IsSystem", "IsActive", "IsOffline", "IsHidden", "BusType", "MediaType", "InterfaceType", "SpindleSpeed", "Usage", "CanPool", "FirmwareVersion",
         // 네트워크
@@ -223,11 +223,39 @@ public static partial class ReadOnlyCommands
         return true;
     }
 
-    /// <summary>| 뒤 도구의 매개변수 중 값이 속성 이름이 아닌 것 (정확한 이름만 — 약어로 쓰면 값이 속성 이름으로 검사돼 승인 창으로 간다)</summary>
-    private static readonly HashSet<string> PsNonPropParams = new(StringComparer.Ordinal)
+    /// <summary>
+    /// | 뒤 도구의 매개변수 중 값이 속성 이름이 아닌 것 (정확한 이름만 — 약어로 쓰면 값이 속성 이름으로 검사돼 승인 창으로 간다).
+    /// 같은 이름도 cmdlet 마다 뜻이 다르므로 cmdlet 별로 적는다: -Expand 는 Format-* 에서는 열거형이지만 Select-Object 에서는 -ExpandProperty 의 약어다
+    /// </summary>
+    private static bool PsNonPropParam(string cmdlet, string p) => cmdlet switch
     {
-        "view", "expand", "delimiter", "culture", "as", "title", "head", "body", "precontent", "postcontent",
+        "Format-Table" or "Format-List" or "Format-Wide" => p is "view" or "expand",
+        "Sort-Object" or "Group-Object" => p == "culture",
+        "ConvertTo-Csv" => p == "delimiter",
+        "ConvertTo-Xml" => p == "as",
+        "ConvertTo-Html" => p is "as" or "title" or "head" or "body" or "precontent" or "postcontent",
+        _ => false,
     };
+
+    /// <summary>-ErrorAction · -WarningAction · -InformationAction 과 그 값을 뺀 인자. 값이 정해진 낱말 하나일 때만 빼고, 아니면 남겨 속성 이름으로 검사한다</summary>
+    private static List<PsTok> PsWithoutActionParams(List<PsTok> args)
+    {
+        var kept = new List<PsTok>();
+        for (var k = 0; k < args.Count; k++)
+        {
+            if (args[k].Kind == PsKind.Word && PsParamName(args[k].Text, out var p) && p is "erroraction" or "warningaction" or "informationaction" or "ea" or "infa")
+            {
+                var colon = args[k].Text.IndexOf(':');
+                var attached = colon >= 0 && colon < args[k].Text.Length - 1;
+                var last = attached ? k : k + 1;
+                var value = attached ? args[k].Text[(colon + 1)..] : last < args.Count && args[last].Kind is PsKind.Word or PsKind.Str ? args[last].Text : "";
+                if (value.ToLowerInvariant() is "silentlycontinue" or "continue" or "ignore" or "stop" && !(last + 1 < args.Count && args[last + 1].Kind == PsKind.Comma))
+                { k = last; continue; }
+            }
+            kept.Add(args[k]);
+        }
+        return kept;
+    }
 
     /// <summary>
     /// 허용 목록과 비교할 속성 이름들. 숫자(-First 5)와 낱개 * (PsPropNamesOk 가 원본별로 본다), 속성 이름이 아닌 값은 뺀다.
@@ -236,10 +264,11 @@ public static partial class ReadOnlyCommands
     private static List<string> PsPropNameValues(string cmdlet, string? src, List<PsTok> args)
     {
         var kept = new List<PsTok>();
+        args = PsWithoutActionParams(args);
         for (var k = 0; k < args.Count; k++)
         {
             var skip = args[k].Kind == PsKind.Word && PsParamName(args[k].Text, out var p) &&
-                       (PsNonPropParams.Contains(p) || p == "excludeproperty" && cmdlet == "Select-Object" && !(src != null && PsStarUnsafeSources.Contains(src)));
+                       (PsNonPropParam(cmdlet, p) || p == "excludeproperty" && cmdlet == "Select-Object" && !(src != null && PsStarUnsafeSources.Contains(src)));
             if (!skip) { kept.Add(args[k]); continue; }
             var colon = args[k].Text.IndexOf(':');
             if (colon < 0 || colon == args[k].Text.Length - 1) k++;
@@ -266,6 +295,7 @@ public static partial class ReadOnlyCommands
 
     /// <summary>
     /// 명령줄이 든 WMI 클래스를 통째로 펼치지 않는가. 이름을 고른 뒤(Select-Object · Format-* 이름, ForEach-Object, Measure-Object)는 허용 목록이 이미 보았다.
+    /// 첫 구간의 -Property · WQL 열로 고른 이름은 | 없이도 그대로 표시되므로(5.1 실측) 여기서 같은 허용 목록으로 본다.
     /// 실측(5.1): '*' · ConvertTo-Csv 는 CommandLine 을 내고, Get-WmiObject Win32_Process 와 Win32_StartupCommand 는 기본 표시만으로도 낸다
     /// </summary>
     private static bool PsWmiCommandLineOk(List<List<PsTok>> pipeline, List<string?> cmdlets, out string reason)
@@ -273,8 +303,10 @@ public static partial class ReadOnlyCommands
         reason = "";
         if (cmdlets[0] is not ("Get-CimInstance" or "Get-WmiObject")) return true;
         static List<PsTok> Args(List<PsTok> stage) => stage.Where(t => t.Kind != PsKind.Redir).Skip(1).ToList();
-        if (!PsWmiOk(cmdlets[0]!, Args(pipeline[0]), out var cls, out reason)) return false;
+        if (!PsWmiOk(cmdlets[0]!, Args(pipeline[0]), out var cls, out var columns, out reason)) return false;
         if (!PsWmiCommandLineClasses.Contains(cls!)) return true;
+        if (columns.FirstOrDefault(c => !PsCommonProps.Contains(c)) is { } column)
+        { reason = $"{cls} 에서 허용 목록에 없는 속성을 고름: {column}"; return false; }
         for (var k = 1; k < pipeline.Count; k++)
         {
             var c = cmdlets[k];
