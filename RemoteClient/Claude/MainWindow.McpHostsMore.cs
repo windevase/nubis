@@ -410,6 +410,7 @@ public partial class MainWindow
             AuditLog.Write("connect_hosts", labels, cmd, "거부");
             throw new McpToolException("사용자가 여러 호스트 접속을 거부했습니다.");
         }
+        var how = approved ? McpHelpers.ApprovalForAudit(false) + "·" : "";   // 끝 기록에도 승인 방법을 적는다
         var lines = new List<string>();
         var notOpened = new List<string>();   // 요청 취소로 열지 않은 대상 (감사 로그에 한 건으로)
         foreach (var h in targets)
@@ -421,19 +422,24 @@ public partial class MainWindow
                 // 진행 중인 RDP 입력이 끝난 뒤, 잠금 안에서 대상 재확인 + 탭 열기 (새 탭이 선택되며 입력을 끊지 않게)
                 var line = await UnderRdpInputSectionAsync(() =>
                 {
-                    if (!_hosts.Contains(h)) return $"{TextSanitizer.OneLine(h.DisplayName)}: 대기 중 목록에서 지워져 건너뜀";
+                    string Skipped(string why)
+                    {
+                        AuditLog.Write("connect_hosts", new[] { label }, cmd, $"{how}건너뜀 ({why})");
+                        return $"{TextSanitizer.OneLine(h.DisplayName)}: {why} 건너뜀";
+                    }
+                    if (!_hosts.Contains(h)) return Skipped("대기 중 목록에서 지워져");
                     // 승인을 기다리는 동안 동기화로 중지됐거나 공인 IP 가 없어졌으면 건너뛴다 (사용자가 본 대상과 달라지지 않게)
-                    if (h.IsStopped) return $"{TextSanitizer.OneLine(h.DisplayName)}: 대기 중 중지된 서버가 되어 건너뜀";
-                    if (usePublic == true && !h.HasPublicIp) return $"{TextSanitizer.OneLine(h.DisplayName)}: 대기 중 공인 IP 가 없어져 건너뜀";
+                    if (h.IsStopped) return Skipped("대기 중 중지된 서버가 되어");
+                    if (usePublic == true && !h.HasPublicIp) return Skipped("대기 중 공인 IP 가 없어져");
                     try
                     {
                         var tab = ConnectCore(h, usePublic);
-                        AuditLog.Write("connect_hosts", new[] { label }, $"(탭 열기: session {tab.Id}{(usePublic != null ? $", {mode} 주소" : "")})", approved ? "승인·실행" : "실행");
+                        AuditLog.Write("connect_hosts", new[] { label }, $"(탭 열기: session {tab.Id}{(usePublic != null ? $", {mode} 주소" : "")})", how + "실행");
                         return $"session_id={tab.Id} | {TextSanitizer.OneLine(h.DisplayName)} ({h.ProtocolText} {tab.Host?.Address ?? h.Address}:{tab.Host?.Port ?? h.Port})";
                     }
                     catch (Exception ex)   // 탭 열기 실패는 이 호스트만 실패로 남긴다 (바깥 catch 는 잠금 대기 중 요청 취소만 받음)
                     {
-                        AuditLog.Write("connect_hosts", new[] { label }, cmd, "실패: " + ex.GetType().Name);
+                        AuditLog.Write("connect_hosts", new[] { label }, cmd, how + "실패: " + ex.GetType().Name);
                         return $"{TextSanitizer.OneLine(h.DisplayName)}: 탭을 열지 못함 ({ex.Message})";
                     }
                 });
@@ -446,7 +452,7 @@ public partial class MainWindow
                 lines.Add($"{TextSanitizer.OneLine(h.DisplayName)}: 요청 취소로 열지 않음");
             }
         }
-        if (notOpened.Count > 0) AuditLog.Write("connect_hosts", notOpened, cmd, "취소(요청 취소로 열지 않음)");
+        if (notOpened.Count > 0) AuditLog.Write("connect_hosts", notOpened, cmd, how + "취소(요청 취소로 열지 않음)");
         if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
         Activate();
         return $"세션 탭 {lines.Count(l => l.StartsWith("session_id="))}개를 열었습니다. 연결 결과는 잠시 후 list_sessions 로 확인하세요.\n" +

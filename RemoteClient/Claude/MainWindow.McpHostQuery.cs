@@ -160,7 +160,7 @@ public partial class MainWindow
                 try { tab = ConnectCore(host); }
                 catch (Exception ex) when (ex is not McpToolException)
                 {
-                    AuditLog.Write("open_session", new[] { target }, command, "실패: " + ex.GetType().Name);
+                    AuditLog.Write("open_session", new[] { target }, command, "승인·실패: " + ex.GetType().Name);
                     throw new McpToolException($"탭을 열지 못했습니다: {ex.Message}");
                 }
                 AuditLog.Write("open_session", new[] { target }, command + $" (session {tab.Id})", "승인·실행");

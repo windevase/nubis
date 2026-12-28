@@ -118,7 +118,8 @@ internal static class NetworkLinkGuard
     /// <summary>
     /// 링크 대상을 Windows 와 같게 풀 수 있는 모양인지. 아니면 어디로 가는지 모르는 링크로 다룬다 — 고쳐 읽으면 Windows 가 지나가는 링크를 놓친다 (Windows 11 에서 확인):
     /// 절대 대상의 . · .. 는 접지 않고 앞에서부터 지나가므로 "C:\d\T\..\f" 는 링크 T 를 따라 접속하고, / 는 구분자가 아니라 이름의 일부라 "T\a/../../f" 도 T 를 따라간다.
-    /// NUL 이 있으면 경로를 정리하다가 예외가 난다. 이런 대상은 Windows 도 끝까지 열지 못하므로 쓸 수 있는 링크는 막히지 않는다. 상대 대상의 . · .. 는 Windows 도 글자로 접는다
+    /// NUL 이 있으면 경로를 정리하다가 예외가 난다. 이런 대상은 Windows 도 끝까지 열지 못하므로 쓸 수 있는 링크는 막히지 않는다 — 예외는 상대 대상 끝에 NUL 이 붙은 링크("M\0")로,
+    /// Windows 는 그것을 열지만 네트워크로 가는 링크("T\0")도 똑같이 따라가므로 거부한다 (이런 링크를 만드는 도구는 알려진 것이 없다). 상대 대상의 . · .. 는 Windows 도 글자로 접는다
     /// </summary>
     private static bool IsResolvable(string raw, bool relative) => raw.IndexOfAny(['\0', '/']) < 0 && (relative || !HasDots(raw));
 

@@ -24,7 +24,7 @@ public sealed record McpTool(string Name, string Description, object InputSchema
 /// <summary>이미지를 돌려주는 도구 결과 (MCP image content)</summary>
 public sealed record McpImage(byte[] Data, string MimeType, string Caption);
 
-public sealed class McpToolException(string message) : Exception(message);
+public sealed class McpToolException(string message, Exception? inner = null) : Exception(message, inner);
 
 /// <summary>
 /// 지금 처리 중인 MCP 요청의 취소 토큰. Claude 에서 Esc 등으로 요청을 취소하면(notifications/cancelled) 취소된다.

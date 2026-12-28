@@ -42,7 +42,9 @@ public partial class MainWindow
         // 주소 2개 × 포트 10개 × 최대 20초라 길어질 수 있다 — Claude 가 요청을 취소하면 다음 시도 전에 멈춘다
         void StopIfCancelled()
         {
-            if (ct.IsCancellationRequested) throw new McpToolException("Claude 쪽에서 요청이 취소되어 진단을 멈췄습니다.");
+            if (!ct.IsCancellationRequested) return;
+            AuditLog.Write("test_connection", new[] { conn.DisplayName }, string.Join(",", ports), "요청 취소로 중단");
+            throw new McpToolException("Claude 쪽에서 요청이 취소되어 진단을 멈췄습니다.");
         }
         foreach (var addr in addrs)
         {

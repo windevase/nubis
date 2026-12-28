@@ -173,21 +173,22 @@ public partial class MainWindow
             var ok = await OnUiAsync(() => AskApprovalAsync(tool, title, description + note + t.Note, targets, what, logged));
             AuditLog.Write(tool, targets, logged, ok ? "승인" : "거부");
             if (!ok) throw new McpToolException("사용자가 거부했습니다.");
+            var log = new McpAudit(tool, targets, logged, autoApproved: false);
             try
             {
                 // 승인 뒤에는 시작 자체는 취소로 막지 않는다 — act 안에서 항목마다 취소를 보고 멈춘다 (실패·취소도 아래에서 기록)
                 var (result, audit) = await Task.Run(() => MapSftpErrors(() => act(c, ct, info), ct, progress), CancellationToken.None);
-                AuditLog.Write(tool, targets, logged, $"완료: {audit}");
+                log.Write($"완료: {audit}");
                 return result;
             }
             catch (McpToolException ex)
             {
-                AuditLog.Write(tool, targets, logged, $"실패: {ex.Message}");
+                log.Failed(ex);
                 throw;
             }
             catch (Exception ex)
             {
-                AuditLog.Write(tool, targets, logged, $"실패: {ex.Message}");
+                log.Failed(ex);
                 throw new McpToolException($"실패: {McpSftpOutput.Error(ex)}" + (progress?.Invoke() is { Length: > 0 } p ? $" ({p})" : ""));
             }
         }

@@ -1506,7 +1506,7 @@ public static class KnownHostStore
                 RemoveMatchingKeys(SessionRejected, key);
                 return;   // 같은 값이면 파일을 다시 쓰지 않는다
             }
-            RemoveMatchingKeys(all, key);
+            if (RemoveMatchingKeys(all, key)) SshServerOs.ForgetSeen();   // 다른 키로 바뀜 — 서버를 다시 깔았을 수 있다
             all[key] = value;
             try
             {
@@ -1536,7 +1536,11 @@ public static class KnownHostStore
                 RemoveMatchingKeys(SessionRejected, key);
                 return;
             }
-            if (RemoveMatchingKeys(all, key)) Write(all);
+            if (RemoveMatchingKeys(all, key))
+            {
+                SshServerOs.ForgetSeen();
+                Write(all);
+            }
             RemoveMatchingKeys(SessionRejected, key);
         }
     }

@@ -84,8 +84,53 @@ public static class SshServerOs
     public static void ForgetProbes(Guid hostId)
     {
         Generations.AddOrUpdate(hostId, 1, (_, g) => g + 1);   // 이미 시작한 판별의 결과는 버려진다
+        Seen.TryRemove(hostId, out _);
+        ForgetProbed(hostId);
+    }
+
+    private static void ForgetProbed(Guid hostId)
+    {
         foreach (var key in Probed.Keys)
             if (key.Item1 == hostId) Probed.TryRemove(key, out _);
+    }
+
+    // 이번 실행에서 그 호스트에 마지막으로 접속해 본 것: 접속한 곳 · 배너 원문 · 리눅스임을 직접 봤는가(배너의 배포판 이름 또는 os-release).
+    // 파일에 저장하지 않는다 — 저장한 값은 앱이 꺼진 사이 다시 깐 서버에서 낡는다
+    private sealed record Sighting(string Address, int Port, Guid? JumpHostId, string Banner, bool Linux);
+    private static readonly ConcurrentDictionary<Guid, Sighting> Seen = new();
+
+    /// <summary>
+    /// 이번 실행에서 이 호스트의 지금 설정(주소 · 포트 · 점프 서버)으로 접속해 리눅스임을 직접 봤는가. 저장된 배포판(<see cref="HostEntry.OsDistro"/>)은
+    /// 그 뒤로 서버를 다시 깔았을 수 있어 이것만으로는 자동 승인의 근거가 되지 않는다 (<see cref="ServerOsKind.IsConfirmedLinux"/>)
+    /// </summary>
+    internal static bool LinuxSeen(HostEntry? h) =>
+        h != null && Seen.TryGetValue(h.Id, out var s) && s.Linux && SameEndpoint(h, s.Address, s.Port, s.JumpHostId);
+
+    /// <summary>접속해 받은 배너를 기억한다. 배너가 전과 다르면 서버가 바뀐 것이다 — 전에 본 것을 버리고 os-release 도 다시 읽게 한다</summary>
+    internal static void NoteBanner(Guid hostId, string address, int port, Guid? jumpHostId, string banner)
+    {
+        var linux = ServerOsKind.IsKnownLinux(ServerOsKind.FromBanner(banner));
+        var changed = false;
+        Seen.AddOrUpdate(hostId, _ => new(address, port, jumpHostId, banner, linux), (_, old) =>
+        {
+            changed = old.Banner != banner || old.Port != port || old.JumpHostId != jumpHostId;
+            return new(address, port, jumpHostId, banner, linux || !changed && old.Linux);
+        });
+        if (changed) ForgetProbed(hostId);
+    }
+
+    /// <summary>os-release 에서 배포판을 읽었다 — 그사이 다른 배너를 받았으면(다시 깐 서버) 옛 연결의 결과라 버린다</summary>
+    internal static void NoteOsRelease(Guid hostId, int port, Guid? jumpHostId, string banner, string distro)
+    {
+        while (Seen.TryGetValue(hostId, out var s) && s.Banner == banner && s.Port == port && s.JumpHostId == jumpHostId)
+            if (Seen.TryUpdate(hostId, s with { Linux = ServerOsKind.IsKnownLinux(distro) }, s)) return;
+    }
+
+    /// <summary>신뢰하던 호스트키가 바뀌거나 지워졌다(서버를 다시 깔았을 수 있음) — 이번 실행에서 본 것을 모두 버린다. 드문 일이라 어느 호스트의 키인지 가리지 않는다</summary>
+    internal static void ForgetSeen()
+    {
+        Seen.Clear();
+        Probed.Clear();
     }
 
     /// <summary>배너 판별 결과(Detected · 배너 기반 DistroDetected)를 현재 호스트에 적용해도 되는가</summary>
@@ -117,6 +162,7 @@ public static class SshServerOs
         {
             if (!ShouldApplyBanner(host, address, port, jumpHostId, generation)) return;
             var banner = client.ConnectionInfo?.ServerVersion;
+            if (!string.IsNullOrEmpty(banner)) NoteBanner(host.Id, address, port, jumpHostId, banner);
             if (!string.IsNullOrEmpty(banner)) Detected?.Invoke(host.Id, Classify(banner), address, port, jumpHostId, generation);
             if (ServerOsKind.FromBanner(banner) is { } distro) DistroDetected?.Invoke(host.Id, address, port, jumpHostId, distro, false, generation);
         }
@@ -156,8 +202,9 @@ public static class SshServerOs
             try
             {
                 if (ReadOsRelease(client) is not { } text) return;
-                if (ServerOsKind.ParseOsRelease(text) is { } distro && ServerOsKind.AgreesWithBanner(distro, banner))
-                    DistroDetected?.Invoke(hostId, address, port, jumpHostId, distro, true, generation);
+                if (ServerOsKind.ParseOsRelease(text) is not { } distro || !ServerOsKind.AgreesWithBanner(distro, banner)) return;
+                if (ProbeGeneration(hostId) == generation) NoteOsRelease(hostId, port, jumpHostId, banner!, distro);
+                DistroDetected?.Invoke(hostId, address, port, jumpHostId, distro, true, generation);
             }
             catch { }
         });

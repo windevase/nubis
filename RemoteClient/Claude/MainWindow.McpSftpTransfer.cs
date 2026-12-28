@@ -40,6 +40,7 @@ public partial class MainWindow
             (multi ? L.F("\n받을 항목: {0}개", paths.Count) : "") + conn.Note, new[] { target }, what));
         AuditLog.Write("sftp_download", new[] { target }, what, ok ? "승인" : "거부");
         if (!ok) throw new McpToolException("사용자가 거부했습니다.");
+        var audit = new McpAudit("sftp_download", new[] { target }, auditPath, autoApproved: false);
 
         var count = 0;
         long bytes = 0;
@@ -53,22 +54,12 @@ public partial class MainWindow
         {
             return await WithSftp(conn, (c, ct) => DownloadCore(c, ct), Progress);
         }
-        catch (McpToolException ex)
-        {
-            AuditLog.Write("sftp_download", new[] { target }, auditPath, $"실패 (파일 {count}개 받음): {ex.Message}");
-            throw;
-        }
-        catch (OperationCanceledException)
-        {
-            // 접속 전 취소(Task.Run 의 토큰, WithSftp 첫 ThrowIfCancellationRequested)는 McpToolException 으로 바뀌지 않는다 — 취소 기록을 남긴다
-            AuditLog.Write("sftp_download", new[] { target }, auditPath, $"요청 취소로 중단 (파일 {count}개 받음)");
-            throw new McpToolException($"요청이 취소되어 중단했습니다 (파일 {count}개 받음).");
-        }
         catch (Exception ex)
         {
-            // 접속·인증 실패 등도 '승인' 기록만 남지 않게 결과를 적는다
-            AuditLog.Write("sftp_download", new[] { target }, auditPath, $"실패 (파일 {count}개 받음): {ex.Message}");
-            throw;
+            // 접속·인증 실패도, 접속 전 취소(Task.Run 의 토큰 — McpToolException 으로 바뀌지 않는다)도 '승인' 기록만 남지 않게 결과를 적는다
+            audit.Failed(ex, $"파일 {count}개 받음");
+            if (ex is not OperationCanceledException) throw;
+            throw new McpToolException($"요청이 취소되어 중단했습니다 (파일 {count}개 받음).");
         }
 
         string DownloadCore(Renci.SshNet.SftpClient c, CancellationToken ct)
@@ -154,7 +145,7 @@ public partial class MainWindow
                 throw new McpToolException(multi ? "받은 항목이 없습니다:" + McpSftpRules.ListText(failed, 50) : $"받지 못했습니다: {failed[0]}");
 
             var note = (skipped.Count == 0 ? "" : $", 심볼릭 링크 등 {skipped.Count}개 건너뜀") + (failed.Count == 0 ? "" : $", 받지 못한 항목 {failed.Count}개");
-            AuditLog.Write("sftp_download", new[] { target }, auditPath, $"완료 {count}개 {SftpPanel.HumanSize(bytes)}{note}" +
+            audit.Write($"완료 {count}개 {SftpPanel.HumanSize(bytes)}{note}" +
                 (failed.Count == 0 ? "" : " — 받지 못함: " + string.Join(", ", failed)));
             var head = multi
                 ? $"받았습니다: 항목 {finished.Count}/{paths.Count}개, 파일 {count}개 ({SftpPanel.HumanSize(bytes)}):{McpSftpRules.ListText(finished, McpSftpRules.MaxMultiPaths)}"

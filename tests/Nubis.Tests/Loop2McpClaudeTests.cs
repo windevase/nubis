@@ -124,18 +124,43 @@ public class Loop2McpClaudeTests
             {
                 count++;
                 var ask = CallArgs(s, m.Index + m.Length, out var end);
-                var w = s.IndexOf("AuditLog.Write(", end, StringComparison.Ordinal);
-                var deny = CallArgs(s, w + "AuditLog.Write(".Length, out _);
+                var deny = DenyArgs(s, m.Index, end);
                 string? Named(string n) => ask.Skip(5).FirstOrDefault(x => x.StartsWith(n + ":", StringComparison.Ordinal))?[(n.Length + 1)..].Trim();
                 var positional = ask.Count > 5 && !Regex.IsMatch(ask[5], @"^audit(Command|Targets):") ? ask[5] : null;
                 var command = Named("auditCommand") ?? positional ?? ask[4];
                 var targets = Named("auditTargets") ?? ask[3];
+                if (deny == null)   // 승인 도우미: McpAudit 을 인자로 받는다 — 만든 쪽의 대상·명령과 견준다
+                {
+                    var calls = Regex.Matches(s, @"await ApproveRemoteRead\(").Select(c => (At: c.Index, Args: CallArgs(s, c.Index + c.Length, out _))).ToList();
+                    Assert.True(calls.Count >= 4, $"{Path.GetFileName(f)}: 승인 도우미 호출을 {calls.Count}개만 찾음");
+                    Assert.Equal(("new[] { target }", "what"), (targets, command));
+                    Assert.Contains("var target = t.Label;", s[s.LastIndexOf("McpAudit audit", m.Index, StringComparison.Ordinal)..m.Index]);
+                    foreach (var (at, c) in calls)
+                    {
+                        var made = $"var {c[3]} = new McpAudit(";
+                        var log = CallArgs(s, s.LastIndexOf(made, at, StringComparison.Ordinal) + made.Length, out _);
+                        if (log[0] != c[0] || log[1] != $"new[] {{ {c[1]}.Label }}" || log[2] != c[2])
+                            bad.Add($"{Path.GetFileName(f)}: {c[0]} — {c[2]} ≠ {log[1]} | {log[2]}");
+                    }
+                    continue;
+                }
                 if (targets != deny[1] || command != deny[2])
                     bad.Add($"{Path.GetFileName(f)}: {ask[0]} — {targets} | {command} ≠ {deny[1]} | {deny[2]}");
             }
         }
         Assert.True(count > 30, $"승인 호출을 {count}개만 찾음");
         Assert.True(bad.Count == 0, string.Join("\n", bad));
+    }
+
+    /// <summary>승인 호출 뒤 "거부" 줄의 인자 (도구 · 대상 · 명령 …). audit.Denied() 면 그 McpAudit 을 만든 인자, 매개변수로 받은 것이면 null</summary>
+    private static List<string>? DenyArgs(string s, int ask, int end)
+    {
+        const string write = "AuditLog.Write(", make = "new McpAudit(";
+        var w = s.IndexOf(write, end, StringComparison.Ordinal);
+        var d = s.IndexOf("audit.Denied()", end, StringComparison.Ordinal);
+        if (d < 0 || (w >= 0 && w < d)) return CallArgs(s, w + write.Length, out _);
+        var made = s.LastIndexOf(make, ask, StringComparison.Ordinal);
+        return s.LastIndexOf("McpAudit audit", ask, StringComparison.Ordinal) > made ? null : CallArgs(s, made + make.Length, out _);
     }
 
     // =================== 한 줄 정리 도우미 ===================

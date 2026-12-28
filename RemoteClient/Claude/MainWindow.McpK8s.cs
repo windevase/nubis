@@ -229,6 +229,7 @@ public partial class MainWindow
         var label = K8sLabel(cluster);   // 엔드포인트도 kubeconfig 에서 온 값 — 보이지 않는 문자를 드러낸다
         var secret = args.Any(ReadOnlyCommands.KubectlSecretRef);
         var autoApproved = SettingsStore.Current.AutoApproveReadOnly && KubectlArgs.IsReadOnly(args);
+        var audit = new McpAudit("run_kubectl", new[] { label }, line, autoApproved);
         if (!autoApproved)
         {
             var approved = await OnUiAsync(() => AskApprovalAsync("run_kubectl", L.F("Claude 가 클러스터 '{0}' 에 kubectl 실행을 요청합니다", McpHelpers.OneLine(cluster.Name)),
@@ -237,7 +238,7 @@ public partial class MainWindow
                 L.F("\n제한 시간: {0}초 (넘으면 중단)", timeout), new[] { label }, line));
             if (!approved)
             {
-                AuditLog.Write("run_kubectl", new[] { label }, line, "거부");
+                audit.Denied();
                 throw new McpToolException("사용자가 실행을 거부했습니다.");
             }
         }
@@ -246,10 +247,10 @@ public partial class MainWindow
         var cur = await OnUi(() => K8sStore.Get(cluster.Id));
         if (McpK8sRules.ClusterStaleReason(cluster, cur, checkDefaultNamespace: !hasExplicitNamespace) is { } staleWhy)
         {
-            AuditLog.Write("run_kubectl", new[] { label }, line, $"승인 후 취소 ({staleWhy})");
-            throw new McpToolException($"승인을 기다리는 동안 클러스터 상태가 바뀌어 실행하지 않았습니다 ({staleWhy}).");
+            audit.Stopped(staleWhy);
+            throw new McpToolException($"{(autoApproved ? "실행하기 전에" : "승인을 기다리는 동안")} 클러스터 상태가 바뀌어 실행하지 않았습니다 ({staleWhy}).");
         }
-        AuditLog.Write("run_kubectl", new[] { label }, line, $"{(autoApproved ? "자동 승인(읽기 전용)" : "승인")}·실행 시작 (제한 {timeout}초)");
+        audit.Write($"실행 시작 (제한 {timeout}초)");
 
         using var cts = new CancellationTokenSource();
         using var reqCancel = McpRequest.Token.Register(() => { try { cts.Cancel(); } catch (ObjectDisposedException) { } });
@@ -258,20 +259,19 @@ public partial class MainWindow
         try { r = await Kubectl.RunAsync(cur!, args, TimeSpan.FromSeconds(timeout), cts.Token); }
         catch (OperationCanceledException)
         {
-            AuditLog.Write("run_kubectl", new[] { label }, line, "실행 후 사용자가 취소");
+            audit.Write("실행 후 사용자가 취소");
             throw new McpToolException("사용자가 실행을 취소했습니다. 이미 클러스터에 반영된 변경은 되돌려지지 않았을 수 있습니다.");
         }
         catch (Exception ex)
         {
-            AuditLog.Write("run_kubectl", new[] { label }, line, $"실행 중 오류: {CloudProviders.FirstLine(ex.Message)}");
+            audit.Write($"실행 중 오류: {CloudProviders.FirstLine(ex.Message)}");
             throw new McpToolException(CloudProviders.FirstLine(ex.Message));
         }
         finally
         {
             await OnUi(() => { EndRunStatus(cts); return 0; });
         }
-        AuditLog.Write("run_kubectl", new[] { label }, line,
-            $"{(autoApproved ? "자동 승인(읽기 전용)" : "승인")}·실행 ({(r.TimedOut ? "시간 초과" : $"exit {r.ExitCode}")})");
+        audit.Write($"실행 ({(r.TimedOut ? "시간 초과" : $"exit {r.ExitCode}")})");
 
         var sb = new StringBuilder($"{line}\n클러스터: {McpHelpers.OneLine(cur!.Name)} ({McpHelpers.OneLine(cur!.Endpoint)}) — {(r.TimedOut ? $"시간 초과({timeout}초)로 중단" : $"exit {r.ExitCode}")}\n");
         var mark = McpHelpers.NewRemoteMark();
@@ -296,6 +296,7 @@ public partial class MainWindow
         var label = K8sLabel(c);
         var target = $"{pod!.Namespace}/{pod.Name}{(container != null ? " -c " + container : "")}";
         var autoApproved = logs && SettingsStore.Current.AutoApproveReadOnly;
+        var audit = new McpAudit("open_k8s_session", new[] { McpHelpers.OneLine(c.Name) }, line, autoApproved);
         if (!autoApproved)
         {
             var approved = await OnUiAsync(() => AskApprovalAsync("open_k8s_session",
@@ -306,7 +307,7 @@ public partial class MainWindow
                 new[] { label }, line, auditTargets: new[] { McpHelpers.OneLine(c.Name) }));
             if (!approved)
             {
-                AuditLog.Write("open_k8s_session", new[] { McpHelpers.OneLine(c.Name) }, line, "거부");
+                audit.Denied();
                 throw new McpToolException("사용자가 탭 열기를 거부했습니다.");
             }
         }
@@ -314,13 +315,15 @@ public partial class MainWindow
         var cur = await OnUi(() => K8sStore.Get(c.Id));
         if (McpK8sRules.ClusterStaleReason(c, cur, checkDefaultNamespace: McpArgs.Text(a, "namespace").Trim().Length == 0) is { } staleWhy)
         {
-            AuditLog.Write("open_k8s_session", new[] { McpHelpers.OneLine(c.Name) }, line, $"승인 후 취소 ({staleWhy})");
-            throw new McpToolException($"승인을 기다리는 동안 클러스터 상태가 바뀌어 열지 않았습니다 ({staleWhy}).");
+            audit.Stopped(staleWhy);
+            throw new McpToolException($"{(autoApproved ? "열기 전에" : "승인을 기다리는 동안")} 클러스터 상태가 바뀌어 열지 않았습니다 ({staleWhy}).");
         }
-        AuditLog.Write("open_k8s_session", new[] { McpHelpers.OneLine(c.Name) }, $"({(logs ? "로그" : "셸")} 탭: {target})",
-            autoApproved ? "자동 승인(읽기 전용)·열기" : "승인·열기");
-        var opened = await OnUiAsync<SessionTab?>(() => UnderRdpInputSectionAsync<SessionTab?>(() => OpenK8sPodTab(cur!, pod, container, logs, previous)))
-                     ?? throw new McpToolException("탭을 열지 못했습니다 (kubectl 이 없거나 인증을 풀 수 없음 — 앱에 안내 창이 떴습니다).");
+        var tabText = $"{(logs ? "로그" : "셸")} 탭: {target}";
+        audit.Write($"열기 시작 ({tabText})");
+        var opened = await audit.RunAsync(async () =>
+            await OnUiAsync<SessionTab?>(() => UnderRdpInputSectionAsync<SessionTab?>(() => OpenK8sPodTab(cur!, pod, container, logs, previous)))
+            ?? throw new McpToolException("탭을 열지 못했습니다 (kubectl 이 없거나 인증을 풀 수 없음 — 앱에 안내 창이 떴습니다)."),
+            tab => $"열림 ({tabText}, session {tab.Id})");
         return $"{(logs ? "로그" : "파드 셸")} 탭을 열었습니다: session_id={opened.Id}. 출력은 read_terminal, 입력은 send_to_terminal (승인 필요, 파드 안 셸이라 PowerShell 이 아님).";
     }
 

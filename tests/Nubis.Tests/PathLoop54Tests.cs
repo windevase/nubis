@@ -299,7 +299,7 @@ public sealed class PathLoop54Tests : IDisposable
     [InlineData("ubuntu debian", "Windows Server 2022", null, false)]
     [InlineData(null, "Ubuntu 22.04", SshServerOs.Windows, false)]
     public void f01_서로_어긋나면_리눅스로_확인된_것이_아니다(string? distro, string? cloudOs, string? banner, bool expected) =>
-        Assert.Equal(expected, ServerOsKind.IsConfirmedLinux(distro, cloudOs, banner));
+        Assert.Equal(expected, ServerOsKind.IsConfirmedLinux(distro, cloudOs, banner, seen: true));
 
     [Fact]
     public void g01_로그인하는_동안_점프_서버가_바뀌면_배포판을_버린다()
@@ -331,7 +331,14 @@ public sealed class PathLoop54Tests : IDisposable
 
     // ----- i-01 · g-02: 자동 승인 판정에 리눅스 확인이 들어가는지 -----
 
-    private static HostEntry Server(string? distro, string? banner = SshServerOs.Unix) => new() { Address = "10.0.0.5", OsDistro = distro, SshBannerOs = banner };
+    /// <summary>이번 실행에서 접속해 distro 를 읽은 서버 (배너에는 OS 이름이 없음)</summary>
+    private static HostEntry Server(string? distro, string? banner = SshServerOs.Unix)
+    {
+        var h = new HostEntry { Address = "10.0.0.5", OsDistro = distro, SshBannerOs = banner };
+        SshServerOs.NoteBanner(h.Id, h.Address, h.Port, null, "SSH-2.0-OpenSSH_9.6");
+        if (distro != null) SshServerOs.NoteOsRelease(h.Id, h.Port, null, "SSH-2.0-OpenSSH_9.6", distro);
+        return h;
+    }
 
     [Fact]
     public void i01_run_command_는_모든_대상이_리눅스일_때만_ps_e_를_자동_승인한다()
@@ -353,10 +360,10 @@ public sealed class PathLoop54Tests : IDisposable
     [Fact]
     public void i01_터미널_입력도_그_탭의_배포판으로_판정한다()
     {
-        Assert.True(McpHelpers.IsReadOnlyInSession("ps -ef", CommandShell.Sh, "ubuntu debian", null, SshServerOs.Unix, null));
-        Assert.False(McpHelpers.IsReadOnlyInSession("ps -ef", CommandShell.Sh, "freebsd", null, SshServerOs.Unix, null));
-        Assert.False(McpHelpers.IsReadOnlyInSession("ps -ef", CommandShell.Sh, null, null, SshServerOs.Unix, null));
-        Assert.True(McpHelpers.IsReadOnlyInSession("uptime", CommandShell.Sh, null, null, SshServerOs.Unix, null));
+        Assert.True(McpHelpers.IsReadOnlyInSession("ps -ef", CommandShell.Sh, "ubuntu debian", true, null, SshServerOs.Unix, null));
+        Assert.False(McpHelpers.IsReadOnlyInSession("ps -ef", CommandShell.Sh, "freebsd", true, null, SshServerOs.Unix, null));
+        Assert.False(McpHelpers.IsReadOnlyInSession("ps -ef", CommandShell.Sh, null, true, null, SshServerOs.Unix, null));
+        Assert.True(McpHelpers.IsReadOnlyInSession("uptime", CommandShell.Sh, null, true, null, SshServerOs.Unix, null));
     }
 
     [Fact]
