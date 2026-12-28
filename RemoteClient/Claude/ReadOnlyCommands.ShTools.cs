@@ -238,8 +238,8 @@ public static partial class ReadOnlyCommands
 
     private const string PsBsdFlags = "aHSTVLXZMcfghjlmnrsuvwx", PsValueUnix = "CgGpqstuUoO", PsValueBsd = "oOpqktU";
 
-    /// <summary>-e 와 같이 써도 첫 해석이 실패하지 않는 짧은 · 긴 옵션 (서로 부딪치는 조합은 PsRereadSafe 가 본다)</summary>
-    private const string PsSureFlags = "AadefFlLTmHwcjMZPNy";
+    /// <summary>-e 와 같이 써도 첫 해석이 실패하지 않는 짧은 · 긴 옵션 (서로 부딪치는 조합은 PsRereadSafe 가 본다). N 은 없다: procps 3.3.10 의 BSD 식 N 은 값을 받아 틀린 낱말을 삼킨다</summary>
+    private const string PsSureFlags = "AadefFlLTmHwcjMZPy";
     private static readonly HashSet<string> PsSureLong = new(StringComparer.Ordinal) { "forest", "deselect", "cumulative" };
     private static readonly HashSet<string> PsHeadings = new(StringComparer.Ordinal)
     {
@@ -258,13 +258,15 @@ public static partial class ReadOnlyCommands
     /// <summary>
     /// ps: 환경 변수는 BSD 형식 e (ps e · auxe · a ue · e1234 · axeopid,args — 값을 받는 글자나 숫자가 나오기 전 어디에든)와 -o/-O/--format 의 environ · env 로 나온다.
     /// '-' 를 붙인 -e 는 모든 프로세스지만, 첫 해석(UNIX 식)이 오류로 끝나면 procps 는 같은 낱말을 BSD 식으로 다시 읽어 환경 변수 표시로 바꾼다
-    /// (-efx · -auxe · -ef -o pid,args · -ef -u 없는계정) → '-' 낱말에 e 가 있으면 첫 해석이 실패할 수 없는 꼴만 받는다
+    /// (-efx · -auxe · -ef -o pid,args · -ef -u 없는계정) → '-' 낱말에 e 가 있으면 첫 해석이 실패할 수 없는 꼴만 받는다.
+    /// BSD 의 ps 는 -e 가 처음부터 환경 변수 표시다 (배너의 OpenSSH 로는 구별되지 않는다) → 리눅스로 확인된 서버에서만 받는다
     /// </summary>
     private static bool ShPsOk(List<string> a)
     {
         var opts = new List<PsOpt>();
         var reread = false;   // BSD 식으로 다시 읽으면 e 가 켜지는 낱말이 있다
-        var bsd = false;
+        var bsd = false;     // '-' 없는 BSD 낱말이 있다
+        var sureBsd = true;  // 그 낱말이 모두 f(트리) · w(너비)뿐이다 — 첫 해석을 실패시키지 않는다
         for (var i = 0; i < a.Count; i++)
         {
             var x = a[i];
@@ -298,9 +300,11 @@ public static partial class ReadOnlyCommands
             }
             if (PsPidsRx.IsMatch(x)) { opts.Add(new("", x)); continue; }
             bsd = true;
+            if (x.Any(c => c is not ('f' or 'w'))) sureBsd = false;
+            else if (x.Contains('f')) opts.Add(new("forest", null));
             if (!PsBsdWordOk(a, ref i)) return false;
         }
-        return !reread || (!bsd && PsRereadSafe(opts));
+        return !reread || (!_notLinux && sureBsd && PsRereadSafe(opts, bsd));
     }
 
     /// <summary>'-' 없는 BSD 글자 묶음: 아는 글자만(e 는 환경 변수라 없다), 값을 받는 글자나 숫자부터는 나머지(없으면 다음 낱말)가 값이다</summary>
@@ -320,10 +324,11 @@ public static partial class ReadOnlyCommands
     }
 
     /// <summary>
-    /// 첫 해석이 실패할 수 없는 옵션 조합이다 (procps parser.c · sortformat.c 의 오류 조건). 형식 · 정렬 이름이 틀린 것은 다시 읽어도 똑같이 틀리므로 보지 않는다.
+    /// 첫 해석이 실패할 수 없는 옵션 조합이다 (procps parser.c · sortformat.c 의 오류 조건). 형식 · 정렬 이름이 틀린 것은 다시 읽어도 똑같이 틀리므로 보지 않는다
+    /// (다시 읽을 때 틀린 낱말을 값으로 삼키는 글자가 없을 때만 맞는 말이다 — PsSureFlags 의 N).
     /// 모르는 옵션 · 서버에 있는지 알 수 없는 이름(계정 · 터미널)은 거부
     /// </summary>
-    private static bool PsRereadSafe(List<PsOpt> opts)
+    private static bool PsRereadSafe(List<PsOpt> opts, bool bsdWord)
     {
         foreach (var (name, value) in opts)
         {
@@ -345,8 +350,8 @@ public static partial class ReadOnlyCommands
         // 스레드 표시는 하나만, 트리와 같이 쓸 수 없다
         var threads = opts.Where(o => o.Name is "L" or "T" or "m").Select(o => o.Name).Distinct().Count();
         if (threads > 1 || (threads == 1 && Has("H", "forest"))) return false;
-        // 뒤에 적은 번호는 기본 고르기를 BSD 식으로 바꿔 -a · -d 와 부딪친다
-        if (Has("") && Has("a", "d")) return false;
+        // 뒤에 적은 번호 · BSD 낱말은 기본 고르기를 BSD 식으로 바꿔 -a · -d 와 부딪친다
+        if ((bsdWord || Has("")) && Has("a", "d")) return false;
         return opts.Count(o => o.Name == "sort") <= 1 && opts.Count(o => PsHeadings.Contains(o.Name)) <= 1;
     }
 

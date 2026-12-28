@@ -112,7 +112,8 @@ public partial class MainWindow
         var autoApproved = SettingsStore.Current.AutoApproveReadOnly
             && notes.Count == 0
             && !linux.Any(h => McpHelpers.ShellNotKnownSh(McpHelpers.EffectiveOsForShellCheck(h.IsCloud, h.Os), h.SshBannerOs))
-            && (linux.Count == 0 || ReadOnlyCommands.IsReadOnly(command, CommandShell.Sh, knownHosts))
+            && (linux.Count == 0 || ReadOnlyCommands.IsReadOnly(command, CommandShell.Sh, knownHosts,
+                linux: linux.All(h => ServerOsKind.IsConfirmedLinux(h.OsDistro, McpHelpers.EffectiveOsForShellCheck(h.IsCloud, h.Os)))))
             && (windows.Count == 0 || ReadOnlyCommands.IsReadOnly(command, useCmd ? CommandShell.Cmd : CommandShell.PowerShell, knownHosts));
         if (!autoApproved)
         {

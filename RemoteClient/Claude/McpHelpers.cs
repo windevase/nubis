@@ -293,6 +293,10 @@ public static partial class McpHelpers
         return stored.Os;
     }
 
+    /// <summary>세션이 연결된 서버의 배포판(OsDistro): 저장된 호스트가 여전히 같은 대상을 가리킬 때만. 아니면 모름(null)</summary>
+    public static string? DistroForSession(string sessionAddress, int sessionPort, Guid? sessionJumpHostId, HostEntry? stored) =>
+        stored != null && SessionMatchesHostTarget(sessionAddress, sessionPort, sessionJumpHostId, stored) ? stored.OsDistro : null;
+
     /// <summary>승인 대기 뒤 다시 확인: 아직 목록에 있는 항목과 이미 사라진 항목으로 나눈다 (순서 유지)</summary>
     public static (System.Collections.Generic.List<T> Present, System.Collections.Generic.List<T> Gone) SplitStillPresent<T>(
         System.Collections.Generic.IEnumerable<T> items, Func<T, bool> stillPresent)
