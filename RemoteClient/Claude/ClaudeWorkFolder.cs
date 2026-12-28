@@ -218,7 +218,7 @@ internal static partial class ClaudeWorkFolder
         var realWork = RealPath(workDir);
         if (realWork.Equals(DataDirTrust.KeyOf(workDir), StringComparison.OrdinalIgnoreCase)) return (typed, new());
         var real = above(realWork);
-        var typedReal = typed.Select(t => RealPath(t.Dir)).ToList();
+        var typedReal = typed.Select(t => RealPath(RawPath.Exact(t.Dir))).ToList();
         bool Same(string a, string b) => a.Equals(b, StringComparison.OrdinalIgnoreCase);
         return (typed.Select((t, i) => (t.Dir, t.AboveHome && !real.Any(r => !r.AboveHome && Same(r.Dir, typedReal[i])))).ToList(),
             real.Where(r => !typedReal.Any(t => Same(t, r.Dir))).ToList());
@@ -231,7 +231,7 @@ internal static partial class ClaudeWorkFolder
     /// </summary>
     internal static string RealPath(string path)
     {
-        var full = DataDirTrust.KeyOf(path);
+        var full = RawPath.Exact(DataDirTrust.KeyOf(path));
         var links = new List<string>();
         var end = full;
         if (NetworkLinkGuard.NetworkTarget(full, links: links, enter: p => { end = p; return true; }) is { } network) return DataDirTrust.KeyOf(network);
@@ -292,7 +292,7 @@ internal static partial class ClaudeWorkFolder
 
     /// <summary>링크·정션은 링크 자신과 가리키는 곳(DataDirGuard.CanOthersWrite)에 더해, 링크를 바꿔치기할 수 있는지 링크가 놓인 폴더도 본다</summary>
     private static bool OthersCanChange(string path) =>
-        DataDirGuard.CanOthersWrite(path) || (IsLink(path) && Path.GetDirectoryName(path) is { } parent && DataDirGuard.CanOthersWrite(parent));
+        DataDirGuard.CanOthersWrite(path) || (IsLink(path) && Path.GetDirectoryName(path) is { } parent && DataDirGuard.CanOthersWrite(RawPath.Exact(parent)));
 
     private static List<string> Unique(IEnumerable<string> paths) => paths.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
 

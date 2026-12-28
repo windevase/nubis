@@ -25,6 +25,7 @@ public partial class MainWindow
         var counted = 0;
         foreach (var raw in locals)
         {
+            ct.ThrowIfCancellationRequested();
             if (!Path.IsPathFullyQualified(raw)) throw new McpToolException($"local_path 는 절대 경로여야 합니다: {raw}");
             // 정리한 경로로 다룬다 — "C:\a\.." 의 이름이 ".." 가 되어 원격 지정 폴더 밖(상위)에 쓰이지 않게.
             // 원격 최상위 이름도 이 값에서 구하므로 승인 창에도 정리된 경로가 보인다
@@ -62,6 +63,7 @@ public partial class MainWindow
         foreach (var t in tops)
             for (var i = 0; i < t.Files.Count; i++)
             {
+                ct.ThrowIfCancellationRequested();   // 파일마다 몇 ms 걸려 수천 개면 십여 초다
                 if ((McpSftpRules.UnapprovedNetworkReason(t.Files[i].Path, approvedNetworks) ?? McpHelpers.BlockedUploadReason(t.Files[i].Path, AppPaths.DataDir, AppPaths.RootDir)) is { } blocked) throw new McpToolException(blocked);
                 t.Files[i] = (t.Files[i].Path, new FileInfo(t.Files[i].Path).Length);
             }

@@ -17,6 +17,7 @@ internal static class ReparsePoint
     private const uint SymbolicLink = 0xA000000C, MountPoint = 0xA0000003;
 
     /// <summary>링크면 대상: 절대 대상은 \??\ 로 시작하고, 상대 대상은 적힌 그대로. 링크가 아니면(OneDrive 파일 등) null. 링크이거나 링크일 수 있는데 읽을 수 없으면 <see cref="Unknown"/></summary>
+    /// <param name="path">그대로 열리는 경로 (<see cref="RawPath.Exact"/>) — 끝의 점 · 공백을 떼면 옆의 다른 항목을 본다</param>
     internal static string? TargetOf(string path)
     {
         try
