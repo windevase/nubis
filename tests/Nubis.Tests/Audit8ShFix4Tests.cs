@@ -146,7 +146,6 @@ public class Audit8ShFix4Tests
     [InlineData("dnf list installed")]
     [InlineData("yum info nginx")]
     [InlineData("pip list")]
-    [InlineData("pip3 freeze")]
     public void 패키지_조회_정상은_허용(string cmd) => Assert.True(Sh(cmd));
 
     // ---- 8. journalctl

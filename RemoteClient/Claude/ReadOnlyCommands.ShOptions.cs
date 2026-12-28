@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text.RegularExpressions;
 
 namespace Nubis;
 
@@ -56,10 +57,11 @@ public static partial class ReadOnlyCommands
         LongValues = S("filter format last since until tail sort status index protocol context connection"),
     };
 
+    /// <summary>yum · dnf. -v/--verbose 는 없다: repolist 가 저장소 주소(baseurl — 사용자:토큰@ 이 들 수 있다)를 가리지 않고 낸다</summary>
     private static readonly OptSpec YumOptions = new()
     {
-        Flags = "qCv46h",
-        LongFlags = S("quiet cacheonly verbose installed available all extras updates upgrades obsoletes recent showduplicates security bugfix enhancement newpackage refresh enabled disabled autoremove"),
+        Flags = "qC46h",
+        LongFlags = S("quiet cacheonly installed available all extras updates upgrades obsoletes recent showduplicates security bugfix enhancement newpackage refresh enabled disabled autoremove"),
         LongValues = S("enablerepo disablerepo repo repoid exclude excludepkgs disableexcludes disableexcludepkgs advisory advisories cve cves bz bzs sec-severity secseverity color"),
     };
 
@@ -70,10 +72,11 @@ public static partial class ReadOnlyCommands
                       "no-recommends no-suggests no-conflicts no-breaks no-replaces no-enhances"),
     };
 
+    /// <summary>pip list · show. 편집 모드 설치(-e/--editable)와 자세히 보기(-v/--verbose)는 저장소 주소를 낼 수 있어 없다</summary>
     private static readonly OptSpec PipOptions = new()
     {
-        Flags = "oulevqh",
-        LongFlags = S("outdated uptodate editable local user pre not-required exclude-editable include-editable all files quiet verbose isolated no-index no-color no-input " +
+        Flags = "oulqh",
+        LongFlags = S("outdated uptodate local user pre not-required exclude-editable include-editable all files quiet isolated no-index no-color no-input " +
                       "no-cache-dir disable-pip-version-check no-python-version-warning require-virtualenv"),
         LongValues = S("format exclude"),
     };
@@ -389,6 +392,12 @@ public static partial class ReadOnlyCommands
         "-samefile", "-fstype", "-context", "-maxdepth", "-mindepth", "-printf",
     };
 
+    /// <summary>
+    /// date -d · find -newerXt 의 날짜 글자: 숫자 · 영문 · : - + @ · 공백만. 맨 앞의 TZ="경로" 는 그 파일을 연다
+    /// (TZ="/dev/watchdog" 은 재부팅, /net/… 은 접속) → = · 따옴표 · / 가 든 것은 승인 창으로
+    /// </summary>
+    private static readonly Regex DateTextRx = new(@"^[A-Za-z0-9:+@ -]*\z", RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
     /// <summary>find: 아는 조건만. 실행(-exec · -ok) · 삭제 · 파일 쓰기(-fprint*) · 목록 파일(-files0-from)과 새 판의 모르는 조건은 거부. 값은 - 로 시작할 수 있다(-mtime -1)</summary>
     private static bool ShFindOk(List<string> a)
     {
@@ -398,6 +407,7 @@ public static partial class ReadOnlyCommands
             if (x.Length < 2 || x[0] != '-' || FindFlags.Contains(x)) continue;
             if (!FindValues.Contains(x) && !(x.Length == 8 && x.StartsWith("-newer", StringComparison.Ordinal) && "aBcm".Contains(x[6]) && "aBcmt".Contains(x[7]))) return false;
             if (++i >= a.Count) return false;
+            if (x.Length == 8 && x.StartsWith("-newer", StringComparison.Ordinal) && x[7] == 't' && !DateTextRx.IsMatch(a[i])) return false;
         }
         return true;
     }

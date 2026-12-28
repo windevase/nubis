@@ -237,7 +237,7 @@ public static partial class ReadOnlyCommands
                 // --repofrompath 는 임의 저장소 주소를 붙이고, --setopt 은 repo 설정(baseurl · 플러그인 경로)을 바꾼다
                 if (a.Any(x => x.Contains("://"))) return false;   // 패키지 이름 자리의 주소는 그 서버로 접속할 수 있다
                 if (a.Any(x => LongPrefix(x, "setopt", "config", "installroot", "downloaddir", "destdir", "debugsolver", "repofrompath", "assumeyes", "randomwait") || ShortHas(x, "cyR"))) return false;
-                if (!SubStart(a, out var i, new[] { "-q", "--quiet", "-C", "--cacheonly", "-v", "--verbose" })) return false;
+                if (!SubStart(a, out var i, new[] { "-q", "--quiet", "-C", "--cacheonly" })) return false;
                 var sub = At(a, i);
                 if (sub == "history") return At(a, i + 1) is "" or "list" or "info" or "summary" && NoMutating(a, i + 1);
                 return sub is "list" or "info" or "search" or "check-update" or "repolist" or "provides" && NoMutating(a, i + 1);
@@ -247,10 +247,11 @@ public static partial class ReadOnlyCommands
             {
                 if (a.Any(x => LongPrefix(x, "log", "log-file") || LongPrefix(x, "local-log") && x != "--local")) return false;   // --log · --log-file · --local-log 은 같은 옵션 (파일 쓰기)
                 // 저장소 주소·프록시·인증서 지정은 임의 서버로 접속한다 (list -o · --outdated 가 색인을 조회한다)
-                // -r/--requirement · -c/--constraint 는 지정한 파일을 읽는다 (freeze -r 파일 — 내용이 출력에 섞인다)
+                // -r/--requirement · -c/--constraint 는 지정한 파일을 읽는다 (list -r 파일)
                 if (a.Any(x => LongPrefix(x, "index-url", "pypi-url", "extra-index-url", "find-links", "proxy", "trusted-host", "cert", "client-cert", "requirement", "constraint") || ShortHas(x, "ifrc"))) return false;
                 if (!SubStart(a, out var i, Array.Empty<string>())) return false;
-                return At(a, i) is "list" or "show" or "freeze" && NoMutating(a, i + 1);
+                // freeze 는 편집 모드로 설치한 저장소의 원격 주소를 토큰째 낸다 (-e git+https://사용자:토큰@…) → 승인. 같은 목록은 list --format=freeze 로 본다
+                return At(a, i) is "list" or "show" && NoMutating(a, i + 1);
             }
             case "crontab":
                 return false;   // 예약 작업 내용은 명령줄에 쓴 비밀번호·토큰이 남는 곳이다 (crontab -l 도 승인 창으로)
@@ -268,16 +269,16 @@ public static partial class ReadOnlyCommands
                     if (x.StartsWith("--", StringComparison.Ordinal))
                     {
                         if (LongPrefix(x, "set")) return false;
-                        if (x == "--date") { if (++di >= a.Count) return false; continue; }   // --date 값 (보여 줄 날짜 — 시각을 바꾸지 않는다)
+                        if (x == "--date") { if (++di >= a.Count || !DateTextRx.IsMatch(a[di])) return false; continue; }   // --date 값 (보여 줄 날짜 — 시각을 바꾸지 않는다)
                         if (x is "--utc" or "--universal" or "--debug" or "--rfc-2822" or "--rfc-email" ||
                             x.StartsWith("--rfc-3339=", StringComparison.Ordinal) || x.StartsWith("--iso-8601", StringComparison.Ordinal) ||
-                            x.StartsWith("--date=", StringComparison.Ordinal)) continue;
+                            (x.StartsWith("--date=", StringComparison.Ordinal) && DateTextRx.IsMatch(x["--date=".Length..]))) continue;
                         return false;
                     }
                     // -d 값은 보여 줄 날짜다 (date -d yesterday): 다음 낱말을 값으로 소비. -s 묶음·-s<날짜> 거부
-                    if (Regex.IsMatch(x, @"^-[uR]*d$")) { if (++di >= a.Count) return false; continue; }
+                    if (Regex.IsMatch(x, @"^-[uR]*d$")) { if (++di >= a.Count || !DateTextRx.IsMatch(a[di])) return false; continue; }
                     // -u, -R, -d<날짜>, -I[형식] 만. 그 밖의 인자(MMDDhhmm 등)는 시각 설정
-                    if (Regex.IsMatch(x, @"^-[uR]*(d.+)?$") || Regex.IsMatch(x, @"^-[uR]*I(date|hours|minutes|seconds|ns)?$")) continue;
+                    if ((Regex.IsMatch(x, @"^-[uR]*(d.+)?$") && DateTextRx.IsMatch(x)) || Regex.IsMatch(x, @"^-[uR]*I(date|hours|minutes|seconds|ns)?$")) continue;
                     return false;
                 }
                 return true;
