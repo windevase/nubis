@@ -102,7 +102,7 @@ internal static partial class McpImport
         };
 
         var text = Str(a, "text");
-        var path = Str(a, "path")?.Trim().Trim('"');
+        var path = Str(a, "path") is { } typed ? RawPath.Trim(typed).Trim('"') : null;
         if (path is { Length: 0 }) path = null;
         if (text != null && text.Length > MaxTextLength) throw new McpToolException($"text 가 너무 깁니다 (최대 {MaxTextLength:N0}자).");
         if (text != null && text.Trim().Length == 0) throw new McpToolException("text 가 비어 있습니다.");
@@ -380,7 +380,7 @@ internal static partial class McpImport
     /// </summary>
     public static string? BlockedPathReason(string path, string dataDir, string? rootDir, string sshDir, bool allowSshDir, bool allowKubeDir = false)
     {
-        var trimmed = path.Trim();
+        var trimmed = path.Trim();   // 앞부분의 모양을 볼 때만 — 읽는 쪽은 RawPath.Trim 한 경로를 연다
         if (McpHelpers.IsDevicePathPrefix(trimmed))
             return "장치 경로는 쓸 수 없습니다. 드라이브 경로(C:\\...)를 쓰세요.";
         if (McpHelpers.IsLocalOrAdminUnc(trimmed)) return "이 PC 를 가리키는 네트워크 경로나 관리 공유($)는 쓸 수 없습니다.";
@@ -389,7 +389,7 @@ internal static partial class McpImport
         // "/\srv\share" · "\/srv" 처럼 / 와 \ 를 섞어도 Windows 는 UNC 로 해석하므로 두 글자 모두 구분자인지로 본다
         if (IsUncLike(trimmed)) return "네트워크 경로(UNC)의 파일은 읽을 수 없습니다. 이 PC 로 복사한 뒤 드라이브 경로(C:\\...)를 쓰세요.";
         string full;
-        try { full = RawPath.Long(trimmed); }
+        try { full = RawPath.Long(RawPath.Trim(path)); }
         catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { return "잘못된 경로입니다."; }
         // 정규화 결과로 한 번 더 (파일을 여는 FinalPath 보다 먼저 — 여는 순간 접속이 일어남)
         if (IsUncLike(full)) return "네트워크 경로(UNC)의 파일은 읽을 수 없습니다. 이 PC 로 복사한 뒤 드라이브 경로(C:\\...)를 쓰세요.";
@@ -423,7 +423,7 @@ internal static partial class McpImport
     /// <summary>.env · .env.local · prod.env · .envrc — 서버 목록일 수 없고 비밀이 들어 있는 파일 (승인받는 업로드는 배포 용도가 있어 여기서만 막는다)</summary>
     private static bool IsEnvFile(string path)
     {
-        var name = System.IO.Path.GetFileName(path).TrimEnd('.', ' ').ToLowerInvariant();
+        var name = System.IO.Path.GetFileName(path.TrimEnd()).TrimEnd('.', ' ').ToLowerInvariant();
         return name is ".env" or ".envrc" || name.StartsWith(".env.", StringComparison.Ordinal) || name.EndsWith(".env", StringComparison.Ordinal);
     }
 
@@ -456,7 +456,7 @@ internal static partial class McpImport
     {
         var t = path.Trim();
         if (IsUncLike(t)) return "네트워크 경로는 따라 읽지 않습니다.";
-        return BlockedPathReason(t, dataDir, rootDir, sshDir, allowSshDir);
+        return BlockedPathReason(path, dataDir, rootDir, sshDir, allowSshDir);
     }
 
     /// <summary>앞 두 글자가 모두 경로 구분자(\ 또는 /) — Windows 가 UNC · 장치 경로로 해석하는 형태</summary>

@@ -248,7 +248,7 @@ public static class K8sTerminal
         if (Kubectl.LocateCached(SettingsStore.Current.KubectlPath) is { } exe && Path.GetDirectoryName(exe) is { } dir)
         {
             var path = System.Environment.GetEnvironmentVariable("PATH") ?? "";
-            if (!path.Split(';').Any(p => string.Equals(p.Trim().TrimEnd('\\'), dir.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase)))
+            if (!path.Split(';').Any(p => string.Equals(RawPath.Trim(p).TrimEnd('\\'), dir.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase)))
                 env["PATH"] = dir + ";" + path;
         }
         return env;

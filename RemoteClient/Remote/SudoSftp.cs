@@ -76,13 +76,25 @@ public static class SudoSftp
     public static bool IsWrongPassword(string stderr) => SaysWrongPassword(stderr) && !IsExpired(stderr);
 
     /// <summary>"password is expired" · "Password expired" · "Account expired" · "unable to change expired password". "will expire" 같은 예고는 만료된 것이 아니다</summary>
-    private static readonly Regex ExpiredNotice = new(@"\b(?:password|account) (?:(?:is|has) )?expired\b|\bexpired password\b|(?:비밀번호|암호|계정)[가이] 만료", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    private const string ExpiredText = @"(?:\b(?:password|account) (?:(?:is|has) )?expired\b|\bexpired password\b|(?:비밀번호|암호|계정)[가이] 만료)";
+    private static readonly Regex ExpiredNotice = new(ExpiredText, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    /// <summary>sudo 가 직접 쓴 만료 글 — 비밀번호를 확인한 뒤에만 나온다</summary>
+    private static readonly Regex SudoExpiredNotice = new(@"^sudo: .*?" + ExpiredText, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Multiline);
+
+    /// <summary>sudo · sudo-rs 가 비밀번호를 거절한 글. 만료 안내에도 있는 "try again" 만으로는 보지 않는다</summary>
+    private static readonly Regex Refusal = new(@"\bsorry, try again\b|\bincorrect (?:password|authentication) attempt|\bauthentication failed, try again\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     /// <summary>
     /// 비밀번호는 맞았는데 계정이나 비밀번호가 만료되어 실패했나 — sudo 는 비밀번호를 확인한 뒤에 만료를 본다. 안내가 "…expired, reset your password and try again" 이라
-    /// 틀린 것으로 보이기 쉽다. 틀렸다는 글이 먼저 나왔으면 틀린 비밀번호다
+    /// 틀린 것으로 보이기 쉽다. 틀렸다는 글이 먼저 나왔으면 틀린 비밀번호다. sudo 가 쓴 줄이 아니면 비밀번호와 상관없이 늘 나오는 안내문("If your password has expired, …")일 수 있어,
+    /// 뒤에 거절된 글이 있으면 틀린 것으로 본다. sudo 가 쓴 만료 글 뒤의 "Sorry, try again" 은 만료도 실패한 시도로 세는 예전 sudo 의 것이다
     /// </summary>
-    internal static bool IsExpired(string stderr) => ExpiredNotice.Match(stderr) is { Success: true } m && !SaysWrongPassword(stderr[..m.Index]);
+    internal static bool IsExpired(string stderr)
+    {
+        if (SudoExpiredNotice.Match(stderr) is { Success: true } own) return !SaysWrongPassword(stderr[..own.Index]);
+        return ExpiredNotice.Match(stderr) is { Success: true } m && !SaysWrongPassword(stderr[..m.Index]) && !Refusal.IsMatch(stderr, m.Index);
+    }
 
     private static bool SaysWrongPassword(string stderr) =>
         stderr.Contains("incorrect password", StringComparison.OrdinalIgnoreCase) ||
@@ -130,7 +142,7 @@ public static class SudoSftp
         if (s.Contains("must have a tty", StringComparison.OrdinalIgnoreCase) || s.Contains("requiretty", StringComparison.OrdinalIgnoreCase))
             return L.T("서버의 sudo 설정(requiretty)이 터미널 없는 실행을 막고 있습니다.");
         if (IsLocked(s, stdout)) return L.T("서버가 계정을 잠가 두어 sudo 비밀번호를 확인하지 못했습니다.");
-        if (IsExpired(s)) return L.T("서버의 계정이나 비밀번호가 만료되어 sudo 를 쓸 수 없습니다. 터미널에서 비밀번호를 바꾸거나 서버 관리자에게 문의하세요.");
+        if (IsExpired(s)) return L.T("서버의 계정이나 비밀번호가 만료되었거나 서버의 sudo PAM 설정에 문제가 있어 sudo 를 쓸 수 없습니다. 터미널에서 비밀번호를 바꿨으면 다시 연결하세요. 그래도 안 되면 서버 관리자에게 문의하세요.");
         if (IsWrongPassword(s)) return L.T("sudo 비밀번호가 틀렸습니다.");
         if (s.Contains("unknown user", StringComparison.OrdinalIgnoreCase))
             return L.T("서버에 없는 사용자입니다.");

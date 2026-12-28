@@ -374,8 +374,8 @@ public static partial class Kubeconfig
     public static List<string> EnvPaths(string? env, string defaultPath)
     {
         var list = (env ?? "").Split(';')
-            .Select(p => p.Trim().Trim('"').Trim())
-            .Where(p => p.Length > 0)
+            .Select(p => RawPath.Trim(RawPath.Trim(p).Trim('"')))
+            .Where(p => !string.IsNullOrWhiteSpace(p))
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
         if (list.Count == 0) list.Add(defaultPath);

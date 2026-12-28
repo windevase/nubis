@@ -22,7 +22,7 @@ internal static class ImportPathGuard
         var baseFinal = new Lazy<string?>(() =>
         {
             if (string.IsNullOrEmpty(baseDir)) return null;
-            try { return McpHelpers.FinalPath(Path.GetFullPath(baseDir)); }
+            try { return RawPath.FolderFinal(RawPath.Folder(baseDir)); }
             catch (Exception ex) when (ex is ArgumentException or NotSupportedException or IOException) { return null; }
         });
         var known = new Dictionary<string, string?>(StringComparer.Ordinal);
@@ -35,14 +35,14 @@ internal static class ImportPathGuard
 
         string? Check(string path)
         {
-            var t = path.Trim();
+            var t = path.Trim();   // 앞부분의 모양을 볼 때만 쓴다 — 링크는 실제로 여는 path 로 본다
             if (t.StartsWith(@"\??\", StringComparison.Ordinal) || t.StartsWith("/??/", StringComparison.Ordinal))
                 return L.T("네트워크·장치 경로는 따라 읽지 않습니다.");
             // 여는 것(FinalPath)만으로도, ~ 가 있으면 Path.GetFullPath 만으로도 접속이 일어나므로 적힌 글자부터 본다
-            if (McpImport.IsUncLike(t) && !(McpImport.IsUncLike(baseDir ?? "") && FullOrNull(t) is { } unc && IsSameOrUnder(unc, FullOrNull(baseDir))))
+            if (McpImport.IsUncLike(t) && !(McpImport.IsUncLike(baseDir ?? "") && FullOrNull(path) is { } unc && IsSameOrUnder(unc, FullOrNull(baseDir, folder: true))))
                 return L.T("네트워크·장치 경로는 따라 읽지 않습니다.");
             string full;
-            try { full = RawPath.Long(t); }
+            try { full = RawPath.Long(path); }
             catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { return extra?.Invoke(path); }
             var final = McpHelpers.FinalPath(full);
             if (McpImport.IsUncLike(final) && !(baseFinal.Value is { } b && McpImport.IsUncLike(b) && IsSameOrUnder(final, b)))
@@ -51,11 +51,11 @@ internal static class ImportPathGuard
         }
     }
 
-    /// <summary>글자로만 정리한 전체 경로 (디스크 · 네트워크를 보지 않음)</summary>
-    private static string? FullOrNull(string? path)
+    /// <summary>글자로만 정리한 전체 경로 (네트워크를 보지 않음 — 폴더로는 UNC 만 묻는다)</summary>
+    private static string? FullOrNull(string? path, bool folder = false)
     {
         if (string.IsNullOrEmpty(path)) return null;
-        try { return RawPath.Full(path); }
+        try { return folder ? RawPath.Folder(path) : RawPath.Full(path); }
         catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { return null; }
     }
 

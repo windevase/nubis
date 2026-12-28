@@ -69,6 +69,24 @@ internal static class RawPath
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
     private static extern uint GetFullPathNameW(string path, uint size, [Out] char[] buffer, IntPtr filePart);
 
+    /// <summary>
+    /// 사람이 적거나 붙여 넣은 경로의 앞뒤에서 떼는 것은 이것 하나다: 보통 공백 · 탭 · 줄바꿈. string.Trim() 은 U+00A0 · U+3000 같은 유니코드 공백도 떼는데
+    /// Windows 는 그런 글자를 이름의 일부로 연다 — 뗀 이름으로 검사하고 원래 이름을 열면 옆의 다른 항목을 검사한 것이 된다. 검사와 열기에 같은 결과를 쓴다
+    /// </summary>
+    internal static string Trim(string path) => path.Trim(' ', '\t', '\r', '\n');
+
+    /// <summary>
+    /// 폴더 dir 안의 파일을 열 때 지나가는 폴더 — 기준 폴더를 견줄 때. 끝 이름도 가운데 이름처럼 정리한다: "C:\p " 안의 파일은 정말로 "p " 에 있지만 <see cref="Long"/> 은 옆의 "p" 를 돌려준다.
+    /// 접두어가 없는 표기라, 폴더 자체를 묻거나 열 때는 <see cref="Exact"/> 를 거친다
+    /// </summary>
+    internal static string Folder(string dir, string? from = null) =>
+        Long(Path.Join(dir, "x"), from) is var inside ? Path.GetDirectoryName(inside) ?? inside : dir;
+
+    /// <summary><see cref="Folder"/> 의 최종 경로 (링크를 푼 것, 접두어 없음). 열 수 없으면 Folder 그대로</summary>
+    internal static string FolderFinal(string folder) => McpHelpers.FinalPath(Exact(folder)) is var final
+        && final.StartsWith(UncPrefix, StringComparison.OrdinalIgnoreCase) ? @"\\" + final[UncPrefix.Length..]
+        : final.StartsWith(Prefix, StringComparison.Ordinal) && final.Length > 5 && final[5] == ':' ? final[Prefix.Length..] : final;
+
     /// <summary>폴더를 훑어 얻은 항목의 경로</summary>
     internal static string Child(string dir, string name) => Path.Combine(dir, name) is var path && IsOddName(name) ? WithPrefix(path) : path;
 
@@ -88,6 +106,7 @@ internal static class RawPath
 
     private static string WithPrefix(string path) =>
         path.StartsWith(Prefix, StringComparison.Ordinal) ? path
-        : path.StartsWith(@"\\.\", StringComparison.Ordinal) ? path.Length > 5 && path[5] == ':' ? Prefix + path[4..] : path   // \\.\C:\ 는 이름을 그대로 열지 않는다
+        // \\.\C:\ · \\.\UNC\ 는 이름을 그대로 열지 않는다 (끝 점 · 공백을 뗀다)
+        : path.StartsWith(@"\\.\", StringComparison.Ordinal) ? path.Length > 5 && path[5] == ':' ? Prefix + path[4..] : NetworkLinkGuard.Unc(path) is { } unc ? UncPrefix + unc[2..] : path
         : path.StartsWith(@"\\", StringComparison.Ordinal) ? UncPrefix + path[2..] : Prefix + path;
 }

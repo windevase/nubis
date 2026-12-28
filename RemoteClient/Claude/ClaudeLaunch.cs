@@ -44,7 +44,7 @@ internal static class ClaudeLaunch
     {
         foreach (var raw in (pathVariable ?? "").Split(';', StringSplitOptions.RemoveEmptyEntries).Concat(extraDirs))
         {
-            var dir = raw.Trim().Trim('"');
+            var dir = RawPath.Trim(raw).Trim('"');
             if (!Path.IsPathFullyQualified(dir)) continue;
             foreach (var name in new[] { "claude.exe", "claude.cmd" })
             {

@@ -73,8 +73,8 @@ public partial class MainWindow
     private async Task<string> SftpUploadAsync(JsonElement a)
     {
         var conn = await SftpTargetAsync(a);
-        var many = StringListArg(a, "local_paths")?.Select(x => x.Trim().Trim('"')).ToList();
-        if (McpSftpRules.CollectPaths("local_path", Arg(a, "local_path").Trim().Trim('"'), "local_paths", many, ignoreCase: true, out var locals) is { } badArgs)
+        var many = StringListArg(a, "local_paths")?.Select(x => RawPath.Trim(x).Trim('"')).ToList();
+        if (McpSftpRules.CollectPaths("local_path", RawPath.Trim(Arg(a, "local_path")).Trim('"'), "local_paths", many, ignoreCase: true, out var locals) is { } badArgs)
             throw new McpToolException(badArgs);
         if (McpSftpRules.ValidateRemotePath(Arg(a, "remote_dir"), out var remoteDir) is { } badRemote)
             throw new McpToolException($"remote_dir: {badRemote}");

@@ -14,7 +14,7 @@ public partial class MainWindow
 {
     private async Task<object> ImportK8sFromClaude(JsonElement a)
     {
-        var source = Arg(a, "source").Trim();
+        var source = RawPath.Trim(Arg(a, "source"));
         if (source.Length == 0) source = "default";
         // ~/.kube/config 처럼 홈 폴더 기준으로 적어도 되게 (kubectl 과 같은 표기)
         if (source.StartsWith("~/", StringComparison.Ordinal) || source.StartsWith("~\\", StringComparison.Ordinal))

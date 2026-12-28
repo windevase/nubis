@@ -305,9 +305,7 @@ public static class ClaudeGuard
     /// <summary>CLAUDE_CONFIG_DIR 환경 변수가 가리키는 폴더의 규칙 경로 (없거나 잘못된 경로면 null)</summary>
     private static string? ClaudeConfigDirRule()
     {
-        var dir = Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR")?.Trim();
-        if (string.IsNullOrEmpty(dir)) return null;
-        try { return ToRulePath(dir); }
+        try { return ClaudeWorkFolder.ConfigDirVariable is { } dir ? ToRulePath(dir) : null; }
         catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { return null; }
     }
 

@@ -577,7 +577,7 @@ public partial class MainWindow
 
     private void OnSftpEditorChanged(object sender, RoutedEventArgs e)
     {
-        var v = SftpEditorBox.Text.Trim().Trim('"');
+        var v = RawPath.Trim(SftpEditorBox.Text).Trim('"');
         if (v != SettingsStore.Current.SftpEditor) SettingsStore.Update(s => s.SftpEditor = v);
     }
 

@@ -470,10 +470,9 @@ public static class KubectlArgs
         if (v.Length == 0 || v == "-") return null;
         var bad = L.F("파일 경로 '{0}' 은(는) 쓸 수 없습니다 — Nubis 데이터 폴더·자격 증명 폴더(~/.ssh · ~/.kube · ~/.aws 등, 또는 그 위 폴더)의 파일은 kubectl 로 읽지 않습니다.", v);
         if (v.Contains('"')) return bad;   // CSV 따옴표 묶음은 해석이 엇갈릴 수 있다
-        foreach (var raw in v.Split(','))
+        foreach (var p in value.Split(','))   // kubectl 은 공백을 떼지 않고 연다
         {
-            var p = raw.Trim();
-            if (p.Length == 0 || p == "-") continue;
+            if (p.Trim().Length == 0 || p == "-") continue;
             if (p.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || p.StartsWith("https://", StringComparison.OrdinalIgnoreCase)) continue;
             if (IsProtectedPath(p, protectedDirs)) return bad;
         }
@@ -495,11 +494,11 @@ public static class KubectlArgs
         void AddIfValid(string? raw, bool isAws = false)
         {
             if (string.IsNullOrWhiteSpace(raw)) return;
-            var p = raw.Trim().Trim('"').Trim();
+            var p = RawPath.Trim(RawPath.Trim(raw).Trim('"'));
             if (p == "~") p = home;
             else if (p.StartsWith("~/", StringComparison.Ordinal) || p.StartsWith("~\\", StringComparison.Ordinal))
                 p = Path.Combine(home, p[2..].TrimStart('/', '\\'));
-            p = Environment.ExpandEnvironmentVariables(p).Trim();
+            p = RawPath.Trim(Environment.ExpandEnvironmentVariables(p));
             if (p.Length == 0 || !Path.IsPathFullyQualified(p) || McpImport.IsUncLike(p) || McpHelpers.IsDevicePathPrefix(p)) return;
             string full;
             try { full = RawPath.Long(p); } catch { return; }
@@ -537,14 +536,14 @@ public static class KubectlArgs
     private static bool IsProtectedPath(string path, IReadOnlyList<string> protectedDirs)
     {
         static bool Sep(char c) => c is '\\' or '/';
-        var t = path.Trim();
+        var t = path.Trim();   // 앞부분의 모양을 볼 때만 — 그 밖에는 kubectl 이 여는 path 로 본다
         if (McpHelpers.IsDevicePathPrefix(t) || McpImport.IsUncLike(t)) return true;
         if (t.Length >= 2 && Sep(t[0]) && Sep(t[1])) return true;                                  // \\srv\share · \\?\ · //
         if (t.StartsWith(@"\??\", StringComparison.Ordinal) || t.StartsWith("/??/", StringComparison.Ordinal)) return true; // \??\ NT device path
         if (t.Length >= 2 && t[1] == ':' && (t.Length == 2 || !Sep(t[2]))) return true;             // C: · C:상대
         if (t.IndexOf(':', Math.Min(2, t.Length)) >= 0) return true;                                // file:stream
         string full;
-        try { full = RawPath.Long(t, Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)); }
+        try { full = RawPath.Long(path, Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)); }
         catch { return true; }
         if (McpImport.IsUncLike(full) || McpHelpers.IsDevicePathPrefix(full)) return true;
         var final = McpHelpers.FinalPath(full);
@@ -559,7 +558,7 @@ public static class KubectlArgs
         }
         foreach (var dir in protectedDirs)
         {
-            var trimmed = dir?.Trim() ?? "";
+            var trimmed = RawPath.Trim(dir ?? "");
             if (trimmed.Length == 0 || !Path.IsPathFullyQualified(trimmed) || McpImport.IsUncLike(trimmed) || McpHelpers.IsDevicePathPrefix(trimmed)) continue;
             string d;
             try { d = RawPath.Long(trimmed); } catch { continue; }
@@ -667,7 +666,7 @@ public static class Kubectl
     {
         if (!string.IsNullOrWhiteSpace(configured))
         {
-            var p = Environment.ExpandEnvironmentVariables(configured.Trim().Trim('"').Trim()).Trim().Trim('"').Trim();
+            var p = RawPath.Trim(RawPath.Trim(Environment.ExpandEnvironmentVariables(RawPath.Trim(RawPath.Trim(configured).Trim('"')))).Trim('"'));
             if (p.Length == 0 || !Path.IsPathFullyQualified(p) || McpImport.IsUncLike(p) || McpHelpers.IsDevicePathPrefix(p) || p.StartsWith("file:", StringComparison.OrdinalIgnoreCase))
                 return null;
             return File.Exists(p) ? p : null;
@@ -676,7 +675,7 @@ public static class Kubectl
         {
             try
             {
-                var d = dir.Trim().Trim('"').Trim();
+                var d = RawPath.Trim(RawPath.Trim(dir).Trim('"'));
                 if (d.Length == 0 || !Path.IsPathFullyQualified(d) || McpImport.IsUncLike(d) || McpHelpers.IsDevicePathPrefix(d) || d.StartsWith("file:", StringComparison.OrdinalIgnoreCase))
                     continue;
                 var p = Path.Combine(d, "kubectl.exe");
@@ -718,6 +717,7 @@ public static class Kubectl
         // 가져오기 확인 창 전에 불리는 곳(배지)이라 악성 kubeconfig 가 확인 전에 유출시키지 못하게 즉시 false
         if (t.Length == 0 || McpImport.IsUncLike(t) || McpHelpers.IsDevicePathPrefix(t) || t.StartsWith("file:", StringComparison.OrdinalIgnoreCase))
             return false;
+        t = RawPath.Trim(command);
         var now = Environment.TickCount64;
         if (CommandCache.TryGetValue(t, out var hit) && now - hit.At < CommandCacheMs) return hit.Exists;
         var exists = CommandExistsUncached(t);
@@ -738,7 +738,7 @@ public static class Kubectl
         }
         foreach (var dir in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(';', StringSplitOptions.RemoveEmptyEntries))
         {
-            var d = dir.Trim().Trim('"').Trim();
+            var d = RawPath.Trim(RawPath.Trim(dir).Trim('"'));
             if (d.Length == 0 || McpImport.IsUncLike(d) || McpHelpers.IsDevicePathPrefix(d) || d.StartsWith("file:", StringComparison.OrdinalIgnoreCase)) continue;
             foreach (var ext in exts)
             {
