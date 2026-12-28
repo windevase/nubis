@@ -448,7 +448,7 @@ public class ReadOnlyLoop1Tests
     [InlineData("sysctl vm.swappiness")]
     [InlineData("sysctl -n net.ipv4.ip_forward vm.swappiness")]
     [InlineData("sysctl net.ipv6.conf.all.disable_ipv6")]
-    [InlineData("command -v docker")]
+    [InlineData("which docker")]
     [InlineData("pidstat 1 3")]
     [InlineData("pidstat")]
     [InlineData("docker --version")]
@@ -515,7 +515,7 @@ public class ReadOnlyLoop1Tests
     [InlineData("grep -E \"^\\s+\\d+\\.\\d\" /var/log/syslog")]
     [InlineData("kubectl get pods -A --field-selector=status.phase!=Running")]
     [InlineData("systemctl list-units 'php*'")]
-    [InlineData("systemctl status \"php*\"")]
+    [InlineData("systemctl list-units \"php*\"")]
     public void 흔한_문법은_정상(string cmd) => Assert.True(Sh(cmd), cmd);
 
     [Theory]

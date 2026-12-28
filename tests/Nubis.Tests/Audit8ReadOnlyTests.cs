@@ -101,7 +101,7 @@ public class Audit8ReadOnlyTests
 
     [Theory]
     [InlineData("podman ps -a")]
-    [InlineData("podman ps --format json")]
+    [InlineData("podman ps --format '{{.Names}}'")]
     [InlineData("podman logs --tail 50 web")]
     [InlineData("docker ps --filter status=running")]
     [InlineData("docker logs --since 1h web")]

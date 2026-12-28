@@ -60,7 +60,7 @@ public class ReadOnlyLoop36Tests
     [Theory]
     [InlineData("docker ps --format '{{.Names}}'")]
     [InlineData("docker ps --format 'table {{.Names}}\t{{.Status}}\t{{.Ports}}'")]
-    [InlineData("docker ps --format '{{json .}}'")]
+    [InlineData("docker ps --format '{{json .Names}}'")]
     [InlineData("docker network inspect -f '{{json .Labels}}' web")]
     [InlineData("docker ps --format '{{range split .Names \",\"}}{{.}} {{end}}'")]
     [InlineData("docker ps --format '{{range split .Ports \", \"}}{{println .}}{{end}}'")]

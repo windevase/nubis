@@ -216,6 +216,8 @@ public static partial class ReadOnlyCommands
         var first = positionals.FindIndex(p => p.All(char.IsAsciiDigit));
         if (first < 0) return positionals.Count == 0 || (cmd == "iostat" && positionals.All(p => StatValueRx.IsMatch(p)));   // 간격 없음 = 한 번만 출력
         if (first > 0 && (cmd != "iostat" || !positionals.Take(first).All(p => StatValueRx.IsMatch(p)))) return false;
+        // BSD 의 vmstat · iostat 은 -w · -n · -t 등이 값을 받아 간격이 그 값으로 먹히고, 남은 횟수가 간격이 되어 끝나지 않는다 (vmstat -w 1 2)
+        if (_notLinux && (cmd is "vmstat" or "iostat") && a.Any(x => x.StartsWith('-'))) return false;
         var nums = positionals.Skip(first).ToList();
         return nums.Count == 2 && nums.All(n => PositiveAtMost(n, 10));
     }

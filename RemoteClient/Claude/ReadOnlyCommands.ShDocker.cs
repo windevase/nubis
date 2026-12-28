@@ -151,4 +151,57 @@ public static partial class ReadOnlyCommands
         }
         return true;
     }
+
+    /// <summary>컨테이너 목록의 --format 에 쓸 수 있는 칸 (docker · compose · podman). 라벨과, 모르는 이름(podman 의 ListContainer 는 행 전체)은 없다</summary>
+    private static readonly HashSet<string> DockerRowFields = new(S(
+        "ID Id Names Name Image ImageID State Status Ports Publishers Networks Mounts LocalVolumes Command CreatedAt Created CreatedHuman RunningFor StartedAt Size " +
+        "Service Project ExitCode Exited ExitedAt Health Pid Pod PodName Restarts IsInfra"), StringComparer.Ordinal);
+
+    /// <summary>
+    /// 컨테이너를 나열하는 조회(ps · container ls · compose ps)의 --format 값에 라벨이 나올 수 없다. json 과 raw 는 라벨까지 내므로 {{ }} 없는 값은 table 만.
+    /// 템플릿은 아는 칸만 고르고, 행 전체인 . 은 쓰지 않는다 ({{json .}} · {{.}}). podman 의 {{range .}} 는 안에서 칸을 고를 때만.
+    /// 문법은 DockerTemplateOk 가 이미 봤다
+    /// </summary>
+    private static bool DockerRowFormatOk(string template)
+    {
+        if (!template.Contains("{{", StringComparison.Ordinal)) return template == "table";
+        var rows = new Stack<bool>();   // 열린 블록 안의 . 이 행 전체인지
+        for (var at = 0; (at = template.IndexOf("{{", at, StringComparison.Ordinal)) >= 0;)
+        {
+            at += 2;
+            if (at + 1 < template.Length && template[at] == '-' && char.IsWhiteSpace(template[at + 1])) at++;
+            var tokens = new List<string>();
+            var row = !rows.TryPeek(out var inner) || inner;
+            Match end;
+            while (!(end = DockerEndRx.Match(template, at)).Success)
+            {
+                var t = DockerTokenRx.Match(template, at);
+                if (!t.Success) return false;
+                at += t.Length;
+                var text = t.Value.TrimStart();
+                tokens.Add(text);
+                if (t.Groups["text"].Success || t.Groups["num"].Success || t.Groups["word"].Success || t.Groups["op"].Success) continue;
+                if (text == ".") { if (row && !(tokens.Count == 2 && tokens[0] == "range")) return false; }
+                else if (!text.Split('.').Skip(1).All(DockerRowFields.Contains)) return false;
+            }
+            at += end.Length;
+            var first = tokens.FirstOrDefault();
+            if (first is "if") rows.Push(row);
+            else if (first is "range" or "with")
+            {
+                var whole = tokens.Count == 2 && tokens[1] == ".";
+                if (!whole && row && tokens.Contains(".")) return false;
+                rows.Push(whole && row);
+            }
+            else if (first == "end") rows.TryPop(out _);
+            else if (first == "else")
+            {
+                // else 안의 . 은 블록 밖의 것이다. else 뒤에 with 를 이어 쓰면 . 이 또 바뀐다
+                if (tokens.Contains("with")) return false;
+                rows.TryPop(out _);
+                rows.Push(!rows.TryPeek(out var outer) || outer);
+            }
+        }
+        return true;
+    }
 }

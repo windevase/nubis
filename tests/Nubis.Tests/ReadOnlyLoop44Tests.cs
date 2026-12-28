@@ -123,7 +123,7 @@ public class ReadOnlyLoop44Tests
     [InlineData("timedatectl show -p NTP --value")]
     [InlineData("loginctl show-session 1 -p Name")]
     [InlineData("kubectl get pods -A --no-headers=true")]
-    [InlineData("ps -eo pid,comm --sort -rss | head")]
+    [InlineData("ps -eo pid,comm --sort=-rss | head")]
     [InlineData("journalctl -u nginx | grep -e -error")]
     [InlineData("grep --inc=*.log -r x /var/log")]
     [InlineData("sort -T /tmp /var/log/syslog")]

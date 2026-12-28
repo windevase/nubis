@@ -40,16 +40,16 @@ public class ReadOnlyLoop38Tests
     public void table_안의_range_와_join_은_승인_창(string cmd) => Assert.False(Sh(cmd), cmd);
 
     [Theory]
-    [InlineData("docker ps -a --format 'table {{.Names}}\\t{{.Labels}}\\t{{.Status}}'")]                         // 흔한 명령: 출력 상한에 맡긴다
+    [InlineData("docker ps -a --format 'table {{.Names}}\\t{{.Networks}}\\t{{.Status}}'")]                         // 흔한 명령: 출력 상한에 맡긴다
     [InlineData("docker ps --format 'table {{.Names}}\\t{{.Image}}\\t{{.Ports}}'")]
-    [InlineData("docker ps --format='table {{.Names}}\\t{{.Label \"com.docker.compose.project\"}}'")]
+    [InlineData("docker ps --format='table {{.Names}}\\t{{.Networks}}'")]
     [InlineData("docker ps --format 'table {{.ID}}\\t{{if .Ports}}{{.Ports}}{{else}}-{{end}}'")]
     [InlineData("docker images --format 'table {{.Repository}}\\t{{.Tag}}\\t{{.Size}}'")]
     [InlineData("docker stats --no-stream --format 'table {{.Name}}\\t{{.CPUPerc}}\\t{{.MemUsage}}'")]
     [InlineData("docker ps --filter name=table --format '{{range split .Names \",\"}}{{.}} {{end}}'")]          // 다른 인자의 table 은 상관없다
     [InlineData("docker ps --format '{{.Names}} table {{range split .Ports \", \"}}{{.}} {{end}}'")]            // 앞에 있지 않으면 글자일 뿐이다
     [InlineData("podman ps --format '{{.Names}} {{join .Networks \",\"}}'")]
-    [InlineData("docker ps --format '{{json .}}'")]
+    [InlineData("docker ps --format '{{json .Names}}'")]
     [InlineData("docker ps --format '{{printf \"%-40s %-60s\" .Names .Image}}'")]
     [InlineData("docker network inspect -f '{{range .Containers}}{{printf \"%-30v %q\" .Name .IPv4Address}}{{end}}' web")]
     [InlineData("docker info --format '{{printf \"%5d %d\" .Containers .MemTotal}}'")]                          // 작은 수의 칸
