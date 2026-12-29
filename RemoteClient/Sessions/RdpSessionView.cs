@@ -270,7 +270,7 @@ public sealed partial class RdpSessionView : UserControl, ISessionView
             // Vault 파일을 읽지 못해 지정 계정을 확인할 수 없으면(VaultUnavailableException) 다른 계정으로 대신 접속하지 않고 멈춘다
             try
             {
-                if (_source?.Reload() is { } fresh && _host.RefreshCredentialsFrom(fresh)) { _user = null; _forcePrompt = false; }
+                if (_source?.Reload() is { } fresh && _host.RefreshCredentialsFrom(fresh)) { _user = null; _forcePrompt = false; _pendingSave = false; }
             }
             catch (Exception ex)
             {
@@ -294,6 +294,7 @@ public sealed partial class RdpSessionView : UserControl, ISessionView
                     try
                     {
                         if (_closed) return;
+                        _pendingSave = false;
                         cred = CredentialDialog.Ask(Window.GetWindow(this), $"{_host.DisplayName} ({_host.Address})", _user, _saveCredentials != null);
                     }
                     finally { SessionPromptGate.Gate.Release(); }

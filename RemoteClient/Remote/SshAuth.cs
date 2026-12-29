@@ -203,55 +203,94 @@ public static class SshAuth
         // ssh-rsa(SHA-1) 서명을 낼지는 서버 배너(ServerVersion)를 보고 정한다 — 배너는 인증 전에 받으므로 키 목록을 인증할 때 고른다
         ConnectionInfo? ciRef = null;
         string? ServerVersion() => ciRef?.ServerVersion;
-        var (key, keyPassphraseIsLoginPassword) = LoadKey(host, password);
-        // 로그인 비밀번호로 키의 암호를 풀었으면 그 값은 서버의 비밀번호가 아니다 (키 암호와 로그인 비밀번호는 다른 비밀) —
-        // keyboard-interactive 자동 응답·password 방식으로 서버에 보내지 않는다 (대화형은 서버가 물으면 사용자에게, 비대화형은 키만)
-        var loginPassword = keyPassphraseIsLoginPassword ? "" : password;
-        if (info != null) info.PasswordUsedAsKeyPassphrase = keyPassphraseIsLoginPassword;
-        if (key != null)
+        PrivateKeyFile? key = null;
+        List<IDisposable>? ownedKeys = null;
+        try
         {
-            // 지정한 키: SHA-2 서명 먼저, ssh-rsa(SHA-1)는 옛 서버용으로 맨 뒤 (SSH.NET 기본 순서는 ssh-rsa 가 처음).
-            // rsa-sha2 를 모르는 옛 OpenSSH(7.2 미만)면 ssh-rsa 를 먼저 (모르는 알고리즘 시도로 실패 횟수를 쓰지 않게)
-            methods.Add(new PrivateKeyAuthenticationMethod(user, new AlgorithmSource(key.HostKeyAlgorithms.ToList(), specifiedKey: true, ServerVersion, [key])));
-        }
-        else
-        {
-            // 키를 지정하지 않았으면 OpenSSH 처럼 ssh-agent 의 키 → ~/.ssh 기본 키 순으로.
-            // 같은 키(에이전트에 올린 id_rsa 등)를 두 번 내밀지 않고, rsa-sha2 를 아는 OpenSSH(7.2+)에는 ssh-rsa(SHA-1)를 내밀지 않아 공개키 시도 횟수를 줄인다 —
-            // 서버의 MaxAuthTries(기본 6)를 공개키 시도로 다 써 버리면 비밀번호·OTP 까지 가지 못하고 끊긴다.
-            // 옛 OpenSSH·다른 SSH 서버(네트워크 장비 등)는 ssh-rsa 만 받을 수 있어 남겨 둔다 (2차 점검에서 빼 버려 기본 id_rsa 로 붙던 옛 서버가 안 되던 문제)
-            var algs = new List<HostAlgorithm>();
-            var ownedKeys = new List<IDisposable>();
-            if (SshAgent.KeySource() is { } agent) algs.AddRange(agent.HostKeyAlgorithms);
-            foreach (var k in LoadDefaultKeys())
+            var (loadedKey, keyPassphraseIsLoginPassword) = LoadKey(host, password);
+            key = loadedKey;
+            // 로그인 비밀번호로 키의 암호를 풀었으면 그 값은 서버의 비밀번호가 아니다 (키 암호와 로그인 비밀번호는 다른 비밀) —
+            // keyboard-interactive 자동 응답·password 방식으로 서버에 보내지 않는다 (대화형은 서버가 물으면 사용자에게, 비대화형은 키만)
+            var loginPassword = keyPassphraseIsLoginPassword ? "" : password;
+            if (info != null) info.PasswordUsedAsKeyPassphrase = keyPassphraseIsLoginPassword;
+            if (key != null)
             {
-                if (k is IDisposable d) ownedKeys.Add(d);
-                algs.AddRange(k.HostKeyAlgorithms);
+                // 지정한 키: SHA-2 서명 먼저, ssh-rsa(SHA-1)는 옛 서버용으로 맨 뒤 (SSH.NET 기본 순서는 ssh-rsa 가 처음).
+                // rsa-sha2 를 모르는 옛 OpenSSH(7.2 미만)면 ssh-rsa 를 먼저 (모르는 알고리즘 시도로 실패 횟수를 쓰지 않게)
+                var keyMethod = new PrivateKeyAuthenticationMethod(user, new AlgorithmSource(key.HostKeyAlgorithms.ToList(), specifiedKey: true, ServerVersion, [key]));
+                key = null;
+                methods.Add(keyMethod);
             }
-            if (PickAlgorithms(algs, Sha1Rsa.Last).Count > 0)
-                methods.Add(new PrivateKeyAuthenticationMethod(user, new AlgorithmSource(algs, specifiedKey: false, ServerVersion, ownedKeys)));
             else
-                foreach (var d in ownedKeys) d.Dispose();
+            {
+                // 키를 지정하지 않았으면 OpenSSH 처럼 ssh-agent 의 키 → ~/.ssh 기본 키 순으로.
+                // 같은 키(에이전트에 올린 id_rsa 등)를 두 번 내밀지 않고, rsa-sha2 를 아는 OpenSSH(7.2+)에는 ssh-rsa(SHA-1)를 내밀지 않아 공개키 시도 횟수를 줄인다 —
+                // 서버의 MaxAuthTries(기본 6)를 공개키 시도로 다 써 버리면 비밀번호·OTP 까지 가지 못하고 끊긴다.
+                // 옛 OpenSSH·다른 SSH 서버(네트워크 장비 등)는 ssh-rsa 만 받을 수 있어 남겨 둔다 (2차 점검에서 빼 버려 기본 id_rsa 로 붙던 옛 서버가 안 되던 문제)
+                var algs = new List<HostAlgorithm>();
+                ownedKeys = new List<IDisposable>();
+                if (SshAgent.KeySource() is { } agent) algs.AddRange(agent.HostKeyAlgorithms);
+                foreach (var k in LoadDefaultKeys())
+                {
+                    if (k is IDisposable d) ownedKeys.Add(d);
+                    algs.AddRange(k.HostKeyAlgorithms);
+                }
+                if (PickAlgorithms(algs, Sha1Rsa.Last).Count > 0)
+                {
+                    var keyMethod = new PrivateKeyAuthenticationMethod(user, new AlgorithmSource(algs, specifiedKey: false, ServerVersion, ownedKeys));
+                    ownedKeys = null;
+                    methods.Add(keyMethod);
+                }
+                else
+                {
+                    foreach (var d in ownedKeys) d.Dispose();
+                    ownedKeys = null;
+                }
+            }
+            var state = new KbdAuth.State();
+            if (!string.IsNullOrEmpty(loginPassword) || prompter != null)
+            {
+                var kbd = new KeyboardInteractiveAuthenticationMethod(user);
+                kbd.AuthenticationPrompt += (_, e) => Answer(e, loginPassword, state, prompter, info);
+                methods.Add(kbd);
+            }
+            if (!string.IsNullOrEmpty(loginPassword))
+            {
+                var pw = new PasswordAuthenticationMethod(user, loginPassword);
+                pw.PasswordExpired += (_, e) => e.NewPassword = System.Text.Encoding.UTF8.GetBytes(AskNewPassword(prompter));
+                methods.Add(new PasswordUnlessSent(pw, state, prompter, info));
+            }
+            if (methods.Count == 0) throw new InvalidOperationException("인증 정보(비밀번호 또는 키)가 없습니다.");
+            var ci = new OwnedConnectionInfo(tunnel?.LocalHost ?? host.Address, tunnel?.LocalPort ?? host.Port, user, methods.ToArray()) { Timeout = TimeSpan.FromSeconds(timeoutSec) };
+            ciRef = ci;
+            if (prompter?.Banner is { } banner)
+                ci.AuthenticationBanner += (_, e) => { if (!string.IsNullOrWhiteSpace(e.BannerMessage)) banner(e.BannerMessage); };
+            return ci;
         }
-        var state = new KbdAuth.State();
-        if (!string.IsNullOrEmpty(loginPassword) || prompter != null)
+        catch
         {
-            var kbd = new KeyboardInteractiveAuthenticationMethod(user);
-            kbd.AuthenticationPrompt += (_, e) => Answer(e, loginPassword, state, prompter, info);
-            methods.Add(kbd);
+            if (key != null) try { key.Dispose(); } catch { }
+            if (ownedKeys != null)
+                foreach (var d in ownedKeys)
+                    try { d.Dispose(); } catch { }
+            DisposeMethods(methods);
+            throw;
         }
-        if (!string.IsNullOrEmpty(loginPassword))
+    }
+
+    private static void DisposeMethods(IEnumerable<AuthenticationMethod> methods)
+    {
+        foreach (var m in methods)
         {
-            var pw = new PasswordAuthenticationMethod(user, loginPassword);
-            pw.PasswordExpired += (_, e) => e.NewPassword = System.Text.Encoding.UTF8.GetBytes(AskNewPassword(prompter));
-            methods.Add(new PasswordUnlessSent(pw, state, prompter, info));
+            if (m is PrivateKeyAuthenticationMethod pk)
+            {
+                foreach (var ks in pk.KeyFiles)
+                    if (ks is IDisposable kd)
+                        try { kd.Dispose(); } catch { }
+            }
+            if (m is IDisposable md)
+                try { md.Dispose(); } catch { }
         }
-        if (methods.Count == 0) throw new InvalidOperationException("인증 정보(비밀번호 또는 키)가 없습니다.");
-        var ci = new OwnedConnectionInfo(tunnel?.LocalHost ?? host.Address, tunnel?.LocalPort ?? host.Port, user, methods.ToArray()) { Timeout = TimeSpan.FromSeconds(timeoutSec) };
-        ciRef = ci;
-        if (prompter?.Banner is { } banner)
-            ci.AuthenticationBanner += (_, e) => { if (!string.IsNullOrWhiteSpace(e.BannerMessage)) banner(e.BannerMessage); };
-        return ci;
     }
 
     /// <summary>
@@ -272,17 +311,7 @@ public static class SshAuth
         public void Dispose()
         {
             if (System.Threading.Interlocked.Exchange(ref _disposed, 1) != 0) return;
-            foreach (var m in _ownedMethods)
-            {
-                if (m is PrivateKeyAuthenticationMethod pk)
-                {
-                    foreach (var ks in pk.KeyFiles)
-                        if (ks is IDisposable kd)
-                            try { kd.Dispose(); } catch { }
-                }
-                if (m is IDisposable md)
-                    try { md.Dispose(); } catch { }
-            }
+            DisposeMethods(_ownedMethods);
         }
     }
 
@@ -845,10 +874,6 @@ public static class SshAuth
         if (known == null)
         {
             // 처음 보는 서버: 같은 키면 신뢰, 다른 키면 거부 (비대화형이라 묻지 않는다)
-            if (openSsh == OpenSshKnownHosts.Verdict.Mismatch)
-                return L.F("호스트키가 OpenSSH known_hosts 에 저장된 값과 다릅니다 ({0}). 앱에서 직접 접속해 키를 확인·신뢰한 뒤 다시 시도하세요.", fp);
-            if (openSsh == OpenSshKnownHosts.Verdict.OtherType)
-                return L.F("OpenSSH known_hosts 에 이미 다른 형식의 호스트키가 등록돼 있어({0}) 같은 서버인지 확인할 수 없습니다. 중간자 공격일 수 있어 자동으로 신뢰하지 않았습니다. 앱에서 직접 접속해 키를 확인·신뢰한 뒤 다시 시도하세요.", fp);
             var (sibling, siblingId, siblingKnown) = CheckSiblingKeys(h, fp, originalAddresses);
             if (sibling == SiblingVerdict.Rejected)
                 return L.F("같은 서버의 다른 주소({0})에서 사용자가 거부한 호스트키입니다. 앱에서 직접 접속해 키를 확인·신뢰한 뒤 다시 시도하세요.", siblingId!);
@@ -858,6 +883,15 @@ public static class SshAuth
             if (sibling == SiblingVerdict.OtherType)
                 return L.F("같은 서버의 다른 주소({0})에는 다른 형식의 호스트키가 신뢰돼 있어({1} → {2}) 같은 서버인지 확인할 수 없습니다. 중간자 공격일 수 있어 자동으로 신뢰하지 않았습니다. 앱에서 직접 접속해 키를 확인·신뢰한 뒤 다시 시도하세요.",
                     siblingId!, siblingKnown!, fp);
+            if (sibling == SiblingVerdict.Match)
+            {
+                KnownHostStore.Set(id, fp);
+                return null;
+            }
+            if (openSsh == OpenSshKnownHosts.Verdict.Mismatch)
+                return L.F("호스트키가 OpenSSH known_hosts 에 저장된 값과 다릅니다 ({0}). 앱에서 직접 접속해 키를 확인·신뢰한 뒤 다시 시도하세요.", fp);
+            if (openSsh == OpenSshKnownHosts.Verdict.OtherType)
+                return L.F("OpenSSH known_hosts 에 이미 다른 형식의 호스트키가 등록돼 있어({0}) 같은 서버인지 확인할 수 없습니다. 중간자 공격일 수 있어 자동으로 신뢰하지 않았습니다. 앱에서 직접 접속해 키를 확인·신뢰한 뒤 다시 시도하세요.", fp);
             KnownHostStore.Set(id, fp);
             return null;
         }

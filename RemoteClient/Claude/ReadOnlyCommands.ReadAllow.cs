@@ -98,7 +98,7 @@ public static partial class ReadOnlyCommands
     internal static bool ReadAllowedLinux(string raw, string? cwd)
     {
         if (raw is "-" or "/dev/null") return true;   // 표준 입력 · 버리는 곳
-        if (raw.Length == 0) return false;
+        if (raw.Length == 0 || raw == AmbiguousOptionMarker) return false;
         var n = LinuxResolve(raw, cwd);
         if (n.Length == 0 || SecretPathHit(n, windows: false) || !GlobShapeOk(n)) return false;
         if (n.StartsWith('/') && LinuxLocationOk(n)) return true;
@@ -108,6 +108,7 @@ public static partial class ReadOnlyCommands
     /// <summary>Linux 재귀 검색(grep -r · diff -r) 대상: /var/log 하위만</summary>
     private static bool RecursiveAllowedLinux(string raw, string? cwd)
     {
+        if (raw.Length == 0 || raw == AmbiguousOptionMarker) return false;
         var n = LinuxResolve(raw, cwd);
         return n.StartsWith('/') && IsUnderVarLog(n) && !SecretPathHit(n, windows: false) && GlobShapeOk(n);
     }
@@ -279,6 +280,11 @@ public static partial class ReadOnlyCommands
             {
                 positional.Add(x);
                 continue;
+            }
+            if (positional.Count > 0)
+            {
+                paths.Add(AmbiguousOptionMarker);
+                break;
             }
             if (x == "--") { endOpts = true; continue; }
             if (x[1] == '-')

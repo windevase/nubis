@@ -70,13 +70,16 @@ public sealed partial class SshSessionView
                 effectiveFresh = fresh.Clone();
                 effectiveFresh.Password = tc.New;
             }
-            if (_host.RefreshCredentialsFrom(effectiveFresh) && shouldApplyFresh)
+            if (_host.RefreshCredentialsFrom(effectiveFresh))
             {
-                _authUser = null;
-                _authPassword = null;
-                _authPasswordIsKeyPassphrase = false;
                 _askCredentials = false;
-                _term.Info(L.T("저장된 계정이 바뀌어 새 값으로 연결합니다."));
+                if (shouldApplyFresh)
+                {
+                    _authUser = null;
+                    _authPassword = null;
+                    _authPasswordIsKeyPassphrase = false;
+                    _term.Info(L.T("저장된 계정이 바뀌어 새 값으로 연결합니다."));
+                }
             }
         }
 
@@ -205,7 +208,7 @@ public sealed partial class SshSessionView
                             var change = SshAuth.AfterPasswordChange(password, changedPw, buildInfo.PasswordUsedAsKeyPassphrase, _saveCredentials != null, _host.Password, save);
                             (password, save) = (change.Password, change.Save);
                             if (!buildInfo.PasswordUsedAsKeyPassphrase && !string.IsNullOrEmpty(oldPassword) && oldPassword != changedPw)
-                                _targetPasswordChange = (user, oldPassword, changedPw);
+                                _targetPasswordChange = NextTargetPasswordChange(_targetPasswordChange, user, oldPassword, changedPw);
                             _term.Info(L.T("비밀번호를 변경했습니다."), "32");
                             if (change.KeptKeyPassphrase)
                                 _term.Info(L.T("저장된 비밀번호가 SSH 키 암호로 쓰이고 있어 새 서버 비밀번호는 저장하지 않았습니다. 서버 비밀번호를 저장하려면 호스트·Vault 에 키 암호를 따로 저장하세요."), "33");
@@ -287,6 +290,8 @@ public sealed partial class SshSessionView
             AttachForwards(gen);
             _promptCwd = null;   // 새 셸은 홈 폴더에서 시작
             _lastCwd = null;     // 앞 셸이 OSC 7 로 알려준 폴더는 새 셸과 맞지 않는다 (get_terminal_info 가 옛 값을 보고하지 않게)
+            _osc7Host = null;
+            _osc7ForeignHost = false;
             _lastPromptScreen = null;
             _loginPromptHost = null;   // 새 로그인 — 첫 프롬프트의 호스트를 다시 읽는다
             _ = CaptureLoginPromptHostAsync(gen);
@@ -460,6 +465,20 @@ public sealed partial class SshSessionView
         return (null, true);
     }
 
+    internal static (string User, string Old, string New) NextTargetPasswordChange(
+        (string User, string Old, string New)? prev, string user, string oldPassword, string newPassword)
+    {
+        var baseOld = prev is { } p && p.User == user && p.New == oldPassword ? p.Old : oldPassword;
+        return (user, baseOld, newPassword);
+    }
+
+    internal static (Guid Id, string User, string Old, string New) NextJumpPasswordChange(
+        (Guid Id, string User, string Old, string New)? prev, Guid id, string user, string oldPassword, string newPassword)
+    {
+        var baseOld = prev is { } p && p.Id == id && p.User == user && p.New == oldPassword ? p.Old : oldPassword;
+        return (id, user, baseOld, newPassword);
+    }
+
     /// <summary>이 탭에서 점프 서버 비밀번호를 바꿈 (점프 서버 Id · 사용자명 · 옛 · 새 비밀번호). 저장값이 옛 값이면 다음 연결에 새 값을 쓴다</summary>
     private (Guid Id, string User, string Old, string New)? _jumpPasswordChange;
 
@@ -478,7 +497,7 @@ public sealed partial class SshSessionView
         }
         var old = jump.Password;
         if (string.IsNullOrEmpty(old) || old == newPassword) return;
-        _jumpPasswordChange = (jump.Id, jump.Username, old, newPassword);
+        _jumpPasswordChange = NextJumpPasswordChange(_jumpPasswordChange, jump.Id, jump.Username, old, newPassword);
         jump.Password = newPassword;   // 접속용 사본 — 이 탭의 다음 연결(Reload 없는 빠른 접속 포함)도 새 값으로
         _source?.SaveJumpCredentials?.Invoke(jump.Username, newPassword);
     }

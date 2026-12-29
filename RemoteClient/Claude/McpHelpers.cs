@@ -445,6 +445,24 @@ public static class McpHelpers
         return path.StartsWith(d, StringComparison.OrdinalIgnoreCase) || path.Equals(d.TrimEnd(Path.DirectorySeparatorChar), StringComparison.OrdinalIgnoreCase);
     }
 
+    /// <summary>
+    /// PATH 등에서 가져온 실행 파일 검색 디렉터리가 안전한 로컬 절대 경로인지 확인한다.
+    /// UNC · 장치 경로 · \??\ · /??/ · file: · 상대 경로 · 빈 문자열은 거부한다 (NTLM 자격 증명 유출 · 장치 접근 방지).
+    /// </summary>
+    internal static bool IsSafeExecutableSearchDir(string? rawDir, out string cleanDir)
+    {
+        cleanDir = (rawDir ?? "").Trim().Trim('"').Trim();
+        if (cleanDir.Length == 0) return false;
+        if (McpImport.IsUncLike(cleanDir)
+            || IsDevicePathPrefix(cleanDir)
+            || cleanDir.StartsWith(@"\??\", StringComparison.Ordinal)
+            || cleanDir.StartsWith("/??/", StringComparison.Ordinal)
+            || cleanDir.StartsWith("file:", StringComparison.OrdinalIgnoreCase))
+            return false;
+        try { return Path.IsPathFullyQualified(cleanDir); }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { return false; }
+    }
+
     private static bool PathIsUnderAny(string full, string final, string dir)
     {
         if (string.IsNullOrWhiteSpace(dir)) return false;
@@ -496,19 +514,32 @@ public static class McpHelpers
 
         foreach (var kind in Enum.GetValues<CloudProvider>())
         {
-            var eff = CloudPaths.Effective(kind);
-            if (!string.IsNullOrWhiteSpace(eff) && PathIsUnderAny(full, final, eff))
+            if (KubeFileGuard.ExpandLocalCloudPath(CloudPaths.Effective(kind)) is { } eff &&
+                !KubeFileGuard.IsBroadContainerDir(eff) &&
+                PathIsUnderAny(full, final, eff))
                 return $"클라우드 자격 증명 경로의 파일은 {verb} 수 없습니다.";
         }
-        var awsDir = Path.GetDirectoryName(CloudPaths.Effective(CloudProvider.Aws)) ?? "";
-        if (!string.IsNullOrWhiteSpace(awsDir) && PathIsUnderAny(full, final, Path.Combine(awsDir, "credentials")))
+        if (KubeFileGuard.ExpandLocalCloudPath(CloudPaths.Effective(CloudProvider.Aws)) is { } awsEff)
+        {
+            var awsDir = Path.GetDirectoryName(awsEff) ?? "";
+            if (!string.IsNullOrWhiteSpace(awsDir) &&
+                !KubeFileGuard.IsBroadContainerDir(awsDir) &&
+                PathIsUnderAny(full, final, Path.Combine(awsDir, "credentials")))
+                return $"클라우드 자격 증명 경로의 파일은 {verb} 수 없습니다.";
+        }
+        if (KubeFileGuard.ExpandLocalCloudPath(Environment.GetEnvironmentVariable("AWS_SHARED_CREDENTIALS_FILE")) is { } awsSharedCreds &&
+            !KubeFileGuard.IsBroadContainerDir(awsSharedCreds) &&
+            PathIsUnderAny(full, final, awsSharedCreds))
             return $"클라우드 자격 증명 경로의 파일은 {verb} 수 없습니다.";
-        var awsSharedCreds = Environment.GetEnvironmentVariable("AWS_SHARED_CREDENTIALS_FILE");
-        if (!string.IsNullOrWhiteSpace(awsSharedCreds) && PathIsUnderAny(full, final, awsSharedCreds))
+        if (KubeFileGuard.ExpandLocalCloudPath(Environment.GetEnvironmentVariable("CLOUDSDK_CONFIG")) is { } gcloudConfig &&
+            !KubeFileGuard.IsBroadContainerDir(gcloudConfig) &&
+            PathIsUnderAny(full, final, gcloudConfig))
             return $"클라우드 자격 증명 경로의 파일은 {verb} 수 없습니다.";
         if (SettingsStore.Current.CloudPaths?.Values is { } cloudPaths)
             foreach (var cp in cloudPaths)
-                if (!string.IsNullOrWhiteSpace(cp) && PathIsUnderAny(full, final, cp.Trim()))
+                if (KubeFileGuard.ExpandLocalCloudPath(cp) is { } expandedCp &&
+                    !KubeFileGuard.IsBroadContainerDir(expandedCp) &&
+                    PathIsUnderAny(full, final, expandedCp))
                     return $"클라우드 자격 증명 경로의 파일은 {verb} 수 없습니다.";
         if (KubeFileGuard.IsCustomOciSecretPath(full, final))
             return $"클라우드 자격 증명 경로의 파일은 {verb} 수 없습니다.";

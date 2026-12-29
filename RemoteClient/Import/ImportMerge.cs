@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Linq;
+using System.Net;
+using System.Net.Sockets;
 
 namespace Nubis;
 
@@ -269,8 +271,13 @@ public static partial class ImportMerge
             if (cleanName.Length > 0) { names.Add(cleanName); importedJump.TryAdd("n:" + cleanName, h); }
             if (!string.IsNullOrWhiteSpace(h.Address))
             {
+                var rawJumpTrimmed = h.Address.Trim();
                 var (ha, hp) = SplitHostPort(h.Address);
-                if (IsValidAddress(ha))
+                if (IsValidAddress(ha) &&
+                    ha.Count(c => c == ':') != 1 &&
+                    ha.IndexOfAny(new[] { '[', ']' }) < 0 &&
+                    (h.Port is null or (>= 1 and <= 65535)) &&
+                    !((rawJumpTrimmed.StartsWith('[') || ha.Contains(':') || ha.Contains('%')) && !IsValidIpv6WithOptionalZone(ha)))
                 {
                     var pp = h.Port ?? hp ?? d.SshPort;
                     addrs.Add(ha, pp);
@@ -293,7 +300,8 @@ public static partial class ImportMerge
         foreach (var h in list)
         {
             var proto = InferProtocol(h);
-            var address = SplitHostPort(h.Address).Host;
+            var rawTrimmed = (h.Address ?? "").Trim();
+            var address = SplitHostPort(rawTrimmed).Host;
             var error = proto == Protocol.Local ? L.T("SSH 또는 RDP 서버만 가져올 수 있습니다.")
                 : address.Length == 0 ? L.T("주소가 없습니다.")
                 : !IsValidAddress(address) ? L.T("주소 형식이 올바르지 않습니다.")
@@ -301,6 +309,7 @@ public static partial class ImportMerge
                 : address.Count(c => c == ':') == 1 ? L.T("주소 뒤의 포트 형식이 올바르지 않습니다.")
                 // 괄호가 남아 있으면 SplitHostPort 가 읽지 못한 "[v6]:0" · "[v6]:99999" · "[v6]x" (괄호째 등록되면 접속할 수 없음)
                 : address.IndexOfAny(new[] { '[', ']' }) >= 0 ? L.T("주소 뒤의 포트 형식이 올바르지 않습니다.")
+                : (rawTrimmed.StartsWith('[') || address.Contains(':') || address.Contains('%')) && !IsValidIpv6WithOptionalZone(address) ? L.T("주소 형식이 올바르지 않습니다.")
                 : (h.Port is < 1 or > 65535) ? L.T("포트는 1~65535 사이여야 합니다.")
                 : null;
             if (error != null)
@@ -479,6 +488,22 @@ public static partial class ImportMerge
     /// <summary>IP · 호스트명에 쓸 수 있는 글자만 (공백·@·/ 등이 있으면 잘못 읽은 값)</summary>
     public static bool IsValidAddress(string address) =>
         address.Length is > 0 and <= 253 && address.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '-' or '_' or ':' or '%' or '[' or ']');
+
+    /// <summary>유효한 IPv6 주소(선택적 %zone 접미사 하나, 영숫자·.·_·- 만 허용)</summary>
+    internal static bool IsValidIpv6WithOptionalZone(string host)
+    {
+        if (host.IndexOfAny(new[] { '[', ']' }) >= 0) return false;
+        var ipPart = host;
+        var pct = host.IndexOf('%');
+        if (pct >= 0)
+        {
+            if (host.IndexOf('%', pct + 1) >= 0) return false;
+            var zone = host[(pct + 1)..];
+            if (zone.Length == 0 || !zone.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '_' or '-')) return false;
+            ipPart = host[..pct];
+        }
+        return ipPart.Contains(':') && IPAddress.TryParse(ipPart, out var ip) && ip.AddressFamily == AddressFamily.InterNetworkV6;
+    }
 
     /// <summary>
     /// 점프 서버 표기 → (주소, 포트). "user@host:port" · "[v6]:port" · "host". 여러 단계("a,b")면 대상 바로 앞(마지막) 단계.

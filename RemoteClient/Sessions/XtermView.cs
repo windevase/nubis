@@ -542,9 +542,15 @@ public sealed class XtermView : UserControl
             {
                 // 확인 창(모달)을 WebView2 이벤트 처리 중에 띄우지 않도록 한 박자 늦춘다 (링크 열기와 같은 이유)
                 var bracketed = m.TryGetProperty("bp", out var bp) && bp.ValueKind == JsonValueKind.True;
-                Dispatcher.BeginInvoke(new Action(() => PasteFromClipboard(bracketed)));
+                int? retryId = m.TryGetProperty("retryId", out var rid) && rid.TryGetInt32(out var r) ? r : null;
+                Dispatcher.BeginInvoke(new Action(() => PasteFromClipboard(bracketed, retryId)));
                 break;
             }
+
+            case "pasteDone":
+                if (m.TryGetProperty("id", out var pid) && pid.TryGetInt32(out var doneId) && doneId == _pendingBpPasteId)
+                    ClearPendingBpPaste();
+                break;
 
             case "ack":
                 // 페이지가 출력 조각을 다 그렸다 (흐름 제어)
@@ -577,23 +583,75 @@ public sealed class XtermView : UserControl
         }
     }
 
-    /// <summary>클립보드 붙여넣기 (UI 스레드). bracketed = 서버가 bracketed paste 를 켬 (줄마다 바로 실행되지 않음)</summary>
-    private void PasteFromClipboard(bool bracketed)
+    private string? _pendingBpPasteText;
+    private bool _pendingBpPasteStripped;
+    private int _nextPasteId;
+    private int _pendingBpPasteId;
+
+    private void ClearPendingBpPaste()
     {
-        if (_closed) return;
+        _pendingBpPasteText = null;
+        _pendingBpPasteStripped = false;
+        _pendingBpPasteId = 0;
+    }
+
+    /// <summary>클립보드 붙여넣기 (UI 스레드). bracketed = 서버가 bracketed paste 를 켬 (줄마다 바로 실행되지 않음)</summary>
+    private void PasteFromClipboard(bool bracketed, int? retryId = null)
+    {
+        if (_closed) { ClearPendingBpPaste(); return; }
         try
         {
-            if (!Clipboard.ContainsText()) return;
-            // 제어 문자(ESC 등)는 빼고 붙여넣는다 — 남겨 두면 "\x1b[201~" 로 bracketed paste 를 빠져나가 실행될 수 있다
-            var text = SanitizePaste(Clipboard.GetText(), out var stripped).Replace("\r\n", "\r").Replace('\n', '\r');
+            string text;
+            bool stripped;
+            if (retryId != null)
+            {
+                // terminal.html 이 bracketed paste 해제 감지로 재확인을 요청한 경우,
+                // id 가 일치할 때만 처음 캡처했던 텍스트를 재사용한다 (오래된 재시도는 무시).
+                if (retryId != _pendingBpPasteId || _pendingBpPasteText is not { } pendingText) return;
+                text = pendingText;
+                stripped = _pendingBpPasteStripped;
+                ClearPendingBpPaste();
+            }
+            else
+            {
+                ClearPendingBpPaste();
+                if (!Clipboard.ContainsText()) return;
+                // 제어 문자(ESC 등)는 빼고 붙여넣는다 — 남겨 두면 "\x1b[201~" 로 bracketed paste 를 빠져나가 실행될 수 있다
+                text = SanitizePaste(Clipboard.GetText(), out stripped).Replace("\r\n", "\r").Replace('\n', '\r');
+            }
             if (text.Length == 0) { FocusTerminal(); return; }
+            if (bracketed && IsReady)
+            {
+                bool throttled;
+                lock (_outLock) throttled = _throttled;
+                if (!throttled) FlushOutput();
+                lock (_outLock)
+                {
+                    if (_outBuf.Length > 0) bracketed = false;
+                }
+            }
             // 여러 줄은 줄마다 바로 실행될 수 있어 확인 (서버가 bracketed paste 를 켰으면 실행되지 않으므로 묻지 않음).
             // 제어 문자가 들어 있던 텍스트는 의도적으로 만든 것일 수 있어 설정·bracketed paste 와 관계없이 항상 확인
             var (ask, requireBracketed) = PastePolicy(text, stripped, bracketed, SettingsStore.Current.ConfirmMultilinePaste);
             if (ask && !ConfirmPaste(text, stripped)) { FocusTerminal(); return; }
-            Post(new { t = "paste", d = text, requireBp = requireBracketed });   // 확인 창을 보는 사이 탭이 닫혔으면 Post 가 보내지 않는다
+            if (requireBracketed)
+            {
+                var id = ++_nextPasteId;
+                _pendingBpPasteId = id;
+                _pendingBpPasteText = text;
+                _pendingBpPasteStripped = stripped;
+                if (!Post(new { t = "paste", d = text, requireBp = true, id }))
+                    ClearPendingBpPaste();
+            }
+            else
+            {
+                Post(new { t = "paste", d = text, requireBp = false, id = 0 });   // 확인 창을 보는 사이 탭이 닫혔으면 Post 가 보내지 않는다
+            }
         }
-        catch { }
+        catch
+        {
+            ClearPendingBpPaste();
+        }
     }
 
     /// <summary>붙여넣기 확인 여부와 terminal.html 에 bracketed paste 재검사를 요구할지 결정</summary>
@@ -732,10 +790,10 @@ public sealed class XtermView : UserControl
         }
     }
 
-    private void Post(object msg)
+    private bool Post(object msg)
     {
-        if (_closed || _failed || !IsReady || _web.CoreWebView2 is not { } core) return;
-        TryPostWebMessage(() => core.PostWebMessageAsJson(JsonSerializer.Serialize(msg)));
+        if (_closed || _failed || !IsReady || _web.CoreWebView2 is not { } core) return false;
+        return TryPostWebMessage(() => core.PostWebMessageAsJson(JsonSerializer.Serialize(msg)));
     }
 
     private readonly System.Text.StringBuilder _outBuf = new();
@@ -936,7 +994,11 @@ public sealed class XtermView : UserControl
     }
 
     /// <summary>페이지를 새로 불러옴(처음·렌더러 복구) — 그리기 응답을 기다리던 수는 버린다</summary>
-    private void ResetFlow() => ResetThrottle(clearUnacked: true);
+    private void ResetFlow()
+    {
+        ClearPendingBpPaste();
+        ResetThrottle(clearUnacked: true);
+    }
 
     /// <summary>멈춰 둔 출력을 다시 보내기 시작한다 (보임 상태 변경·페이지 새로 불러옴)</summary>
     private void ResetThrottle(bool clearUnacked = false)
@@ -979,6 +1041,122 @@ public sealed class XtermView : UserControl
     private static readonly System.Text.RegularExpressions.Regex AnsiStripRegex = new(
         @"\x1b\[[0-9;?<=>]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[()][0-9A-Za-z]|\x1b[=>78]|\r",
         System.Text.RegularExpressions.RegexOptions.Compiled);
+
+    private static readonly System.Text.RegularExpressions.Regex AnsiStripKeepCrRegex = new(
+        @"\x1b\[[0-9;?<=>]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[()][0-9A-Za-z]|\x1b[=>78]",
+        System.Text.RegularExpressions.RegexOptions.Compiled);
+
+    private static string CollapseCarriageReturns(string line)
+    {
+        if (line.IndexOfAny(['\r', '\b', '\x1b']) < 0) return line;
+        var buf = new System.Collections.Generic.List<System.Text.Rune>(line.Length);
+        var pos = 0;
+        var i = 0;
+        while (i < line.Length)
+        {
+            var ch = line[i];
+            if (ch == '\r')
+            {
+                pos = 0;
+                i++;
+                continue;
+            }
+            if (ch == '\b')
+            {
+                if (pos > 0) pos--;
+                i++;
+                continue;
+            }
+            if (ch == '\x1b')
+            {
+                if (i + 1 < line.Length && line[i + 1] == '[')
+                {
+                    var pStart = i + 2;
+                    var j = pStart;
+                    while (j < line.Length && line[j] is (>= '0' and <= '9') or ';' or '?' or '<' or '=' or '>') j++;
+                    var pEnd = j;
+                    while (j < line.Length && line[j] is >= ' ' and <= '/') j++;
+                    if (j < line.Length && line[j] is >= '@' and <= '~')
+                    {
+                        var cmd = line[j];
+                        var pLen = pEnd - pStart;
+                        if (cmd == 'K' || cmd == 'J')
+                        {
+                            var param = pLen == 0 ? 0 : pLen == 1 && line[pStart] is >= '0' and <= '2' ? line[pStart] - '0' : -1;
+                            if (cmd == 'K')
+                            {
+                                if (param == 0)
+                                {
+                                    if (pos < buf.Count) buf.RemoveRange(pos, buf.Count - pos);
+                                }
+                                else if (param == 1)
+                                {
+                                    var end = Math.Min(pos + 1, buf.Count);
+                                    var space = new System.Text.Rune(' ');
+                                    for (var k = 0; k < end; k++) buf[k] = space;
+                                }
+                                else if (param == 2)
+                                {
+                                    buf.Clear();
+                                    pos = 0;
+                                }
+                            }
+                            else // 'J'
+                            {
+                                if (param == 0)
+                                {
+                                    if (pos < buf.Count) buf.RemoveRange(pos, buf.Count - pos);
+                                }
+                                else if (param == 2)
+                                {
+                                    buf.Clear();
+                                    pos = 0;
+                                }
+                            }
+                        }
+                        i = j + 1;
+                        continue;
+                    }
+                }
+                else if (i + 1 < line.Length && line[i + 1] == ']')
+                {
+                    var j = i + 2;
+                    while (j < line.Length)
+                    {
+                        if (line[j] == '\x07') { j++; break; }
+                        if (line[j] == '\x1b' && j + 1 < line.Length && line[j + 1] == '\\') { j += 2; break; }
+                        j++;
+                    }
+                    i = j;
+                    continue;
+                }
+                else if (i + 1 < line.Length && (line[i + 1] == '(' || line[i + 1] == ')') && i + 2 < line.Length)
+                {
+                    i += 3;
+                    continue;
+                }
+                else if (i + 1 < line.Length && line[i + 1] is '=' or '>' or '7' or '8')
+                {
+                    i += 2;
+                    continue;
+                }
+                i++;
+                continue;
+            }
+            var status = System.Text.Rune.DecodeFromUtf16(line.AsSpan(i), out var rune, out var consumed);
+            if (status != System.Buffers.OperationStatus.Done)
+                rune = System.Text.Rune.ReplacementChar;
+            if (consumed <= 0) consumed = 1;
+            while (buf.Count < pos) buf.Add(new System.Text.Rune(' '));
+            if (pos < buf.Count) buf[pos] = rune;
+            else buf.Add(rune);
+            pos++;
+            i += consumed;
+        }
+        var sb = new System.Text.StringBuilder(line.Length);
+        foreach (var r in buf) sb.Append(r.ToString());
+        return sb.ToString();
+    }
 
     /// <summary>
     /// 화면 준비 전 대기 버퍼(pending + outBuf)에서 마지막 N 줄만 뒤에서부터 찾아 잘라 낸 뒤 ANSI 제어문자를 제거한다.
@@ -1043,24 +1221,47 @@ public sealed class XtermView : UserControl
 
     /// <summary>
     /// 화면 준비 전 대기 버퍼(pending + outBuf)에서 마지막 대체 화면(alternate screen) 전환 시퀀스가
-    /// 활성화(h)로 끝나는지 확인한다 (?1049h/l, ?1047h/l, ?47h/l).
+    /// 활성화(h)로 끝나는지 확인한다 (?1049h/l, ?1047h/l, ?47h/l 및 복합 DECSET ?1;1049h 등).
     /// </summary>
     internal static bool IsPendingAlternateScreen(System.Text.StringBuilder pending, System.Text.StringBuilder outBuf)
     {
         var total = pending.Length + outBuf.Length;
-        for (var i = total - 1; i >= 5; i--)
+        if (total < 5) return false;
+        for (var i = total - 1; i >= 0; i--)
         {
             var last = CharAt(pending, outBuf, i);
             if (last != 'h' && last != 'l') continue;
-            if (CharAt(pending, outBuf, i - 1) == '7' && CharAt(pending, outBuf, i - 2) == '4'
-                && CharAt(pending, outBuf, i - 3) == '?' && CharAt(pending, outBuf, i - 4) == '['
-                && CharAt(pending, outBuf, i - 5) == '\x1b')
-                return last == 'h';
-            if (i >= 7 && CharAt(pending, outBuf, i - 1) is '7' or '9' && CharAt(pending, outBuf, i - 2) == '4'
-                && CharAt(pending, outBuf, i - 3) == '0' && CharAt(pending, outBuf, i - 4) == '1'
-                && CharAt(pending, outBuf, i - 5) == '?' && CharAt(pending, outBuf, i - 6) == '['
-                && CharAt(pending, outBuf, i - 7) == '\x1b')
-                return last == 'h';
+            var j = i - 1;
+            while (j >= 0)
+            {
+                var ch = CharAt(pending, outBuf, j);
+                if ((ch >= '0' && ch <= '9') || ch == ';') j--;
+                else break;
+            }
+            if (j >= 1 && CharAt(pending, outBuf, j) == '?')
+            {
+                var prev = CharAt(pending, outBuf, j - 1);
+                var isCsi = prev == '\u009b' || (prev == '[' && j >= 2 && CharAt(pending, outBuf, j - 2) == '\x1b');
+                if (isCsi)
+                {
+                    var val = 0;
+                    for (var k = j + 1; k < i; k++)
+                    {
+                        var d = CharAt(pending, outBuf, k);
+                        if (d == ';')
+                        {
+                            if (val is 47 or 1047 or 1049) return last == 'h';
+                            val = 0;
+                        }
+                        else
+                        {
+                            val = val > 10000 ? 10001 : val * 10 + (d - '0');
+                        }
+                    }
+                    if (val is 47 or 1047 or 1049) return last == 'h';
+                }
+            }
+            i = j + 1;
         }
         return false;
     }
@@ -1118,9 +1319,11 @@ public sealed class XtermView : UserControl
             slice = outBuf.ToString(extractStart - pLen, total - extractStart);
         }
 
-        var plain = AnsiStripRegex.Replace(slice.Replace("\r\n", "\n"), "");
-        var all = plain.Split('\n');
-        return string.Join("\n", all[Math.Max(0, all.Length - lines)..]);
+        var all = slice.Replace("\r\n", "\n").Split('\n');
+        var tailLines = all[Math.Max(0, all.Length - lines)..];
+        for (var i = 0; i < tailLines.Length; i++)
+            tailLines[i] = AnsiStripKeepCrRegex.Replace(CollapseCarriageReturns(tailLines[i]), "");
+        return string.Join("\n", tailLines);
     }
 
     /// <summary>
@@ -1171,6 +1374,7 @@ public sealed class XtermView : UserControl
     {
         if (_closed) return;
         _closed = true;
+        ClearPendingBpPaste();
         UnhookWindow();
         if (_unresponsiveTimer != null) { _unresponsiveTimer.Stop(); _unresponsiveTimer.Tick -= OnUnresponsiveTick; _unresponsiveTimer = null; }
         // 화면이 따라오길 기다리던 읽기 스레드를 풀어 준다 (닫힌 뒤 출력은 버려진다)

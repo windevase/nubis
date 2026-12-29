@@ -92,7 +92,12 @@ public sealed class SshPortForwardSet
         var client = default(SshClient);
         lock (_lock)
         {
-            var want = (saved ?? Enumerable.Empty<PortForwardRule>()).Select(r => r.Clone()).ToList();
+            var want = (saved ?? Enumerable.Empty<PortForwardRule>()).Select(r =>
+            {
+                var c = r.Clone();
+                c.TargetHost = PortForwards.NormalizeHost(c.TargetHost);
+                return c;
+            }).ToList();
             var keep = new List<ActiveForward>();
             var newlyAdded = new HashSet<ActiveForward>();
             foreach (var r in want)
@@ -339,7 +344,7 @@ public sealed class SshPortForwardSet
         try
         {
             // 127.0.0.1 에만 — 다른 PC 가 이 터널로 서버 뒤에 들어오지 못하게
-            port = new ForwardedPortLocal(PortForwards.BindAddress, (uint)r.LocalPort, r.TargetHost, (uint)r.TargetPort);
+            port = new ForwardedPortLocal(PortForwards.BindAddress, (uint)r.LocalPort, PortForwards.NormalizeHost(r.TargetHost), (uint)r.TargetPort);
             port.RequestReceived += (_, _) => { lock (_lock) f.Connections++; Changed?.Invoke(); };
             // 연결(채널)마다의 오류 — 서버가 포워딩을 막음(AllowTcpForwarding no), 대상에 닿지 못함 등. 리스너는 계속 받는다.
             // 탭의 SSH 연결 오류(ErrorOccurred)로 번지지 않는다 (ForwardedPort 자체 이벤트)

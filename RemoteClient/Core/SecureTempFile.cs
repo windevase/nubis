@@ -59,28 +59,68 @@ public sealed class SecureTempFile : IDisposable
         }
     }
 
-    private static bool IsReparsePoint(string path)
+    private static bool HasReparsePoint(string path)
     {
-        try { return (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0; }
-        catch { return false; }
+        if (string.IsNullOrWhiteSpace(path)) return true;
+        string full;
+        try { full = System.IO.Path.GetFullPath(path); }
+        catch { return true; }
+        var root = System.IO.Path.GetPathRoot(full);
+        if (string.IsNullOrEmpty(root)) return true;
+        var rest = full.Length > root.Length ? full[root.Length..] : "";
+        var cur = root;
+        foreach (var part in rest.Split(new[] { System.IO.Path.DirectorySeparatorChar, System.IO.Path.AltDirectorySeparatorChar }, StringSplitOptions.RemoveEmptyEntries))
+        {
+            cur = System.IO.Path.Combine(cur, part);
+            try
+            {
+                if ((File.GetAttributes(cur) & FileAttributes.ReparsePoint) != 0)
+                    return true;
+            }
+            catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+            {
+                return false;
+            }
+            catch
+            {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static void EnsureDir(string dir)
     {
+        var full = System.IO.Path.GetFullPath(dir);
+        if (HasReparsePoint(full)) throw new IOException("Temp directory cannot be a reparse point.");
         var security = new DirectorySecurity();
         security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
         security.AddAccessRule(new FileSystemAccessRule(CurrentUser, FileSystemRights.FullControl,
             InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
-        var info = new DirectoryInfo(dir);
+        var info = new DirectoryInfo(full);
         if (info.Exists)
         {
-            if (IsReparsePoint(dir)) throw new IOException("Temp directory cannot be a reparse point.");
             try { info.SetAccessControl(security); } catch { /* 권한을 바꿀 수 없어도 파일 자체 ACL 은 따로 건다 */ }
         }
         else
         {
-            info.Create(security);
-            if (IsReparsePoint(dir)) throw new IOException("Temp directory cannot be a reparse point.");
+            var root = System.IO.Path.GetPathRoot(full);
+            if (string.IsNullOrEmpty(root)) throw new IOException("Temp directory cannot be a reparse point.");
+            var rest = full.Length > root.Length ? full[root.Length..] : "";
+            var parts = rest.Split(new[] { System.IO.Path.DirectorySeparatorChar, System.IO.Path.AltDirectorySeparatorChar }, StringSplitOptions.RemoveEmptyEntries);
+            var cur = root;
+            for (var i = 0; i < parts.Length; i++)
+            {
+                cur = System.IO.Path.Combine(cur, parts[i]);
+                var seg = new DirectoryInfo(cur);
+                if (!seg.Exists)
+                {
+                    if (i == parts.Length - 1) seg.Create(security);
+                    else seg.Create();
+                }
+                if (HasReparsePoint(cur)) throw new IOException("Temp directory cannot be a reparse point.");
+            }
+            if (HasReparsePoint(full)) throw new IOException("Temp directory cannot be a reparse point.");
         }
     }
 
@@ -89,7 +129,7 @@ public sealed class SecureTempFile : IDisposable
     /// </summary>
     public static int CleanupStale(string dir)
     {
-        if (!Directory.Exists(dir) || IsReparsePoint(dir)) return 0;
+        if (!Directory.Exists(dir) || HasReparsePoint(dir)) return 0;
         var opts = new EnumerationOptions { AttributesToSkip = FileAttributes.ReparsePoint, IgnoreInaccessible = true };
         var n = 0;
         foreach (var f in Directory.EnumerateFiles(dir, "*", opts))
@@ -104,15 +144,15 @@ public sealed class SecureTempFile : IDisposable
     public static int CleanupAllStale(string rootDir, string usersDir)
     {
         var n = 0;
-        if (!IsReparsePoint(rootDir))
+        if (!HasReparsePoint(rootDir))
             try { n += CleanupStale(System.IO.Path.Combine(rootDir, K8sDirName)); } catch { }
         try
         {
-            if (Directory.Exists(usersDir) && !IsReparsePoint(usersDir))
+            if (Directory.Exists(usersDir) && !HasReparsePoint(usersDir))
             {
                 var opts = new EnumerationOptions { AttributesToSkip = FileAttributes.ReparsePoint, IgnoreInaccessible = true };
                 foreach (var profile in Directory.EnumerateDirectories(usersDir, "*", opts))
-                    if (!IsReparsePoint(profile))
+                    if (!HasReparsePoint(profile))
                         try { n += CleanupStale(System.IO.Path.Combine(profile, K8sDirName)); } catch { }
             }
         }
@@ -130,6 +170,6 @@ public sealed class SecureTempFile : IDisposable
     {
         var hold = System.Threading.Interlocked.Exchange(ref _hold, null);
         hold?.Dispose();
-        TryDelete(Path);
+        if (!HasReparsePoint(Path)) TryDelete(Path);
     }
 }

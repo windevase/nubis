@@ -52,14 +52,20 @@ public sealed partial class SshSessionView
         return TerminalCwd.IsRemoteShellPrompt(screen);
     }
 
-    private static bool IsDevPath(string? p) => p != null && (p == "/dev" || p.StartsWith("/dev/", System.StringComparison.Ordinal));
+    private static bool IsDevPath(string? p)
+    {
+        if (p == null) return false;
+        var norm = p.StartsWith('/') ? TerminalCwd.Combine("/", p, "~") ?? p : p;
+        return norm == "/dev" || norm.StartsWith("/dev/", System.StringComparison.Ordinal);
+    }
 
     /// <summary>읽기 전용 명령 자동 승인용 프롬프트 검사 (로그인 호스트 일치 · sudo 전환 없음 · 외부 OSC 7 없음 · /dev 제외)</summary>
     internal static bool CanAutoApprovePromptScreen(string screen, string? authUser, string? loginPromptHost,
         string? sftpRunAs, bool osc7ForeignHost, string? knownCwd)
     {
         if (string.IsNullOrEmpty(authUser) || sftpRunAs != null || osc7ForeignHost) return false;
-        if (IsDevPath(knownCwd) || (TerminalCwd.CursorLineHasText(screen) && IsDevPath(TerminalCwd.Resolve(screen, "~", knownCwd ?? "~")))) return false;
+        var resolvedCwd = TerminalCwd.CursorLineHasText(screen) ? TerminalCwd.Resolve(screen, "~", knownCwd ?? "~") : null;
+        if (IsDevPath(knownCwd) || resolvedCwd == null || IsDevPath(resolvedCwd)) return false;
         if (MatchingLoginPromptHost(screen, authUser) is not { } promptHost) return false;
         return loginPromptHost == null || string.Equals(loginPromptHost, promptHost, System.StringComparison.OrdinalIgnoreCase);
     }

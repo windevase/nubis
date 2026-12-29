@@ -201,9 +201,8 @@ public partial class MainWindow
         var m = QuickRegex.Match(text);
 
         // 1) 이름·주소가 정확히 일치하는 호스트 → 그 호스트로 (10.0.0.1 을 쳤는데 10.0.0.12 로 붙는 일 방지)
-        var exact = matches.Where(h => h.DisplayName.Equals(text, StringComparison.OrdinalIgnoreCase) ||
-                                       h.Address.Equals(text, StringComparison.OrdinalIgnoreCase)).ToList();
-        if (exact.Count == 1) { Connect(exact[0]); return; }
+        var (exactHit, exactUsePublic) = ResolveQuickConnectTarget(matches, text);
+        if (exactHit != null) { Connect(exactHit, usePublic: exactUsePublic); return; }
         // 2) 주소·user@host 형태면 입력한 그대로 접속, 그 외 검색 결과가 하나뿐이면 그 호스트로
         var looksLikeAddress = m.Success && (text.Contains('@') || text.Contains('.') || m.Groups["proto"].Success || m.Groups["port"].Success);
         if (!looksLikeAddress && matches.Count == 1) { Connect(matches[0]); return; }
@@ -222,6 +221,28 @@ public partial class MainWindow
         var proto = m.Groups["proto"].Value.Equals("rdp", StringComparison.OrdinalIgnoreCase) ? Protocol.Rdp : Protocol.Ssh;
         Connect(MakeQuickHost(proto, m.Groups["host"].Value, m.Groups["user"].Value,
             ParseQuickPort(m)));
+    }
+
+    /// <summary>빠른 접속 검색어가 표시 이름·주소·사설 IP·공인 IP 와 정확히 일치하는 유일한 호스트를 찾는다. 이름·주소가 아닌 공인 IP 로만 일치하면 UsePublic = true</summary>
+    internal static (HostEntry? Host, bool? UsePublic) ResolveQuickConnectTarget(IReadOnlyList<HostEntry> matches, string text)
+    {
+        var exact = new List<(HostEntry Host, bool? UsePublic)>();
+        foreach (var h in matches)
+        {
+            var matchName = h.DisplayName.Equals(text, StringComparison.OrdinalIgnoreCase);
+            var matchEffective = h.EffectiveAddress.Equals(text, StringComparison.OrdinalIgnoreCase);
+            var matchPrimary = h.PrimaryAddress.Equals(text, StringComparison.OrdinalIgnoreCase);
+            var matchAddr = h.Address.Equals(text, StringComparison.OrdinalIgnoreCase);
+            var matchPrivate = !string.IsNullOrEmpty(h.PrivateIp) && h.PrivateIp.Equals(text, StringComparison.OrdinalIgnoreCase);
+            var matchPublic = !string.IsNullOrEmpty(h.PublicIp) && h.PublicIp.Equals(text, StringComparison.OrdinalIgnoreCase);
+            if (!matchName && !matchEffective && !matchPrimary && !matchAddr && !matchPrivate && !matchPublic) continue;
+            bool? viaPublic = matchEffective ? null
+                : matchPublic && !matchPrimary ? true
+                : (matchPrimary || matchPrivate) && !matchPublic ? false
+                : null;
+            exact.Add((h, viaPublic));
+        }
+        return exact.Count == 1 ? exact[0] : (null, null);
     }
 
     /// <summary>QuickRegex 결과의 포트 (없거나 숫자로 읽을 수 없으면 null → 기본 포트). 예외를 내지 않는다</summary>

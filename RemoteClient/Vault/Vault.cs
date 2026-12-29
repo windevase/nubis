@@ -328,6 +328,8 @@ public static class VaultStore
     /// </summary>
     public static string ReadPublicKey(string privateKey, string? passphrase)
     {
+        if (string.IsNullOrEmpty(passphrase) && privateKey.Contains("-----BEGIN ENCRYPTED PRIVATE KEY-----", StringComparison.Ordinal))
+            throw new Renci.SshNet.Common.SshPassPhraseNullOrEmptyException("Private key is encrypted but passphrase is empty.");
         using var ms = new MemoryStream(Encoding.UTF8.GetBytes(privateKey));
         using var pk = string.IsNullOrEmpty(passphrase) ? new PrivateKeyFile(ms) : new PrivateKeyFile(ms, passphrase);
         var blob = pk.HostKeyAlgorithms.First().Data;

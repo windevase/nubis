@@ -333,6 +333,10 @@ public partial class SftpPanel
                 if (target is { IsSymbolicLink: true }) return (true, (SftpFileAttributes?)null);
                 return (isLink, target);
             }));
+            if (IsNonUploadableTarget(attr))
+                throw new IOException(attr!.IsDirectory
+                    ? L.F("업로드 대상이 폴더여서 중단했습니다: {0}", s.Remote)
+                    : L.F("장치·FIFO·소켓 같은 특수 파일은 열 수 없습니다: {0}", s.Remote));
             var conflict = ClassifyEditRemoteState(
                 s.OpenedAsLink,
                 nowIsLink,
@@ -431,6 +435,10 @@ public partial class SftpPanel
                 if (target is { IsSymbolicLink: true }) return (true, (SftpFileAttributes?)null);
                 return (isLink, target);
             }).WaitAsync(ct);
+            if (IsNonUploadableTarget(attr))
+                return $"{s.Remote}\n→ {(attr!.IsDirectory
+                    ? L.F("업로드 대상이 폴더여서 중단했습니다: {0}", s.Remote)
+                    : L.F("장치·FIFO·소켓 같은 특수 파일은 열 수 없습니다: {0}", s.Remote))} ({s.Local})";
             var conflict = ClassifyEditRemoteState(
                 s.OpenedAsLink,
                 nowIsLink,
@@ -534,6 +542,7 @@ public partial class SftpPanel
             try { Process.Start(new ProcessStartInfo("notepad.exe", $"\"{local}\"") { UseShellExecute = true }); }
             catch (Exception ex) { ShowStatus(L.F("편집기를 열지 못했습니다: {0}", ex.Message), kind: ToastKind.Error); }
         }
+        catch (Exception ex) { ShowStatus(L.F("편집기를 열지 못했습니다: {0}", ex.Message), kind: ToastKind.Error); }
     }
 
     /// <summary>임시 폴더로 받은 파일을 기본 프로그램으로 열기. 실행될 수 있는 형식은 실행하지 않고 탐색기에서 선택만 한다</summary>

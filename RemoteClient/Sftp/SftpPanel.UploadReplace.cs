@@ -52,8 +52,7 @@ public partial class SftpPanel
         var old = knownMissing ? null : await Task.Run(() => refuseLink && hasLStat ? TryLStatAttributes(c, remote) : TryGetAttributes(c, remote), ct);
         if (refuseLink && old is { IsSymbolicLink: true })
             throw rawReplace ? new McpToolException(McpSftpRules.LinkChangedMessage(remote)) : new IOException(L.F("업로드 대상이 심볼릭 링크로 바뀌어 중단했습니다: {0}", remote));
-        if (old is { IsDirectory: true })
-            throw rawReplace ? new McpToolException(McpSftpRules.LinkChangedMessage(remote)) : new IOException(L.F("업로드 대상이 폴더여서 중단했습니다: {0}", remote));
+        ThrowIfNonUploadableTarget(old, remote, rawReplace);
         if (!refuseLink && old == null && hasLStat)
         {
             var lstat = await Task.Run(() => TryLStatAttributes(c, remote), ct);
@@ -150,8 +149,7 @@ public partial class SftpPanel
                 old = await Task.Run(() => SftpRaw.LStatSupported && remote.StartsWith('/') ? TryLStatAttributes(c, remote) : TryGetAttributes(c, remote), ct);
                 if (old is { IsSymbolicLink: true })
                     throw new IOException(L.F("업로드 대상이 심볼릭 링크로 바뀌어 중단했습니다: {0}", remote));
-                if (old is { IsDirectory: true })
-                    throw rawReplace ? new McpToolException(McpSftpRules.LinkChangedMessage(remote)) : new IOException(L.F("업로드 대상이 폴더여서 중단했습니다: {0}", remote));
+                ThrowIfNonUploadableTarget(old, remote, rawReplace);
                 if (old == null)
                     throw (Exception?)existsEx ?? new IOException(remote);
             }
@@ -167,7 +165,7 @@ public partial class SftpPanel
         // 이 연결의 서버가 바꿔치기(posix-rename)를 못 한다고 이미 확인됐으면 임시 파일에 올렸다가 다시 올리는 2배 전송을 하지 않고 바로 덮어쓴다
         if (IsSwapReplaceUnsupported(c))
         {
-            if (refuseLink) await RefuseIfLinkNowAsync(c, remote, rawReplace, ct);
+            await RefuseIfLinkNowAsync(c, remote, rawReplace, ct, refuseLink);
             await UploadToAsync(c, open, remote, progress, ct);
             return;
         }
@@ -244,7 +242,7 @@ public partial class SftpPanel
         if (!created)
         {
             // 임시 파일을 못 만들었거나 남의 파일 → 원래 파일에 바로 덮어쓰기 (실패해도 다시 시도하지 않음)
-            if (refuseLink) await RefuseIfLinkNowAsync(c, remote, rawReplace, ct);
+            await RefuseIfLinkNowAsync(c, remote, rawReplace, ct, refuseLink);
             await UploadToAsync(c, open, remote, progress, ct);
             return;
         }
@@ -301,12 +299,9 @@ public partial class SftpPanel
 
         // posix-rename 미지원 등으로 교체 실패: 원본은 건드리지 않았으니 원본에 바로 덮어쓰고, 끝나면 임시 파일을 지운다.
         // 이 두 번째 전송이 실패·취소되면 원본이 일부만 덮어써졌을 수 있다 — 임시 파일은 올릴 내용의 완전한 사본이므로 지우지 않고 경로를 알린다.
-        // refuseLink 면 덮어쓰기 직전에 링크인지 다시 본다 (그사이 링크로 바뀌었으면 임시 파일만 지우고 거부)
-        if (refuseLink)
-        {
-            try { await RefuseIfLinkNowAsync(c, remote, rawReplace, ct); }
-            catch { await Task.Run(() => RemoveQuietly(c, temp)); throw; }
-        }
+        // refuseLink 면 덮어쓰기 직전에 링크·폴더·특수 파일인지 다시 보고, 아니면 폴더·특수 파일만 막는다
+        try { await RefuseIfLinkNowAsync(c, remote, rawReplace, ct, refuseLink); }
+        catch { await Task.Run(() => RemoveQuietly(c, temp)); throw; }
         await OverwriteAfterFailedSwapAsync(open, fs => UploadStreamAsync(c, fs, remote, progress, ct), () => Task.Run(() => RemoveQuietly(c, temp)), temp, ct);
     }
 
@@ -356,14 +351,25 @@ public partial class SftpPanel
     /// 원본에 바로 덮어쓰기 직전의 링크 재확인 (rawReplace) — 위 LSTAT 확인 뒤 그 이름이 링크로 바뀌었으면 UploadFile 이 REALPATH 로 링크를 따라가
     /// 링크가 가리키는 다른 파일을 덮어쓰게 된다. 이 사이의 경쟁은 SFTP 로는 완전히 막을 수 없어 한 번 더 보는 것으로 좁힌다
     /// </summary>
-    private static async Task RefuseIfLinkNowAsync(SftpClient c, string remote, bool rawReplace, CancellationToken ct)
+    internal static bool IsNonUploadableTarget(SftpFileAttributes? attr) =>
+        attr != null && (attr.IsDirectory || IsSpecialFile(attr.IsSocket, attr.IsNamedPipe, attr.IsCharacterDevice, attr.IsBlockDevice));
+
+    private static void ThrowIfNonUploadableTarget(SftpFileAttributes? attr, string remote, bool rawReplace)
+    {
+        if (!IsNonUploadableTarget(attr)) return;
+        if (rawReplace) throw new McpToolException(McpSftpRules.LinkChangedMessage(remote));
+        throw new IOException(attr!.IsDirectory
+            ? L.F("업로드 대상이 폴더여서 중단했습니다: {0}", remote)
+            : L.F("장치·FIFO·소켓 같은 특수 파일은 열 수 없습니다: {0}", remote));
+    }
+
+    private static async Task RefuseIfLinkNowAsync(SftpClient c, string remote, bool rawReplace, CancellationToken ct, bool refuseLink = true)
     {
         ct.ThrowIfCancellationRequested();
-        var now = await Task.Run(() => SftpRaw.LStatSupported && remote.StartsWith('/') ? TryLStatAttributes(c, remote) : TryGetAttributes(c, remote), ct);
-        if (now is { IsSymbolicLink: true })
+        var now = await Task.Run(() => refuseLink && SftpRaw.LStatSupported && remote.StartsWith('/') ? TryLStatAttributes(c, remote) : TryGetAttributes(c, remote), ct);
+        if (refuseLink && now is { IsSymbolicLink: true })
             throw rawReplace ? new McpToolException(McpSftpRules.LinkChangedMessage(remote)) : new IOException(L.F("업로드 대상이 심볼릭 링크로 바뀌어 중단했습니다: {0}", remote));
-        if (now is { IsDirectory: true })
-            throw rawReplace ? new McpToolException(McpSftpRules.LinkChangedMessage(remote)) : new IOException(L.F("업로드 대상이 폴더여서 중단했습니다: {0}", remote));
+        ThrowIfNonUploadableTarget(now, remote, rawReplace);
     }
 
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<object, object> NoSwapReplace = new();

@@ -118,9 +118,9 @@ public partial class VaultEntryDialog : Window
         // 저장 후 상태 계산 (입력 > 지우기 > 기존 값)
         var newPassword = PasswordBox.Password;
         var clearingKey = ClearKeyBox.IsChecked == true;
-        if (clearingKey) _importedKey = null;
+        var imported = clearingKey ? null : _importedKey;
         var keyText = KeyBox.Text.Trim();
-        if (keyText.Length == 0 && _importedKey != null) keyText = _importedKey.Trim();
+        if (keyText.Length == 0 && imported != null) keyText = imported.Trim();
         var newPass = PassphraseBox.Password;
         var clearPassword = ClearPasswordBox.IsChecked == true && newPassword.Length == 0;
         var clearKey = clearingKey && keyText.Length == 0;

@@ -342,24 +342,33 @@ public partial class MainWindow
         if (_mcp != null) McpServer.DeleteClientConfig(McpConfigPath);
     }
 
+    /// <summary>안전한 절대 경로 목록에서 claude 실행 파일 찾기</summary>
+    internal static string? FindClaudeInDirs(IEnumerable<string> dirs)
+    {
+        var names = new[] { "claude.exe", "claude.cmd" };
+        foreach (var d in dirs)
+        {
+            if (!McpHelpers.IsSafeExecutableSearchDir(d, out var cleanDir)) continue;
+            foreach (var n in names)
+            {
+                try
+                {
+                    var p = Path.Combine(cleanDir, n);
+                    if (File.Exists(p)) return p;
+                }
+                catch { }
+            }
+        }
+        return null;
+    }
+
     /// <summary>PATH 와 일반 설치 위치에서 claude 실행 파일 찾기</summary>
     private static string? FindClaude()
     {
-        var names = new[] { "claude.exe", "claude.cmd" };
         var dirs = (Environment.GetEnvironmentVariable("PATH") ?? "").Split(';', StringSplitOptions.RemoveEmptyEntries).ToList();
         dirs.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".local", "bin"));
         dirs.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "npm"));
-        foreach (var d in dirs)
-        foreach (var n in names)
-        {
-            try
-            {
-                var p = Path.Combine(d.Trim().Trim('"'), n);
-                if (File.Exists(p)) return p;
-            }
-            catch { }
-        }
-        return null;
+        return FindClaudeInDirs(dirs);
     }
 
     private static string McpInstructions => McpInstructionsBase + (L.IsEnglish ? "- Answer in English." : "- 답변은 한국어로 하세요.");

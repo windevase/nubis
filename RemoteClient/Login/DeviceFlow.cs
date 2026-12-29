@@ -26,7 +26,17 @@ public sealed class DeviceFlow
 
     public DeviceFlow(LoginConfig cfg) => _cfg = cfg;
 
-    private string Tenant => Uri.EscapeDataString(_cfg.Tenant.Trim().Length > 0 ? _cfg.Tenant.Trim() : "organizations");
+    private string Tenant
+    {
+        get
+        {
+            var raw = _cfg.Tenant.Trim();
+            var t = raw.Length > 0 ? raw : "organizations";
+            if (LoginConfig.HasInvalidSegment(t))
+                throw new LoginException(L.T("Microsoft 테넌트를 넣으세요 (회사 계정이면 organizations)."));
+            return Uri.EscapeDataString(t);
+        }
+    }
 
     private (string DeviceUrl, string TokenUrl, string Scope) Endpoints => _cfg.Provider switch
     {
@@ -168,13 +178,11 @@ public sealed class DeviceFlow
                 if (account.Contains("#EXT#", StringComparison.OrdinalIgnoreCase))
                     throw new LoginException(L.T("외부 게스트 계정은 로그인할 수 없습니다."));
                 var isGuest = MicrosoftIsGuest(claims);
-                var isMultiTenant = cfgTenant.Length == 0 ||
-                                    cfgTenant.Equals("organizations", StringComparison.OrdinalIgnoreCase) ||
-                                    cfgTenant.Equals("common", StringComparison.OrdinalIgnoreCase);
+                var isMultiTenant = LoginConfig.IsMicrosoftMultiTenant(cfgTenant);
                 if (isGuest && isMultiTenant)
                     throw new LoginException(L.T("외부 게스트 계정은 다중 테넌트 설정에서 로그인할 수 없습니다."));
                 return new LoginIdentity(LoginProviderKind.Microsoft, account, Str(claims, "name") ?? account, Str(claims, "oid") ?? "",
-                    !isGuest && MicrosoftDomainVerified(tid));
+                    !isGuest && !isMultiTenant && MicrosoftDomainVerified(tid));
             }
         }
         throw new LoginException(L.T("로그인 제공자가 설정되지 않았습니다."));
@@ -209,12 +217,28 @@ public sealed class DeviceFlow
     {
         var org = _cfg.GitHubOrg.Trim();
         if (org.Length == 0) return false;
+        if (LoginConfig.HasInvalidSegment(org))
+            throw new LoginException(L.T("로그인 정보 형식이 올바르지 않습니다."));
         using var req = new HttpRequestMessage(HttpMethod.Get, $"https://api.github.com/user/memberships/orgs/{Uri.EscapeDataString(org)}");
         Prepare(req, accessToken);
         using var res = await Http.SendAsync(req, ct);
+        return await ParseOrgMembershipResponseAsync(res, ct);
+    }
+
+    internal static async Task<bool> ParseOrgMembershipResponseAsync(HttpResponseMessage res, CancellationToken ct)
+    {
+        if ((int)res.StatusCode >= 500) throw new HttpRequestException(L.F("로그인 서버 오류 (HTTP {0})", (int)res.StatusCode));
         if (!res.IsSuccessStatusCode) return false;
-        using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync(ct));
-        return Str(doc.RootElement, "state") == "active";
+        var body = await res.Content.ReadAsStringAsync(ct);
+        try
+        {
+            using var doc = JsonDocument.Parse(body);
+            return Str(doc.RootElement, "state") == "active";
+        }
+        catch (JsonException)
+        {
+            throw new HttpRequestException(L.F("로그인 서버 응답을 읽을 수 없습니다 (HTTP {0}). 네트워크 상태를 확인하세요.", (int)res.StatusCode));
+        }
     }
 
     private static void Prepare(HttpRequestMessage req, string accessToken)

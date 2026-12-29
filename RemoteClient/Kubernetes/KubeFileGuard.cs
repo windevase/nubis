@@ -17,7 +17,7 @@ public static class KubeFileGuard
     /// <summary>환경 변수 표기: %X% · $X · ${X} · $(X). 풀지 않고 거부한다 (검사한 경로와 실제로 읽는 경로가 어긋나지 않게)</summary>
     private static readonly Regex EnvNotation = new(@"%[^%\\/\s]+%|\$[A-Za-z_{(]", RegexOptions.CultureInvariant);
 
-    private static readonly HashSet<string> SecretDirs = new(StringComparer.OrdinalIgnoreCase) { ".ssh", ".aws", ".azure", ".oci", ".tccli", ".gnupg" };
+    private static readonly HashSet<string> SecretDirs = new(StringComparer.OrdinalIgnoreCase) { ".ssh", ".aws", ".azure", ".oci", ".tccli", ".gnupg", ".docker" };
     private static readonly HashSet<string> KeyFileNames = new(StringComparer.OrdinalIgnoreCase) { "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "id_ed25519_sk", "id_ecdsa_sk" };
     private static readonly HashSet<string> SecretFileNames = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -87,7 +87,7 @@ public static class KubeFileGuard
         return false;
     }
 
-    private static bool IsBroadContainerDir(string dir)
+    internal static bool IsBroadContainerDir(string dir)
     {
         var d = dir.TrimEnd('\\', '/');
         if (d.Length == 0) return true;
@@ -111,7 +111,7 @@ public static class KubeFileGuard
         return false;
     }
 
-    private static string? ExpandLocalCloudPath(string? raw)
+    internal static string? ExpandLocalCloudPath(string? raw)
     {
         if (string.IsNullOrWhiteSpace(raw)) return null;
         var p = raw.Trim().Trim('"').Trim();
@@ -252,6 +252,16 @@ public static class KubeFileGuard
                     }
                 }
             }
+            foreach (var kp in KubeconfigImport.DefaultPaths)
+            {
+                var cp = ExpandLocalCloudPath(kp);
+                if (cp == null || IsBroadContainerDir(cp)) continue;
+                var cpFinal = McpHelpers.FinalPath(cp);
+                if (McpImport.IsUncLike(cpFinal) || McpHelpers.IsDevicePathPrefix(cpFinal)) continue;
+                if (MatchesOrUnder(full, cp) || MatchesOrUnder(final, cp) ||
+                    MatchesOrUnder(full, cpFinal) || MatchesOrUnder(final, cpFinal))
+                    return L.T("클라우드 자격 증명 경로의 파일은 인증 파일로 읽지 않습니다.");
+            }
         }
         catch { }
         return null;
@@ -283,6 +293,15 @@ public static class KubeFileGuard
             if (a.Equals("roaming", StringComparison.OrdinalIgnoreCase) && b.Equals("gcloud", StringComparison.OrdinalIgnoreCase) &&
                 i > 0 && seg[i - 1].Equals("appdata", StringComparison.OrdinalIgnoreCase))
                 return L.T(".config\\gcloud 폴더(클라우드 자격 증명)의 파일은 인증 파일로 읽지 않습니다.");
+            if (a.Equals(".kube", StringComparison.OrdinalIgnoreCase) &&
+                (b.Equals("config", StringComparison.OrdinalIgnoreCase) || b.Equals("kuberc", StringComparison.OrdinalIgnoreCase)) &&
+                i + 2 == seg.Length)
+                return L.F("{0} 파일은 인증 파일로 읽지 않습니다.", $@".kube\{b}");
+            if (a.Equals(".kube", StringComparison.OrdinalIgnoreCase) && b.Equals("http-cache", StringComparison.OrdinalIgnoreCase))
+                return L.F("{0} 폴더의 파일은 인증 파일로 읽지 않습니다.", @".kube\http-cache");
+            if (i + 2 < seg.Length && a.Equals(".kube", StringComparison.OrdinalIgnoreCase) &&
+                b.Equals("cache", StringComparison.OrdinalIgnoreCase) && seg[i + 2].Equals("oidc-login", StringComparison.OrdinalIgnoreCase))
+                return L.F("{0} 폴더의 파일은 인증 파일로 읽지 않습니다.", @".kube\cache\oidc-login");
             if (a.Equals(".docker", StringComparison.OrdinalIgnoreCase) && b.Equals("config.json", StringComparison.OrdinalIgnoreCase) && i + 2 == seg.Length)
                 return L.T(".docker\\config.json(레지스트리 자격 증명)은 인증 파일로 읽지 않습니다.");
             if (a.Equals("Microsoft", StringComparison.OrdinalIgnoreCase) &&

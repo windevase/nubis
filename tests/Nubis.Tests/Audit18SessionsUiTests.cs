@@ -74,7 +74,7 @@ public class Audit18SessionsUiTests
     public void TerminalHtml_ContainsPasteRecheckAndLowContrastUrlFilter()
     {
         var html = File.ReadAllText(TerminalHtmlPath());
-        Assert.Contains("if (m.requireBp && !(term.modes && term.modes.bracketedPasteMode)) { post({ t: 'paste', bp: false }); break; }", html);
+        Assert.Contains("if (m.requireBp && !(term.modes && term.modes.bracketedPasteMode)) { post({ t: 'paste', bp: false, retryId: m.id }); return; }", html);
         Assert.Contains("function isLowContrastCell(cell)", html);
         Assert.Contains("themeRgb = buildThemeRgb(s.theme);", html);
         Assert.Contains("(term.options.minimumContrastRatio === 1) && isLowContrastCell(cell)", html);

@@ -103,7 +103,8 @@ public sealed class HostEntry : INotifyPropertyChanged
             foreach (var r in PortForwards)
             {
                 if (r == null) continue;
-                r.TargetHost ??= Nubis.PortForwards.DefaultTargetHost;
+                r.TargetHost = Nubis.PortForwards.NormalizeHost(r.TargetHost);
+                if (r.TargetHost.Length == 0) r.TargetHost = Nubis.PortForwards.DefaultTargetHost;
                 rules.Add(r);
             }
             PortForwards = rules;

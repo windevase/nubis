@@ -517,7 +517,7 @@
     for (let x = 0; x < line.length; x++) {
       const cell = line.getCell(x, scratchCell()); if (!cell) break;
       const w = cell.getWidth(); if (w === 0) continue;   // 넓은 글자의 뒤쪽 칸
-      const ch = cell.getChars() || ' ';
+      const ch = (cell.getChars() || ' ').toLowerCase();
       for (let k = 0; k < ch.length; k++) { s += ch[k]; col.push(x); wid.push(w); }
     }
     return { s: s.replace(/\s+$/, ''), col, wid };
@@ -551,7 +551,7 @@
           }
         } else {
           const c = lineCells(line);
-          const s = c.s.toLowerCase();
+          const s = c.s;
           let i = s.indexOf(q);
           while (i >= 0) {
             const last = i + q.length - 1;
@@ -829,11 +829,18 @@
     if (watchMark && !watchQueued) { watchQueued = true; setTimeout(sendWatch, 100); }
   }
 
+  let writesInFlight = 0;
+  function runPaste(m) {
+    if (m.requireBp && !(term.modes && term.modes.bracketedPasteMode)) { post({ t: 'paste', bp: false, retryId: m.id }); return; }
+    term.paste(String(m.d).replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/g, ''));
+    if (m.requireBp) post({ t: 'pasteDone', id: m.id });
+  }
+
   window.chrome.webview.addEventListener('message', e => {
     const m = e.data;
     switch (m.t) {
       // 다 그린 뒤 글자 수를 앱에 돌려준다 — 앱은 안 그려진 분량이 많으면 보내기를 멈춘다 (흐름 제어)
-      case 'out': { findDirty = true; const n = m.d.length; term.write(m.d, () => { post({ t: 'ack', n }); afterWrite(); }); break; }
+      case 'out': { findDirty = true; const n = m.d.length; ++writesInFlight; term.write(m.d, () => { writesInFlight = Math.max(0, writesInFlight - 1); post({ t: 'ack', n }); afterWrite(); }); break; }
       case 'offline': showReconnect(String(m.label || '')); break;
       case 'online': hideReconnect(); break;
       case 'watch':
@@ -844,8 +851,8 @@
       case 'unwatch': stopWatch(); break;
       // 앱이 이미 걸렀지만 한 번 더: 탭·CR·LF 외 C0, DEL, C1 제어 문자 제거 (bracketed paste 탈출 방지)
       case 'paste':
-        if (m.requireBp && !(term.modes && term.modes.bracketedPasteMode)) { post({ t: 'paste', bp: false }); break; }
-        term.paste(String(m.d).replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/g, ''));
+        if (m.requireBp && writesInFlight > 0) term.write('', () => runPaste(m));
+        else runPaste(m);
         break;
       case 'focus': term.focus(); break;
       case 'setzoom': setZoom(Number(m.z) || 0); break;

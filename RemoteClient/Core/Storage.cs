@@ -272,13 +272,26 @@ public static class SafeFile
     {
         failed = false;
         restoredFromBackup = false;
-        Func<byte[], T?> parseBytes = bytes => parse(UnprotectBytes(bytes));
-        if (!File.Exists(path)) return LoadMissing(path, parseBytes, fallback, restoreBackup, out failed, out restoredFromBackup);
+        Func<byte[], T?> parseBytes = bytes =>
+        {
+            if (requireProtected && !IsProtected(bytes)) throw new InvalidDataException("Plaintext backup is not allowed.");
+            return parse(UnprotectBytes(bytes));
+        };
+        T FinishRecovered(T result, bool f, bool r)
+        {
+            if (!f && !requireProtected)
+            {
+                if (r && OriginalPreserved(path)) EncryptRestoredFile(path);
+                ProtectPlainBackup(path);
+            }
+            return result;
+        }
+        if (!File.Exists(path)) return FinishRecovered(LoadMissing(path, parseBytes, fallback, restoreBackup, out failed, out restoredFromBackup), failed, restoredFromBackup);
         byte[] bytes;
         try { bytes = ReadAllBytesRetry(path); }
         catch (Exception ex) when (IsTransientReadError(ex)) { return Unreadable(path, ex, fallback, out failed); }
-        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException) { return LoadMissing(path, parseBytes, fallback, restoreBackup, out failed, out restoredFromBackup); }
-        catch (Exception ex) { return Recover(path, parseBytes, fallback, ex.Message.Split('\n')[0], out failed, out restoredFromBackup, restoreBackup); }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException) { return FinishRecovered(LoadMissing(path, parseBytes, fallback, restoreBackup, out failed, out restoredFromBackup), failed, restoredFromBackup); }
+        catch (Exception ex) { return FinishRecovered(Recover(path, parseBytes, fallback, ex.Message.Split('\n')[0], out failed, out restoredFromBackup, restoreBackup), failed, restoredFromBackup); }
         if (requireProtected && !IsProtected(bytes))
         {
             failed = true;
@@ -292,14 +305,14 @@ public static class SafeFile
             {
                 // 평문을 .bak 으로 남기지 않는다
                 try { WriteProtected(path, plain, keepBackup: false); } catch { }
-                ProtectPlainBackup(path);
             }
+            if (!requireProtected) ProtectPlainBackup(path);
             return value;
         }
         catch (Exception ex)
         {
             var why = ex is CryptographicException ? L.T("이 PC·이 Windows 계정에서 만든 파일이 아니라 풀 수 없습니다") : ex.Message.Split('\n')[0];
-            return Recover(path, parseBytes, fallback, why, out failed, out restoredFromBackup, restoreBackup);
+            return FinishRecovered(Recover(path, parseBytes, fallback, why, out failed, out restoredFromBackup, restoreBackup), failed, restoredFromBackup);
         }
     }
 
@@ -388,6 +401,29 @@ public static class SafeFile
         return fallback();
     }
 
+    private static bool IsProtectedFile(string path)
+    {
+        try
+        {
+            using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            Span<byte> head = stackalloc byte[Magic.Length];
+            return fs.ReadAtLeast(head, Magic.Length, throwOnEndOfStream: false) == Magic.Length && head.SequenceEqual(Magic);
+        }
+        catch { return false; }
+    }
+
+    private static void EncryptRestoredFile(string path)
+    {
+        try
+        {
+            if (!File.Exists(path) || IsProtectedFile(path)) return;
+            var bytes = File.ReadAllBytes(path);
+            if (IsProtected(bytes)) return;
+            WriteProtected(path, UnprotectBytes(bytes), keepBackup: false);
+        }
+        catch { }
+    }
+
     /// <summary>
     /// 예전 평문 파일 옆에 남은 평문 직전 저장본(.bak)도 암호화한다. 원본만 암호화하면 서버 목록·계정 이름이 담긴 .bak 이
     /// 다음 저장(.bak 교체)까지 평문으로 남는다 — Vault·known_hosts 처럼 드물게 저장하는 파일은 오래 남을 수 있다.
@@ -398,7 +434,7 @@ public static class SafeFile
         try
         {
             var bak = BackupPath(path);
-            if (!File.Exists(bak)) return;
+            if (!File.Exists(bak) || IsProtectedFile(bak)) return;
             var bytes = File.ReadAllBytes(bak);
             if (IsProtected(bytes)) return;
             WriteDurable(bak, ProtectBytes(UnprotectBytes(bytes)), keepBackup: false);

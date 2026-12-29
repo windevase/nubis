@@ -38,29 +38,79 @@ public static partial class TableImport
         int cut = s.IndexOfAny(new[] { '/', '?', '#' });
         if (cut >= 0)
         {
+            static bool IsValidHostOnly(string host) =>
+                IsIpLiteral(host) || HostnameRx.IsMatch(host) || host.Equals("localhost", StringComparison.OrdinalIgnoreCase);
+            static bool IsValidAuthorityHostPort(string candidate, out bool hasExplicitPort, out bool isIpOrLocalhost)
+            {
+                hasExplicitPort = false;
+                isIpOrLocalhost = false;
+                if (candidate.Length == 0) return false;
+                if (candidate.StartsWith('['))
+                {
+                    int close = candidate.IndexOf(']');
+                    if (close <= 1) return false;
+                    var v6 = candidate[1..close];
+                    if (!v6.Contains(':') || !IsIpLiteral(v6)) return false;
+                    isIpOrLocalhost = true;
+                    var rest = candidate[(close + 1)..];
+                    if (rest.Length == 0) return true;
+                    if (rest[0] != ':') return false;
+                    hasExplicitPort = true;
+                    return ParsePort(rest[1..]) != null;
+                }
+                int colon = candidate.IndexOf(':');
+                if (colon >= 0)
+                {
+                    if (candidate.IndexOf(':', colon + 1) >= 0)
+                    {
+                        if (IsIpLiteral(candidate)) { isIpOrLocalhost = true; return true; }
+                        return false;
+                    }
+                    var hostPart = candidate[..colon];
+                    hasExplicitPort = true;
+                    isIpOrLocalhost = IsIpLiteral(hostPart) || hostPart.Equals("localhost", StringComparison.OrdinalIgnoreCase);
+                    return IsValidHostOnly(hostPart) && ParsePort(candidate[(colon + 1)..]) != null;
+                }
+                isIpOrLocalhost = IsIpLiteral(candidate) || candidate.Equals("localhost", StringComparison.OrdinalIgnoreCase);
+                return IsValidHostOnly(candidate);
+            }
+
             int lastAt = s.LastIndexOf('@');
             bool preservePasswordCut = false;
             if (lastAt > cut)
             {
-                var prefix = s[..cut];
-                int lastPrefixAt = prefix.LastIndexOf('@');
-                var afterAt = lastPrefixAt >= 0 ? prefix[(lastPrefixAt + 1)..] : prefix;
-                bool hasQueryOrFrag = s[cut..lastAt].IndexOfAny(new[] { '?', '#' }) >= 0;
-                bool prefixHasUserPass = lastPrefixAt >= 0 && prefix[..lastPrefixAt].Contains(':');
-                if (!afterAt.StartsWith('[') && !IsIpLiteral(afterAt))
+                var afterLastAt = s[(lastAt + 1)..];
+                int tailCut = afterLastAt.IndexOfAny(new[] { '/', '?', '#' });
+                var tail = tailCut >= 0 ? afterLastAt[..tailCut] : afterLastAt;
+                bool tailValid = IsValidAuthorityHostPort(tail, out bool tailHasPort, out bool tailIsIpOrLocal);
+                if (tailValid && (tailIsIpOrLocal || tailHasPort))
                 {
-                    int colon = afterAt.IndexOf(':');
-                    if (colon >= 0)
+                    preservePasswordCut = true;
+                }
+                else
+                {
+                    var prefix = s[..cut];
+                    int lastPrefixAt = prefix.LastIndexOf('@');
+                    var afterAt = lastPrefixAt >= 0 ? prefix[(lastPrefixAt + 1)..] : prefix;
+                    bool prefixValid = IsValidAuthorityHostPort(afterAt, out bool prefixHasPort, out bool prefixIsIpOrLocal);
+                    bool hasQueryOrFrag = s[cut..lastAt].IndexOfAny(new[] { '?', '#' }) >= 0;
+                    bool prefixHasUserPass = lastPrefixAt >= 0 && prefix[..lastPrefixAt].Contains(':');
+                    if (!prefixValid)
                     {
-                        var hostPart = afterAt[..colon];
-                        bool validHostPort = (IsIpLiteral(hostPart) || HostnameRx.IsMatch(hostPart) || hostPart.Equals("localhost", StringComparison.OrdinalIgnoreCase))
-                            && ParsePort(afterAt[(colon + 1)..]) != null;
-                        preservePasswordCut = !(validHostPort && (hasQueryOrFrag || IsIpLiteral(hostPart) || hostPart.Equals("localhost", StringComparison.OrdinalIgnoreCase) || prefixHasUserPass));
+                        preservePasswordCut = true;
                     }
-                    else if (prefixHasUserPass)
+                    else if (!afterAt.StartsWith('[') && !IsIpLiteral(afterAt))
                     {
-                        bool hasUrlQuery = (s[cut] == '/' && hasQueryOrFrag) || s[cut] == '?' || (s[cut] == '#' && s[(cut + 1)..lastAt].Contains('='));
-                        preservePasswordCut = !hasUrlQuery;
+                        if (prefixHasPort)
+                        {
+                            preservePasswordCut = !(hasQueryOrFrag || prefixIsIpOrLocal || prefixHasUserPass);
+                        }
+                        else if (prefixHasUserPass)
+                        {
+                            bool hasUrlQuery = (s[cut] == '/' && hasQueryOrFrag) ||
+                                               ((s[cut] == '?' || s[cut] == '#') && s[(cut + 1)..lastAt].Contains('='));
+                            preservePasswordCut = !hasUrlQuery;
+                        }
                     }
                 }
             }
@@ -141,7 +191,7 @@ public static partial class TableImport
         if (host.Length == 0) return false;
         if (Ipv4.IsMatch(host))
             return host.Split('.').All(o => int.TryParse(o, NumberStyles.None, CultureInfo.InvariantCulture, out var v) && v <= 255);
-        return host.Contains(':') && IPAddress.TryParse(host, out var ip) && ip.AddressFamily == AddressFamily.InterNetworkV6;
+        return host.Contains(':') && ImportMerge.IsValidIpv6WithOptionalZone(host);
     }
 
     /// <summary>주소처럼 보이는 칸: IP, 점이 있는 호스트명, localhost, 또는 user@ · :포트 · scheme:// 가 붙은 형태</summary>

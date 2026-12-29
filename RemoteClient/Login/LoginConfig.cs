@@ -70,6 +70,22 @@ public sealed class LoginConfig
         text.Split(new[] { ',', ';', '\n', '\r', ' ' }, StringSplitOptions.RemoveEmptyEntries)
             .Select(s => s.Trim()).Where(s => s.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
 
+    internal static bool IsMicrosoftMultiTenant(string? tenant)
+    {
+        var t = (tenant ?? "").Trim();
+        return t.Length == 0
+            || t.Equals("organizations", StringComparison.OrdinalIgnoreCase)
+            || t.Equals("common", StringComparison.OrdinalIgnoreCase)
+            || t.Equals("consumers", StringComparison.OrdinalIgnoreCase)
+            || t.Equals(DeviceFlow.MicrosoftConsumerTenant, StringComparison.OrdinalIgnoreCase);
+    }
+
+    internal static bool HasInvalidSegment(string value) =>
+        value is "." or ".." || value.Contains('/') || value.Contains('\\');
+
+    private static bool IsValidDomainRule(string rule) =>
+        rule.Length >= 4 && rule[1] != '.' && rule[1..].Contains('.') && !rule.EndsWith('.') && !rule.Contains("..", StringComparison.Ordinal);
+
     /// <summary>
     /// 허용 계정 목록과 비교 (대소문자 무시). "@domain" 항목은 그 도메인의 이메일 전체.
     /// GitHub Organization 멤버 여부는 호출하는 쪽에서 따로 확인해 orgMember 로 넘긴다.
@@ -83,6 +99,8 @@ public sealed class LoginConfig
             if (a.Length == 0) continue;
             if (a.StartsWith('@'))
             {
+                if (!IsValidDomainRule(a)) continue;
+                if (Provider == LoginProviderKind.Microsoft && IsMicrosoftMultiTenant(Tenant)) continue;
                 // 도메인 전체 허용은 그 도메인을 조직이 관리하는 계정만 (Google hd 클레임 · Microsoft 회사/학교 테넌트).
                 // 회사 이메일로 만든 개인 Google·Microsoft 계정이 들어오지 못하게
                 if (who.DomainVerified && who.Account.Contains('@') && who.Account.EndsWith(a, StringComparison.OrdinalIgnoreCase)) return true;
@@ -98,13 +116,21 @@ public sealed class LoginConfig
         if (Provider == LoginProviderKind.None) return null;
         if (ClientId.Trim().Length == 0) return L.T("Client ID 를 넣으세요.");
         if (Provider == LoginProviderKind.Google && ClientSecret.Length == 0) return L.T("Google 은 Client Secret 도 필요합니다 (\"TV 및 입력 제한 기기\" 유형 클라이언트).");
-        if (Provider == LoginProviderKind.Microsoft && Tenant.Trim().Length == 0) return L.T("Microsoft 테넌트를 넣으세요 (회사 계정이면 organizations).");
-        if (Provider == LoginProviderKind.Microsoft && AllowedAccounts.Any(a => a.Trim().StartsWith('@')))
+        if (Provider == LoginProviderKind.Microsoft)
         {
             var t = Tenant.Trim();
-            if (t.Length == 0 || t.Equals("organizations", StringComparison.OrdinalIgnoreCase) || t.Equals("common", StringComparison.OrdinalIgnoreCase))
-                return L.T("Microsoft 에서 @도메인 허용 규칙을 쓰려면 organizations·common 대신 해당 조직의 Tenant ID 또는 도메인을 입력하세요.");
+            if (t.Length == 0 || HasInvalidSegment(t)) return L.T("Microsoft 테넌트를 넣으세요 (회사 계정이면 organizations).");
         }
+        if (Provider == LoginProviderKind.GitHub && GitHubOrg.Trim().Length > 0 && HasInvalidSegment(GitHubOrg.Trim()))
+            return L.T("허용할 계정을 하나 이상 넣으세요 (또는 GitHub Organization).");
+        foreach (var raw in AllowedAccounts)
+        {
+            var a = raw.Trim();
+            if (a.StartsWith('@') && !IsValidDomainRule(a))
+                return L.T("허용할 계정을 하나 이상 넣으세요.");
+        }
+        if (Provider == LoginProviderKind.Microsoft && AllowedAccounts.Any(a => a.Trim().StartsWith('@')) && IsMicrosoftMultiTenant(Tenant))
+            return L.T("Microsoft 에서 @도메인 허용 규칙을 쓰려면 organizations·common 대신 해당 조직의 Tenant ID 또는 도메인을 입력하세요.");
         if (AllowedAccounts.Count == 0 && (Provider != LoginProviderKind.GitHub || GitHubOrg.Trim().Length == 0))
             return Provider == LoginProviderKind.GitHub ? L.T("허용할 계정을 하나 이상 넣으세요 (또는 GitHub Organization).") : L.T("허용할 계정을 하나 이상 넣으세요.");
         if (RememberHours is < 0 or > 24 * 30) return L.T("로그인 유지 시간은 0 ~ 720 시간입니다.");

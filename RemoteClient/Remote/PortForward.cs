@@ -27,7 +27,7 @@ public sealed class PortForwardRule
     public PortForwardRule Clone() => (PortForwardRule)MemberwiseClone();
 
     /// <summary>같은 규칙인지 비교하는 키 (이름·켜기 여부 제외)</summary>
-    [JsonIgnore] public string Key => $"{LocalPort}|{TargetHost.ToLowerInvariant()}|{TargetPort}";
+    [JsonIgnore] public string Key => $"{LocalPort}|{PortForwards.NormalizeHost(TargetHost).ToLowerInvariant()}|{TargetPort}";
 }
 
 /// <summary>포워딩 규칙 검증·표시 (화면과 무관한 순수 함수 — PortForwardTests)</summary>
@@ -75,7 +75,8 @@ public static class PortForwards
     public static string NormalizeHost(string? host)
     {
         var h = (host ?? "").Trim();
-        if (h.Length > 2 && h[0] == '[' && h[^1] == ']') h = h[1..^1];
+        if (h.Length > 2 && h[0] == '[' && h[^1] == ']' && !h[1..^1].Contains('[') && !h[1..^1].Contains(']'))
+            h = h[1..^1].Trim();
         return h;
     }
 
@@ -129,8 +130,11 @@ public static class PortForwards
     public static string LocalAddress(int port) => $"{BindAddress}:{port.ToString(CultureInfo.InvariantCulture)}";
 
     /// <summary>대상 쪽 주소 "db:5432" (IPv6 는 [ ] 로 감쌈)</summary>
-    public static string TargetAddress(string host, int port) =>
-        (host.Contains(':') ? $"[{host}]" : host) + ":" + port.ToString(CultureInfo.InvariantCulture);
+    public static string TargetAddress(string host, int port)
+    {
+        var h = NormalizeHost(host);
+        return (h.Contains(':') ? $"[{h}]" : h) + ":" + port.ToString(CultureInfo.InvariantCulture);
+    }
 
     /// <summary>"127.0.0.1:15432 → db:5432" (화면·감사 로그·MCP 결과에 같은 모양)</summary>
     public static string Describe(PortForwardRule r) => Arrow(LocalAddress(r.LocalPort), TargetAddress(r.TargetHost, r.TargetPort));

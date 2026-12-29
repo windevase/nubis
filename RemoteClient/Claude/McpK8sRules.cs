@@ -318,15 +318,36 @@ internal static class McpK8sRules
         return t.Trim('"', '\'').Trim();
     }
 
+    private static bool IsHttpSchemeAtColon(string t, int colonIdx) =>
+        (colonIdx >= 4 && t.AsSpan(colonIdx - 4, 4).Equals("http", StringComparison.OrdinalIgnoreCase) &&
+            (colonIdx == 4 || !char.IsAsciiLetterOrDigit(t[colonIdx - 5]))) ||
+        (colonIdx >= 5 && t.AsSpan(colonIdx - 5, 5).Equals("https", StringComparison.OrdinalIgnoreCase) &&
+            (colonIdx == 5 || !char.IsAsciiLetterOrDigit(t[colonIdx - 6])));
+
+    private static bool HasUnsafeSegment(string seg)
+    {
+        var t = UnquoteToken(seg);
+        if (IsUncDeviceOrFileUrl(t)) return true;
+        if (!t.StartsWith("http://", StringComparison.OrdinalIgnoreCase) &&
+            !t.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+        {
+            for (var idx = t.IndexOf(':'); idx >= 0; idx = t.IndexOf(':', idx + 1))
+            {
+                if (idx == 0 || (idx == 1 && char.IsAsciiLetter(t[0]) && t.Length >= 3 && t[2] is '\\' or '/') || IsHttpSchemeAtColon(t, idx)) continue;   // Windows 드라이브 문자(C:\) 및 http(s):// 는 허용
+                var afterColon = UnquoteToken(t[(idx + 1)..]);
+                if (IsUncDeviceOrFileUrl(afterColon)) return true;
+            }
+        }
+        return false;
+    }
+
     private static bool HasUnsafePathToken(string v)
     {
         var t = UnquoteToken(v);
-        if (IsUncDeviceOrFileUrl(t)) return true;
-        var eq = t.IndexOf('=');
-        if (eq >= 0)
+        if (HasUnsafeSegment(t)) return true;
+        for (var eq = t.IndexOf('='); eq >= 0; eq = t.IndexOf('=', eq + 1))
         {
-            var afterEq = UnquoteToken(t[(eq + 1)..]);
-            if (IsUncDeviceOrFileUrl(afterEq)) return true;
+            if (HasUnsafeSegment(t[(eq + 1)..])) return true;
         }
         return false;
     }
@@ -334,9 +355,19 @@ internal static class McpK8sRules
     private static bool HasUnsafeEnvValue(string v)
     {
         if (HasUnsafePathToken(v)) return true;
-        if (v.Contains(';'))
-            foreach (var part in v.Split(';', StringSplitOptions.RemoveEmptyEntries))
-                if (HasUnsafePathToken(part)) return true;
+        foreach (var part in v.Split(new[] { ';', ',', ' ', '\t', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+            if (HasUnsafePathToken(part)) return true;
+        return false;
+    }
+
+    private static bool IsUnsafeNonQualifiedCommandPath(string raw)
+    {
+        var t = UnquoteToken(raw);
+        if (t.Length == 0) return false;
+        if (t.StartsWith('~')) return true;
+        if (t[0] is '\\' or '/') return !Path.IsPathFullyQualified(t);
+        if (t.Length >= 2 && char.IsAsciiLetter(t[0]) && t[1] == ':')
+            return !Path.IsPathFullyQualified(t);
         return false;
     }
 
@@ -358,6 +389,8 @@ internal static class McpK8sRules
             }
             if (IsUncDeviceOrFileUrl(UnquoteToken(e.Command)) || IsUncDeviceOrFileUrl(UnquoteToken(resolvedCmd)))
                 return L.F("exec 명령이 네트워크 경로(UNC)·장치 경로·file:// 입니다. 읽지 않습니다.");
+            if (IsUnsafeNonQualifiedCommandPath(e.Command))
+                return L.T("exec 명령 경로를 해석할 수 없습니다. 읽지 않습니다.");
             foreach (var arg in e.Args)
                 if (HasUnsafeEnvValue(arg))
                     return L.F("exec 인자가 네트워크 경로(UNC)·장치 경로·file:// 입니다. 읽지 않습니다.");
@@ -385,6 +418,8 @@ internal static class McpK8sRules
                 {
                     if (k is not YamlScalarNode { Value: { } key } || v is not YamlScalarNode { Value: { } rawVal }) continue;
                     if (HasUnsafeEnvValue(rawVal) ||
+                        (key == "cmd-path" && (IsUnsafeNonQualifiedCommandPath(rawVal) ||
+                            (Kubeconfig.IsPathLikeCommand(UnquoteToken(rawVal)) && !Path.IsPathFullyQualified(UnquoteToken(rawVal))))) ||
                         (key == "cmd-args" && rawVal.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Any(HasUnsafeEnvValue)))
                         return L.F("auth-provider 설정 {0} 의 값이 네트워크 경로(UNC)·장치 경로·file:// 입니다. 읽지 않습니다.", OneLine(key));
                 }

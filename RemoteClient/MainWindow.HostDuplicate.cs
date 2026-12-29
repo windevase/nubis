@@ -38,14 +38,20 @@ public partial class MainWindow
     /// 클라우드 호스트(의 사본)를 직접 관리하는 호스트로 바꾼다. 프로필이 없어지므로 원본이 실제로 쓰던 계정을 호스트에 옮긴다.
     /// 옮기지 못한 것이 있으면 편집 패널에 보여 줄 안내를 돌려준다.
     /// </summary>
-    private string? DetachFromCloud(HostEntry copy)
+    private string? DetachFromCloud(HostEntry copy) =>
+        DetachFromCloudCore(copy, _profiles.FirstOrDefault(p => p.Id == copy.CloudProfileId));
+
+    internal static string? DetachFromCloudCore(HostEntry copy, CloudProfile? profile)
     {
-        var profile = _profiles.FirstOrDefault(p => p.Id == copy.CloudProfileId);
         var (vaultId, source) = copy.ResolveVault(profile);
         string? note = null;
         var v = VaultStore.Get(vaultId);
         if (vaultId != null && (source == "host" || !BulkEdit.HasOwnCredentials(copy)))
+        {
             copy.VaultId = vaultId;   // 원본도 그 Vault 계정으로 로그인 — 복사본에 직접 지정 (프로필이 없어지므로)
+            if (string.IsNullOrWhiteSpace(v?.Username) && string.IsNullOrWhiteSpace(copy.Username))
+                copy.Username = profile?.DefaultUsername ?? "";
+        }
         else if (v != null && source == "default")
         {
             // 설정의 기본 Vault 계정: 프로필이 없어져도 복사본에 그대로 적용된다 — 비밀번호를 옮겨 적으면
@@ -67,8 +73,9 @@ public partial class MainWindow
         }
         else
         {
-            if (string.IsNullOrEmpty(copy.Username)) copy.Username = profile?.DefaultUsername ?? "";
-            if (string.IsNullOrEmpty(copy.ProtectedPassword)) copy.ProtectedPassword = profile?.ProtectedDefaultPassword;
+            var hasOwnAuth = copy.VaultId != null || (copy.Protocol == Protocol.Ssh && copy.HasKey);
+            if (string.IsNullOrWhiteSpace(copy.Username)) copy.Username = profile?.DefaultUsername ?? "";
+            if (!hasOwnAuth && string.IsNullOrEmpty(copy.ProtectedPassword)) copy.ProtectedPassword = profile?.ProtectedDefaultPassword;
         }
         // 그룹은 비어 있을 때만 프로필 이름으로 — 편집 패널에서 적은 그룹(지워진 클라우드 호스트를 다시 추가할 때)을 덮어쓰지 않게
         if (string.IsNullOrWhiteSpace(copy.Group)) copy.Group = profile?.GroupName ?? "";

@@ -316,7 +316,7 @@ public static partial class Kubeconfig
         var user = Named(root, "users", userName) is { } ui ? Map(ui, "user") : null;
         var kind = AuthOfUser(user);
         var cmd = user != null && Map(user, "exec") is { } exec ? Str(exec, "command") : null;
-        if (cmd != null && baseDir != null && IsRelativeWithSeparator(cmd)) cmd = Path.GetFullPath(Path.Combine(baseDir, cmd));
+        if (cmd != null && baseDir != null && IsRelativeWithSeparator(cmd)) cmd = Path.GetFullPath(Path.Combine(baseDir, cmd.Trim()));
         return (kind, cmd);
     }
 
@@ -513,20 +513,37 @@ public static partial class Kubeconfig
     /// </summary>
     private static void ResolveExecCommand(YamlMappingNode user, string? baseDir, bool required)
     {
-        if (Map(user, "exec") is not { } exec || Get(exec, "command") is not YamlScalarNode { Value: { } cmd } || !IsRelativeWithSeparator(cmd)) return;
-        if (baseDir == null)
+        if (Map(user, "exec") is not { } exec || Get(exec, "command") is not YamlScalarNode { Value: { } cmd }) return;
+        if (IsRelativeWithSeparator(cmd))
         {
-            if (required) throw new FormatException(L.F("붙여 넣은 kubeconfig 의 exec 명령이 상대 경로입니다: '{0}'. 파일로 가져오거나 절대 경로로 바꿔 주세요.", cmd));
+            if (baseDir == null)
+            {
+                if (required) throw new FormatException(L.F("붙여 넣은 kubeconfig 의 exec 명령이 상대 경로입니다: '{0}'. 파일로 가져오거나 절대 경로로 바꿔 주세요.", cmd));
+                return;
+            }
+            var resolved = Path.GetFullPath(Path.Combine(baseDir, cmd.Trim()));
+            if (required && !Path.IsPathFullyQualified(resolved))
+                throw new FormatException(L.T("드라이브·루트 기준 상대 경로(C:x · \\x)는 읽지 않습니다. 전체 경로로 적어 주세요."));
+            var copy = CopyMap(exec);
+            copy.Children[new YamlScalarNode("command")] = Q(resolved);
+            user.Children[new YamlScalarNode("exec")] = copy;
             return;
         }
-        var copy = CopyMap(exec);
-        copy.Children[new YamlScalarNode("command")] = Q(Path.GetFullPath(Path.Combine(baseDir, cmd)));
-        user.Children[new YamlScalarNode("exec")] = copy;
+        var t = cmd.Trim();
+        if (required && IsPathLikeCommand(t) && !Path.IsPathFullyQualified(t))
+            throw new FormatException(L.T("드라이브·루트 기준 상대 경로(C:x · \\x)는 읽지 않습니다. 전체 경로로 적어 주세요."));
     }
 
     /// <summary>"bin/plugin", ".\x.exe" 처럼 경로 구분자가 든 상대 경로인지 (그냥 "aws" 는 PATH 에서 찾는 명령)</summary>
-    internal static bool IsRelativeWithSeparator(string cmd) =>
-        (cmd.Contains('/') || cmd.Contains('\\')) && !Path.IsPathRooted(cmd) && !cmd.StartsWith('~');
+    internal static bool IsRelativeWithSeparator(string cmd)
+    {
+        var t = cmd.Trim();
+        return (t.Contains('/') || t.Contains('\\')) && !Path.IsPathRooted(t) && !t.StartsWith('~');
+    }
+
+    /// <summary>경로 문자(:, /, \)를 포함하거나 ~ 로 시작하는 명령인지 (맨 이름 "aws" 는 false)</summary>
+    internal static bool IsPathLikeCommand(string cmd) =>
+        cmd.StartsWith('~') || cmd.IndexOfAny(new[] { ':', '/', '\\' }) >= 0;
 
     /// <summary>
     /// ~ 를 홈 폴더로 풀고 상대 경로면 baseDir 기준으로. 상대 경로인데 baseDir 이 없으면 null.
@@ -588,6 +605,12 @@ public static partial class Kubeconfig
     private static void InlineAuthProviderCa(YamlMappingNode user, string? baseDir, IReadOnlyCollection<string>? allowedDirs = null)
     {
         if (Map(user, "auth-provider") is not { } ap || Map(ap, "config") is not { } cfg) return;
+        if (Str(cfg, "cmd-path") is { } cmdPath)
+        {
+            var t = cmdPath.Trim();
+            if (IsPathLikeCommand(t) && !Path.IsPathFullyQualified(t))
+                throw new FormatException(L.T("드라이브·루트 기준 상대 경로(C:x · \\x)는 읽지 않습니다. 전체 경로로 적어 주세요."));
+        }
         if (Get(cfg, "idp-certificate-authority") is not { } fileNode) return;
         var newCfg = new YamlMappingNode();
         foreach (var (k, v) in cfg.Children)
@@ -757,7 +780,30 @@ public static class KubeconfigImport
                     return L.F("인증 파일 '{0}' 을(를) 읽지 않습니다: {1}", r.Path, why);
         }
         // exec 환경 변수의 UNC·장치 경로·file:// · 확인 창에서 잘리는 긴 인자 — 가져오는 순간 보이지 않는 곳으로 접속하거나 확인 창이 일부만 보이게 하지 않는다
-        return McpK8sRules.ExecBlocked(doc, context, baseDir: baseDir);
+        if (McpK8sRules.ExecBlocked(doc, context, baseDir: baseDir) is { } execWhy) return execWhy;
+        string? execCmd;
+        try { execCmd = Kubeconfig.ContextAuth(doc, context, baseDir).Command; }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return L.T("exec 명령 경로를 해석할 수 없습니다. 읽지 않습니다.");
+        }
+        if (execCmd != null)
+        {
+            var t = execCmd.Trim();
+            if (Kubeconfig.IsPathLikeCommand(t) && !Path.IsPathFullyQualified(t))
+                return L.T("드라이브·루트 기준 상대 경로(C:x · \\x)는 읽지 않습니다. 전체 경로로 적어 주세요.");
+        }
+        if (Kubeconfig.AuthProviderOf(doc, context) is { } ap)
+        {
+            foreach (var (key, val) in ap.Config)
+            {
+                if (key != "cmd-path" || val == null) continue;
+                var t = val.Trim();
+                if (Kubeconfig.IsPathLikeCommand(t) && !Path.IsPathFullyQualified(t))
+                    return L.T("드라이브·루트 기준 상대 경로(C:x · \\x)는 읽지 않습니다. 전체 경로로 적어 주세요.");
+            }
+        }
+        return null;
     }
 
     /// <summary>context 하나를 독립 kubeconfig 를 가진 클러스터로 (인증 파일을 읽어 넣는다). 읽지 못하면 FormatException</summary>

@@ -543,6 +543,7 @@ public static class KubectlArgs
         if (t.StartsWith(@"\??\", StringComparison.Ordinal) || t.StartsWith("/??/", StringComparison.Ordinal)) return true; // \??\ NT device path
         if (t.Length >= 2 && t[1] == ':' && (t.Length == 2 || !Sep(t[2]))) return true;             // C: · C:상대
         if (t.IndexOf(':', Math.Min(2, t.Length)) >= 0) return true;                                // file:stream
+        if (t.IndexOfAny(new[] { '*', '?', '[', ']' }) >= 0) return true;                            // Go filepath.Glob 메타문자
         string full;
         try { full = Path.GetFullPath(t, Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)); }
         catch { return true; }
@@ -676,8 +677,7 @@ public static class Kubectl
         {
             try
             {
-                var d = dir.Trim().Trim('"').Trim();
-                if (d.Length == 0 || !Path.IsPathFullyQualified(d) || McpImport.IsUncLike(d) || McpHelpers.IsDevicePathPrefix(d) || d.StartsWith("file:", StringComparison.OrdinalIgnoreCase))
+                if (!McpHelpers.IsSafeExecutableSearchDir(dir, out var d))
                     continue;
                 var p = Path.Combine(d, "kubectl.exe");
                 if (File.Exists(p)) return p;
@@ -738,8 +738,7 @@ public static class Kubectl
         var exts = Path.HasExtension(command) ? new[] { "" } : CommandExts;
         foreach (var dir in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(';', StringSplitOptions.RemoveEmptyEntries))
         {
-            var d = dir.Trim().Trim('"').Trim();
-            if (d.Length == 0 || !Path.IsPathFullyQualified(d) || McpImport.IsUncLike(d) || McpHelpers.IsDevicePathPrefix(d) || d.StartsWith("file:", StringComparison.OrdinalIgnoreCase)) continue;
+            if (!McpHelpers.IsSafeExecutableSearchDir(dir, out var d)) continue;
             foreach (var ext in exts)
             {
                 try { if (File.Exists(Path.Combine(d, command + ext))) return true; }

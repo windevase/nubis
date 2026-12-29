@@ -109,16 +109,12 @@ public sealed partial class SshSessionView : UserControl, ISessionView
         _term.Input += OnInput;
         _term.CwdChanged += (cwd, host) =>
         {
+            if (_status != SessionStatus.Connected) return;
             // 터미널 안에서 ssh 로 다른 서버에 들어가면 그 서버의 OSC 7 이 온다 — 이 서버의 경로가 아니므로 따라가지 않는다
-            if (host.Length > 0)
-            {
-                _osc7Host ??= host;
-                if (!string.Equals(host, _osc7Host, StringComparison.OrdinalIgnoreCase))
-                {
-                    _osc7ForeignHost = true;
-                    return;
-                }
-            }
+            var foreign = _osc7ForeignHost;
+            var accepted = AcceptOsc7(host, ref _osc7Host, ref foreign);
+            _osc7ForeignHost = foreign;
+            if (!accepted) return;
             _lastCwd = cwd;
             if (SettingsStore.Current.SftpFollowTerminal && _sftp is { IsVisible: true }) _ = _sftp.FollowAsync(cwd);
         };
@@ -134,6 +130,23 @@ public sealed partial class SshSessionView : UserControl, ISessionView
             else _term.HideReconnect();
         };
         _term.ReconnectRequested += () => { if (_status == SessionStatus.Disconnected) Reconnect(); };
+    }
+
+    /// <summary>OSC 7 수신 시 신뢰 여부 판정 및 상태 갱신. 이 세션의 경로로 받아들여도 되면 true</summary>
+    internal static bool AcceptOsc7(string host, ref string? osc7Host, ref bool osc7ForeignHost)
+    {
+        if (osc7ForeignHost) return false;
+        if (host.Length > 0)
+        {
+            osc7Host ??= host;
+            if (!string.Equals(host, osc7Host, StringComparison.OrdinalIgnoreCase))
+            {
+                osc7ForeignHost = true;
+                return false;
+            }
+            return true;
+        }
+        return osc7Host == null;
     }
 
     private void OnInput(string d)

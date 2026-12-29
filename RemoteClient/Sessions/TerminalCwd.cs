@@ -32,6 +32,8 @@ public static class TerminalCwd
         var name = last.Groups["d"].Value;
         if (name == "~") return home;
         if (name == "/") return "/";
+        if (name.StartsWith("~/")) return Combine(home, name, home);
+        if (name.StartsWith('/')) return Combine("/", name, home);
         // 이름이 지금 폴더와 같으면 그대로 — 이미 옮긴 뒤 같은 화면을 다시 읽어 cd 를 한 번 더 적용하지 않게
         // (같은 이름의 하위 폴더로 cd 한 경우는 놓친다)
         if (current != null && Leaf(current) == name) return current;
@@ -120,13 +122,21 @@ public static class TerminalCwd
         var path = arg.StartsWith("~/") ? home.TrimEnd('/') + arg[1..]
                  : arg.StartsWith('/') ? arg
                  : current.TrimEnd('/') + "/" + arg;
+        var tildeRoot = path == "~" || path.StartsWith("~/");
         var parts = new List<string>();
-        foreach (var s in path.Split('/'))
+        var rawParts = tildeRoot ? (path.Length > 2 ? path[2..] : "").Split('/') : path.Split('/');
+        foreach (var s in rawParts)
         {
             if (s.Length == 0 || s == ".") continue;
-            if (s == "..") { if (parts.Count > 0) parts.RemoveAt(parts.Count - 1); continue; }
+            if (s == "..")
+            {
+                if (parts.Count > 0) parts.RemoveAt(parts.Count - 1);
+                else if (tildeRoot) return null;
+                continue;
+            }
             parts.Add(s);
         }
+        if (tildeRoot) return parts.Count == 0 ? "~" : "~/" + string.Join("/", parts);
         return "/" + string.Join("/", parts);
     }
 

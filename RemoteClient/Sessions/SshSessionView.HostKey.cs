@@ -47,17 +47,12 @@ public sealed partial class SshSessionView
 
         // 일치·불일치는 Nubis 가 처음 보는 서버일 때만 참고 — ssh 로 이미 신뢰한 키면 묻지 않고, 다른 키면 바뀐 키처럼 경고.
         // Nubis 가 아는 서버는 저장된 값(또는 거부 기록) 기준으로 판단한다
-        if (known != null) openSsh = OpenSshKnownHosts.Verdict.Unknown;
-        if (openSsh == OpenSshKnownHosts.Verdict.Match)
-        {
-            KnownHostStore.Set(key, fp);
-            _term.Info(L.F("OpenSSH known_hosts 에서 신뢰한 호스트키: {0} {1}", key, fp));
-            return HostKeyDecision.Trusted;
-        }
+        if (known != null && (!KnownHostStore.IsRejected(known) || openSsh == OpenSshKnownHosts.Verdict.Match))
+            openSsh = OpenSshKnownHosts.Verdict.Unknown;
 
-        // 이 주소로는 처음이지만 같은 서버의 다른 주소(사설·공인 IP)에 저장된 키가 있으면 그 값과 비교한다
-        // (사설 IP 로 신뢰한 서버에 공인 IP 로 재시도할 때 다른 키를 처음 보는 서버처럼 자동 신뢰하지 않게)
-        var sibling = known == null && openSsh == OpenSshKnownHosts.Verdict.Unknown
+        // 이 주소로는 처음이지만 같은 서버의 다른 주소(사설·공인 IP)에 저장된 키가 있으면 OpenSSH 보다 먼저 비교한다
+        // (사설 IP 로 신뢰한 서버에 공인 IP 로 재시도할 때 다른 키를 처음 보는 서버처럼 자동 신뢰하거나 OpenSSH 로 덮지 않게)
+        var sibling = known == null
             ? SshAuth.CheckSiblingKeys(h, fp, originalAddresses) : (SshAuth.SiblingVerdict.Unknown, null, null);
         if (sibling.Verdict == SshAuth.SiblingVerdict.Match)
         {
@@ -71,8 +66,24 @@ public sealed partial class SshSessionView
         {
             known = sibling.Known;          // 아래에서 "바뀐 키" 경고로 묻는다
             knownFrom = $"{key} ← {sibling.Id}";
+            openSsh = OpenSshKnownHosts.Verdict.Unknown;
         }
-        if (sibling.Verdict == SshAuth.SiblingVerdict.Rejected) known = KnownHostStore.RejectedMark(fp);   // 전에 거부한 키 — 다시 묻는다
+        else if (sibling.Verdict == SshAuth.SiblingVerdict.Rejected)
+        {
+            known = KnownHostStore.RejectedMark(fp);   // 전에 거부한 키 — 다시 묻는다
+            if (openSsh == OpenSshKnownHosts.Verdict.Match) openSsh = OpenSshKnownHosts.Verdict.Unknown;
+        }
+        else if (sibling.Verdict == SshAuth.SiblingVerdict.OtherType)
+        {
+            openSsh = OpenSshKnownHosts.Verdict.Unknown;
+        }
+
+        if (known == null && sibling.Verdict == SshAuth.SiblingVerdict.Unknown && openSsh == OpenSshKnownHosts.Verdict.Match)
+        {
+            KnownHostStore.Set(key, fp);
+            _term.Info(L.F("OpenSSH known_hosts 에서 신뢰한 호스트키: {0} {1}", key, fp));
+            return HostKeyDecision.Trusted;
+        }
 
         // 다른 주소에 신뢰한 키가 있는데 형식만 다름 · OpenSSH known_hosts 에 다른 형식의 키가 있음 — 같은 서버인지 확인할 수 없으므로 설정(SshHostKeyPrompt)과 무관하게 항상 묻는다
         var openSshOtherType = openSsh == OpenSshKnownHosts.Verdict.OtherType;

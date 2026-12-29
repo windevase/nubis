@@ -26,6 +26,7 @@ public static partial class ReadOnlyCommands
         "startinfo", "environment", "password", "secret", "token", "credential", "privatekey", "connectionstring",
         "apikey", "accesskey", "secretkey", "processmodel", "virtualdirector",
         "scriptcontents", "scriptblock", "definition",   // Get-Command 로 가져온 스크립트(.ps1)·함수의 본문 (ExternalScript.ScriptContents · FunctionInfo.ScriptBlock · Definition)
+        "exportedfunctions", "exportedcommands", "exportedworkflows", "exportedvariables", "nestedmodules", "requiredmodules", "onremove", "sessionstate", "privatedata",
     };
 
     /// <summary>
@@ -520,16 +521,20 @@ public static partial class ReadOnlyCommands
     /// </summary>
     private static bool PsProjectedBefore(List<List<PsTok>> pipeline, List<string?> cmdlets, int k)
     {
-        for (var j = k - 1; j >= 1; j--)
+        var projected = false;
+        var wrappedRaw = false;
+        for (var j = 1; j < k; j++)
         {
             var c = cmdlets[j];
             if (c == null) return false;
             if (c is "Where-Object" or "Sort-Object" or "Get-Unique") continue;
-            if (c is "Measure-Object" or "Get-Member") return true;
+            if (c is "Measure-Object" or "Get-Member") { projected = true; wrappedRaw = false; continue; }
+            if (c == "Group-Object") { if (!projected) wrappedRaw = true; projected = false; continue; }
             if (c != "Select-Object") return false;
-            return PsSelectExplicit(pipeline[j].Where(t => t.Kind != PsKind.Redir).Skip(1).ToList());
+            if (wrappedRaw || !PsSelectExplicit(pipeline[j].Where(t => t.Kind != PsKind.Redir).Skip(1).ToList())) return false;
+            projected = true;
         }
-        return false;
+        return projected;
     }
 
     /// <summary>Select-Object 가 속성 이름을 명시했는가: -Property · 위치 인자로 이름 하나 이상, 와일드카드(* ?) 없음, -ExpandProperty · -InputObject · 알 수 없거나 모호한 매개변수 없음</summary>

@@ -17,7 +17,7 @@ index 947139f..51872b1 100644
              try
              {
                  sftpSession.Connect();
-@@ -2656,11 +2664,38 @@ private ISftpSession CreateAndConnectToSftpSession()
+@@ -2656,11 +2664,43 @@ private ISftpSession CreateAndConnectToSftpSession()
              }
              catch
              {
@@ -27,6 +27,11 @@ index 947139f..51872b1 100644
              }
 +            finally
 +            {
++                if (SftpServerPreamble is { Length: > 0 })
++                {
++                    System.Security.Cryptography.CryptographicOperations.ZeroMemory(SftpServerPreamble);
++                }
++
 +                SftpServerPreamble = null;
 +            }
          }

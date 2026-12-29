@@ -101,6 +101,26 @@ jobs:
             dist/*.zip
             publish/Nubis.exe
 
+      - name: 최신 릴리스 여부 확인
+        id: vercheck
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $curVer = [version]($env:GITHUB_REF_NAME.Substring(1))
+          $rawTags = gh release list --limit 1000 --json tagName --jq '.[].tagName'
+          if ($LASTEXITCODE -ne 0) { throw "gh release list 실패" }
+          $isLatest = $true
+          foreach ($t in $rawTags) {
+            if ($t -match '^v\d+\.\d+\.\d+$' -and [version]($t.Substring(1)) -gt $curVer) {
+              $isLatest = $false
+              break
+            }
+          }
+          $out = if ($isLatest) { 'true' } else { 'false' }
+          "is_latest=$out" >> $env:GITHUB_OUTPUT
+          "현재 태그 $env:GITHUB_REF_NAME -> is_latest=$out"
+
       - name: 릴리스 (v* 태그)
         # 서드파티 액션이라 태그가 아닌 커밋 SHA 로 고정 (v3.1.0). 올릴 때는 SHA 와 주석을 함께 바꾼다
         uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3.1.0
@@ -109,6 +129,7 @@ jobs:
             dist/*.zip
             dist/SHA256SUMS.txt
           generate_release_notes: true
+          make_latest: ${{ steps.vercheck.outputs.is_latest }}
 
       # 키 값은 출력하지 않고 존재 여부만 outputs 로 넘긴다 (키는 이 스텝과 검사 스텝에만 주입 — 잡 전체 env 에 두지 않는다)
       - name: VirusTotal 키 확인
@@ -154,16 +175,18 @@ jobs:
           }
 
       - name: 이전 릴리스 정리 (v* 태그 — 설명은 남기고 다운로드 파일만 최신 릴리스에)
+        if: steps.vercheck.outputs.is_latest == 'true'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           # 이전 릴리스는 지우지 않는다 — 릴리스 설명이 이 저장소의 변경 기록이다. 첨부 파일(zip · SHA256SUMS)만 지워
           # 예전 버전을 받아 쓰지 않게 하고, 설명 맨 위에 최신 릴리스 안내를 한 번 넣는다 (체크섬 · VirusTotal 링크는 해시 주소라 그대로 열린다)
+          $curVer = [version]($env:GITHUB_REF_NAME.Substring(1))
           $note = "> ⬇️ Downloads are on the [latest release](https://github.com/$($env:GITHUB_REPOSITORY)/releases/latest). · 다운로드 파일은 [최신 릴리스](https://github.com/$($env:GITHUB_REPOSITORY)/releases/latest)에 있습니다."
           $rawTags = gh release list --limit 1000 --json tagName --jq '.[].tagName'
           if ($LASTEXITCODE -ne 0) { throw "gh release list 실패" }
-          $tags = $rawTags | Where-Object { $_ -and $_ -ne $env:GITHUB_REF_NAME }
+          $tags = $rawTags | Where-Object { $_ -and $_ -match '^v\d+\.\d+\.\d+$' -and [version]($_.Substring(1)) -lt $curVer }
           foreach ($t in $tags) {
             $assets = gh release view $t --json assets --jq '.assets[].name'
             if ($LASTEXITCODE -ne 0) { throw "gh release view assets 실패: $t" }

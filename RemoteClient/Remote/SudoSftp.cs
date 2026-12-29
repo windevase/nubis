@@ -50,7 +50,7 @@ public static class SudoSftp
     public static string HomeCommand(string user) => HomeCommand(user, HomeTag);
 
     internal static string HomeCommand(string user, string tag) =>
-        $"h=$(getent passwd {Quote(user)} | cut -d: -f6) && printf '\\n{tag}%s\\n' \"$h\"";
+        $"/bin/sh -c {Quote($"h=$(getent passwd {Quote(user)} | cut -d: -f6) && printf '\\n{tag}%s\\n' \"$h\"")}";
 
     public static string ServerCommand(string server, string user, bool withPassword) =>
         withPassword ? $"sudo -k -S -p '' -u {Quote(user)} {Quote(server)}" : $"sudo -n -u {Quote(user)} {Quote(server)}";

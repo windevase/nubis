@@ -61,11 +61,43 @@ public partial class ImportHostsDialog
         var trimmed = dir?.Trim();
         if (string.IsNullOrEmpty(trimmed) || McpImport.IsUncLike(trimmed) || McpHelpers.IsDevicePathPrefix(trimmed))
             return fallback;
-        try { return Directory.Exists(trimmed) ? trimmed : fallback; }
-        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or IOException or UnauthorizedAccessException)
+        try
+        {
+            var full = Path.GetFullPath(trimmed);
+            if (McpImport.IsUncLike(full) || McpHelpers.IsDevicePathPrefix(full)) return fallback;
+            if (Path.GetPathRoot(full) is not { Length: > 0 } root) return fallback;
+            if (new DriveInfo(root).DriveType is not (DriveType.Fixed or DriveType.Ram or DriveType.Removable))
+                return fallback;
+            if (HasReparsePointSegment(root, full)) return fallback;
+            if (!Directory.Exists(full)) return fallback;
+            if (McpImport.IsUncLike(McpHelpers.FinalPath(full))) return fallback;
+            return full;
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or IOException or UnauthorizedAccessException or PathTooLongException)
         {
             return fallback;
         }
+    }
+
+    private static bool HasReparsePointSegment(string root, string full)
+    {
+        var current = root;
+        if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0) return true;
+        var rest = full[root.Length..];
+        var start = 0;
+        while (start < rest.Length)
+        {
+            var sep = rest.IndexOfAny(['\\', '/'], start);
+            var end = sep >= 0 ? sep : rest.Length;
+            if (end > start)
+            {
+                current = Path.Combine(current, rest[start..end]);
+                if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0) return true;
+            }
+            if (sep < 0) break;
+            start = sep + 1;
+        }
+        return false;
     }
 
     private void LoadRdp(IReadOnlyList<string> files)

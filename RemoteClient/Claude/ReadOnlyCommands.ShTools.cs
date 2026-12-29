@@ -145,13 +145,49 @@ public static partial class ReadOnlyCommands
         val.Split(new[] { ',', ' ', '\t', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)
            .Any(p => p.Split(new[] { '=', ':' }, 2)[0].Trim().Equals("env", StringComparison.OrdinalIgnoreCase));
 
+    private static readonly Regex PsNumericListRx = new(@"^[0-9,\s]+$", RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
+    private static bool PsCouldParseAsBsdEnv(string word, bool allowArgOpts = true, string? nextArg = null)
+    {
+        var sawEnv = false;
+        for (var idx = 0; idx < word.Length; idx++)
+        {
+            var ch = word[idx];
+            if (ch is 'e' or 'E') { sawEnv = true; continue; }
+            if ("aAcfghHjlLmMnrsSTuvVwxXZ-".IndexOf(ch) >= 0) continue;
+            if (ch is 'o' or 'O')
+            {
+                var rest = word[(idx + 1)..];
+                if (rest.Length == 0) return sawEnv || (nextArg != null && PsFormatHasEnv(nextArg));
+                return sawEnv || PsFormatHasEnv(rest);
+            }
+            if (ch is 'p' or 'q')
+            {
+                var rest = word[(idx + 1)..];
+                return allowArgOpts && sawEnv && (rest.Length == 0 || rest.All(c => char.IsAsciiDigit(c) || c == ','));
+            }
+            if (char.IsAsciiDigit(ch))
+                return sawEnv && word[idx..].All(c => char.IsAsciiDigit(c) || c == ',');
+            if (ch is 't' or 'U' or 'k' or 'N')
+                return allowArgOpts && sawEnv;
+            return false;
+        }
+        return sawEnv;
+    }
+
     /// <summary>
     /// ps: 환경 변수는 BSD 형식 e (ps e · auxe · ps a ue · ps ax we · ps -A ue · ps x wwe — 값을 받는 옵션의 값이 아닌 '-' 없는 글자 묶음 어디에든)와
-    /// -o/-O/--format 의 environ · env 로 나온다. 값을 받는 옵션(-C -u -p …)의 값은 건너뛴다
+    /// -o/-O/--format 의 environ · env 로 나온다. 값을 받는 옵션(-C -u -p …)의 값은 건너뛴다.
+    /// procps-ng try_bsd: 폴백(예: ps -auxe · ps -axe · ps -ue · ps -u e · ps -e x)과 비표준 문자(예: ps auxe- · ps e-)도 거부한다
     /// </summary>
     private static bool ShPsOk(List<string> a)
     {
         if (a.Count > 0 && Regex.IsMatch(a[0], @"^[A-Za-z0-9]*[eE][A-Za-z0-9]*$")) return false;
+        var hasDashE = false;
+        var hasBsdOpt = false;
+        var hasUnixSelection = false;
+        var hasUnixFormatMod = false;
+        var hasCustomFormat = false;
         for (var i = 0; i < a.Count; i++)
         {
             var x = a[i];
@@ -159,29 +195,67 @@ public static partial class ReadOnlyCommands
             {
                 var eq = x.IndexOf('=');
                 var name = eq < 0 ? x[2..] : x[2..eq];
-                if (LongPrefix(x, "format") && PsFormatHasEnv(eq >= 0 ? x[(eq + 1)..] : At(a, i + 1))) return false;
-                if (eq < 0 && PsLongValue.Contains(name)) i++;   // --user root (값은 BSD 글자 묶음이 아니다)
+                if (LongPrefix(x, "format"))
+                {
+                    hasCustomFormat = true;
+                    if (PsFormatHasEnv(eq >= 0 ? x[(eq + 1)..] : At(a, i + 1))) return false;
+                }
+                if (name is "user" or "User" or "group" or "Group" or "pid" or "ppid" or "tty" or "sid")
+                    hasUnixSelection = true;
+                if (eq < 0 && PsLongValue.Contains(name))
+                {
+                    if (i + 1 >= a.Count) return false;
+                    i++;   // --user root (값은 BSD 글자 묶음이 아니다)
+                }
                 continue;
             }
             if (IsShortOpt(x))
             {
                 for (var k = 1; k < x.Length; k++)
                 {
-                    if (x[k] == 'E') return false;
-                    if ("CgGpqstuUoO".IndexOf(x[k]) < 0) continue;
-                    var val = k + 1 < x.Length ? x[(k + 1)..] : (i + 1 < a.Count ? a[++i] : "");
-                    if (x[k] is 'o' or 'O' && PsFormatHasEnv(val)) return false;
+                    var c = x[k];
+                    if (c == 'e') { hasDashE = true; continue; }
+                    if ("fFlyjcMZ".IndexOf(c) >= 0) { hasUnixFormatMod = true; continue; }
+                    if ("AadHTLPmw".IndexOf(c) >= 0) continue;
+                    if ("CgGpqstuUoO".IndexOf(c) < 0) return false;
+                    var attached = k + 1 < x.Length;
+                    if (!attached && i + 1 >= a.Count) return false;
+                    var val = attached ? x[(k + 1)..] : a[++i];
+                    if (val.Length == 0) return false;
+                    if (c is 'p' or 'q' or 's')
+                    {
+                        hasUnixSelection = true;
+                        if (!PsNumericListRx.IsMatch(val)) return false;
+                    }
+                    else if (c is 'o' or 'O')
+                    {
+                        hasCustomFormat = true;
+                        if (PsFormatHasEnv(val)) return false;
+                    }
+                    else if (c is 'u' or 'U' or 'g' or 'G' or 't' or 'C')
+                    {
+                        hasUnixSelection = true;
+                        var nextArg = i + 1 < a.Count ? a[i + 1] : null;
+                        if (PsCouldParseAsBsdEnv(val, c != 'C', nextArg) || (attached && PsCouldParseAsBsdEnv(x[1..], c != 'C', nextArg))) return false;
+                    }
                     break;
                 }
                 continue;
             }
             // '-' 없는 인자: BSD 글자 묶음(e 포함 거부) · BSD o/O 형식 · 번호 목록
+            if (!x.All(c => char.IsAsciiLetterOrDigit(c) || c == ',')) return false;
+            var isNumeric = x.Length > 0 && x.All(c => char.IsAsciiDigit(c) || c == ',');
+            if (!isNumeric) hasBsdOpt = true;
             if (Regex.IsMatch(x, @"^[A-Za-z0-9]*[eE][A-Za-z0-9]*$") || PsFormatHasEnv(x)) return false;
             var oi = x.IndexOfAny(new[] { 'o', 'O' });
-            if (oi >= 0 && x[..oi].All(char.IsAsciiLetterOrDigit) &&
-                (x[..oi].IndexOfAny(new[] { 'e', 'E' }) >= 0 || PsFormatHasEnv(x[(oi + 1)..])))
-                return false;
+            if (oi >= 0 && x[..oi].All(char.IsAsciiLetterOrDigit))
+            {
+                if (x[..oi].IndexOfAny(new[] { 'e', 'E' }) >= 0) return false;
+                var fmt = oi == x.Length - 1 ? (i + 1 < a.Count ? a[++i] : "") : x[(oi + 1)..];
+                if (PsFormatHasEnv(fmt)) return false;
+            }
         }
+        if (hasDashE && (hasBsdOpt || hasUnixSelection || (hasUnixFormatMod && hasCustomFormat))) return false;
         return true;
     }
 
