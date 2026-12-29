@@ -44,6 +44,59 @@ public static class OpenSshKnownHosts
         catch { return Verdict.Unknown; }   // 읽을 수 없으면 참고하지 않는다
     }
 
+    internal static Verdict Check(HostEntry h, byte[] keyBlob, IEnumerable<string?>? originalAddresses = null)
+    {
+        var path = FilePath ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".ssh", "known_hosts");
+        try
+        {
+            if (!File.Exists(path)) return Verdict.Unknown;
+            return Check(File.ReadAllLines(path), h, keyBlob, originalAddresses);
+        }
+        catch { return Verdict.Unknown; }   // 읽을 수 없으면 참고하지 않는다
+    }
+
+    internal static Verdict Check(IReadOnlyCollection<string> lines, HostEntry h, byte[] keyBlob, IEnumerable<string?>? originalAddresses = null)
+    {
+        var self = Check(lines, h.Address, h.Port, keyBlob);
+        if (self == Verdict.Revoked) return Verdict.Revoked;
+
+        var selfCanon = SshAuth.CanonicalHost(h.Address);
+        var seen = new HashSet<(string RawLower, string Canon)> { ((h.Address ?? "").Trim().ToLowerInvariant(), selfCanon) };
+        var siblings = new List<(string Raw, string Canon)>();
+        var candidates = new List<string?> { h.OriginalAddress, h.PrivateIp, h.PublicIp };
+        if (originalAddresses != null) candidates.AddRange(originalAddresses);
+        foreach (var a in candidates)
+        {
+            if (string.IsNullOrWhiteSpace(a)) continue;
+            var raw = a.Trim();
+            var canon = SshAuth.CanonicalHost(raw);
+            if (canon.Length == 0 || !seen.Add((raw.ToLowerInvariant(), canon))) continue;
+            siblings.Add((raw, canon));
+        }
+
+        var bestSibling = Verdict.Unknown;
+        foreach (var s in siblings)
+        {
+            var v = Check(lines, s.Raw, h.Port, keyBlob);
+            if (v == Verdict.Revoked) return Verdict.Revoked;
+            var stored = KnownHostStore.Get($"{s.Canon}:{h.Port}");
+            if (stored != null && stored != KnownHostStore.UnavailableMark &&
+                (!KnownHostStore.IsRejected(stored) || v == Verdict.Match))
+                continue;
+            if (SiblingRank(v) > SiblingRank(bestSibling)) bestSibling = v;
+        }
+
+        return self != Verdict.Unknown ? self : bestSibling;
+    }
+
+    private static int SiblingRank(Verdict v) => v switch
+    {
+        Verdict.Mismatch => 3,
+        Verdict.Match => 2,
+        Verdict.OtherType => 1,
+        _ => 0,
+    };
+
     public static Verdict Check(IEnumerable<string> lines, string host, int port, byte[] keyBlob)
     {
         var t = (host ?? "").Trim();
@@ -60,7 +113,7 @@ public static class OpenSshKnownHosts
             var parts = Regex.Split(line, @"\s+");
             var marker = parts[0].StartsWith('@') ? parts[0] : null;
             var f = marker == null ? parts : parts.Skip(1).ToArray();
-            if (f.Length < 3 || marker == "@cert-authority") continue;
+            if (f.Length < 3 || marker is not (null or "@revoked") || f[0].StartsWith('@')) continue;
             if (!HostsMatch(f[0], token)) continue;
             byte[] blob;
             try { blob = Convert.FromBase64String(f[2]); }

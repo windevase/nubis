@@ -71,22 +71,17 @@ public static partial class AnsibleInventoryImport
     }
 
     /// <summary>기본 변수 파일 차단 규칙: UNC · \??\ 장치 경로 · UNC 로 이어지는 심볼릭 링크 거부</summary>
-    private static Func<string, string?> DefaultBlockPath(string? baseDir) => path =>
+    internal static Func<string, string?> DefaultBlockPath(string? baseDir) => path =>
     {
         var t = (path ?? "").Trim();
-        if (t.StartsWith(@"\??\", StringComparison.Ordinal) || t.StartsWith("/??/", StringComparison.Ordinal))
+        if (IsNonUncDevicePrefix(t))
             return L.T("네트워크·장치 경로는 따라 읽지 않습니다.");
         if (McpImport.IsUncLike(t))
         {
             var allowed = false;
-            if (!string.IsNullOrEmpty(baseDir) && McpImport.IsUncLike(baseDir))
+            if (!string.IsNullOrEmpty(baseDir) && McpImport.IsUncLike(baseDir) && !IsNonUncDevicePrefix(baseDir))
             {
-                try
-                {
-                    var bFull = Path.GetFullPath(baseDir).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
-                    var tFull = Path.GetFullPath(t);
-                    allowed = tFull.StartsWith(bFull, StringComparison.OrdinalIgnoreCase);
-                }
+                try { allowed = IsSameOrUnder(Path.GetFullPath(t), Path.GetFullPath(baseDir)); }
                 catch { allowed = false; }
             }
             if (!allowed) return L.T("네트워크·장치 경로는 따라 읽지 않습니다.");
@@ -94,12 +89,54 @@ public static partial class AnsibleInventoryImport
         try
         {
             var full = Path.GetFullPath(t);
-            if (McpImport.IsUncLike(McpHelpers.FinalPath(full)))
-                return L.T("네트워크 경로로 이어지는 링크는 읽지 않습니다.");
+            if (IsNonUncDevicePrefix(full))
+                return L.T("네트워크·장치 경로는 따라 읽지 않습니다.");
+            if (McpImport.IsUncLike(full))
+            {
+                var allowed = false;
+                if (!string.IsNullOrEmpty(baseDir) && McpImport.IsUncLike(baseDir) && !IsNonUncDevicePrefix(baseDir))
+                {
+                    try { allowed = IsSameOrUnder(full, Path.GetFullPath(baseDir)); }
+                    catch { allowed = false; }
+                }
+                if (!allowed) return L.T("네트워크·장치 경로는 따라 읽지 않습니다.");
+            }
+            var final = McpHelpers.FinalPath(full);
+            if (IsNonUncDevicePrefix(final))
+                return L.T("네트워크·장치 경로는 따라 읽지 않습니다.");
+            if (McpImport.IsUncLike(final))
+            {
+                var allowed = false;
+                if (!string.IsNullOrEmpty(baseDir) && McpImport.IsUncLike(baseDir) && !IsNonUncDevicePrefix(baseDir))
+                {
+                    try
+                    {
+                        var bFull = Path.GetFullPath(baseDir);
+                        allowed = IsSameOrUnder(final, bFull) || IsSameOrUnder(final, McpHelpers.FinalPath(bFull));
+                    }
+                    catch { allowed = false; }
+                }
+                if (!allowed) return L.T("네트워크 경로로 이어지는 링크는 읽지 않습니다.");
+            }
         }
         catch { }
         return null;
     };
+
+    private static bool IsNonUncDevicePrefix(string s)
+    {
+        static bool Sep(char c) => c is '\\' or '/';
+        return s.Length >= 4 && Sep(s[3]) &&
+               (Sep(s[0]) && Sep(s[1]) && s[2] is '?' or '.' || Sep(s[0]) && s[1] == '?' && s[2] == '?');
+    }
+
+    private static bool IsSameOrUnder(string candidate, string root)
+    {
+        var c = candidate.TrimEnd('\\', '/');
+        var r = root.TrimEnd('\\', '/');
+        return r.Length > 0 && (c.Equals(r, StringComparison.OrdinalIgnoreCase)
+            || c.StartsWith(r + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase));
+    }
 
     /// <summary>
     /// INI / YAML 을 자동 판별해 파싱한다. varsDir 를 주면 그 폴더의 group_vars/ · host_vars/ 를 읽는다.

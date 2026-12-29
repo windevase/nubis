@@ -471,6 +471,7 @@ public static partial class AnsibleInventoryImport
             var byAddress = new Dictionary<string, ImportedHost>(StringComparer.Ordinal);
             foreach (var x in result.Hosts)
             {
+                if (x.Protocol != Protocol.Ssh) continue;
                 byName.TryAdd(x.Name, x);
                 byAddress.TryAdd(x.Address, x);
             }

@@ -289,6 +289,76 @@
     }
   }
 
+  // 테마 팔레트 RGB 캐시 (위장된 저대비 URL 필터용)
+  const ANSI_KEYS = [
+    'black', 'red', 'green', 'yellow', 'blue', 'magenta', 'cyan', 'white',
+    'brightBlack', 'brightRed', 'brightGreen', 'brightYellow', 'brightBlue', 'brightMagenta', 'brightCyan', 'brightWhite'
+  ];
+  function parseHexRgb(hex, fallback) {
+    if (typeof hex !== 'string') return fallback;
+    const m = hex.trim().match(/^#([0-9a-f]{3}|[0-9a-f]{6})$/i);
+    if (!m) return fallback;
+    let h = m[1];
+    if (h.length === 3) h = h[0] + h[0] + h[1] + h[1] + h[2] + h[2];
+    const n = parseInt(h, 16);
+    return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+  }
+  function buildThemeRgb(t) {
+    const fg = parseHexRgb(t && t.foreground, [230, 232, 240]);
+    const bg = parseHexRgb(t && t.background, [22, 25, 37]);
+    const ansi = ANSI_KEYS.map(k => parseHexRgb(t && t[k], fg));
+    return { fg, bg, ansi };
+  }
+  let themeRgb = buildThemeRgb(term.options.theme);
+  function paletteRgb(idx) {
+    if (idx < 16) return themeRgb.ansi[idx] || themeRgb.fg;
+    if (idx < 232) {
+      const c = idx - 16;
+      const levels = [0, 95, 135, 175, 215, 255];
+      return [levels[Math.floor(c / 36)], levels[Math.floor((c % 36) / 6)], levels[c % 6]];
+    }
+    const v = 8 + 10 * (idx - 232);
+    return [v, v, v];
+  }
+  function unpackRgb(val) {
+    return [(val >> 16) & 255, (val >> 8) & 255, val & 255];
+  }
+  function relLuminance(rgb) {
+    const lin = c => {
+      const s = c / 255;
+      return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+    };
+    return 0.2126 * lin(rgb[0]) + 0.7152 * lin(rgb[1]) + 0.0722 * lin(rgb[2]);
+  }
+  function isLowContrastCell(cell) {
+    let fgMode = cell.isFgDefault() ? 0 : cell.isFgPalette() ? 1 : cell.isFgRGB() ? 2 : 0;
+    let fgVal = fgMode === 0 ? 0 : cell.getFgColor();
+    let bgMode = cell.isBgDefault() ? 0 : cell.isBgPalette() ? 1 : cell.isBgRGB() ? 2 : 0;
+    let bgVal = bgMode === 0 ? 0 : cell.getBgColor();
+    const inv = !!cell.isInverse();
+    if (inv) {
+      const tm = fgMode, tv = fgVal;
+      fgMode = bgMode; fgVal = bgVal;
+      bgMode = tm; bgVal = tv;
+    }
+    if (fgMode === 1 && fgVal < 8 && cell.isBold() && term.options.drawBoldTextInBrightColors !== false) {
+      fgVal += 8;
+    }
+    let fg = fgMode === 0 ? (inv ? themeRgb.bg : themeRgb.fg) : fgMode === 1 ? paletteRgb(fgVal) : unpackRgb(fgVal);
+    const bg = bgMode === 0 ? (inv ? themeRgb.fg : themeRgb.bg) : bgMode === 1 ? paletteRgb(bgVal) : unpackRgb(bgVal);
+    if (cell.isDim()) {
+      fg = [
+        Math.round((fg[0] + bg[0]) * 0.5),
+        Math.round((fg[1] + bg[1]) * 0.5),
+        Math.round((fg[2] + bg[2]) * 0.5)
+      ];
+    }
+    const lf = relLuminance(fg);
+    const lb = relLuminance(bg);
+    const ratio = (Math.max(lf, lb) + 0.05) / (Math.min(lf, lb) + 0.05);
+    return ratio < 1.8;
+  }
+
   // 버퍼 y 줄이 속한 논리 줄(접힌 줄을 이은 것): 글자와 글자별 칸 위치 [x, y, 폭]
   // 숨김 속성(SGR 8) 칸은 공백으로 본다 — 보이지 않는 글자로 주소 뒤를 바꿔치지 못하게
   function logicalLine(y0) {
@@ -307,10 +377,7 @@
         line.getCell(x, cell);
         const w = cell.getWidth();
         if (w === 0) continue;   // 넓은 글자의 뒤 칸
-        const camouflaged = (term.options.minimumContrastRatio === 1) &&
-          !cell.isFgDefault() && !cell.isBgDefault() &&
-          cell.getFgColorMode() === cell.getBgColorMode() &&
-          cell.getFgColor() === cell.getBgColor();
+        const camouflaged = (term.options.minimumContrastRatio === 1) && isLowContrastCell(cell);
         const ch = (cell.isInvisible() || camouflaged) ? ' ' : (cell.getChars() || ' ');
         for (let k = 0; k < ch.length; k++) pos.push(x, y, w);
         text += ch;
@@ -703,6 +770,7 @@
   // 테마/글꼴 적용. minimumContrastRatio 로 배경과 대비가 낮은 글자색(밝은 테마의 흰 글자 등)을 자동 보정
   function applySettings(s) {
     term.options.theme = s.theme;
+    themeRgb = buildThemeRgb(s.theme);
     baseFontSize = s.fontSize;
     if (typeof s.zoom === 'number') zoom = Math.max(-6, Math.min(24, s.zoom));
     term.options.fontSize = Math.max(6, s.fontSize + zoom);
@@ -775,7 +843,10 @@
         break;
       case 'unwatch': stopWatch(); break;
       // 앱이 이미 걸렀지만 한 번 더: 탭·CR·LF 외 C0, DEL, C1 제어 문자 제거 (bracketed paste 탈출 방지)
-      case 'paste': term.paste(String(m.d).replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/g, '')); break;
+      case 'paste':
+        if (m.requireBp && !(term.modes && term.modes.bracketedPasteMode)) { post({ t: 'paste', bp: false }); break; }
+        term.paste(String(m.d).replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/g, ''));
+        break;
       case 'focus': term.focus(); break;
       case 'setzoom': setZoom(Number(m.z) || 0); break;
       case 'settings': applySettings(m); break;

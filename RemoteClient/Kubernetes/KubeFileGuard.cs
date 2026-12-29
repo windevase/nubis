@@ -41,7 +41,7 @@ public static class KubeFileGuard
         if (HasEnvNotation(raw) || HasEnvNotation(path))
             return L.T("환경 변수 표기(%X% · $X)가 든 경로는 읽지 않습니다. 실제 경로로 바꿔 주세요.");
         var tPath = path.Trim();
-        if (tPath.StartsWith(@"\??\", StringComparison.Ordinal) || tPath.StartsWith("/??/", StringComparison.Ordinal))
+        if (McpImport.IsUncLike(tPath) || McpHelpers.IsDevicePathPrefix(tPath))
             return L.T("네트워크 경로(UNC)·장치 경로의 인증 파일은 읽지 않습니다.");
         var sshDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".ssh");
         // UNC·장치 경로 · 상대 경로 · 데이터 폴더 · ~/.ssh — MCP 가져오기와 같은 기본 검사 (여는 순간 접속이 일어나지 않게 FinalPath 보다 먼저)
@@ -49,7 +49,11 @@ public static class KubeFileGuard
         string full;
         try { full = Path.GetFullPath(tPath); }
         catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { return L.T("잘못된 경로입니다."); }
+        if (McpImport.IsUncLike(full) || McpHelpers.IsDevicePathPrefix(full))
+            return L.T("네트워크 경로(UNC)·장치 경로의 인증 파일은 읽지 않습니다.");
         var final = McpHelpers.FinalPath(full);
+        if (McpImport.IsUncLike(final) || McpHelpers.IsDevicePathPrefix(final))
+            return L.T("네트워크 경로(UNC)·장치 경로의 인증 파일은 읽지 않습니다.");
         var isTokenFile = field == "tokenFile";
         var reason = SegmentReason(full, isTokenFile) ?? (final.Equals(full, StringComparison.OrdinalIgnoreCase) ? null : SegmentReason(final, isTokenFile));
         if (reason != null) return reason;
@@ -295,6 +299,7 @@ public static class KubeFileGuard
         "상대 경로 인증 파일은 kubeconfig 파일 위치를 알 때만 읽습니다." => L.T("상대 경로 인증 파일은 kubeconfig 파일 위치를 알 때만 읽습니다."),
         "잘못된 경로입니다." => L.T("잘못된 경로입니다."),
         "네트워크 경로(UNC)의 인증 파일은 읽지 않습니다." => L.T("네트워크 경로(UNC)의 인증 파일은 읽지 않습니다."),
+        "네트워크 경로(UNC)·장치 경로로 이어지는 링크는 읽지 않습니다." => L.T("네트워크 경로(UNC)·장치 경로로 이어지는 링크는 읽지 않습니다."),
         "네트워크 경로로 이어지는 링크는 읽지 않습니다." => L.T("네트워크 경로로 이어지는 링크는 읽지 않습니다."),
         "Nubis 데이터 폴더(계정·Vault·설정)의 파일은 인증 파일로 읽지 않습니다." => L.T("Nubis 데이터 폴더(계정·Vault·설정)의 파일은 인증 파일로 읽지 않습니다."),
         "Nubis 임시 폴더(편집·전송 중인 파일)의 파일은 인증 파일로 읽지 않습니다." => L.T("Nubis 임시 폴더(편집·전송 중인 파일)의 파일은 인증 파일로 읽지 않습니다."),

@@ -37,7 +37,7 @@ public sealed partial class SshSessionView
         var known = KnownHostStore.Get(key);
 
         // OpenSSH 의 known_hosts 를 참고 — 폐기(@revoked)된 키는 Nubis 에 저장된 키와 같아도 항상 거부한다
-        var openSsh = OpenSshKnownHosts.Check(h.Address, h.Port, e.HostKey);
+        var openSsh = OpenSshKnownHosts.Check(h, e.HostKey, originalAddresses);
         if (openSsh == OpenSshKnownHosts.Verdict.Revoked)
         {
             _term.Info(L.F("OpenSSH known_hosts 에 폐기(@revoked)된 호스트키라 연결하지 않습니다: {0}", fp), "31");

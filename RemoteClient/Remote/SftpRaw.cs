@@ -35,6 +35,8 @@ public static class SftpRaw
 
     private static readonly MethodInfo? PosixRenameMethod = SessionType?.GetMethod("RequestPosixRename", new[] { typeof(string), typeof(string) });
     private static readonly MethodInfo? LStatMethod = SessionType?.GetMethod("RequestLStat", new[] { typeof(string) });
+    private static readonly MethodInfo? FStatMethod = SessionType?.GetMethod("RequestFStat", new[] { typeof(byte[]) });
+    private static readonly MethodInfo? FSetStatMethod = SessionType?.GetMethod("RequestFSetStat", new[] { typeof(byte[]), typeof(Renci.SshNet.Sftp.SftpFileAttributes) });
     private static readonly MethodInfo? RmDirMethod = SessionType?.GetMethod("RequestRmDir", new[] { typeof(string) });
     private static readonly Type? FileStreamType = typeof(SftpClient).Assembly.GetType("Renci.SshNet.Sftp.SftpFileStream");
     private static readonly MethodInfo? FileStreamOpenMethod =
@@ -71,6 +73,221 @@ public static class SftpRaw
         (SessionProperty?.GetMethod != null || SessionField != null) &&
         OpenAsyncMethod != null && WriteAsyncMethod != null && CloseAsyncMethod != null &&
         OptimalWriteLengthMethod != null && WriteCreateNewFlags != null;
+
+    /// <summary>단일 핸들 기반 교체 업로드(CREAT|EXCL + FSTAT/FSETSTAT + 파이프라인 쓰기)를 쓸 수 있는가</summary>
+    public static bool SwapHandleSupported =>
+        UploadCreateNewSupported &&
+        FStatMethod?.ReturnType == typeof(Renci.SshNet.Sftp.SftpFileAttributes) &&
+        FSetStatMethod != null;
+
+    internal readonly record struct SwapHandleOutcome(bool Created, bool OwnerMatched, SftpPanel.ModeResult ModeResult, uint LostSpecial);
+
+    /// <summary>
+    /// 경로를 REALPATH 로 풀지 않고 SSH_FXP_OPEN(CREAT|EXCL|WRITE) 으로 임시 파일 핸들을 한 번만 연 뒤,
+    /// 같은 핸들로 0600 설정 → 소유자/그룹 확인(필요 시 그룹 맞추기) → 파이프라인 쓰기 → 원본 권한 적용·재확인을 수행한다.
+    /// 파일이 생성되기 전(RequestOpenAsync 실패)에는 <paramref name="onCreated"/> 가 호출되지 않는다.
+    /// </summary>
+    internal static async Task<SwapHandleOutcome> UploadSwapTempAsync(
+        SftpClient client,
+        Func<Stream> open,
+        string tempPath,
+        Renci.SshNet.Sftp.SftpFileAttributes old,
+        Func<int, int, int, int, bool> canSwap,
+        Action<ulong>? onProgress,
+        CancellationToken ct,
+        Action? onCreated = null)
+    {
+        RequireAbsolute(tempPath);
+        ArgumentNullException.ThrowIfNull(client);
+        ArgumentNullException.ThrowIfNull(open);
+        ArgumentNullException.ThrowIfNull(old);
+        ArgumentNullException.ThrowIfNull(canSwap);
+        if (!SwapHandleSupported)
+            throw new NotSupportedException("ISftpSession handle-based swap upload methods are not available in this SSH.NET version.");
+        var session = (SessionProperty?.GetMethod != null ? SessionProperty.GetValue(client) : SessionField!.GetValue(client))
+                      ?? throw new SshConnectionException("Client not connected.");
+
+        byte[]? handle = null;
+        try
+        {
+            Task<byte[]> openTask;
+            try
+            {
+                openTask = (Task<byte[]>)OpenAsyncMethod!.Invoke(session, new object[] { tempPath, WriteCreateNewFlags!, ct })!;
+            }
+            catch (TargetInvocationException ex) when (ex.InnerException != null)
+            {
+                ExceptionDispatchInfo.Capture(ex.InnerException).Throw();
+                throw;
+            }
+            handle = await openTask.ConfigureAwait(false);
+            onCreated?.Invoke();
+
+            // 내용을 쓰기 전에 같은 핸들로 0600 적용 (비권한 비트는 보존)
+            try
+            {
+                var initAttr = InvokeFStat(session, handle);
+                var initMode = ModeOf(initAttr);
+                SetModeOf(initAttr, (initMode & ~SftpPanel.ModeRwxMask) | 0x180u);
+                InvokeFSetStat(session, handle, initAttr);
+            }
+            catch { }
+
+            // 같은 핸들로 소유자·그룹 확인 및 그룹 맞추기
+            bool ownerMatched;
+            try
+            {
+                var a = InvokeFStat(session, handle);
+                if (a.UserId != old.UserId)
+                {
+                    ownerMatched = false;
+                }
+                else
+                {
+                    if (a.GroupId != old.GroupId)
+                    {
+                        try
+                        {
+                            a.GroupId = old.GroupId;
+                            InvokeFSetStat(session, handle, a);
+                        }
+                        catch { }
+                        a = InvokeFStat(session, handle);
+                    }
+                    ownerMatched = canSwap(old.UserId, old.GroupId, a.UserId, a.GroupId);
+                }
+            }
+            catch (SftpException)
+            {
+                ownerMatched = false;
+            }
+            if (!ownerMatched)
+                return new SwapHandleOutcome(Created: true, OwnerMatched: false, ModeResult: SftpPanel.ModeResult.Mismatch, LostSpecial: 0);
+
+            await using (var input = open())
+            {
+                await WriteHandlePipelinedAsync(client, session, handle, input, onProgress, ct).ConfigureAwait(false);
+            }
+
+            // 내용을 다 쓴 뒤 같은 핸들로 원본 권한 적용·재확인
+            SftpPanel.ModeResult modeResult;
+            uint lostSpecial = 0;
+            try
+            {
+                var oldMode = ModeOf(old);
+                var a = InvokeFStat(session, handle);
+                var cur = ModeOf(a);
+                var want = SftpPanel.WantedPermissions(oldMode, cur);
+                if ((want & SftpPanel.ModeAllMask) != (cur & SftpPanel.ModeAllMask))
+                {
+                    try { SetModeOf(a, want); InvokeFSetStat(session, handle, a); }
+                    catch (Exception) when ((want & SftpPanel.ModeSpecialMask) != 0)
+                    {
+                        a = InvokeFStat(session, handle);
+                        SetModeOf(a, want & ~SftpPanel.ModeSpecialMask);
+                        InvokeFSetStat(session, handle, a);
+                    }
+                    a = InvokeFStat(session, handle);
+                }
+                modeResult = SftpPanel.JudgeMode(oldMode, ModeOf(a), out lostSpecial);
+            }
+            catch (Exception)
+            {
+                modeResult = SftpPanel.ModeResult.Mismatch;
+                lostSpecial = 0;
+            }
+            var closing = handle;
+            handle = null;
+            await InvokeCloseAsync(session, closing).ConfigureAwait(false);
+            return new SwapHandleOutcome(Created: true, OwnerMatched: true, ModeResult: modeResult, LostSpecial: lostSpecial);
+        }
+        finally
+        {
+            if (handle != null)
+            {
+                try
+                {
+                    await InvokeCloseAsync(session, handle).ConfigureAwait(false);
+                }
+                catch { }
+            }
+        }
+    }
+
+    private static async Task InvokeCloseAsync(object session, byte[] handle)
+    {
+        Task closeTask;
+        try
+        {
+            closeTask = (Task)CloseAsyncMethod!.Invoke(session, new object[] { handle, CancellationToken.None })!;
+        }
+        catch (TargetInvocationException tie) when (tie.InnerException != null)
+        {
+            ExceptionDispatchInfo.Capture(tie.InnerException).Throw();
+            throw;
+        }
+        await closeTask.ConfigureAwait(false);
+    }
+
+    private static Renci.SshNet.Sftp.SftpFileAttributes InvokeFStat(object session, byte[] handle)
+    {
+        try { return (Renci.SshNet.Sftp.SftpFileAttributes)FStatMethod!.Invoke(session, new object[] { handle })!; }
+        catch (TargetInvocationException ex) when (ex.InnerException != null)
+        {
+            ExceptionDispatchInfo.Capture(ex.InnerException).Throw();
+            throw;
+        }
+    }
+
+    private static void InvokeFSetStat(object session, byte[] handle, Renci.SshNet.Sftp.SftpFileAttributes attributes)
+    {
+        try { FSetStatMethod!.Invoke(session, new object[] { handle, attributes }); }
+        catch (TargetInvocationException ex) when (ex.InnerException != null)
+        {
+            ExceptionDispatchInfo.Capture(ex.InnerException).Throw();
+            throw;
+        }
+    }
+
+    private static async Task WriteHandlePipelinedAsync(
+        SftpClient client,
+        object session,
+        byte[] handle,
+        Stream input,
+        Action<ulong>? onProgress,
+        CancellationToken ct)
+    {
+        uint optimal;
+        try
+        {
+            optimal = (uint)OptimalWriteLengthMethod!.Invoke(session, new object[] { client.BufferSize, handle })!;
+        }
+        catch (TargetInvocationException ex) when (ex.InnerException != null)
+        {
+            ExceptionDispatchInfo.Capture(ex.InnerException).Throw();
+            throw;
+        }
+        var chunkSize = (int)Math.Max(1u, Math.Min(optimal == 0 ? 32768u : optimal, 1024u * 1024u));
+
+        await PipelineWriteAsync(
+            input,
+            chunkSize,
+            MaxConcurrentWrites,
+            (serverOffset, buffer, count, token) =>
+            {
+                try
+                {
+                    return (Task)WriteAsyncMethod!.Invoke(session, new object[] { handle, serverOffset, buffer, 0, count, token })!;
+                }
+                catch (TargetInvocationException ex) when (ex.InnerException != null)
+                {
+                    ExceptionDispatchInfo.Capture(ex.InnerException).Throw();
+                    throw;
+                }
+            },
+            onProgress,
+            ct).ConfigureAwait(false);
+    }
 
     /// <summary>
     /// 경로를 REALPATH 로 풀지 않고 SSH_FXP_OPEN(CREAT|EXCL|WRITE) 으로 새 파일을 연 뒤,
@@ -109,37 +326,10 @@ public static class SftpRaw
             handle = await openTask.ConfigureAwait(false);
             onCreated?.Invoke();
 
-            uint optimal;
-            try
-            {
-                optimal = (uint)OptimalWriteLengthMethod!.Invoke(session, new object[] { client.BufferSize, handle })!;
-            }
-            catch (TargetInvocationException ex) when (ex.InnerException != null)
-            {
-                ExceptionDispatchInfo.Capture(ex.InnerException).Throw();
-                throw;
-            }
-            var chunkSize = (int)Math.Max(1u, Math.Min(optimal == 0 ? 32768u : optimal, 1024u * 1024u));
-
-            var capturedHandle = handle;
-            await PipelineWriteAsync(
-                input,
-                chunkSize,
-                MaxConcurrentWrites,
-                (serverOffset, buffer, count, token) =>
-                {
-                    try
-                    {
-                        return (Task)WriteAsyncMethod!.Invoke(session, new object[] { capturedHandle, serverOffset, buffer, 0, count, token })!;
-                    }
-                    catch (TargetInvocationException ex) when (ex.InnerException != null)
-                    {
-                        ExceptionDispatchInfo.Capture(ex.InnerException).Throw();
-                        throw;
-                    }
-                },
-                onProgress,
-                ct).ConfigureAwait(false);
+            await WriteHandlePipelinedAsync(client, session, handle, input, onProgress, ct).ConfigureAwait(false);
+            var closing = handle;
+            handle = null;
+            await InvokeCloseAsync(session, closing).ConfigureAwait(false);
         }
         finally
         {
@@ -147,7 +337,7 @@ public static class SftpRaw
             {
                 try
                 {
-                    await ((Task)CloseAsyncMethod!.Invoke(session, new object[] { handle, CancellationToken.None })!).ConfigureAwait(false);
+                    await InvokeCloseAsync(session, handle).ConfigureAwait(false);
                 }
                 catch { }
             }

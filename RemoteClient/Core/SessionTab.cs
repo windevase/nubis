@@ -41,6 +41,8 @@ public interface ISessionView
     System.Threading.Tasks.Task<string?> GetTerminalInfoAsync() => System.Threading.Tasks.Task.FromResult<string?>(null);
     /// <summary>화면에 셸 프롬프트가 보이는가 (명령 입력 대기 중). 모르면 false. UI 스레드에서 호출</summary>
     System.Threading.Tasks.Task<bool> IsAtPromptAsync() => System.Threading.Tasks.Task.FromResult(false);
+    /// <summary>로그인 계정과 같은 호스트의 일반 셸 프롬프트에서 읽기 전용 자동 승인을 허용할 수 있는가. 기본 false. UI 스레드에서 호출</summary>
+    System.Threading.Tasks.Task<bool> CanAutoApproveAtPromptAsync() => System.Threading.Tasks.Task.FromResult(false);
 }
 
 public sealed class SessionTab : INotifyPropertyChanged

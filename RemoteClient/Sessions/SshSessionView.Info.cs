@@ -51,4 +51,29 @@ public sealed partial class SshSessionView
         var screen = await _term.ReadPromptScreenAsync(4);
         return TerminalCwd.IsRemoteShellPrompt(screen);
     }
+
+    private static bool IsDevPath(string? p) => p != null && (p == "/dev" || p.StartsWith("/dev/", System.StringComparison.Ordinal));
+
+    /// <summary>읽기 전용 명령 자동 승인용 프롬프트 검사 (로그인 호스트 일치 · sudo 전환 없음 · 외부 OSC 7 없음 · /dev 제외)</summary>
+    internal static bool CanAutoApprovePromptScreen(string screen, string? authUser, string? loginPromptHost,
+        string? sftpRunAs, bool osc7ForeignHost, string? knownCwd)
+    {
+        if (string.IsNullOrEmpty(authUser) || sftpRunAs != null || osc7ForeignHost) return false;
+        if (IsDevPath(knownCwd) || (TerminalCwd.CursorLineHasText(screen) && IsDevPath(TerminalCwd.Resolve(screen, "~", knownCwd ?? "~")))) return false;
+        if (MatchingLoginPromptHost(screen, authUser) is not { } promptHost) return false;
+        return loginPromptHost == null || string.Equals(loginPromptHost, promptHost, System.StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>send_to_terminal 의 읽기 전용 자동 승인 조건 (IsAtPromptAsync 보다 엄격)</summary>
+    public async Task<bool> CanAutoApproveAtPromptAsync()
+    {
+        if (_status != SessionStatus.Connected) return false;
+        var screen = await _term.ReadPromptScreenAsync(4);
+        var home = _sftp is { IsOpen: true } ? _sftp.Home : null;
+        var cwd = _lastCwd ?? (TerminalCwd.CursorLineHasText(screen) ? TerminalCwd.Resolve(screen, home ?? "~", _promptCwd ?? home) : null) ?? _promptCwd;
+        var ok = CanAutoApprovePromptScreen(screen, _authUser, _loginPromptHost, _sftp?.RunAs, _osc7ForeignHost, cwd);
+        if (ok && _loginPromptHost == null && MatchingLoginPromptHost(screen, _authUser) is { } matched)
+            _loginPromptHost = matched;
+        return ok;
+    }
 }

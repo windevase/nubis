@@ -34,6 +34,7 @@ public sealed partial class SshSessionView
         // 앞 셸 출력이 UTF-8 글자 중간에서 끊겼으면 디코더에 남은 바이트가 새 셸 첫 출력을 깨뜨린다
         lock (_decodeLock) _utf8.Reset();
         _osc7Host = null;   // 새 로그인 — 처음 오는 OSC 7 의 호스트를 다시 기억한다
+        _osc7ForeignHost = false;
 
         // 새 연결 시도는 항상 원래(사설) 주소부터 — 지난번에 공인 IP 로 넘어갔어도 VPN 이 돌아왔으면 사설로 붙는다.
         // 공인 IP 재시도(바로 아래 catch 가 예약)일 때만 바꿔 둔 주소를 그대로 쓴다
@@ -59,13 +60,24 @@ public sealed partial class SshSessionView
         }
         // 포워딩 규칙도 저장된 호스트의 최신 값으로 (이 탭에서 바꾼 켜기/끄기·임시 규칙은 유지)
         if (fresh != null) _forwards.SetSavedRules(fresh.PortForwards);
-        if (fresh != null && _host.RefreshCredentialsFrom(fresh))
+        if (fresh != null)
         {
-            _authUser = null;
-            _authPassword = null;
-            _authPasswordIsKeyPassphrase = false;
-            _askCredentials = false;
-            _term.Info(L.T("저장된 계정이 바뀌어 새 값으로 연결합니다."));
+            var (pending, shouldApplyFresh) = ResolveTargetPasswordRefresh(_targetPasswordChange, fresh.Username, fresh.Password);
+            _targetPasswordChange = pending;
+            var effectiveFresh = fresh;
+            if (!shouldApplyFresh && pending is { } tc)
+            {
+                effectiveFresh = fresh.Clone();
+                effectiveFresh.Password = tc.New;
+            }
+            if (_host.RefreshCredentialsFrom(effectiveFresh) && shouldApplyFresh)
+            {
+                _authUser = null;
+                _authPassword = null;
+                _authPasswordIsKeyPassphrase = false;
+                _askCredentials = false;
+                _term.Info(L.T("저장된 계정이 바뀌어 새 값으로 연결합니다."));
+            }
         }
 
         // 이 탭에서 점프 서버 비밀번호를 바꿨는데 저장값이 아직 옛 비밀번호면(저장 안 함 · 빠른 접속 · Vault 저장 확인 대기)
@@ -181,6 +193,42 @@ public sealed partial class SshSessionView
                     try { client.Connect(); }
                     finally { prompter.Detach(client); }
 
+                    // 인증(및 서버 요구 비밀번호 변경)은 셸 생성 전에 이미 확정됨 — 셸이 바로 닫히거나 생성에 실패해도 잃지 않는다
+                    Dispatcher.Invoke(() =>
+                    {
+                        var oldPassword = password;
+                        var newPassword = prompter.NewPassword;
+                        if (newPassword is { } changedPw)
+                        {
+                            // 서버 요구로 비밀번호를 바꿈 — 이 호스트에 저장된 비밀번호를 쓰던 경우면 새 값으로 저장.
+                            // 단 저장된 비밀번호가 SSH 키의 암호로 쓰이던 값이면 덮어쓰지 않는다 (키를 열 수 없게 됨 — 이 탭의 재연결·SFTP 도 키 암호를 그대로 쓴다)
+                            var change = SshAuth.AfterPasswordChange(password, changedPw, buildInfo.PasswordUsedAsKeyPassphrase, _saveCredentials != null, _host.Password, save);
+                            (password, save) = (change.Password, change.Save);
+                            if (!buildInfo.PasswordUsedAsKeyPassphrase && !string.IsNullOrEmpty(oldPassword) && oldPassword != changedPw)
+                                _targetPasswordChange = (user, oldPassword, changedPw);
+                            _term.Info(L.T("비밀번호를 변경했습니다."), "32");
+                            if (change.KeptKeyPassphrase)
+                                _term.Info(L.T("저장된 비밀번호가 SSH 키 암호로 쓰이고 있어 새 서버 비밀번호는 저장하지 않았습니다. 서버 비밀번호를 저장하려면 호스트·Vault 에 키 암호를 따로 저장하세요."), "33");
+                        }
+                        if (!_closed && gen == _gen)
+                        {
+                            _askCredentials = false;
+                            _autoAttempts = 0;
+                            _triedPublic = false;
+                            _authUser = user;
+                            _authPassword = password;
+                            // 서버 요구로 비밀번호를 바꿨으면 새 값은 서버 비밀번호다 (키 암호가 아님). 키 암호로 쓰던 값이면 바뀌지 않고 그대로 키 암호
+                            _authPasswordIsKeyPassphrase = buildInfo.PasswordUsedAsKeyPassphrase;
+                        }
+                        // 로그인에 성공한 계정만 저장 (비밀번호 변경은 탭이 닫혔어도 서버에 이미 반영됐으므로 저장)
+                        if (save && (newPassword != null || (!_closed && gen == _gen)))
+                        {
+                            _host.Username = user;
+                            _host.Password = password;
+                            _saveCredentials?.Invoke(user, password);
+                        }
+                    });
+
                     shell = client.CreateShellStream("xterm-256color", cols, rows, 0, 0, 65536);
                     // 출력은 읽기 스레드가 Read 로 꺼낸다 — ShellStream 은 받은 데이터를 모두 내부 버퍼에 쌓고(DataReceived 를 써도)
                     // Read 로만 비우므로, 이벤트만 쓰면 세션 동안 받은 출력이 전부 메모리에 남는다
@@ -237,9 +285,6 @@ public sealed partial class SshSessionView
             // 연결 직후 서버가 셸을 바로 닫은 경우(nologin, 세션 수 제한 등) 이미 Disconnected 로 바뀌어 있음
             if (!TrySetConnected()) return;
             AttachForwards(gen);
-            _askCredentials = false;
-            _autoAttempts = 0;
-            _triedPublic = false;
             _promptCwd = null;   // 새 셸은 홈 폴더에서 시작
             _lastCwd = null;     // 앞 셸이 OSC 7 로 알려준 폴더는 새 셸과 맞지 않는다 (get_terminal_info 가 옛 값을 보고하지 않게)
             _lastPromptScreen = null;
@@ -248,27 +293,6 @@ public sealed partial class SshSessionView
             // 패널이 sudo 사용자(RunAs)였으면 그 폴더(/root 등)는 로그인 계정으로 못 열 수 있다 — 다시 연결 뒤 홈으로
             var sftpWasRunAs = _sftp?.RunAs != null;
             _sftp?.ResetRunAs();   // 새 셸은 로그인 계정으로 시작
-            if (prompter.NewPassword is { } newPassword)
-            {
-                // 서버 요구로 비밀번호를 바꿈 — 이 호스트에 저장된 비밀번호를 쓰던 경우면 새 값으로 저장.
-                // 단 저장된 비밀번호가 SSH 키의 암호로 쓰이던 값이면 덮어쓰지 않는다 (키를 열 수 없게 됨 — 이 탭의 재연결·SFTP 도 키 암호를 그대로 쓴다)
-                var change = SshAuth.AfterPasswordChange(password, newPassword, buildInfo.PasswordUsedAsKeyPassphrase, _saveCredentials != null, _host.Password, save);
-                (password, save) = (change.Password, change.Save);
-                _term.Info(L.T("비밀번호를 변경했습니다."), "32");
-                if (change.KeptKeyPassphrase)
-                    _term.Info(L.T("저장된 비밀번호가 SSH 키 암호로 쓰이고 있어 새 서버 비밀번호는 저장하지 않았습니다. 서버 비밀번호를 저장하려면 호스트·Vault 에 키 암호를 따로 저장하세요."), "33");
-            }
-            _authUser = user;
-            _authPassword = password;
-            // 서버 요구로 비밀번호를 바꿨으면 새 값은 서버 비밀번호다 (키 암호가 아님). 키 암호로 쓰던 값이면 바뀌지 않고 그대로 키 암호
-            _authPasswordIsKeyPassphrase = buildInfo.PasswordUsedAsKeyPassphrase;
-            // 로그인에 성공한 계정만 저장 (이번 세션에도 반영해 재연결 시 다시 묻지 않음)
-            if (save)
-            {
-                _host.Username = user;
-                _host.Password = password;
-                Dispatcher.Invoke(() => _saveCredentials?.Invoke(user, password));
-            }
             Dispatcher.Invoke(() =>
             {
                 var sftpShown = _sftp != null && _sftp.Visibility == Visibility.Visible;
@@ -420,6 +444,21 @@ public sealed partial class SshSessionView
 
     /// <summary>직전 시도가 기억한 답으로 실패함 — 다음 시도는 기억한 답을 쓰지 않는다</summary>
     private bool _skipRemembered;
+
+    /// <summary>이 탭에서 대상 서버 비밀번호를 바꿈 (사용자명 · 옛 · 새 비밀번호). 저장값이 옛 값이면 다음 연결에 새 값을 쓴다</summary>
+    private (string User, string Old, string New)? _targetPasswordChange;
+
+    /// <summary>
+    /// Reload() 로 받은 최신 계정이 이 탭에서 바꾼 대상 서버 비밀번호의 옛 값과 같으면(저장 대기·미저장·공유 Vault 미갱신)
+    /// 새 비밀번호로 덮어쓰지 않고 탭의 변경값을 유지한다.
+    /// </summary>
+    internal static ((string User, string Old, string New)? Pending, bool ShouldApplyFresh) ResolveTargetPasswordRefresh(
+        (string User, string Old, string New)? pending, string freshUser, string freshPassword)
+    {
+        if (pending is { } tc && freshUser == tc.User && freshPassword == tc.Old)
+            return (tc, false);
+        return (null, true);
+    }
 
     /// <summary>이 탭에서 점프 서버 비밀번호를 바꿈 (점프 서버 Id · 사용자명 · 옛 · 새 비밀번호). 저장값이 옛 값이면 다음 연결에 새 값을 쓴다</summary>
     private (Guid Id, string User, string Old, string New)? _jumpPasswordChange;

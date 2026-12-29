@@ -37,6 +37,12 @@ public static partial class ReadOnlyCommands
         "Get-Process", "Get-Command", "Get-Module", "Get-Website", "Get-IISSite", "Get-WebApplication", "Get-Item",
     };
 
+    /// <summary>1단계 속성만 직렬화·출력해도 비밀(ScriptContents · Definition · 앱 풀 계정 · 공급자 항목)을 노출할 수 있는 원본 cmdlet</summary>
+    private static readonly HashSet<string> PsDepth1UnsafeSources = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Get-Command", "Get-Module", "Get-Website", "Get-IISSite", "Get-WebApplication", "Get-Item",
+    };
+
     /// <summary>password · privatekey 가 들어 있어도 비밀이 아닌 속성 이름 (Get-LocalUser 의 메타데이터 · 인증서 HasPrivateKey 는 개인키 존재 여부일 뿐)</summary>
     private static readonly Regex PsSafePasswordPropRx = new(
         @"password(?:lastset|expires|required|changeabledate|changeable|expired|neverexpires|age)|hasprivatekey",
@@ -66,8 +72,82 @@ public static partial class ReadOnlyCommands
             if (k == 0 && !PsSourceExtraOk(cmdlet, args, out reason)) return false;
             if (k > 0 && !PsSinkPropsOk(cmdlet, src, args, out reason)) return false;
             if (k > 0 && cmdlet is "ConvertTo-Json" or "ConvertTo-Xml" && !PsConvertDeepOk(pipeline, cmdlets, k, args, out reason)) return false;
+            if (k > 0 && src != null && PsDepth1UnsafeSources.Contains(src) && !PsProjectedBefore(pipeline, cmdlets, k))
+            {
+                if (cmdlet is "ConvertTo-Xml" or "ConvertTo-Csv")
+                { reason = $"{src} 결과를 속성 지정 없이 {cmdlet} 로 직렬화할 수 없음"; return false; }
+                if (cmdlet is "Format-List" or "ConvertTo-Html" && !PsExplicitSinkPropsOk(cmdlet, args))
+                { reason = $"{src} 뒤의 {cmdlet} 은 와일드카드 없는 속성 이름을 명시해야 함"; return false; }
+            }
         }
         return true;
+    }
+
+    /// <summary>Format-List · ConvertTo-Html 에 와일드카드 없는 명시적 속성 이름이 하나 이상 주어졌는가</summary>
+    private static bool PsExplicitSinkPropsOk(string cmdlet, List<PsTok> args)
+    {
+        var isHtml = cmdlet.Equals("ConvertTo-Html", StringComparison.OrdinalIgnoreCase);
+        var valueParams = isHtml
+            ? new[] { "property", "body", "head", "title", "as", "cssuri", "cu", "postcontent", "precontent", "erroraction", "warningaction", "informationaction", "ea", "wa", "infa" }
+            : new[] { "property", "groupby", "expand", "erroraction", "warningaction", "informationaction", "ea", "wa", "infa" };
+        var switchParams = isHtml
+            ? new[] { "fragment", "verbose", "debug", "vb", "db" }
+            : new[] { "showerror", "displayerror", "force", "verbose", "debug", "vb", "db" };
+        var rejectedParams = isHtml
+            ? new[] { "inputobject" }
+            : new[] { "view", "inputobject" };
+        var names = valueParams.Concat(switchParams).Concat(rejectedParams).ToArray();
+        var valueSet = valueParams.ToHashSet(StringComparer.Ordinal);
+        var switchSet = switchParams.ToHashSet(StringComparer.Ordinal);
+        var props = 0;
+        bool NameOk(PsTok t) => t.Kind is PsKind.Word or PsKind.Str && t.Text.Length > 0 && t.Text.IndexOfAny(new[] { '*', '?' }) < 0;
+        for (var k = 0; k < args.Count; k++)
+        {
+            var a = args[k];
+            if (a.Kind == PsKind.Comma) continue;
+            if (a.Kind is not (PsKind.Word or PsKind.Str)) return false;
+            if (a.Kind == PsKind.Word && PsParamName(a.Text, out var p))
+            {
+                var m = names.Contains(p) ? p : names.Where(n => n.StartsWith(p, StringComparison.Ordinal)).Take(2).ToList() is { Count: 1 } one ? one[0] : null;
+                if (m == null || (!valueSet.Contains(m) && !switchSet.Contains(m))) return false;
+                if (switchSet.Contains(m))
+                {
+                    if (a.Text.IndexOf(':') >= 0) return false;
+                    continue;
+                }
+                var colon = a.Text.IndexOf(':');
+                var attached = colon >= 0 && colon < a.Text.Length - 1;
+                if (attached)
+                {
+                    if (m == "property") { if (!NameOk(new PsTok { Kind = PsKind.Str, Text = a.Text[(colon + 1)..] })) return false; props++; }
+                }
+                else
+                {
+                    if (k + 1 >= args.Count || args[k + 1].Kind is not (PsKind.Word or PsKind.Str)) return false;
+                    var v = args[++k];
+                    if (v.Kind == PsKind.Word && PsParamName(v.Text, out _)) return false;
+                    if (m == "property") { if (!NameOk(v)) return false; props++; }
+                }
+                if (m == "property")
+                {
+                    while (k + 2 < args.Count && args[k + 1].Kind == PsKind.Comma)
+                    {
+                        if (!NameOk(args[k + 2])) return false;
+                        props++;
+                        k += 2;
+                    }
+                }
+                else
+                {
+                    while (k + 2 < args.Count && args[k + 1].Kind == PsKind.Comma && args[k + 2].Kind is PsKind.Word or PsKind.Str)
+                        k += 2;
+                }
+                continue;
+            }
+            if (!NameOk(a)) return false;
+            props++;
+        }
+        return props > 0;
     }
 
     /// <summary>구간의 cmdlet 정식 이름 (별칭 해석). cmdlet 이 아니면 null</summary>

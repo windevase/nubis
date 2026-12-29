@@ -351,8 +351,9 @@ public static class SshAuth
     {
         var m = serverVersion == null ? Match.Empty : OpenSshVersion.Match(serverVersion);
         if (!m.Success) return Sha1Rsa.Last;
-        var major = int.Parse(m.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture);
-        var minor = int.Parse(m.Groups[2].Value, System.Globalization.CultureInfo.InvariantCulture);
+        if (!int.TryParse(m.Groups[1].Value, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var major) ||
+            !int.TryParse(m.Groups[2].Value, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var minor))
+            return Sha1Rsa.Last;
         var knowsSha2 = major > 7 || (major == 7 && minor >= 2);
         return !knowsSha2 ? Sha1Rsa.First : specifiedKey ? Sha1Rsa.Last : Sha1Rsa.Drop;
     }
@@ -838,7 +839,7 @@ public static class SshAuth
         var fp = Fingerprint(e);
         var known = KnownHostStore.Get(id);
         // OpenSSH known_hosts 참고: 폐기(@revoked)된 키는 Nubis 에 저장된 키와 같아도 항상 거부
-        var openSsh = OpenSshKnownHosts.Check(h.Address, h.Port, e.HostKey);
+        var openSsh = OpenSshKnownHosts.Check(h, e.HostKey, originalAddresses);
         if (openSsh == OpenSshKnownHosts.Verdict.Revoked)
             return L.F("OpenSSH known_hosts 에 폐기(@revoked)된 호스트키입니다 ({0}).", fp);
         if (known == null)

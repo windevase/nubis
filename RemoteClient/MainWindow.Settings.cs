@@ -521,7 +521,7 @@ public partial class MainWindow
         var who = LoginWindow.Test(this, draft, out var orgMember);
         if (who == null) { LoginStatusText.Text = L.T("테스트 로그인에 성공하지 못해 저장하지 않았습니다."); return; }
         // 소유자 = 로그인을 설정한 계정. 소유자가 로그인 방식을 바꾸면 다음 실행 때 프로필을 새 이름으로 옮긴다
-        var firstSetup = draft.OwnerKey.Length == 0;
+        var firstSetup = !Profiles.IsValidKey(draft.OwnerKey);
         if (firstSetup) draft.OwnerKey = who.ProfileKey;
         else if (!string.Equals(draft.OwnerKey, who.ProfileKey, StringComparison.OrdinalIgnoreCase))
         {

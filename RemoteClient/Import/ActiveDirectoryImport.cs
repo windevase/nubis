@@ -268,6 +268,7 @@ public static partial class ActiveDirectoryImport
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return false; }
         catch (SocketException) { return false; }
+        catch (ArgumentException) { return false; }
     }
 
     private static List<Dictionary<string, string?>> Search(LdapConnection conn, string baseDn, string filter, List<string> warnings, CancellationToken ct)

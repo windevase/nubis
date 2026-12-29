@@ -244,6 +244,8 @@ public static class SshExec
         }
     }
 
+    internal static string TunnelTargetAddress(HostEntry h) => h.EffectiveAddress;
+
     private static ExecResult RunOne(HostEntry h, string command, int timeoutSec, CancellationToken ct, AuthOutcome? outcome = null)
     {
         var sw = Stopwatch.StartNew();
@@ -252,9 +254,10 @@ public static class SshExec
             if (string.IsNullOrWhiteSpace(h.Username) || (string.IsNullOrEmpty(h.Password) && !h.HasKey && !SshAuth.HasDefaultKeyFiles()))
                 return new ExecResult(h, false, null, "", "저장된 계정 정보가 없습니다 (호스트 또는 클라우드 프로필 설정에 계정 저장 필요)", sw.ElapsedMilliseconds);
 
-            // 점프 서버(ProxyJump)를 거치면 터널로 사설 주소에만 (비대화형 — 점프 서버가 OTP 를 요구하면 실패)
+            // 점프 서버(ProxyJump)를 거치면 터널로 EffectiveAddress 에만 (비대화형 — 점프 서버가 OTP 를 요구하면 실패)
+            var tunnelAddr = TunnelTargetAddress(h);
             JumpTunnel? tunnel = null;
-            try { tunnel = h.Jump is { } jump ? JumpTunnel.Open(jump, h.Address, h.Port, null, SshAuth.VerifyAcceptNew) : null; }
+            try { tunnel = h.Jump is { } jump ? JumpTunnel.Open(jump, tunnelAddr, h.Port, null, SshAuth.VerifyAcceptNew) : null; }
             catch (JumpTunnelException jex)
             {
                 // 점프 서버의 인증 거부·인증 단계 끊김 — 같은 점프 서버에 같은 계정으로 가는 묶음의 나머지도 같은 실패를 점프 서버에 보내게 되므로 거부로 알린다
@@ -267,7 +270,7 @@ public static class SshExec
             SshClient? client = null;
             var errors = new List<string>();
             string usedAddress = "";
-            foreach (var addr in tunnel != null ? [h.Address] : AddressOrder(h))
+            foreach (var addr in tunnel != null ? [tunnelAddr] : AddressOrder(h))
             {
                 // 취소됐으면 다음 주소로 접속하지 않는다
                 if (ct.IsCancellationRequested) return new ExecResult(h, false, null, "", "취소되어 실행하지 않았습니다.", sw.ElapsedMilliseconds);
@@ -425,8 +428,9 @@ public static class SshExec
             throw new InvalidOperationException("저장된 계정 정보가 없습니다 (호스트·Vault·클라우드 프로필 설정에 계정 저장 필요)");
         var errors = new List<string>();
         // 점프 서버를 거치면 터널을 SFTP 클라이언트가 닫힐 때 함께 닫는다
-        var tunnel = h.Jump is { } jump ? JumpTunnel.Open(jump, h.Address, h.Port, null, SshAuth.VerifyAcceptNew) : null;
-        foreach (var addr in tunnel != null ? [h.Address] : AddressOrder(h))
+        var tunnelAddr = TunnelTargetAddress(h);
+        var tunnel = h.Jump is { } jump ? JumpTunnel.Open(jump, tunnelAddr, h.Port, null, SshAuth.VerifyAcceptNew) : null;
+        foreach (var addr in tunnel != null ? [tunnelAddr] : AddressOrder(h))
         {
             var bannerGen = SshServerOs.ProbeGeneration(h.Id);
             var target = h.Clone();

@@ -728,17 +728,18 @@ public static class Kubectl
 
     private static bool CommandExistsUncached(string command)
     {
-        var exts = Path.HasExtension(command) ? new[] { "" } : CommandExts;
-        // 절대 경로: 그대로 있거나, 확장자가 없으면(C:\tools\kubelogin — 실제 파일은 kubelogin.exe) 같은 확장자로도 찾는다
-        if (Path.IsPathRooted(command))
+        if (command.Contains('/') || command.Contains('\\') || command.Contains(':'))
         {
+            if (!Path.IsPathFullyQualified(command) || McpImport.IsUncLike(command) || McpHelpers.IsDevicePathPrefix(command) || command.StartsWith("file:", StringComparison.OrdinalIgnoreCase))
+                return false;
             try { return File.Exists(command) || (!Path.HasExtension(command) && CommandExts.Any(ext => File.Exists(command + ext))); }
             catch { return false; }
         }
+        var exts = Path.HasExtension(command) ? new[] { "" } : CommandExts;
         foreach (var dir in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(';', StringSplitOptions.RemoveEmptyEntries))
         {
             var d = dir.Trim().Trim('"').Trim();
-            if (d.Length == 0 || McpImport.IsUncLike(d) || McpHelpers.IsDevicePathPrefix(d) || d.StartsWith("file:", StringComparison.OrdinalIgnoreCase)) continue;
+            if (d.Length == 0 || !Path.IsPathFullyQualified(d) || McpImport.IsUncLike(d) || McpHelpers.IsDevicePathPrefix(d) || d.StartsWith("file:", StringComparison.OrdinalIgnoreCase)) continue;
             foreach (var ext in exts)
             {
                 try { if (File.Exists(Path.Combine(d, command + ext))) return true; }
@@ -752,7 +753,9 @@ public static class Kubectl
     /// 클러스터의 kubeconfig (기본 네임스페이스를 반영한 것). 이 값을 보안 임시 파일로 써서 KUBECONFIG 로 넘긴다
     /// </summary>
     public static string EffectiveKubeconfig(K8sCluster c) =>
-        string.IsNullOrWhiteSpace(c.DefaultNamespace) ? c.Kubeconfig : Nubis.Kubeconfig.WithNamespace(c.Kubeconfig, c.ContextName, c.DefaultNamespace.Trim());
+        K8sCluster.ImportedNamespace(c.DefaultNamespace) is { Length: > 0 } ns
+            ? Nubis.Kubeconfig.WithNamespace(c.Kubeconfig, c.ContextName, ns)
+            : c.Kubeconfig;
 
     /// <summary>넘겨 받은 임시 kubeconfig 를 쓸 수 있는가 — 경로가 있고 파일이 아직 있을 때만 (판정만, 테스트용)</summary>
     internal static bool UsableKubeconfig(string? path)

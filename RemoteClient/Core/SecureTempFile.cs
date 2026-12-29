@@ -59,6 +59,12 @@ public sealed class SecureTempFile : IDisposable
         }
     }
 
+    private static bool IsReparsePoint(string path)
+    {
+        try { return (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0; }
+        catch { return false; }
+    }
+
     private static void EnsureDir(string dir)
     {
         var security = new DirectorySecurity();
@@ -66,10 +72,15 @@ public sealed class SecureTempFile : IDisposable
         security.AddAccessRule(new FileSystemAccessRule(CurrentUser, FileSystemRights.FullControl,
             InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
         var info = new DirectoryInfo(dir);
-        if (!info.Exists) info.Create(security);
+        if (info.Exists)
+        {
+            if (IsReparsePoint(dir)) throw new IOException("Temp directory cannot be a reparse point.");
+            try { info.SetAccessControl(security); } catch { /* 권한을 바꿀 수 없어도 파일 자체 ACL 은 따로 건다 */ }
+        }
         else
         {
-            try { info.SetAccessControl(security); } catch { /* 권한을 바꿀 수 없어도 파일 자체 ACL 은 따로 건다 */ }
+            info.Create(security);
+            if (IsReparsePoint(dir)) throw new IOException("Temp directory cannot be a reparse point.");
         }
     }
 
@@ -78,9 +89,10 @@ public sealed class SecureTempFile : IDisposable
     /// </summary>
     public static int CleanupStale(string dir)
     {
-        if (!Directory.Exists(dir)) return 0;
+        if (!Directory.Exists(dir) || IsReparsePoint(dir)) return 0;
+        var opts = new EnumerationOptions { AttributesToSkip = FileAttributes.ReparsePoint, IgnoreInaccessible = true };
         var n = 0;
-        foreach (var f in Directory.EnumerateFiles(dir))
+        foreach (var f in Directory.EnumerateFiles(dir, "*", opts))
             if (TryDelete(f)) n++;
         return n;
     }
@@ -92,12 +104,17 @@ public sealed class SecureTempFile : IDisposable
     public static int CleanupAllStale(string rootDir, string usersDir)
     {
         var n = 0;
-        try { n += CleanupStale(System.IO.Path.Combine(rootDir, K8sDirName)); } catch { }
+        if (!IsReparsePoint(rootDir))
+            try { n += CleanupStale(System.IO.Path.Combine(rootDir, K8sDirName)); } catch { }
         try
         {
-            if (Directory.Exists(usersDir))
-                foreach (var profile in Directory.EnumerateDirectories(usersDir))
-                    try { n += CleanupStale(System.IO.Path.Combine(profile, K8sDirName)); } catch { }
+            if (Directory.Exists(usersDir) && !IsReparsePoint(usersDir))
+            {
+                var opts = new EnumerationOptions { AttributesToSkip = FileAttributes.ReparsePoint, IgnoreInaccessible = true };
+                foreach (var profile in Directory.EnumerateDirectories(usersDir, "*", opts))
+                    if (!IsReparsePoint(profile))
+                        try { n += CleanupStale(System.IO.Path.Combine(profile, K8sDirName)); } catch { }
+            }
         }
         catch { }
         return n;

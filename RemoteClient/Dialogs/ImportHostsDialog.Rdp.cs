@@ -50,13 +50,22 @@ public partial class ImportHostsDialog
             CheckFileExists = true,
             Multiselect = true,
         };
-        try
-        {
-            var dir = _rdpFiles.Count > 0 ? Path.GetDirectoryName(_rdpFiles[0]) : null;
-            if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir)) dlg.InitialDirectory = dir;
-        }
-        catch (ArgumentException) { /* 경로에 쓸 수 없는 글자 — 기본 위치에서 연다 */ }
+        var dir = _rdpFiles.Count > 0 ? Path.GetDirectoryName(_rdpFiles[0]) : null;
+        if (SafeLocalInitialDir(dir) is { } initialDir) dlg.InitialDirectory = initialDir;
         if (dlg.ShowDialog(this) == true) LoadRdp(dlg.FileNames);
+    }
+
+    /// <summary>파일 선택 창의 시작 폴더를 안전하게 결정 (UI 스레드에서 UNC/장치 경로의 Directory.Exists 로 멈추지 않게)</summary>
+    internal static string? SafeLocalInitialDir(string? dir, string? fallback = null)
+    {
+        var trimmed = dir?.Trim();
+        if (string.IsNullOrEmpty(trimmed) || McpImport.IsUncLike(trimmed) || McpHelpers.IsDevicePathPrefix(trimmed))
+            return fallback;
+        try { return Directory.Exists(trimmed) ? trimmed : fallback; }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or IOException or UnauthorizedAccessException)
+        {
+            return fallback;
+        }
     }
 
     private void LoadRdp(IReadOnlyList<string> files)

@@ -29,6 +29,84 @@ public static partial class ReadOnlyCommands
 
     public static bool IsReadOnly(string command, CommandShell shell) => IsReadOnly(command, shell, out _);
 
+    /// <summary>
+    /// send_to_terminal 전용 읽기 전용 판별: IsReadOnly 를 통과하고, 어느 구간에서도 현재 폴더를 바꾸는 명령
+    /// (cd · chdir · pushd · popd · sl · Set-Location · Push-Location · Pop-Location)을 쓰지 않는다.
+    /// </summary>
+    internal static bool IsReadOnlyForTerminal(string command, CommandShell shell)
+    {
+        if (!IsReadOnly(command, shell)) return false;
+        command = command.Trim(' ', '\t', '\r', '\n');
+        return shell switch
+        {
+            CommandShell.Sh => !ShHasCdSegment(command),
+            CommandShell.Cmd => !CmdHasCdSegment(command),
+            CommandShell.PowerShell => !PsHasCdSegment(command),
+            _ => false,
+        };
+    }
+
+    private static bool ShHasCdSegment(string command)
+    {
+        foreach (var (seg, _) in SplitShSegments(command))
+        {
+            var t = TokensWithQuote(seg, BothQuotes);
+            while (t.Count > 0)
+            {
+                if (t[0].Text == "sudo") { t.RemoveAt(0); while (t.Count > 0 && t[0].Text is "-n" or "-E" or "-H") t.RemoveAt(0); continue; }
+                if (t[0].Text == "timeout" && t.Count > 1 && Regex.IsMatch(t[1].Text, @"^\d+(?:\.\d+)?[smhd]?$", RegexOptions.CultureInvariant))
+                {
+                    t.RemoveRange(0, 2);
+                    continue;
+                }
+                if (t[0].Text == "nice") { t.RemoveAt(0); continue; }
+                break;
+            }
+            if (t.Count == 0) continue;
+            var cmd = t[0].Text;
+            if (cmd.Contains('/'))
+            {
+                var dir = SafeBinDirs.FirstOrDefault(d => cmd.StartsWith(d, StringComparison.Ordinal));
+                if (dir != null && !cmd.Contains("..") && !cmd[dir.Length..].Contains('/')) cmd = cmd[dir.Length..];
+            }
+            if (cmd is "cd" or "pushd" or "popd") return true;
+        }
+        return false;
+    }
+
+    private static bool CmdHasCdSegment(string command)
+    {
+        foreach (var (seg, _) in SplitCmdSegments(command))
+        {
+            var t = TokensWithQuote(seg, DoubleQuoteOnly);
+            if (t.Count == 0) continue;
+            var first = t[0].Text.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? t[0].Text[..^4] : t[0].Text;
+            if (first.ToLowerInvariant() is "cd" or "chdir" or "pushd" or "popd") return true;
+        }
+        return false;
+    }
+
+    private static bool PsHasCdSegment(string command)
+    {
+        if (!PsLex(command, out var statements, out _)) return true;
+        foreach (var pipeline in statements)
+        {
+            foreach (var stage in pipeline)
+            {
+                var first = stage.FirstOrDefault(t => t.Kind != PsKind.Redir);
+                if (first is not { Kind: PsKind.Word }) continue;
+                var name = first.Text;
+                if (IsPsCdCommand(name)) return true;
+                var resolved = PsResolve(name);
+                if (resolved != null && IsPsCdCommand(resolved)) return true;
+            }
+        }
+        return false;
+    }
+
+    private static bool IsPsCdCommand(string name) =>
+        name.ToLowerInvariant() is "cd" or "chdir" or "sl" or "set-location" or "pushd" or "push-location" or "popd" or "pop-location";
+
     public static bool IsReadOnly(string command, CommandShell shell, out string reason)
     {
         reason = "";

@@ -151,9 +151,9 @@ public static partial class ReadOnlyCommands
             ShortValue = "ncs", LongValue = S("lines bytes sleep-interval pid max-unchanged-stats"),
             LongFlag = S("follow retry quiet silent verbose zero-terminated"),
         },
-        ["zcat"] = new() { LongFlag = S("force quiet verbose decompress stdout") },
+        ["zcat"] = new() { ShortRecursive = "r", LongRecursive = S("recursive"), ShortValue = "S", LongValue = S("suffix"), LongFlag = S("force quiet verbose decompress stdout") },
         ["bzcat"] = new() { LongFlag = S("force quiet verbose decompress stdout") },
-        ["xzcat"] = new() { LongFlag = S("force quiet verbose decompress stdout") },
+        ["xzcat"] = new() { LongPath = S("files files0"), ShortValue = "FCMTS", LongValue = S("format check memlimit memlimit-compress memlimit-decompress threads suffix block-size block-list"), LongFlag = S("force quiet verbose decompress stdout") },
         ["cut"] = new()
         {
             ShortValue = "dfcb", LongValue = S("delimiter fields characters bytes output-delimiter"), LongFlag = S("only-delimited complement zero-terminated"),
@@ -256,6 +256,11 @@ public static partial class ReadOnlyCommands
     private static List<string> ShReadOperands(ReadSpec sp, List<string> a, out bool recursive) =>
         ShReadOperands(sp, a, out recursive, out _);
 
+    private static bool IsGrepDirectoryRecurse(string? val) =>
+        val == null ||
+        !((val.Length >= 3 && "read".StartsWith(val, StringComparison.Ordinal)) ||
+          (val.Length >= 1 && "skip".StartsWith(val, StringComparison.Ordinal)));
+
     /// <summary>명령 한 구간의 파일 인자(내용을 읽는 것), 재귀 여부, 그리고 표준 입력을 대체하는 데이터 입력(dataInputs)을 뽑는다</summary>
     private static List<string> ShReadOperands(ReadSpec sp, List<string> a, out bool recursive, out List<string> dataInputs)
     {
@@ -300,7 +305,7 @@ public static partial class ReadOnlyCommands
                     case LongKind.Value2: if (!hasEq) { Next(); Next(); } break;
                     case LongKind.Value:
                         val ??= Next();
-                        if (sp.DirRecurse && full == "directories" && val == "recurse") recursive = true;
+                        if (sp.DirRecurse && full == "directories" && IsGrepDirectoryRecurse(val)) recursive = true;
                         break;
                     case LongKind.Recursive: recursive = true; break;
                     case LongKind.Flag: break;
@@ -321,7 +326,7 @@ public static partial class ReadOnlyCommands
                 if (kind == 'e') patternByOpt = true;
                 else if (kind == 'F') { patternByOpt = true; if (val != null) paths.Add(val); }
                 else if (kind == 'f') { if (val != null) paths.Add(val); }
-                else if (sp.DirRecurse && c == 'd' && val != null && val.StartsWith("recurse", StringComparison.Ordinal)) recursive = true;
+                else if (sp.DirRecurse && c == 'd' && IsGrepDirectoryRecurse(val)) recursive = true;
                 break;
             }
         }

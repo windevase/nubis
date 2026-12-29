@@ -201,6 +201,12 @@ public static partial class ReadOnlyCommands
                 LongValue = S("delimiters field format from from-unit grouping header padding round suffix to to-unit invalid"),
                 LongFlag = S("debug zero-terminated"),
             },
+            ["cksum"] = new()
+            {
+                ShortValue = "al",
+                LongValue = S("algorithm length"),
+                LongFlag = S("untagged text binary base64 raw zero strict quiet status warn help version"),
+            },
         };
         List<string> operands;
         if (ShReadSpecs.TryGetValue(cmd, out var sp) || stdinOnlySpecs.TryGetValue(cmd, out sp))
@@ -306,13 +312,56 @@ public static partial class ReadOnlyCommands
     private static bool KubectlDescribeOk(List<string> a, int from)
     {
         var pos = new List<string>();
+        var endOpts = false;
         for (var k = from; k < a.Count; k++)
         {
             var x = a[k];
-            if (x.StartsWith('-'))
+            if (endOpts) { pos.Add(x); continue; }
+            if (x == "--") { endOpts = true; continue; }
+            if (x.StartsWith("--", StringComparison.Ordinal))
             {
                 var nm = KubectlArgs.LongName(x);
-                if (!nm.Contains('=') && KubectlDescribeValueOpts.Contains(x.StartsWith("--", StringComparison.Ordinal) ? nm : x)) k++;
+                var eq = nm.IndexOf('=');
+                var hasEq = eq >= 0;
+                var optName = hasEq ? nm[..eq] : nm;
+                if (optName is "--all-namespaces" or "--recursive" or "--show-events")
+                {
+                    if (hasEq)
+                    {
+                        var val = nm[(eq + 1)..];
+                        if (!val.Equals("true", StringComparison.OrdinalIgnoreCase) && !val.Equals("false", StringComparison.OrdinalIgnoreCase))
+                            return false;
+                    }
+                    continue;
+                }
+                if (KubectlDescribeValueOpts.Contains(optName))
+                {
+                    if (!hasEq)
+                    {
+                        if (k + 1 >= a.Count) return false;
+                        k++;
+                    }
+                    continue;
+                }
+                return false;
+            }
+            if (x.Length >= 2 && x[0] == '-' && x[1] != '-')
+            {
+                for (var m = 1; m < x.Length; m++)
+                {
+                    var c = x[m];
+                    if (c is 'A' or 'R') continue;
+                    if (c is 'n' or 'l' or 'v')
+                    {
+                        if (m + 1 >= x.Length)
+                        {
+                            if (k + 1 >= a.Count) return false;
+                            k++;
+                        }
+                        break;
+                    }
+                    return false;
+                }
                 continue;
             }
             pos.Add(x);

@@ -142,7 +142,8 @@ public static partial class ReadOnlyCommands
     /// <summary>ps 출력 형식 지정(-o · -O · --format · BSD o)에 환경 변수 항목(environ · env)이 있다</summary>
     private static bool PsFormatHasEnv(string val) =>
         val.Contains("environ", StringComparison.OrdinalIgnoreCase) ||
-        val.Split(',', ' ').Any(p => p.Split('=', 2)[0].Trim().Equals("env", StringComparison.OrdinalIgnoreCase));
+        val.Split(new[] { ',', ' ', '\t', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)
+           .Any(p => p.Split(new[] { '=', ':' }, 2)[0].Trim().Equals("env", StringComparison.OrdinalIgnoreCase));
 
     /// <summary>
     /// ps: 환경 변수는 BSD 형식 e (ps e · auxe · ps a ue · ps ax we · ps -A ue · ps x wwe — 값을 받는 옵션의 값이 아닌 '-' 없는 글자 묶음 어디에든)와
@@ -150,7 +151,7 @@ public static partial class ReadOnlyCommands
     /// </summary>
     private static bool ShPsOk(List<string> a)
     {
-        if (a.Count > 0 && Regex.IsMatch(a[0], @"^[A-Za-z]*e[A-Za-z]*$")) return false;
+        if (a.Count > 0 && Regex.IsMatch(a[0], @"^[A-Za-z0-9]*[eE][A-Za-z0-9]*$")) return false;
         for (var i = 0; i < a.Count; i++)
         {
             var x = a[i];
@@ -166,6 +167,7 @@ public static partial class ReadOnlyCommands
             {
                 for (var k = 1; k < x.Length; k++)
                 {
+                    if (x[k] == 'E') return false;
                     if ("CgGpqstuUoO".IndexOf(x[k]) < 0) continue;
                     var val = k + 1 < x.Length ? x[(k + 1)..] : (i + 1 < a.Count ? a[++i] : "");
                     if (x[k] is 'o' or 'O' && PsFormatHasEnv(val)) return false;
@@ -173,8 +175,12 @@ public static partial class ReadOnlyCommands
                 }
                 continue;
             }
-            // '-' 없는 인자: BSD 글자 묶음(e 포함 거부) · BSD o 형식 · 번호 목록
-            if (Regex.IsMatch(x, @"^[A-Za-z]*e[A-Za-z]*$") || PsFormatHasEnv(x)) return false;
+            // '-' 없는 인자: BSD 글자 묶음(e 포함 거부) · BSD o/O 형식 · 번호 목록
+            if (Regex.IsMatch(x, @"^[A-Za-z0-9]*[eE][A-Za-z0-9]*$") || PsFormatHasEnv(x)) return false;
+            var oi = x.IndexOfAny(new[] { 'o', 'O' });
+            if (oi >= 0 && x[..oi].All(char.IsAsciiLetterOrDigit) &&
+                (x[..oi].IndexOfAny(new[] { 'e', 'E' }) >= 0 || PsFormatHasEnv(x[(oi + 1)..])))
+                return false;
         }
         return true;
     }

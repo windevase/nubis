@@ -316,11 +316,12 @@ public sealed class HostEntry : INotifyPropertyChanged
         var (vid, source) = ResolveVault(p);
         var preferVault = vid != null && source == "host";
         var c = vid != null ? VaultStore.Apply(Clone(), vid, preferVault) : this;
-        if (p == null || (!string.IsNullOrEmpty(c.Username) && !string.IsNullOrEmpty(c.ProtectedPassword))) return c;
+        var hasOwnAuth = vid != null || (c.Protocol == Protocol.Ssh && c.HasKey);
+        if (p == null || (!string.IsNullOrWhiteSpace(c.Username) && (hasOwnAuth || !string.IsNullOrEmpty(c.ProtectedPassword)))) return c;
         if (ReferenceEquals(c, this)) c = Clone();
-        if (string.IsNullOrEmpty(c.Username)) c.Username = p.DefaultUsername;
-        // 직접 고른 Vault 계정에 비밀번호가 없으면(키 전용 등) 프로필 기본 비밀번호를 몰래 채우지 않는다 — 편집 화면 안내("접속할 때 묻습니다")와 같게
-        if (!preferVault && string.IsNullOrEmpty(c.ProtectedPassword)) c.ProtectedPassword = p.ProtectedDefaultPassword;
+        if (string.IsNullOrWhiteSpace(c.Username)) c.Username = p.DefaultUsername;
+        // Vault 계정이나 SSH 키가 있으면 프로필 기본 비밀번호를 몰래 채우지 않는다 — 편집 화면 안내("접속할 때 묻습니다")와 같게
+        if (!hasOwnAuth && string.IsNullOrEmpty(c.ProtectedPassword)) c.ProtectedPassword = p.ProtectedDefaultPassword;
         return c;
     }
     [JsonIgnore] public string IconGlyph => Protocol == Protocol.Ssh ? "" : "";

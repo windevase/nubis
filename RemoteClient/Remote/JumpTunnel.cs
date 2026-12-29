@@ -102,6 +102,10 @@ public sealed class JumpTunnel : IDisposable
         }
     }
 
+    /// <summary>ForwardedPort.RaiseClosing (SSH.NET 내부 — CloseListener 가 상태를 Stopping 으로 바꾼 뒤 Stop() 이 Closing 이벤트를 생략하는 누수 방지)</summary>
+    internal static readonly System.Reflection.MethodInfo? RaiseClosingMethod =
+        typeof(ForwardedPort).GetMethod("RaiseClosing", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+
     /// <summary>ForwardedPortLocal 의 리스너 소켓 필드 (SSH.NET 내부, 업그레이드 시 Review2SshAuthTests 가 확인)</summary>
     internal static readonly System.Reflection.FieldInfo? ListenerField =
         typeof(ForwardedPortLocal).GetField("_listener", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
@@ -191,7 +195,9 @@ public sealed class JumpTunnel : IDisposable
     public void Dispose()
     {
         try { _forward.Stop(); } catch { }
+        try { RaiseClosingMethod?.Invoke(_forward, null); } catch { }
         SshAuth.DisposeClient(_client);
+        try { _forward.Dispose(); } catch { }
     }
 }
 

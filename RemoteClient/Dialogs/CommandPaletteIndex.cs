@@ -241,19 +241,23 @@ internal sealed class PaletteIndex
         var span = text.AsSpan();
         var idx = span.IndexOf(token);
         if (idx < 0) return Match.None;
-        if (idx == 0)
-        {
-            if (token.Length == text.Length) return Match.Exact;
-            if (sep == AddrSep && span[token.Length] == AddrSep) return Match.Exact;   // 첫 주소와 정확히 같음
-            return Match.Prefix;
-        }
         var best = Match.Inside;
-        // 같은 단어가 여러 번 나오면 가장 좋은 위치 (단어 앞 · 주소 앞)
+        // 같은 단어가 여러 번 나오면 가장 좋은 위치 (정확한 주소 · 접두 · 주소 앞 · 단어 앞)
         while (idx >= 0)
         {
-            var prev = span[idx - 1];
-            if (prev == sep && sep == AddrSep) return Match.Segment;
-            if (!char.IsLetterOrDigit(prev) && best < Match.Word) best = Match.Word;
+            var atStart = idx == 0 || (sep == AddrSep && span[idx - 1] == AddrSep);
+            if (atStart)
+            {
+                var end = idx + token.Length;
+                if (end == span.Length || (sep == AddrSep && span[end] == AddrSep)) return Match.Exact;
+                if (idx == 0)
+                {
+                    if (sep != AddrSep) return Match.Prefix;
+                    best = Match.Prefix;
+                }
+                else if (best < Match.Segment) best = Match.Segment;
+            }
+            else if (idx > 0 && !char.IsLetterOrDigit(span[idx - 1]) && best < Match.Word) best = Match.Word;
             var next = span[(idx + 1)..].IndexOf(token);
             idx = next < 0 ? -1 : idx + 1 + next;
         }

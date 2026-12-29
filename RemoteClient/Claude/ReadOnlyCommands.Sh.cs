@@ -362,9 +362,11 @@ public static partial class ReadOnlyCommands
                                    x.StartsWith("/inet", StringComparison.Ordinal) || AwkEnvRx.IsMatch(x));
             }
             case "uniq":
-                // 두 번째 피연산자는 출력 파일. '-' 단독은 표준 입력이라는 피연산자다 (uniq - /etc/cron.d/x → 출력 파일 /etc/cron.d/x).
-                // '--' 는 그 뒤가 전부 피연산자라 옵션과 구분하기 어려워 거부
-                return !a.Contains("--") && a.Count(x => !x.StartsWith('-') || x == "-") <= 1;
+                return ShUniqOk(a);
+            case "zcat":
+            case "bzcat":
+            case "xzcat":
+                return ShDecompCatOk(a);
             case "base64":
                 return !a.Any(x => ShortHas(x, "o") || LongPrefix(x, "output"));   // macOS base64 -o 파일 쓰기
             case "mount":
@@ -416,5 +418,87 @@ public static partial class ReadOnlyCommands
             default:
                 return true;
         }
+    }
+
+    private static bool ShUniqOk(List<string> a)
+    {
+        var seenOperand = false;
+        var operands = 0;
+        static bool AllDigits(string s) => s.Length > 0 && s.All(char.IsAsciiDigit);
+        for (var i = 0; i < a.Count; i++)
+        {
+            var x = a[i];
+            if (x == "--") return false;
+            if (x.Length >= 2 && x[0] == '-')
+            {
+                if (seenOperand) return false;
+                if (x[1] == '-')
+                {
+                    var eq = x.IndexOf('=');
+                    var name = eq < 0 ? x[2..] : x[2..eq];
+                    var val = eq < 0 ? null : x[(eq + 1)..];
+                    switch (name)
+                    {
+                        case "count" or "repeated" or "ignore-case" or "unique" or "zero-terminated":
+                            if (val != null) return false;
+                            break;
+                        case "all-repeated":
+                            if (val != null && val is not ("none" or "prepend" or "separate")) return false;
+                            break;
+                        case "group":
+                            if (val != null && val is not ("separate" or "prepend" or "append" or "both")) return false;
+                            break;
+                        case "skip-fields" or "skip-chars" or "check-chars":
+                            if (val != null) { if (!AllDigits(val)) return false; }
+                            else { if (i + 1 >= a.Count || !AllDigits(a[++i])) return false; }
+                            break;
+                        default:
+                            return false;
+                    }
+                    continue;
+                }
+                for (var k = 1; k < x.Length; k++)
+                {
+                    var c = x[k];
+                    if ("cdDiuz".IndexOf(c) >= 0) continue;
+                    if ("fsw".IndexOf(c) >= 0)
+                    {
+                        if (k + 1 < x.Length) { if (!AllDigits(x[(k + 1)..])) return false; }
+                        else { if (i + 1 >= a.Count || !AllDigits(a[++i])) return false; }
+                        break;
+                    }
+                    return false;
+                }
+                continue;
+            }
+            seenOperand = true;
+            operands++;
+            if (operands > 1) return false;
+        }
+        return true;
+    }
+
+    private static readonly HashSet<string> ShDecompCatLongFlags = new(StringComparer.Ordinal)
+    {
+        "--stdout", "--to-stdout", "--decompress", "--uncompress", "--force", "--quiet", "--verbose", "--keep", "--test", "--no-name", "--name",
+    };
+
+    private static bool ShDecompCatOk(List<string> a)
+    {
+        var endOpts = false;
+        foreach (var x in a)
+        {
+            if (endOpts) continue;
+            if (x == "--") { endOpts = true; continue; }
+            if (x.Length < 2 || x[0] != '-') continue;
+            if (x[1] == '-')
+            {
+                if (!ShDecompCatLongFlags.Contains(x)) return false;
+                continue;
+            }
+            for (var k = 1; k < x.Length; k++)
+                if ("cdfqvktnN123456789".IndexOf(x[k]) < 0) return false;
+        }
+        return true;
     }
 }

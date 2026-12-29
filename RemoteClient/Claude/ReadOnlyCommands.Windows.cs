@@ -117,7 +117,13 @@ public static partial class ReadOnlyCommands
             if (!first.Equals("dir", StringComparison.OrdinalIgnoreCase) && !first.Equals("echo", StringComparison.OrdinalIgnoreCase) &&
                 !WinSecretOk(first, args, out var secretWhy))
             { reason = secretWhy; return false; }
-            if (first.Equals("dir", StringComparison.OrdinalIgnoreCase) || first.Equals("type", StringComparison.OrdinalIgnoreCase) ||
+            if (first.Equals("dir", StringComparison.OrdinalIgnoreCase))
+            {
+                if (Regex.IsMatch(StripQuoted(seg, cmd: true), @"/p(?=$|[\s/:])", RegexOptions.IgnoreCase))
+                { reason = $"허용 목록에 없는 명령/옵션: {seg}"; return false; }
+                continue;
+            }
+            if (first.Equals("type", StringComparison.OrdinalIgnoreCase) ||
                 first.Equals("echo", StringComparison.OrdinalIgnoreCase) ||
                 // sort 는 /o 출력 파일 옵션이 있어 WinArgsOk 의 인자 경계 검사·조각 분할을 거친다 (sort /+1\" /o out.txt /+1\" x 우회)
                 first.Equals("sort", StringComparison.OrdinalIgnoreCase) && WinArgsOk("sort", args))

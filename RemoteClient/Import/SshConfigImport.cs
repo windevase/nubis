@@ -117,22 +117,17 @@ public static class SshConfigImport
     /// Windows 자격 증명(NTLM)으로 외부 SMB 서버에 접속하지 않게. 설정 파일 자신이 있는 폴더(baseDir) 아래는 예외 (사용자가 직접 고른 위치).
     /// extra 가 있으면 그 검사도 함께 한다
     /// </summary>
-    private static Func<string, string?> WithNetworkBlock(Func<string, string?>? extra, string baseDir) => path =>
+    internal static Func<string, string?> WithNetworkBlock(Func<string, string?>? extra, string baseDir) => path =>
     {
         var t = path.Trim();
-        if (t.StartsWith(@"\??\", StringComparison.Ordinal) || t.StartsWith("/??/", StringComparison.Ordinal))
+        if (IsNonUncDevicePrefix(t))
             return L.T("네트워크·장치 경로는 따라 읽지 않습니다.");
-        if (t.Length >= 2 && t[0] is '\\' or '/' && t[1] is '\\' or '/')
+        if (McpImport.IsUncLike(t))
         {
             var allowed = false;
-            if (baseDir.Length >= 2 && baseDir[0] is '\\' or '/' && baseDir[1] is '\\' or '/')
+            if (McpImport.IsUncLike(baseDir) && !IsNonUncDevicePrefix(baseDir))
             {
-                try
-                {
-                    var bFull = Path.GetFullPath(baseDir).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
-                    var tFull = Path.GetFullPath(t);
-                    allowed = tFull.StartsWith(bFull, StringComparison.OrdinalIgnoreCase);
-                }
+                try { allowed = IsSameOrUnder(Path.GetFullPath(t), Path.GetFullPath(baseDir)); }
                 catch { allowed = false; }
             }
             if (!allowed) return L.T("네트워크·장치 경로는 따라 읽지 않습니다.");
@@ -140,14 +135,32 @@ public static class SshConfigImport
         try
         {
             var full = Path.GetFullPath(t);
+            if (IsNonUncDevicePrefix(full))
+                return L.T("네트워크·장치 경로는 따라 읽지 않습니다.");
+            if (McpImport.IsUncLike(full))
+            {
+                var allowed = false;
+                if (McpImport.IsUncLike(baseDir) && !IsNonUncDevicePrefix(baseDir))
+                {
+                    try { allowed = IsSameOrUnder(full, Path.GetFullPath(baseDir)); }
+                    catch { allowed = false; }
+                }
+                if (!allowed) return L.T("네트워크·장치 경로는 따라 읽지 않습니다.");
+            }
             var final = McpHelpers.FinalPath(full);
+            if (IsNonUncDevicePrefix(final))
+                return L.T("네트워크·장치 경로는 따라 읽지 않습니다.");
             if (McpImport.IsUncLike(final))
             {
                 var allowed = false;
-                if (McpImport.IsUncLike(baseDir))
+                if (McpImport.IsUncLike(baseDir) && !IsNonUncDevicePrefix(baseDir))
                 {
-                    var bFull = McpHelpers.FinalPath(Path.GetFullPath(baseDir)).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
-                    allowed = final.StartsWith(bFull, StringComparison.OrdinalIgnoreCase);
+                    try
+                    {
+                        var bFull = Path.GetFullPath(baseDir);
+                        allowed = IsSameOrUnder(final, bFull) || IsSameOrUnder(final, McpHelpers.FinalPath(bFull));
+                    }
+                    catch { allowed = false; }
                 }
                 if (!allowed) return L.T("네트워크 경로로 이어지는 링크는 읽지 않습니다.");
             }
@@ -155,6 +168,21 @@ public static class SshConfigImport
         catch { }
         return extra?.Invoke(path);
     };
+
+    private static bool IsNonUncDevicePrefix(string s)
+    {
+        static bool Sep(char c) => c is '\\' or '/';
+        return s.Length >= 4 && Sep(s[3]) &&
+               (Sep(s[0]) && Sep(s[1]) && s[2] is '?' or '.' || Sep(s[0]) && s[1] == '?' && s[2] == '?');
+    }
+
+    private static bool IsSameOrUnder(string candidate, string root)
+    {
+        var c = candidate.TrimEnd('\\', '/');
+        var r = root.TrimEnd('\\', '/');
+        return r.Length > 0 && (c.Equals(r, StringComparison.OrdinalIgnoreCase)
+            || c.StartsWith(r + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase));
+    }
 
     // ───────────── 파싱 ─────────────
 

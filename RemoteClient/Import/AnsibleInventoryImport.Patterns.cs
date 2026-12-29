@@ -147,37 +147,50 @@ public static partial class AnsibleInventoryImport
     internal static (string? Jump, bool MultiHop) FindJumpHost(string? args)
     {
         if (string.IsNullOrWhiteSpace(args)) return (null, false);
+        const string valueFlags = "BbcDEeFIiJLlmOoPpQRSWw";
         var tokens = ShellSplit(args, comments: false);
         for (int i = 0; i < tokens.Count; i++)
         {
             var t = tokens[i];
-            string? opt = null, jump = null;
-            if (t == "-o" && i + 1 < tokens.Count) opt = tokens[++i];
-            else if (t.StartsWith("-o", StringComparison.Ordinal) && t.Length > 2) opt = t.Substring(2);
-            else if (t == "-J" && i + 1 < tokens.Count) jump = tokens[++i];
-            else if (t.StartsWith("-J", StringComparison.Ordinal) && t.Length > 2) jump = t.Substring(2);
-
-            if (opt != null)
+            if (t == "--") break;
+            if (t.Length < 2 || t[0] != '-' || t[1] == '-') continue;
+            for (int k = 1; k < t.Length; k++)
             {
-                int sep = opt.IndexOfAny(new[] { '=', ' ', '\t' });
-                if (sep <= 0) continue;
-                var key = opt.Substring(0, sep).Trim();
-                var value = opt.Substring(sep + 1).Trim().TrimStart('=').Trim();
-                if (key.Equals("ProxyJump", StringComparison.OrdinalIgnoreCase)) jump = value;
-                else if (key.Equals("ProxyCommand", StringComparison.OrdinalIgnoreCase))
-                {
-                    var pc = FromProxyCommand(value);
-                    if (pc != null) return (CapJump(pc), false);
-                }
-            }
-            if (string.IsNullOrWhiteSpace(jump) || jump.Equals("none", StringComparison.OrdinalIgnoreCase)) continue;
+                char f = t[k];
+                if (valueFlags.IndexOf(f) < 0) continue; // 값 없는 플래그(-4 · -q · -A 등)
+                string? v = k + 1 < t.Length ? t[(k + 1)..] : (i + 1 < tokens.Count ? tokens[++i] : null);
+                string? opt = null, jump = null;
+                if (f == 'o') opt = v;
+                else if (f == 'J') jump = v;
 
-            var hops = jump.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-            if (hops.Length == 0) continue;
-            // Nubis 의 점프 서버는 한 단계뿐 — ssh_config 가져오기와 같이 첫 번째(이 PC 에서 바로 닿는) 점프 서버를 쓴다
-            var first = hops[0];
-            if (first.StartsWith("ssh://", StringComparison.OrdinalIgnoreCase)) first = first.Substring(6);
-            return (CapJump(first.TrimEnd('/')), hops.Length > 1);
+                if (opt != null)
+                {
+                    int sep = opt.IndexOfAny(new[] { '=', ' ', '\t' });
+                    if (sep > 0)
+                    {
+                        var key = opt.Substring(0, sep).Trim();
+                        var value = opt.Substring(sep + 1).Trim().TrimStart('=').Trim();
+                        if (key.Equals("ProxyJump", StringComparison.OrdinalIgnoreCase)) jump = value;
+                        else if (key.Equals("ProxyCommand", StringComparison.OrdinalIgnoreCase))
+                        {
+                            var pc = FromProxyCommand(value);
+                            if (pc != null) return (CapJump(pc), false);
+                        }
+                    }
+                }
+                if (!string.IsNullOrWhiteSpace(jump) && !jump.Equals("none", StringComparison.OrdinalIgnoreCase))
+                {
+                    var hops = jump.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+                    if (hops.Length > 0)
+                    {
+                        // Nubis 의 점프 서버는 한 단계뿐 — ssh_config 가져오기와 같이 첫 번째(이 PC 에서 바로 닿는) 점프 서버를 쓴다
+                        var first = hops[0];
+                        if (first.StartsWith("ssh://", StringComparison.OrdinalIgnoreCase)) first = first.Substring(6);
+                        return (CapJump(first.TrimEnd('/')), hops.Length > 1);
+                    }
+                }
+                break;
+            }
         }
         return (null, false);
     }
@@ -186,7 +199,7 @@ public static partial class AnsibleInventoryImport
         j.Length > ImportMerge.MaxMetadataLength ? j.Substring(0, ImportMerge.MaxMetadataLength) : j;
 
     /// <summary>"ssh -W %h:%p -q -p 2222 user@bastion" → "user@bastion:2222". ssh 가 아니면 null</summary>
-    private static string? FromProxyCommand(string command)
+    internal static string? FromProxyCommand(string command)
     {
         var tokens = ShellSplit(command, comments: false);
         if (tokens.Count == 0) return null;
@@ -197,13 +210,22 @@ public static partial class AnsibleInventoryImport
         for (int i = 1; i < tokens.Count; i++)
         {
             var t = tokens[i];
-            if (t.Length >= 2 && t[0] == '-')
+            if (t == "--")
             {
-                char f = t[1];
-                if (valueFlags.IndexOf(f) < 0) continue; // -q · -A · -T 등 값 없는 플래그
-                string? v = t.Length > 2 ? t.Substring(2) : (i + 1 < tokens.Count ? tokens[++i] : null);
-                if (f == 'p') port = v;
-                else if (f == 'l') user = v;
+                if (i + 1 < tokens.Count) dest = tokens[i + 1];
+                break;
+            }
+            if (t.Length >= 2 && t[0] == '-' && t[1] != '-')
+            {
+                for (int k = 1; k < t.Length; k++)
+                {
+                    char f = t[k];
+                    if (valueFlags.IndexOf(f) < 0) continue; // -q · -A · -T 등 값 없는 플래그
+                    string? v = k + 1 < t.Length ? t[(k + 1)..] : (i + 1 < tokens.Count ? tokens[++i] : null);
+                    if (f == 'p') port = v;
+                    else if (f == 'l') user = v;
+                    break;
+                }
                 continue;
             }
             dest = t;
@@ -211,8 +233,26 @@ public static partial class AnsibleInventoryImport
         }
         if (string.IsNullOrEmpty(dest)) return null;
         if (dest.StartsWith("ssh://", StringComparison.OrdinalIgnoreCase)) dest = dest.Substring(6).TrimEnd('/');
-        if (user != null && !dest.Contains('@')) dest = user + "@" + dest;
-        if (port != null && port != "22") dest += ":" + port;
-        return dest;
+        int at = dest.LastIndexOf('@');
+        var destUser = at >= 0 ? dest[..at] : null;
+        var destHostPort = at >= 0 ? dest[(at + 1)..] : dest;
+        if (string.IsNullOrEmpty(destUser) && !string.IsNullOrEmpty(user)) destUser = user;
+        bool hasExplicitPort = false;
+        if (destHostPort.StartsWith('['))
+        {
+            int close = destHostPort.IndexOf(']');
+            hasExplicitPort = close > 0 && close + 1 < destHostPort.Length && destHostPort[close + 1] == ':';
+        }
+        else if (destHostPort.Count(c => c == ':') == 1)
+        {
+            hasExplicitPort = true;
+        }
+        if (!hasExplicitPort && !string.IsNullOrEmpty(port) && port != "22")
+        {
+            destHostPort = destHostPort.Count(c => c == ':') > 1 && !destHostPort.StartsWith('[')
+                ? $"[{destHostPort}]:{port}"
+                : $"{destHostPort}:{port}";
+        }
+        return !string.IsNullOrEmpty(destUser) ? $"{destUser}@{destHostPort}" : destHostPort;
     }
 }

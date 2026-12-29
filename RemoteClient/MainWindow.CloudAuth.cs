@@ -19,12 +19,20 @@ public partial class MainWindow
             var dlg = new Microsoft.Win32.OpenFolderDialog
             {
                 Title = L.F("{0} 인증 폴더 선택 ({1})", section.Title, section.Provider == CloudProvider.Tencent ? L.T("*.credential 파일이 있는 폴더") : L.T("az CLI 설정 폴더")),
-                InitialDirectory = Directory.Exists(current) ? current : Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+                InitialDirectory = ImportHostsDialog.SafeLocalInitialDir(current, Environment.GetFolderPath(Environment.SpecialFolder.UserProfile))!,
             };
             chosen = dlg.ShowDialog(this) == true ? dlg.FolderName : null;
         }
         else
         {
+            string? initialDir = null;
+            string fileName = "";
+            try
+            {
+                initialDir = Path.GetDirectoryName(current);
+                fileName = Path.GetFileName(current);
+            }
+            catch (Exception ex) when (ex is ArgumentException or PathTooLongException) { /* 경로 형식 오류 — 기본 위치에서 연다 */ }
             var dlg = new Microsoft.Win32.OpenFileDialog
             {
                 Title = L.F("{0} 인증 파일 선택 ({1})", section.Title, section.Provider switch
@@ -34,8 +42,8 @@ public partial class MainWindow
                     _ => "ADC JSON",
                 }),
                 Filter = section.Provider == CloudProvider.Gcp ? L.T("JSON (*.json)|*.json|모든 파일|*.*") : L.T("모든 파일|*.*"),
-                InitialDirectory = Path.GetDirectoryName(current) is { } d && Directory.Exists(d) ? d : Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-                FileName = Path.GetFileName(current),
+                InitialDirectory = ImportHostsDialog.SafeLocalInitialDir(initialDir, Environment.GetFolderPath(Environment.SpecialFolder.UserProfile))!,
+                FileName = fileName,
             };
             chosen = dlg.ShowDialog(this) == true ? dlg.FileName : null;
         }

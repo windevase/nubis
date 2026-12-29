@@ -94,7 +94,7 @@ public partial class App : Application
             // 소유자가 처음 로그인하면 로그인을 켜기 전 공통 폴더의 데이터를 넘겨받는다.
             var cfg = SettingsStore.Global.Login;
             // 소유자 기능이 생기기 전에 로그인을 설정한 경우: 업그레이드 후 처음 로그인한 계정을 소유자로 (기존 데이터를 넘겨받음)
-            if (cfg.Enabled && cfg.OwnerKey.Length == 0 && signedIn != null)
+            if (cfg.Enabled && !Profiles.IsValidKey(cfg.OwnerKey) && signedIn != null)
             {
                 SettingsStore.UpdateGlobal(s => s.Login.OwnerKey = signedIn);
                 cfg = SettingsStore.Global.Login;

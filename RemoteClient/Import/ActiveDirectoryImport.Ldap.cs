@@ -180,20 +180,42 @@ public static partial class ActiveDirectoryImport
     }
 
     /// <summary>"host:port" 분리 (IPv6 처럼 ':' 가 여럿이면 포트 없음으로 본다. "[v6]:port" 는 지원)</summary>
-    private static (string Host, int? Port) SplitServer(string server)
+    internal static (string Host, int? Port) SplitServer(string server)
     {
         var s = server.Trim();
-        if (s.StartsWith('[') && s.IndexOf(']') is var close && close > 0)
+        string host;
+        int? port = null;
+        if (s.StartsWith('['))
         {
-            var h = s.Substring(1, close - 1);
-            if (close + 1 < s.Length && s[close + 1] == ':' && int.TryParse(s.AsSpan(close + 2), NumberStyles.None, CultureInfo.InvariantCulture, out var p6) && p6 is > 0 and < 65536)
-                return (h, p6);
-            return (h, null);
+            var close = s.IndexOf(']');
+            if (close <= 1)
+                throw new InvalidOperationException(L.T("주소 뒤의 포트 형식이 올바르지 않습니다."));
+            host = s.Substring(1, close - 1);
+            if (close + 1 < s.Length)
+            {
+                if (s[close + 1] != ':' || !int.TryParse(s.AsSpan(close + 2), NumberStyles.None, CultureInfo.InvariantCulture, out var p6) || p6 is <= 0 or >= 65536)
+                    throw new InvalidOperationException(L.T("주소 뒤의 포트 형식이 올바르지 않습니다."));
+                port = p6;
+            }
         }
-        var colon = s.IndexOf(':');
-        if (colon > 0 && colon == s.LastIndexOf(':')
-            && int.TryParse(s.AsSpan(colon + 1), NumberStyles.None, CultureInfo.InvariantCulture, out var p) && p is > 0 and < 65536)
-            return (s.Substring(0, colon), p);
-        return (s, null);
+        else if (s.IndexOf(':') is var colon && colon >= 0 && colon == s.LastIndexOf(':'))
+        {
+            if (colon == 0 || !int.TryParse(s.AsSpan(colon + 1), NumberStyles.None, CultureInfo.InvariantCulture, out var p) || p is <= 0 or >= 65536)
+                throw new InvalidOperationException(L.T("주소 뒤의 포트 형식이 올바르지 않습니다."));
+            host = s.Substring(0, colon);
+            port = p;
+        }
+        else
+        {
+            host = s;
+        }
+        if (host.IndexOfAny(new[] { '[', ']' }) >= 0 || !ImportMerge.IsValidAddress(host))
+            throw new InvalidOperationException(L.T("주소 형식이 올바르지 않습니다."));
+        if (s.StartsWith('[') || host.Contains(':') || host.Contains('%'))
+        {
+            if (!IPAddress.TryParse(host, out var ip) || ip.AddressFamily != AddressFamily.InterNetworkV6)
+                throw new InvalidOperationException(L.T("주소 형식이 올바르지 않습니다."));
+        }
+        return (host, port);
     }
 }

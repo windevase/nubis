@@ -44,13 +44,19 @@ public partial class MainWindow
         try { doc = Kubeconfig.Load(src.Yaml); }
         catch (FormatException ex) { throw new McpToolException(ex.Message); }
 
-        var infos = KubeconfigImport.Describe(doc, src.BaseDir, K8sStore.All());
+        static T ResolveKube<T>(Func<T> fn)
+        {
+            try { return fn(); }
+            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+            { throw new McpToolException(L.T("exec 명령 경로를 해석할 수 없습니다. 읽지 않습니다.")); }
+        }
+        var infos = ResolveKube(() => KubeconfigImport.Describe(doc, src.BaseDir, K8sStore.All()));
         if (infos.Count == 0) return $"가져올 context 가 없습니다. 출처: {McpHelpers.VisibleControlChars(label)}";
         var (selected, unknown) = McpK8sRules.SelectContexts(infos, requested);
         if (unknown.Count > 0)
             throw new McpToolException($"이 kubeconfig 에 없는 context: {string.Join(", ", unknown.Select(McpHelpers.VisibleControlChars))}\n" +
                                        $"있는 context: {string.Join(", ", infos.Select(i => McpHelpers.VisibleControlChars(i.Context.Name)))}");
-        var fileRefs = infos.ToDictionary(i => i.Context.Name, i => Kubeconfig.FileReferences(doc, i.Context.Name, src.BaseDir), StringComparer.Ordinal);
+        var fileRefs = ResolveKube(() => infos.ToDictionary(i => i.Context.Name, i => Kubeconfig.FileReferences(doc, i.Context.Name, src.BaseDir), StringComparer.Ordinal));
         var transportRisks = infos.ToDictionary(i => i.Context.Name, i => Kubeconfig.ClusterTransportRisks(doc, i.Context.Name), StringComparer.Ordinal);
         var counts = fileRefs.ToDictionary(kv => kv.Key, kv => kv.Value.Count, StringComparer.Ordinal);
         var preview = McpK8sRules.FormatPreview(label, infos, selected, counts, transportRisks: transportRisks);
@@ -74,7 +80,7 @@ public partial class MainWindow
                         return $"context '{McpHelpers.VisibleControlChars(i.Context.Name)}' 의 인증 파일 {McpHelpers.VisibleControlChars(r.Path)}: {why}";
             // exec 환경 변수 값의 UNC·장치 경로·file:// · 확인 창에서 잘리는 긴 인자 (UI 가져오기와 같은 검사)
             foreach (var i in importable)
-                if (McpK8sRules.ExecBlocked(doc, i.Context.Name) is { } execWhy)
+                if (McpK8sRules.ExecBlocked(doc, i.Context.Name, baseDir: src.BaseDir) is { } execWhy)
                     return $"context '{McpHelpers.VisibleControlChars(i.Context.Name)}' 의 exec 인증: {execWhy}";
             // 확인 창에 다 보일 수 없을 만큼 많으면 일부를 숨기지 않고 거부한다
             if (KubeFileGuard.TooManyReason(importable.SelectMany(i => fileRefs[i.Context.Name])) is { } tooMany) return tooMany;

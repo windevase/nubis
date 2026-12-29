@@ -43,16 +43,25 @@ public static partial class TableImport
             if (lastAt > cut)
             {
                 var prefix = s[..cut];
-                int bAt = prefix.IndexOf('@');
-                if (bAt >= 0)
+                int lastPrefixAt = prefix.LastIndexOf('@');
+                var afterAt = lastPrefixAt >= 0 ? prefix[(lastPrefixAt + 1)..] : prefix;
+                bool hasQueryOrFrag = s[cut..lastAt].IndexOfAny(new[] { '?', '#' }) >= 0;
+                bool prefixHasUserPass = lastPrefixAt >= 0 && prefix[..lastPrefixAt].Contains(':');
+                if (!afterAt.StartsWith('[') && !IsIpLiteral(afterAt))
                 {
-                    preservePasswordCut = prefix[..bAt].Contains(':');
-                }
-                else if (!prefix.StartsWith('[') && !IsIpLiteral(prefix))
-                {
-                    int colon = prefix.IndexOf(':');
+                    int colon = afterAt.IndexOf(':');
                     if (colon >= 0)
-                        preservePasswordCut = s[cut] != '/' || ParsePort(prefix[(colon + 1)..]) == null;
+                    {
+                        var hostPart = afterAt[..colon];
+                        bool validHostPort = (IsIpLiteral(hostPart) || HostnameRx.IsMatch(hostPart) || hostPart.Equals("localhost", StringComparison.OrdinalIgnoreCase))
+                            && ParsePort(afterAt[(colon + 1)..]) != null;
+                        preservePasswordCut = !(validHostPort && (hasQueryOrFrag || IsIpLiteral(hostPart) || hostPart.Equals("localhost", StringComparison.OrdinalIgnoreCase) || prefixHasUserPass));
+                    }
+                    else if (prefixHasUserPass)
+                    {
+                        bool hasUrlQuery = (s[cut] == '/' && hasQueryOrFrag) || s[cut] == '?' || (s[cut] == '#' && s[(cut + 1)..lastAt].Contains('='));
+                        preservePasswordCut = !hasUrlQuery;
+                    }
                 }
             }
             if (!preservePasswordCut)

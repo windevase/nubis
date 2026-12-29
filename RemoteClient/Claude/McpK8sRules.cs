@@ -167,7 +167,7 @@ internal static class McpK8sRules
     public static string? BlockedReferencedFile(string path, string dataDir, string? rootDir, string sshDir)
     {
         var t = path.Trim();
-        if (McpImport.IsUncLike(t) || t.StartsWith(@"\??\", StringComparison.Ordinal) || t.StartsWith("/??/", StringComparison.Ordinal))
+        if (McpImport.IsUncLike(t) || McpHelpers.IsDevicePathPrefix(t))
             return "네트워크 경로(UNC)·장치 경로의 인증 파일은 읽지 않습니다.";
         if (!Path.IsPathRooted(t)) return "상대 경로 인증 파일은 kubeconfig 파일 위치를 알 때만 읽습니다.";
         // 해석한 뒤에도 전체 경로가 아니면(드라이브 상대 C:x · 루트 상대 \Users\x) 읽는 순간의 현재 드라이브·폴더에 따라 가리키는 곳이 달라진다
@@ -176,9 +176,9 @@ internal static class McpK8sRules
         string full;
         try { full = Path.GetFullPath(t); }
         catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { return "잘못된 경로입니다."; }
-        if (McpImport.IsUncLike(full)) return "네트워크 경로(UNC)의 인증 파일은 읽지 않습니다.";
+        if (McpImport.IsUncLike(full) || McpHelpers.IsDevicePathPrefix(full)) return "네트워크 경로(UNC)·장치 경로의 인증 파일은 읽지 않습니다.";
         var final = McpHelpers.FinalPath(full);
-        if (McpImport.IsUncLike(final)) return "네트워크 경로로 이어지는 링크는 읽지 않습니다.";
+        if (McpImport.IsUncLike(final) || McpHelpers.IsDevicePathPrefix(final)) return "네트워크 경로(UNC)·장치 경로로 이어지는 링크는 읽지 않습니다.";
         static bool Under(string p, string dir)
         {
             var d = dir.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
@@ -310,25 +310,61 @@ internal static class McpK8sRules
         return (cmd, OneLine(string.Join(", ", items)));
     }
 
+    private static string UnquoteToken(string v)
+    {
+        var t = v.Trim();
+        if (t.Length >= 2 && ((t[0] == '"' && t[^1] == '"') || (t[0] == '\'' && t[^1] == '\'')))
+            return t[1..^1].Trim();
+        return t.Trim('"', '\'').Trim();
+    }
+
+    private static bool HasUnsafePathToken(string v)
+    {
+        var t = UnquoteToken(v);
+        if (IsUncDeviceOrFileUrl(t)) return true;
+        var eq = t.IndexOf('=');
+        if (eq >= 0)
+        {
+            var afterEq = UnquoteToken(t[(eq + 1)..]);
+            if (IsUncDeviceOrFileUrl(afterEq)) return true;
+        }
+        return false;
+    }
+
+    private static bool HasUnsafeEnvValue(string v)
+    {
+        if (HasUnsafePathToken(v)) return true;
+        if (v.Contains(';'))
+            foreach (var part in v.Split(';', StringSplitOptions.RemoveEmptyEntries))
+                if (HasUnsafePathToken(part)) return true;
+        return false;
+    }
+
     /// <summary>
     /// exec 확인에서 거부해야 하는 경우의 이유 (없으면 null — 화면 문구):
     /// 환경 변수 값이 UNC · 장치 경로 · file:// 이면(가져오는 순간이 아니라 kubectl 이 실행될 때마다 외부 호스트로 접속·장치 접근),
     /// 명령·인자 줄이나 환경 변수 줄이 승인 창 표시 한도(max 자)를 넘어 잘리면(뒤쪽 인자가 확인되지 않은 채 실행되지 않게)
     /// </summary>
-    public static string? ExecBlocked(KubeconfigDoc doc, string context, int max = 300)
+    public static string? ExecBlocked(KubeconfigDoc doc, string context, int max = 300, string? baseDir = null)
     {
         var e = ExecFull(doc, context);
         if (e.Command != null)
         {
-            if (IsUncDeviceOrFileUrl(e.Command))
+            string resolvedCmd;
+            try { resolvedCmd = Kubeconfig.ContextAuth(doc, context, baseDir).Command ?? e.Command; }
+            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+            {
+                return L.T("exec 명령 경로를 해석할 수 없습니다. 읽지 않습니다.");
+            }
+            if (IsUncDeviceOrFileUrl(UnquoteToken(e.Command)) || IsUncDeviceOrFileUrl(UnquoteToken(resolvedCmd)))
                 return L.F("exec 명령이 네트워크 경로(UNC)·장치 경로·file:// 입니다. 읽지 않습니다.");
             foreach (var arg in e.Args)
-                if (IsUncDeviceOrFileUrl(arg))
+                if (HasUnsafeEnvValue(arg))
                     return L.F("exec 인자가 네트워크 경로(UNC)·장치 경로·file:// 입니다. 읽지 않습니다.");
             foreach (var (name, value) in e.Env)
-                if (IsUncDeviceOrFileUrl(value))
+                if (HasUnsafeEnvValue(value))
                     return L.F("exec 환경 변수 {0} 의 값이 네트워크 경로(UNC)·장치 경로·file:// 입니다. 읽지 않습니다.", OneLine(name));
-            var (cmd, env) = ExecLines(e.Command, e.Args, e.Env.Select(x => x.Name).ToList(), e.Env.Select(x => x.Value).ToList());
+            var (cmd, env) = ExecLines(resolvedCmd, e.Args, e.Env.Select(x => x.Name).ToList(), e.Env.Select(x => x.Value).ToList());
             if (cmd.Length > max || (env != null && env.Length > max))
                 return L.F("exec 명령·인자·환경 변수가 너무 길어 확인 창에 다 보일 수 없습니다 ({0}자 초과). 읽지 않습니다.", max);
         }
@@ -348,8 +384,8 @@ internal static class McpK8sRules
                 foreach (var (k, v) in cfg.Children)
                 {
                     if (k is not YamlScalarNode { Value: { } key } || v is not YamlScalarNode { Value: { } rawVal }) continue;
-                    if (IsUncDeviceOrFileUrl(rawVal) ||
-                        (key == "cmd-args" && rawVal.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Any(IsUncDeviceOrFileUrl)))
+                    if (HasUnsafeEnvValue(rawVal) ||
+                        (key == "cmd-args" && rawVal.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Any(HasUnsafeEnvValue)))
                         return L.F("auth-provider 설정 {0} 의 값이 네트워크 경로(UNC)·장치 경로·file:// 입니다. 읽지 않습니다.", OneLine(key));
                 }
             }

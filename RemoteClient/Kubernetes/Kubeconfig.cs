@@ -285,6 +285,9 @@ public static partial class Kubeconfig
     /// <summary>context 의 기본 네임스페이스를 바꾼 사본 (클러스터의 "기본 네임스페이스" 설정을 kubectl 에 반영)</summary>
     public static string WithNamespace(string yaml, string context, string ns)
     {
+        ns = (ns ?? "").Trim();
+        if (!K8sCluster.IsValidNamespace(ns))
+            throw new FormatException(L.T("네임스페이스는 소문자·숫자·하이픈(-)만 쓸 수 있습니다."));
         var root = LoadRoot(yaml);
         var item = Named(root, "contexts", context) ?? Items(root, "contexts").FirstOrDefault()
                    ?? throw new FormatException(L.F("context '{0}' 이(가) 없습니다.", context));
@@ -754,7 +757,7 @@ public static class KubeconfigImport
                     return L.F("인증 파일 '{0}' 을(를) 읽지 않습니다: {1}", r.Path, why);
         }
         // exec 환경 변수의 UNC·장치 경로·file:// · 확인 창에서 잘리는 긴 인자 — 가져오는 순간 보이지 않는 곳으로 접속하거나 확인 창이 일부만 보이게 하지 않는다
-        return McpK8sRules.ExecBlocked(doc, context);
+        return McpK8sRules.ExecBlocked(doc, context, baseDir: baseDir);
     }
 
     /// <summary>context 하나를 독립 kubeconfig 를 가진 클러스터로 (인증 파일을 읽어 넣는다). 읽지 못하면 FormatException</summary>

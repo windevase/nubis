@@ -31,20 +31,37 @@ public static class Profiles
         while (safe.Contains("..")) safe = safe.Replace("..", "_");
         safe = safe.Trim('.', '_');
         if (safe.Length == 0) safe = "user";
-        if (safe.Length > 80) safe = safe[..80];
+        if (safe.Length > 80)
+        {
+            var prefix = safe[..62].TrimEnd('.', '_');
+            var hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(raw)), 0, 8).ToLowerInvariant();
+            safe = prefix.Length > 0 ? $"{prefix}-{hash}" : hash;
+        }
         return $"{provider.ToString().ToLowerInvariant()}_{safe}";
     }
 
     /// <summary>이번 실행에서 인증된(또는 선택된) 프로필 키 (ClaimOwner 실패로 이전 폴더를 써도 소유자 판별이 어긋나지 않게 별도 기록)</summary>
     public static string? ActiveKey { get; set; }
 
+    private static readonly System.Collections.Generic.HashSet<string> ReservedNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "CON", "PRN", "AUX", "NUL",
+        "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+        "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+        "COM\u00B9", "COM\u00B2", "COM\u00B3",
+        "LPT\u00B9", "LPT\u00B2", "LPT\u00B3",
+    };
+
     /// <summary>평문 settings.json 에서 읽은 프로필 키가 users 폴더 안의 단일 폴더 이름인지 검증 (경로 탈출 방지)</summary>
     public static bool IsValidKey(string? key)
     {
         if (string.IsNullOrWhiteSpace(key) || key.Length > 120) return false;
-        if (key != key.Trim() || key is "." or ".." || key.Contains("..", StringComparison.Ordinal)) return false;
+        if (key != key.Trim() || key[^1] == '.' || key is "." or ".." || key.Contains("..", StringComparison.Ordinal)) return false;
         if (key.IndexOfAny(new[] { '\\', '/', ':' }) >= 0) return false;
-        return key.IndexOfAny(Path.GetInvalidFileNameChars()) < 0;
+        if (key.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0) return false;
+        var dot = key.IndexOf('.');
+        var stem = dot >= 0 ? key[..dot] : key;
+        return !ReservedNames.Contains(stem);
     }
 
     private static string? SafeChildDir(string usersDir, string? key)
@@ -54,7 +71,9 @@ public static class Profiles
         {
             var root = Path.GetFullPath(usersDir).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
             var child = Path.GetFullPath(Path.Combine(usersDir, key!));
-            return child.StartsWith(root, StringComparison.OrdinalIgnoreCase) ? child : null;
+            return child.StartsWith(root, StringComparison.OrdinalIgnoreCase)
+                && string.Equals(Path.GetFileName(child), key, StringComparison.OrdinalIgnoreCase)
+                ? child : null;
         }
         catch { return null; }
     }

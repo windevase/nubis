@@ -79,7 +79,7 @@ public sealed class K8sCluster
     {
         get
         {
-            if (!string.IsNullOrWhiteSpace(DefaultNamespace)) return DefaultNamespace;
+            if (ImportedNamespace(DefaultNamespace) is { Length: > 0 } dns) return dns;
             if (!string.IsNullOrEmpty(ProtectedKubeconfig))
             {
                 var key = ProtectedKubeconfig + "|" + ContextName;
@@ -156,7 +156,7 @@ public static class K8sStore
                     c.Group ??= "";
                     c.ContextName ??= "";
                     c.Endpoint ??= "";
-                    c.DefaultNamespace ??= "";
+                    c.DefaultNamespace = K8sCluster.ImportedNamespace(c.DefaultNamespace);
                     c.Version ??= "";
                 }
                 LoadFailed = failed;

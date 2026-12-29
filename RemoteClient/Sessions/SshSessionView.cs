@@ -32,6 +32,8 @@ public sealed partial class SshSessionView : UserControl, ISessionView
     private readonly object _sendLock = new();
     /// <summary>이 연결에서 처음 받은 OSC 7 의 호스트 — 터미널에서 ssh 로 들어간 다른 서버의 OSC 7 은 무시한다</summary>
     private string? _osc7Host;
+    /// <summary>이 연결에서 다른 호스트의 OSC 7 을 받은 적이 있는가 (ssh 등으로 넘어간 뒤 프롬프트 기반 자동 승인 차단)</summary>
+    private volatile bool _osc7ForeignHost;
     private SessionStatus _status = SessionStatus.Connecting;
 
     public event Action<SessionStatus>? StatusChanged;
@@ -111,7 +113,11 @@ public sealed partial class SshSessionView : UserControl, ISessionView
             if (host.Length > 0)
             {
                 _osc7Host ??= host;
-                if (!string.Equals(host, _osc7Host, StringComparison.OrdinalIgnoreCase)) return;
+                if (!string.Equals(host, _osc7Host, StringComparison.OrdinalIgnoreCase))
+                {
+                    _osc7ForeignHost = true;
+                    return;
+                }
             }
             _lastCwd = cwd;
             if (SettingsStore.Current.SftpFollowTerminal && _sftp is { IsVisible: true }) _ = _sftp.FollowAsync(cwd);

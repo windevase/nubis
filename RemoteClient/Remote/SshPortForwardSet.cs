@@ -94,14 +94,27 @@ public sealed class SshPortForwardSet
         {
             var want = (saved ?? Enumerable.Empty<PortForwardRule>()).Select(r => r.Clone()).ToList();
             var keep = new List<ActiveForward>();
+            var newlyAdded = new HashSet<ActiveForward>();
             foreach (var r in want)
             {
                 if (_items.FirstOrDefault(f => !f.Temporary && f.Rule.Key == r.Key && !keep.Contains(f)) is { } old)
                 {
-                    old.ReplaceRule(r);   // 이름이 바뀌었을 수 있다 (켜기 값은 탭의 것을 유지)
+                    var savedEnabledChanged = old.Rule.Enabled != r.Enabled;
+                    old.ReplaceRule(r);   // 이름이 바뀌었을 수 있다
+                    if (savedEnabledChanged)
+                    {
+                        old.Enabled = r.Enabled;
+                        if (!old.Enabled && old.Port != null) { stop.Add(old.Port); old.Port = null; }
+                    }
+                    // savedEnabledChanged == false 이면 탭에서 바꾼 켜기 값을 유지
                     keep.Add(old);
                 }
-                else keep.Add(new ActiveForward(_nextId++, r, temporary: false));
+                else
+                {
+                    var added = new ActiveForward(_nextId++, r, temporary: false);
+                    newlyAdded.Add(added);
+                    keep.Add(added);
+                }
             }
             foreach (var gone in _items.Where(f => !f.Temporary && !keep.Contains(f)))
                 if (gone.Port != null) { stop.Add(gone.Port); gone.Port = null; }
@@ -109,9 +122,30 @@ public sealed class SshPortForwardSet
             _items.Clear();
             _items.AddRange(keep);
             _items.AddRange(temps);
+
+            // 단일 LocalPort 에 Enabled == true 는 최대 하나만 허용:
+            // 임시 규칙 → 기존(유지된) 규칙 → 새로 추가된 규칙 순으로 포트를 선점한다.
+            var claimedPorts = new HashSet<int>();
+            foreach (var f in temps)
+                if (f.Enabled) claimedPorts.Add(f.Rule.LocalPort);
+            foreach (var f in keep.Where(f => !newlyAdded.Contains(f)))
+                if (f.Enabled && !claimedPorts.Add(f.Rule.LocalPort))
+                {
+                    f.Enabled = false;
+                    if (f.Port != null) { stop.Add(f.Port); f.Port = null; }
+                }
+            foreach (var f in keep.Where(newlyAdded.Contains))
+                if (f.Enabled && !claimedPorts.Add(f.Rule.LocalPort))
+                {
+                    f.Enabled = false;
+                    if (f.Port != null) { stop.Add(f.Port); f.Port = null; }
+                }
             client = _client;
             foreach (var f in _items)
-                if (f.Port == null) f.State = !f.Enabled ? ForwardState.Off : client == null ? ForwardState.Waiting : f.State;
+            {
+                if (!f.Enabled) f.Error = null;
+                if (f.Port == null) f.State = !f.Enabled ? ForwardState.Off : (client == null || stop.Count > 0) ? ForwardState.Waiting : f.State;
+            }
             if (stop.Count == 0 && client != null)
                 foreach (var f in _items.Where(f => f.Enabled && f.Port == null)) OpenLocked(f, client);
             UpdateClaimsLocked();

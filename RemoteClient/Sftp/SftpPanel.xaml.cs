@@ -589,17 +589,24 @@ public partial class SftpPanel : UserControl
         (HostEntry Host, string User, string Password)? auth = null;
         var loginPw = "";
         string? sudoPw = null;
+        string? sudoLoginPwUsed = null;
+        HashSet<string> runAsFailed = new(StringComparer.Ordinal);
         try
         {
             shell = _getShell?.Invoke();
             runAs = _runAs;
-            auth = _getAuth();
-            loginPw = SudoLoginPassword?.Invoke() ?? auth?.Password ?? "";
-            sudoPw = _sudoPassword;
-            _sudoPassword = null;
-            _sudoLoginPasswordUsed = null;
             sessions = _edits.Values.ToList();
             uploading = sessions.Any(ed => ed.Uploading);
+            if (sessions.Count > 0)
+            {
+                auth = _getAuth();
+                loginPw = SudoLoginPassword?.Invoke() ?? auth?.Password ?? "";
+                sudoPw = _sudoPassword;
+                sudoLoginPwUsed = _sudoLoginPasswordUsed;
+                runAsFailed = new HashSet<string>(_runAsFailed, StringComparer.Ordinal);
+            }
+            _sudoPassword = null;
+            _sudoLoginPasswordUsed = null;
             foreach (var ed in sessions)
                 try { ed.Dispose(); } catch { }   // 감시·디바운스 중지 (대기 중이던 저장은 아래에서 마지막으로 올린다)
             _edits.Clear();
@@ -617,6 +624,11 @@ public partial class SftpPanel : UserControl
             FileList.ItemsSource = null;
         }
         catch (Exception ex) { Debug.WriteLine($"SFTP 패널 닫기 준비 실패: {ex.Message}"); }
+        finally
+        {
+            _sudoPassword = null;
+            _sudoLoginPasswordUsed = null;
+        }
 
         var dispatcher = Dispatcher;
         Task activeTransfer;
@@ -654,25 +666,39 @@ public partial class SftpPanel : UserControl
                             try { return ReadEditFile(s.Local) is { } read && read.Hash != s.Hash; }
                             catch { return false; }
                         });
-                        try
+                        if (hasDirty)
                         {
-                            reopened = TryReopenClientForClose(c, hasDirty, shell is { IsConnected: true }, () =>
-                            {
-                                var nc = runAs != null && auth != null
-                                    ? SudoSftp.Open(shell, runAs, loginPw, sudoPw, _ => null).Client
-                                    : SharedSftpClient.TryOpen(shell);
-                                if (nc != null) nc.OperationTimeout = SftpOperationTimeout;
-                                return nc;
-                            });
-                        }
-                        catch (Exception ex)
-                        {
-                            Debug.WriteLine($"SFTP 패널 닫기 중 편집 업로드용 재연결 실패: {ex.Message}");
-                        }
-                        finally
-                        {
+                            var authUser = auth?.User;
+                            (runAs, sudoPw) = NormalizeCloseReopen(runAs, authUser, loginPw, sudoPw, sudoLoginPwUsed, runAsFailed);
+                            var capturedRunAs = runAs;
+                            var capturedHasAuth = auth != null;
+                            var capturedLoginPw = loginPw;
+                            var capturedSudoPw = sudoPw;
                             loginPw = "";
                             sudoPw = null;
+                            try
+                            {
+                                reopened = await TryReopenClientForCloseAsync(c, hasDirty, shell is { IsConnected: true }, () =>
+                                {
+                                    try
+                                    {
+                                        var nc = capturedRunAs != null && capturedHasAuth
+                                            ? SudoSftp.Open(shell, capturedRunAs, capturedLoginPw, capturedSudoPw, _ => null).Client
+                                            : SharedSftpClient.TryOpen(shell);
+                                        if (nc != null) nc.OperationTimeout = SftpOperationTimeout;
+                                        return nc;
+                                    }
+                                    finally
+                                    {
+                                        capturedLoginPw = "";
+                                        capturedSudoPw = null;
+                                    }
+                                }, budget.Token);
+                            }
+                            catch (Exception ex)
+                            {
+                                Debug.WriteLine($"SFTP 패널 닫기 중 편집 업로드용 재연결 실패: {ex.Message}");
+                            }
                         }
                     }
                     var flushClient = locked ? (reopened ?? c) : null;
@@ -681,6 +707,10 @@ public partial class SftpPanel : UserControl
                 }
                 finally
                 {
+                    auth = null;
+                    loginPw = "";
+                    sudoPw = null;
+                    sudoLoginPwUsed = null;
                     SshAuth.DisposeClient(reopened);
                 }
             }
@@ -724,6 +754,45 @@ public partial class SftpPanel : UserControl
     /// 닫을 때 기존 SFTP 클라이언트가 끊겼거나 비어 있고 저장된 미업로드 편집본이 있으면,
     /// 살아 있는 터미널 연결 위에서 비대화형으로 새 클라이언트를 열어 올릴 수 있게 한다.
     /// </summary>
+    internal static (string? RunAs, string? SudoPassword) NormalizeCloseReopen(
+        string? runAs,
+        string? authUser,
+        string? loginPw,
+        string? sudoPw,
+        string? sudoLoginPasswordUsed,
+        IReadOnlySet<string> runAsFailed)
+    {
+        if (runAs != null && (authUser == null || string.Equals(runAs, authUser, StringComparison.Ordinal) || runAsFailed.Contains(runAs)))
+            runAs = null;
+        if (sudoLoginPasswordUsed != null && !string.Equals(sudoLoginPasswordUsed, loginPw, StringComparison.Ordinal))
+            sudoPw = null;
+        return (runAs, sudoPw);
+    }
+
+    internal static async Task<SftpClient?> TryReopenClientForCloseAsync(
+        SftpClient? existing,
+        bool hasDirtyEdits,
+        bool shellConnected,
+        Func<SftpClient?> reopen,
+        CancellationToken ct)
+    {
+        if (existing is { IsConnected: true } || !hasDirtyEdits || !shellConnected || ct.IsCancellationRequested) return null;
+        var reopenTask = Task.Run(reopen);
+        try
+        {
+            return await reopenTask.WaitAsync(ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            _ = reopenTask.ContinueWith(static t =>
+            {
+                if (t.IsFaulted) _ = t.Exception;
+                else if (t.IsCompletedSuccessfully) SshAuth.DisposeClient(t.Result);
+            }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+            return null;
+        }
+    }
+
     internal static SftpClient? TryReopenClientForClose(
         SftpClient? existing,
         bool hasDirtyEdits,

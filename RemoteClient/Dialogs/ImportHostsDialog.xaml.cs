@@ -234,9 +234,9 @@ public partial class ImportHostsDialog : Window
         try
         {
             var dir = Path.GetDirectoryName(current.Trim().Trim('"'));
-            if (!string.IsNullOrEmpty(dir) && !McpImport.IsUncLike(dir) && Directory.Exists(dir)) dlg.InitialDirectory = dir;
+            if (SafeLocalInitialDir(dir) is { } initialDir) dlg.InitialDirectory = initialDir;
         }
-        catch (ArgumentException) { /* 경로에 쓸 수 없는 글자 — 기본 위치에서 연다 */ }
+        catch (Exception ex) when (ex is ArgumentException or PathTooLongException) { /* 경로에 쓸 수 없는 글자 — 기본 위치에서 연다 */ }
         return dlg.ShowDialog(this) == true ? dlg.FileName : null;
     }
 

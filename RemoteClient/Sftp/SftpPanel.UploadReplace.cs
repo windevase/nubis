@@ -175,26 +175,60 @@ public partial class SftpPanel
         // 임시 이름은 예측할 수 없게, 이미 있으면 실패하게(심어 둔 링크를 따라가지 않음), 내용을 쓰기 전에 0600 으로
         var temp = UploadTempName(remote);
         var created = false;
+        var handleModeReady = false;
+        var handleModeResult = ModeResult.Mismatch;
+        uint lostSpecial = 0;
         try
         {
-            try
+            if (SftpRaw.SwapHandleSupported && temp.StartsWith('/'))
             {
-                await Task.Run(() => CreatePrivate(c, temp), ct);
-                created = true;
+                try
+                {
+                    var outcome = await SftpRaw.UploadSwapTempAsync(
+                        c, open, temp, old, CanSwapReplace,
+                        uploaded => ReportUploadProgress(progress, uploaded),
+                        ct,
+                        onCreated: () => created = true);
+                    if (!outcome.OwnerMatched)
+                    {
+                        // 내 파일이 아니면 빈 임시 파일만 지우고 원래 파일에 바로 덮어쓴다
+                        created = false;
+                        await Task.Run(() => { RemoveQuietly(c, temp); });
+                    }
+                    else
+                    {
+                        handleModeReady = true;
+                        handleModeResult = outcome.ModeResult;
+                        lostSpecial = outcome.LostSpecial;
+                    }
+                }
+                catch (SftpException) when (!created)
+                {
+                    // 폴더에 임시 파일을 만들 수 없음(권한 없음) · 서버가 EXCL 만들기를 지원하지 않음
+                    // → 아래에서 원래 파일에 바로 덮어쓴다. 만들기가 실패했으므로 그 이름의 파일은 지우지 않는다
+                }
             }
-            catch (SftpException)
+            else
             {
-                // 폴더에 임시 파일을 만들 수 없음(권한 없음) · 서버가 "없을 때만 만들기"(EXCL)를 지원하지 않음(SSH_FX_FAILURE·OP_UNSUPPORTED 등)
-                // → 아래에서 원래 파일에 바로 덮어쓴다. 만들기가 실패했으므로 그 이름의 파일은 지우지 않는다 (남의 것일 수 있음)
+                try
+                {
+                    await Task.Run(() => CreatePrivate(c, temp), ct);
+                    created = true;
+                }
+                catch (SftpException)
+                {
+                    // 폴더에 임시 파일을 만들 수 없음(권한 없음) · 서버가 "없을 때만 만들기"(EXCL)를 지원하지 않음(SSH_FX_FAILURE·OP_UNSUPPORTED 등)
+                    // → 아래에서 원래 파일에 바로 덮어쓴다. 만들기가 실패했으므로 그 이름의 파일은 지우지 않는다 (남의 것일 수 있음)
+                }
+                // 내 파일이 아니면(예: www-data 소유 664 파일을 그룹 쓰기로 편집) 바꿔치기하면 소유자가 나로 바뀌고
+                // 하드링크·ACL 이 끊긴다 → 빈 임시 파일만 지우고 원래 파일에 바로 덮어쓴다 (예전 방식)
+                if (created && !await Task.Run(() => TryMatchOwner(c, temp, old), ct))
+                {
+                    created = false;
+                    await Task.Run(() => { RemoveQuietly(c, temp); });
+                }
+                if (created) await UploadToAsync(c, open, temp, progress, ct);
             }
-            // 내 파일이 아니면(예: www-data 소유 664 파일을 그룹 쓰기로 편집) 바꿔치기하면 소유자가 나로 바뀌고
-            // 하드링크·ACL 이 끊긴다 → 빈 임시 파일만 지우고 원래 파일에 바로 덮어쓴다 (예전 방식)
-            if (created && !await Task.Run(() => TryMatchOwner(c, temp, old), ct))
-            {
-                created = false;
-                await Task.Run(() => { RemoveQuietly(c, temp); });
-            }
-            if (created) await UploadToAsync(c, open, temp, progress, ct);
         }
         catch (OperationCanceledException)
         {
@@ -215,18 +249,34 @@ public partial class SftpPanel
             return;
         }
 
-        uint lostSpecial = 0;
         var replaced = await Task.Run(() =>
         {
             // 원래 파일의 권한(rwx + setuid/setgid/sticky)을 임시 파일에 먼저 맞춘다 — 이름을 바꾸기 전이라 교체되는 순간부터 권한이 원본과 같다.
             // 내용을 쓴 뒤에 맞추는 것이 중요하다 (쓰기가 setuid/setgid 를 지운다). rwx 를 못 맞추면(0600 으로 남음) 바꿔치기하지 않는다 —
             // 서비스가 못 읽는 파일이 되지 않게 원본에 바로 덮어쓴다. 특수 비트만 서버가 거절하면 교체는 하고 알린다.
-            // 소유자·그룹은 TryMatchOwner 가 이미 같은 것만 통과시켰다 (달라지면 바로 덮어쓰기로 갔다)
-            try
+            // 소유자·그룹은 TryMatchOwner / UploadSwapTempAsync 가 이미 같은 것만 통과시켰다 (달라지면 바로 덮어쓰기로 갔다)
+            if (handleModeReady)
             {
-                if (ApplyOriginalMode(c, temp, old, out lostSpecial) == ModeResult.Mismatch) return false;
+                if (handleModeResult == ModeResult.Mismatch) return false;
             }
-            catch (Exception) { return false; }
+            else
+            {
+                try
+                {
+                    if (ApplyOriginalMode(c, temp, old, out lostSpecial) == ModeResult.Mismatch) return false;
+                }
+                catch (Exception) { return false; }
+            }
+            // 교체 직전 임시 파일이 여전히 링크/폴더/특수 파일이 아니고 소유자·그룹이 원본과 같은 일반 파일인지 LSTAT 으로 재확인한다
+            if (SftpRaw.LStatSupported && temp.StartsWith('/'))
+            {
+                try
+                {
+                    var nowTemp = TryLStatAttributes(c, temp);
+                    if (!CanSwapPreRename(old.UserId, old.GroupId, nowTemp)) return false;
+                }
+                catch (Exception) { return false; }
+            }
             try
             {
                 // posix-rename: 원자적 교체 (OpenSSH)
@@ -387,6 +437,12 @@ public partial class SftpPanel
     /// </summary>
     public static bool CanSwapReplace(int oldUserId, int oldGroupId, int tempUserId, int tempGroupId) =>
         oldUserId == tempUserId && oldGroupId == tempGroupId;
+
+    internal static bool CanSwapPreRename(int oldUserId, int oldGroupId, SftpFileAttributes? nowTemp) =>
+        nowTemp is { IsSymbolicLink: false, IsDirectory: false } &&
+        !IsSpecialFile(nowTemp.IsSocket, nowTemp.IsNamedPipe, nowTemp.IsCharacterDevice, nowTemp.IsBlockDevice) &&
+        ((SftpRaw.ModeOf(nowTemp) & 0xF000u) == 0 || nowTemp.IsRegularFile) &&
+        CanSwapReplace(oldUserId, oldGroupId, nowTemp.UserId, nowTemp.GroupId);
 
     /// <summary>
     /// 빈 임시 파일의 그룹을 원래 파일에 맞춰 보고(내 파일이면 내가 속한 그룹으로는 바꿀 수 있다), 바꿔치기해도 되는지 돌려준다.

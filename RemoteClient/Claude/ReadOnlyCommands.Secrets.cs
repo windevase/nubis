@@ -339,7 +339,11 @@ public static partial class ReadOnlyCommands
                 if (LongPrefix(x, "recursive", "dereference-recursive")) recursive = true;
                 if (!isDiff)
                 {
-                    if (LongPrefix(x, "directories") && (x.EndsWith("=recurse", StringComparison.Ordinal) || (!hasEq && At(a, i + 1) == "recurse"))) recursive = true;
+                    if (LongPrefix(x, "directories"))
+                    {
+                        var val = hasEq ? x[(x.IndexOf('=') + 1)..] : At(a, i + 1);
+                        if (IsGrepDirectoryRecurse(val)) recursive = true;
+                    }
                     if (LongPrefix(x, "regexp", "file")) patternByOption = true;
                     if (!hasEq && LongPrefix(x, GrepValueLong)) i++;
                 }
@@ -352,7 +356,7 @@ public static partial class ReadOnlyCommands
                 if (isDiff || "ABCDdefm".IndexOf(c) < 0) continue;
                 if (c is 'e' or 'f') patternByOption = true;
                 var val = k + 1 < x.Length ? x[(k + 1)..] : (i + 1 < a.Count ? a[++i] : "");
-                if (c == 'd' && val.StartsWith("recurse", StringComparison.Ordinal)) recursive = true;
+                if (c == 'd' && IsGrepDirectoryRecurse(val)) recursive = true;
                 break;
             }
         }

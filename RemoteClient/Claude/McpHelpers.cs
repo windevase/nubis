@@ -788,7 +788,8 @@ public static class McpHelpers
         {
             var seg = rawSegs[i];
             if (Regex.IsMatch(seg, @"~\d")) return true;
-            if (seg.Contains(':') && !(i == 0 && seg.Length == 2 && char.IsAsciiLetter(seg[0]) && seg[1] == ':')) return true;
+            var isDrive = (i == 0 || (i == 1 && rawSegs[0].Length == 0)) && seg.Length == 2 && char.IsAsciiLetter(seg[0]) && seg[1] == ':';
+            if (seg.Contains(':') && !isDrive) return true;
             strippedSegs[i] = seg is "." or ".." ? seg : seg.TrimEnd('.', ' ');
         }
         var stripped = string.Join("/", strippedSegs);

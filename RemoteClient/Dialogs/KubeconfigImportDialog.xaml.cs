@@ -123,7 +123,7 @@ public partial class KubeconfigImportDialog : Window
         {
             Title = L.T("kubeconfig 파일 선택"),
             Filter = L.T("모든 파일|*.*|YAML (*.yaml;*.yml)|*.yaml;*.yml"),
-            InitialDirectory = initial != null && Directory.Exists(initial) ? initial : "",
+            InitialDirectory = ImportHostsDialog.SafeLocalInitialDir(initial) ?? "",
         };
         if (dlg.ShowDialog(this) == true)
         {

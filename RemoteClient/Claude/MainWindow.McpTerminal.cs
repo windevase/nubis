@@ -164,6 +164,7 @@ public partial class MainWindow
                     // 탭도 \t 로 드러낸다 — 대화형 셸에서 탭은 자동 완성이라 보이는 글자와 실제 실행이 달라질 수 있다
                     var logged = McpHelpers.VisibleControlChars(text, showTabs: true);
                     var atPromptBefore = await tab.Session.IsAtPromptAsync();
+                    var canAutoPrompt = await tab.Session.CanAutoApproveAtPromptAsync();
                     // 읽기 전용 자동 승인: 설정을 켰고 + 원격(SSH) 탭이고 + 셸 프롬프트가 보이고(비밀번호 질문·vim 등에 들어가지 않게) + 한 줄 읽기 전용 명령 + Enter
                     // + 제어 문자 없음(Ctrl-U 등으로 줄을 지우고 바꾸지 못하게).
                     // 로컬 탭은 gc ~\.ssh\id_rsa 같은 '읽기 전용' 명령으로 이 PC 의 비밀 파일을 화면에 띄워 read_terminal 로 읽을 수 있어 제외
@@ -180,7 +181,7 @@ public partial class MainWindow
                            storedHost != null ? storedHost.Os : tab.Host?.Os);
                     var isCloud = (storedHost ?? tab.Host)?.IsCloud ?? false;
                     var auto = McpHelpers.CanAutoApproveTerminalInput(SettingsStore.Current.AutoApproveReadOnly, text, enter,
-                        atPromptBefore, t => ReadOnlyCommands.IsReadOnly(t, shell), localTerminal: tab.Protocol == Protocol.Local,
+                        canAutoPrompt, t => ReadOnlyCommands.IsReadOnlyForTerminal(t, shell), localTerminal: tab.Protocol == Protocol.Local,
                         windowsHost: McpHelpers.ShellNotKnownSh(McpHelpers.EffectiveOsForShellCheck(isCloud, sessionOs), bannerOs));
                     // 승인 창은 제어 문자를 \xNN 으로 보여 준다 (ApprovalDialog). 탭은 창에서 공백처럼 보이므로 설명에 따로 알린다
                     var description = L.T("아래 세션의 터미널에 텍스트를 입력합니다.");

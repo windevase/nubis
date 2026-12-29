@@ -589,11 +589,20 @@ public sealed class XtermView : UserControl
             if (text.Length == 0) { FocusTerminal(); return; }
             // 여러 줄은 줄마다 바로 실행될 수 있어 확인 (서버가 bracketed paste 를 켰으면 실행되지 않으므로 묻지 않음).
             // 제어 문자가 들어 있던 텍스트는 의도적으로 만든 것일 수 있어 설정·bracketed paste 와 관계없이 항상 확인
-            var ask = stripped || (!bracketed && SettingsStore.Current.ConfirmMultilinePaste);
+            var (ask, requireBracketed) = PastePolicy(text, stripped, bracketed, SettingsStore.Current.ConfirmMultilinePaste);
             if (ask && !ConfirmPaste(text, stripped)) { FocusTerminal(); return; }
-            Post(new { t = "paste", d = text });   // 확인 창을 보는 사이 탭이 닫혔으면 Post 가 보내지 않는다
+            Post(new { t = "paste", d = text, requireBp = requireBracketed });   // 확인 창을 보는 사이 탭이 닫혔으면 Post 가 보내지 않는다
         }
         catch { }
+    }
+
+    /// <summary>붙여넣기 확인 여부와 terminal.html 에 bracketed paste 재검사를 요구할지 결정</summary>
+    internal static (bool Ask, bool RequireBracketed) PastePolicy(string sanitizedCrText, bool stripped, bool bracketed, bool confirmMultiline)
+    {
+        var multi = sanitizedCrText.Contains('\r');
+        var ask = stripped || (!bracketed && confirmMultiline && multi);
+        var requireBracketed = confirmMultiline && multi && bracketed && !stripped;
+        return (ask, requireBracketed);
     }
 
     /// <summary>
