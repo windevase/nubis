@@ -112,10 +112,14 @@ public static class SshConfigImport
         return Build(st);
     }
 
-    private static string CanonicalKey(string file)
+    private static string CanonicalKey(string file, State? st = null)
     {
-        try { return McpHelpers.FinalPath(Path.GetFullPath(file)); }
-        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { return file; }
+        if (st != null && st.CanonicalCache.TryGetValue(file, out var cached)) return cached;
+        string key;
+        try { key = McpHelpers.FinalPath(Path.GetFullPath(file)); }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { key = file; }
+        if (st != null && st.CanonicalCache.Count < 4096) st.CanonicalCache[file] = key;
+        return key;
     }
 
     /// <summary>
@@ -263,6 +267,17 @@ public static class SshConfigImport
         public int GlobVisited;
         public System.Diagnostics.Stopwatch? GlobWatch;
         public bool GlobLimitWarned;
+        /// <summary>파싱 한 번 동안 같은 경로에 대한 BlockPath · CanonicalKey 중복 Win32 호출 방지 (한도 4096)</summary>
+        public readonly Dictionary<string, string?> BlockCache = new(StringComparer.Ordinal);
+        public readonly Dictionary<string, string> CanonicalCache = new(StringComparer.Ordinal);
+        public string? CheckPath(string path)
+        {
+            if (BlockPath == null) return null;
+            if (BlockCache.TryGetValue(path, out var cached)) return cached;
+            var res = BlockPath(path);
+            if (BlockCache.Count < 4096) BlockCache[path] = res;
+            return res;
+        }
         /// <summary>파싱 전체에서 읽은 문자 수 누적 (MaxTotalChars 한도)</summary>
         public long TotalChars;
         public bool TotalCharLimitWarned;
@@ -326,7 +341,7 @@ public static class SshConfigImport
         var path = ExpandHome(arg);
         if (!Path.IsPathRooted(path)) path = Path.Combine(st.BaseDir, path);
         // 파일 존재 확인(네트워크 경로면 접속이 일어남)보다 먼저 검사
-        if (st.BlockPath?.Invoke(path) is { } blocked)
+        if (st.CheckPath(path) is { } blocked)
         {
             st.Warnings.Add(L.F("Include 파일을 건너뛰었습니다: {0} ({1})", path, blocked));
             return;
@@ -345,12 +360,12 @@ public static class SshConfigImport
 
         foreach (var file in files)
         {
-            if (st.BlockPath?.Invoke(file) is { } why)
+            if (st.CheckPath(file) is { } why)
             {
                 st.Warnings.Add(L.F("Include 파일을 건너뛰었습니다: {0} ({1})", file, why));
                 continue;
             }
-            var key = CanonicalKey(file);
+            var key = CanonicalKey(file, st);
             if (st.Reading.Contains(key))
             {
                 if (st.CycleWarned.Add(key)) st.Warnings.Add(L.F("Include 가 자기 자신을 다시 포함해 건너뛰었습니다: {0}", file));
@@ -454,7 +469,7 @@ public static class SshConfigImport
                     continue;
                 }
                 if (GlobOver(st)) return new List<string>();
-                if (st.BlockPath?.Invoke(dir) != null) continue;
+                if (st.CheckPath(dir) != null) continue;
                 if (!Directory.Exists(dir)) continue;
                 var names = new List<string>();
                 try
@@ -478,7 +493,7 @@ public static class SshConfigImport
         foreach (var c in current)
         {
             if (GlobOver(st)) return new List<string>();
-            if (st.BlockPath?.Invoke(c) != null) continue;
+            if (st.CheckPath(c) != null) continue;
             if (File.Exists(c)) files.Add(c);
         }
         return files;
