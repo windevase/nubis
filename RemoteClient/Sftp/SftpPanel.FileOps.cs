@@ -52,11 +52,55 @@ public partial class SftpPanel
         catch (Exception ex) { if (!_closed) Dialog.Show(Window.GetWindow(this)!, ex.Message, L.T("이름 변경")); }
     }
 
+    private bool _preparingDelete;
+
+    internal readonly record struct DeleteTarget<T>(T Item, bool IsPlainDir, bool IsLink, string? ExpectedCanon, string? ExpectedParentCanon);
+
+    internal static System.Collections.Generic.List<DeleteTarget<T>> PrepareDeleteTargets<T>(
+        System.Collections.Generic.IReadOnlyList<T> items,
+        Func<T, string> fullNameOf,
+        Func<T, bool> isDirOf,
+        Func<string, bool?> lstatIsLink,
+        Func<string, string?> canonicalize,
+        Func<string, string> parentOf)
+    {
+        var parentCanons = new System.Collections.Generic.Dictionary<string, string>(StringComparer.Ordinal);
+        var list = new System.Collections.Generic.List<DeleteTarget<T>>(items.Count);
+        foreach (var item in items)
+        {
+            var fullName = fullNameOf(item);
+            if (lstatIsLink(fullName) is not { } isLink) continue;
+            var isPlainDir = isDirOf(item) && !isLink;
+            if (isPlainDir)
+            {
+                var canon = canonicalize(fullName)
+                    ?? throw new SftpRaw.TreeChangedException(L.F("지우는 도중 폴더가 바뀌어(없어짐 · 링크로 바뀜) 중단했습니다: {0}", fullName.Replace('\n', ' ').Replace('\r', ' ')), fullName);
+                list.Add(new DeleteTarget<T>(item, true, false, canon, null));
+            }
+            else
+            {
+                var parent = parentOf(fullName);
+                string? parentCanon = null;
+                if (parent != "/")
+                {
+                    if (!parentCanons.TryGetValue(parent, out parentCanon))
+                    {
+                        parentCanon = canonicalize(parent)
+                            ?? throw new SftpRaw.TreeChangedException(L.F("지우는 도중 폴더가 바뀌어(없어짐 · 링크로 바뀜) 중단했습니다: {0}", parent.Replace('\n', ' ').Replace('\r', ' ')), parent);
+                        parentCanons[parent] = parentCanon;
+                    }
+                }
+                list.Add(new DeleteTarget<T>(item, false, isLink, null, parentCanon));
+            }
+        }
+        return list;
+    }
+
     private async void OnDelete(object sender, RoutedEventArgs e)
     {
         var items = Selected();
         if (items.Count == 0) return;
-        if (_busy) { ShowBusyHint(); return; }
+        if (_busy || _preparingDelete) { ShowBusyHint(); return; }
         // 링크를 따라가지 않는 삭제(LSTAT · REMOVE · RMDIR)를 쓸 수 없는 SSH.NET 이면 하지 않는다 — DeleteFile · DeleteDirectory 는 REALPATH 로 링크를 따라가 원본을 지운다
         if (!SftpRaw.TreeDeleteSupported)
         {
@@ -64,49 +108,53 @@ public partial class SftpPanel
             return;
         }
         // 확인 창을 띄우기 전에 각 대상(폴더) 또는 상위 폴더(파일·링크)의 실제 경로를 잡아, 창이 열린 사이 경로가 바뀐 경우 중단한다
-        System.Collections.Generic.List<(SftpItem Item, bool IsPlainDir, bool IsLink, string? ExpectedCanon, string? ExpectedParentCanon)> targets;
+        System.Collections.Generic.List<DeleteTarget<SftpItem>> targets;
+        _preparingDelete = true;
         try
         {
-            targets = await WithClientLockAsync(c => Task.Run(() =>
+            try
             {
-                var list = new System.Collections.Generic.List<(SftpItem Item, bool IsPlainDir, bool IsLink, string? ExpectedCanon, string? ExpectedParentCanon)>(items.Count);
-                foreach (var i in items)
+                targets = await WithClientLockAsync(c => Task.Run(() =>
                 {
-                    var lstat = TryLStatAttributes(c, i.FullName);
-                    if (lstat == null) continue;
-                    var isPlainDir = lstat is { IsDirectory: true, IsSymbolicLink: false };
-                    if (isPlainDir)
+                    var lstats = new System.Collections.Concurrent.ConcurrentDictionary<string, Renci.SshNet.Sftp.SftpFileAttributes?>(StringComparer.Ordinal);
+                    if (items.Count > 1)
                     {
-                        var canon = SftpRaw.TryCanonicalPath(c, i.FullName)
-                            ?? throw new SftpRaw.TreeChangedException(L.F("지우는 도중 폴더가 바뀌어(없어짐 · 링크로 바뀜) 중단했습니다: {0}", i.FullName.Replace('\n', ' ').Replace('\r', ' ')), i.FullName);
-                        list.Add((i, true, false, canon, null));
+                        Parallel.ForEach(items, new ParallelOptions { MaxDegreeOfParallelism = 8 }, (i, state) =>
+                        {
+                            if (_closed) { state.Stop(); return; }
+                            lstats[i.FullName] = TryLStatAttributes(c, i.FullName);
+                        });
                     }
                     else
                     {
-                        var parent = ParentPath(i.FullName);
-                        string? parentCanon = null;
-                        if (parent != "/")
-                        {
-                            parentCanon = SftpRaw.TryCanonicalPath(c, parent)
-                                ?? throw new SftpRaw.TreeChangedException(L.F("지우는 도중 폴더가 바뀌어(없어짐 · 링크로 바뀜) 중단했습니다: {0}", parent.Replace('\n', ' ').Replace('\r', ' ')), parent);
-                        }
-                        list.Add((i, false, lstat.IsSymbolicLink, null, parentCanon));
+                        lstats[items[0].FullName] = TryLStatAttributes(c, items[0].FullName);
                     }
-                }
-                return list;
-            }));
+                    return PrepareDeleteTargets(
+                        items,
+                        i => i.FullName,
+                        i => lstats.TryGetValue(i.FullName, out var a) && a is { IsDirectory: true },
+                        path => lstats.TryGetValue(path, out var a) ? a?.IsSymbolicLink : null,
+                        path => SftpRaw.TryCanonicalPath(c, path),
+                        ParentPath);
+                }));
+            }
+            catch (Exception ex)
+            {
+                var err = ex is AggregateException agg && agg.Flatten().InnerExceptions.Count > 0 ? agg.Flatten().InnerExceptions[0] : ex;
+                if (!_closed) Dialog.Show(Window.GetWindow(this)!, err.Message, L.T("삭제"));
+                return;
+            }
+            if (_closed || _busy || targets.Count == 0) return;
+            var dirs = targets.Count(t => t.IsPlainDir);   // 폴더를 가리키는 링크는 링크만 지운다 (안의 내용은 그대로)
+            var msg = L.F("{0}개 항목을 서버에서 삭제할까요?", targets.Count) + (dirs > 0 ? L.F("\n(폴더 {0}개는 안의 내용까지 모두 삭제)", dirs) : "") +
+                      "\n\n" + string.Join("\n", targets.Take(10).Select(t => t.Item.FullName)) + (targets.Count > 10 ? "\n..." : "");
+            if (Dialog.Show(Window.GetWindow(this)!, msg, L.T("삭제 확인"), MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return;
+            if (_busy) { ShowBusyHint(); return; }   // 확인 창을 띄운 사이 다른 전송이 시작됨
         }
-        catch (Exception ex)
+        finally
         {
-            if (!_closed) Dialog.Show(Window.GetWindow(this)!, ex.Message, L.T("삭제"));
-            return;
+            _preparingDelete = false;
         }
-        if (_closed || _busy || targets.Count == 0) return;
-        var dirs = targets.Count(t => t.IsPlainDir);   // 폴더를 가리키는 링크는 링크만 지운다 (안의 내용은 그대로)
-        var msg = L.F("{0}개 항목을 서버에서 삭제할까요?", targets.Count) + (dirs > 0 ? L.F("\n(폴더 {0}개는 안의 내용까지 모두 삭제)", dirs) : "") +
-                  "\n\n" + string.Join("\n", targets.Take(10).Select(t => t.Item.FullName)) + (targets.Count > 10 ? "\n..." : "");
-        if (Dialog.Show(Window.GetWindow(this)!, msg, L.T("삭제 확인"), MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return;
-        if (_busy) { ShowBusyHint(); return; }   // 확인 창을 띄운 사이 다른 전송이 시작됨
         await RunTrackedTransferAsync(async () =>
         {
             // 연결을 기다리기 전에 전송 중으로 표시 — 그 사이 다른 작업·사용자 전환이 끼어들지 않게

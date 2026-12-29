@@ -187,9 +187,10 @@ public class Audit20ClaudeMcpTests
     // ---------------------------------------------------------------- C6. Review follow-up: Where-Object simplified wildcard & backtick
 
     [Theory]
-    [InlineData("Get-Process | Where-Object 'StartInf*' -ne $null")]
-    [InlineData("Get-Process | Where-Object -Property 'StartInf[o]' -ne $null")]
-    [InlineData("Get-Process | Where-Object 'Start`Info' -ne $null")]
+    [InlineData("Get-Process | Where-Object 'StartInf*' -ne 'x'")]
+    [InlineData("Get-Process | Where-Object -Property 'StartInf[o]' -ne 'x'")]
+    [InlineData("Get-Process | Where-Object 'Start`Info' -ne 'x'")]
+    [InlineData("Get-Process | Where-Object 'StartInf*'")]
     [InlineData("Get-Process | Select-Object 'Start`Info'")]
     public void PsPipeline_ReviewFollowUpWildcardAndBacktick_Rejected(string cmd) =>
         Assert.False(Ps(cmd), cmd);

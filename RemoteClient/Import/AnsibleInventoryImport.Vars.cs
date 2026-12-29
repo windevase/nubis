@@ -132,7 +132,7 @@ public static partial class AnsibleInventoryImport
             inv.Warn(L.F("변수 파일을 읽을 수 없습니다: {0} ({1})", name, ex.Message));
             return false;
         }
-        if (text.TrimStart().StartsWith("$ANSIBLE_VAULT", StringComparison.Ordinal))
+        if (text.TrimStart('\uFEFF').TrimStart().StartsWith("$ANSIBLE_VAULT", StringComparison.Ordinal))
         {
             inv.Warn(L.F("Ansible Vault 로 암호화된 변수 파일은 건너뛰었습니다: {0}", name));
             return false;

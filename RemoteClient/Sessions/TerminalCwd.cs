@@ -17,6 +17,36 @@ public static class TerminalCwd
     private static readonly Regex BracketPrompt =
         new(@"^(?:\([^)]*\)\s*)?\[[^@\s\]]+@[^\s\]]+ (?<d>[^\]]+)\][$#](?<cmd>.*)$", RegexOptions.Compiled);
     private static readonly Regex FirstArg = new(@"^\s*(?:""(?<a>[^""]*)""|'(?<a>[^']*)'|(?<a>[^\s;&|]+))", RegexOptions.Compiled);
+    private static readonly Regex CdFlag = new(@"^-[LPe@]+$", RegexOptions.Compiled);
+    private static readonly Regex CompoundNav = new(@"[;&|()]", RegexOptions.Compiled);
+    private static readonly Regex NavKeyword = new(@"(?:^|[;&|()\s])(?:cd|pushd|popd)(?:$|[;&|()\s])", RegexOptions.Compiled);
+
+    private static bool TryParseCdArg(string cmd, out string? arg)
+    {
+        if (cmd == "cd") { arg = "~"; return true; }
+        if (!cmd.StartsWith("cd ") && !cmd.StartsWith("cd\t")) { arg = null; return false; }
+
+        var rest = cmd[2..];
+        var endOfFlags = false;
+        while (true)
+        {
+            rest = rest.TrimStart();
+            if (rest.Length == 0) { arg = "~"; return true; }
+            var m = FirstArg.Match(rest);
+            if (!m.Success) { arg = null; return true; }
+            var tok = m.Groups["a"].Value;
+            var isQuoted = rest[0] is '"' or '\'';
+            rest = rest[m.Length..];
+            if (!endOfFlags && !isQuoted)
+            {
+                if (tok == "--") { endOfFlags = true; continue; }
+                if (CdFlag.IsMatch(tok)) continue;
+            }
+            if (rest.Trim().Length > 0) { arg = null; return true; }
+            arg = tok;
+            return true;
+        }
+    }
 
     /// <param name="screen">커서 줄까지의 마지막 몇 줄 (XtermView.ReadBufferAsync)</param>
     /// <param name="home">원격 홈 폴더</param>
@@ -34,28 +64,43 @@ public static class TerminalCwd
         if (name == "/") return "/";
         if (name.StartsWith("~/")) return Combine(home, name, home);
         if (name.StartsWith('/')) return Combine("/", name, home);
-        // 이름이 지금 폴더와 같으면 그대로 — 이미 옮긴 뒤 같은 화면을 다시 읽어 cd 를 한 번 더 적용하지 않게
-        // (같은 이름의 하위 폴더로 cd 한 경우는 놓친다)
-        if (current != null && Leaf(current) == name) return current;
-
-        // 새 프롬프트 바로 위쪽에서 cd 를 실행한 프롬프트 줄 찾기
         for (var i = lines.Count - 2; i >= 0; i--)
         {
-            var m = BracketPrompt.Match(lines[i]);
-            if (!m.Success) continue;
-            var cmd = m.Groups["cmd"].Value.Trim();
-            if (current == null) return null;
-            string? target = null;
-            if (cmd == "cd") target = home;
-            else if (cmd.StartsWith("cd ") || cmd.StartsWith("cd\t"))
+            var prev = BracketPrompt.Match(lines[i]);
+            if (!prev.Success) continue;
+            var cmd = prev.Groups["cmd"].Value.Trim();
+            var hasOutput = i < lines.Count - 2;
+            if (CompoundNav.IsMatch(cmd) && NavKeyword.IsMatch(cmd))
+                return null;
+            if (cmd is "pushd" or "popd" || cmd.StartsWith("pushd ") || cmd.StartsWith("pushd\t") || cmd.StartsWith("popd ") || cmd.StartsWith("popd\t"))
+                return null;
+            if (!TryParseCdArg(cmd, out var arg))
+                return current != null && Leaf(current) == name ? current : null;
+            if (arg == null) return null;
+
+            var isAbsOrTilde = arg == "~" || arg.StartsWith("~/") || arg.StartsWith('/');
+            if (isAbsOrTilde)
             {
-                var a = FirstArg.Match(cmd[2..]);
-                if (a.Success) target = Combine(current, a.Groups["a"].Value, home);
+                var target = Combine(current ?? "/", arg, home);
+                if (target == null) return null;
+                if (Leaf(target) != name) return hasOutput && current != null && Leaf(current) == name ? current : null;
+                return !hasOutput || current == null || Leaf(current) != name || target == current ? target : null;
             }
-            else if (Leaf(current) == name) return current;   // cd 가 아닌 명령: 폴더 그대로
-            return target != null && Leaf(target) == name ? target : null;
+            if (current == null) return null;
+            if (prev.Groups["d"].Value != name)
+            {
+                if (Leaf(current) == name) return current;
+                if (Leaf(current) != prev.Groups["d"].Value) return null;
+                var target = Combine(current, arg, home);
+                return target != null && Leaf(target) == name ? target : null;
+            }
+            if (Leaf(current) != name) return null;
+            var sameLeafTarget = Combine(current, arg, home);
+            if (sameLeafTarget == null) return null;
+            if (Leaf(sameLeafTarget) != name) return hasOutput ? current : null;
+            return sameLeafTarget == current && !hasOutput ? current : null;
         }
-        return null;
+        return current != null && Leaf(current) == name ? current : null;
     }
 
     private static readonly Regex ColonPromptUser =

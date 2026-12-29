@@ -93,7 +93,8 @@ public static class KubeFileGuard
         if (d.Length == 0) return true;
         if (Path.GetPathRoot(dir) is { } pr && string.Equals(pr.TrimEnd('\\', '/'), d, StringComparison.OrdinalIgnoreCase)) return true;
         var temp = Path.GetTempPath().TrimEnd('\\', '/');
-        if (temp.Length > 0 && string.Equals(d, temp, StringComparison.OrdinalIgnoreCase)) return true;
+        var tempFinal = temp.Length > 0 ? McpHelpers.FinalPath(temp).TrimEnd('\\', '/') : "";
+        if ((temp.Length > 0 && MatchesOrUnder(temp, d)) || (tempFinal.Length > 0 && MatchesOrUnder(tempFinal, d))) return true;
         foreach (var special in new[]
                  {
                      Environment.SpecialFolder.UserProfile,
@@ -136,11 +137,12 @@ public static class KubeFileGuard
         p.TrimEnd('\\', '/').Equals(target.TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase) || IsUnder(p, target);
 
     /// <summary>
-    /// 사용자 지정 OCI 설정 폴더(기본 ~/.oci 가 아닌 부모 폴더) 또는 설정 파일의 key_file/security_token_file 경로인지 검사.
+    /// 사용자 지정 OCI 설정 파일 · 설정 폴더(기본 ~/.oci 가 아닌 부모 폴더) · 설정 파일의 key_file/security_token_file 경로 목록.
     /// live OCI_CLI_CONFIG_FILE · CloudPaths["Oci"] · ~/.oci/config 를 확인하며, UNC·장치 경로·넓은 폴더는 건너뛴다.
     /// </summary>
-    internal static bool IsCustomOciSecretPath(string full, string final)
+    internal static List<string> CustomOciProtectedPaths()
     {
+        var result = new List<string>();
         try
         {
             var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
@@ -158,6 +160,12 @@ public static class KubeFileGuard
             catch { }
 
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var added = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            void Add(string? p)
+            {
+                if (string.IsNullOrWhiteSpace(p) || IsBroadContainerDir(p) || McpImport.IsUncLike(p) || McpHelpers.IsDevicePathPrefix(p)) return;
+                if (added.Add(p)) result.Add(p);
+            }
             foreach (var raw in candidates)
             {
                 var cfgFull = ExpandLocalCloudPath(raw);
@@ -165,22 +173,17 @@ public static class KubeFileGuard
                 var cfgFinal = McpHelpers.FinalPath(cfgFull);
                 if (McpImport.IsUncLike(cfgFinal) || McpHelpers.IsDevicePathPrefix(cfgFinal)) continue;
 
-                if (MatchesOrUnder(full, cfgFull) || MatchesOrUnder(final, cfgFull) ||
-                    MatchesOrUnder(full, cfgFinal) || MatchesOrUnder(final, cfgFinal))
-                    return true;
+                Add(cfgFull);
+                Add(cfgFinal);
 
                 var cfgDir = Path.GetDirectoryName(cfgFull);
                 if (!string.IsNullOrEmpty(cfgDir) && !IsBroadContainerDir(cfgDir) &&
                     !string.Equals(cfgDir.TrimEnd('\\', '/'), defaultOciDir, StringComparison.OrdinalIgnoreCase))
-                {
-                    if (MatchesOrUnder(full, cfgDir) || MatchesOrUnder(final, cfgDir)) return true;
-                }
+                    Add(cfgDir);
                 var cfgFinalDir = Path.GetDirectoryName(cfgFinal);
                 if (!string.IsNullOrEmpty(cfgFinalDir) && !IsBroadContainerDir(cfgFinalDir) &&
                     !string.Equals(cfgFinalDir.TrimEnd('\\', '/'), defaultOciDir, StringComparison.OrdinalIgnoreCase))
-                {
-                    if (MatchesOrUnder(full, cfgFinalDir) || MatchesOrUnder(final, cfgFinalDir)) return true;
-                }
+                    Add(cfgFinalDir);
 
                 try
                 {
@@ -199,9 +202,8 @@ public static class KubeFileGuard
                             var secretFull = ExpandLocalCloudPath(expanded);
                             if (secretFull == null || IsBroadContainerDir(secretFull)) continue;
                             var secretFinal = McpHelpers.FinalPath(secretFull);
-                            if (MatchesOrUnder(full, secretFull) || MatchesOrUnder(final, secretFull) ||
-                                MatchesOrUnder(full, secretFinal) || MatchesOrUnder(final, secretFinal))
-                                return true;
+                            Add(secretFull);
+                            Add(secretFinal);
                         }
                     }
                 }
@@ -209,6 +211,17 @@ public static class KubeFileGuard
             }
         }
         catch { }
+        return result;
+    }
+
+    /// <summary>
+    /// 사용자 지정 OCI 설정 폴더(기본 ~/.oci 가 아닌 부모 폴더) 또는 설정 파일의 key_file/security_token_file 경로인지 검사.
+    /// live OCI_CLI_CONFIG_FILE · CloudPaths["Oci"] · ~/.oci/config 를 확인하며, UNC·장치 경로·넓은 폴더는 건너뛴다.
+    /// </summary>
+    internal static bool IsCustomOciSecretPath(string full, string final)
+    {
+        foreach (var p in CustomOciProtectedPaths())
+            if (MatchesOrUnder(full, p) || MatchesOrUnder(final, p)) return true;
         return false;
     }
 
@@ -261,6 +274,19 @@ public static class KubeFileGuard
                 if (MatchesOrUnder(full, cp) || MatchesOrUnder(final, cp) ||
                     MatchesOrUnder(full, cpFinal) || MatchesOrUnder(final, cpFinal))
                     return L.T("클라우드 자격 증명 경로의 파일은 인증 파일로 읽지 않습니다.");
+            }
+            var kuberc = Environment.GetEnvironmentVariable("KUBERC");
+            if (!string.IsNullOrWhiteSpace(kuberc) && !kuberc.Trim().Equals("off", StringComparison.OrdinalIgnoreCase))
+            {
+                var cp = ExpandLocalCloudPath(kuberc);
+                if (cp != null && !IsBroadContainerDir(cp))
+                {
+                    var cpFinal = McpHelpers.FinalPath(cp);
+                    if (!IsBroadContainerDir(cpFinal) && !McpImport.IsUncLike(cpFinal) && !McpHelpers.IsDevicePathPrefix(cpFinal) &&
+                        (MatchesOrUnder(full, cp) || MatchesOrUnder(final, cp) ||
+                         MatchesOrUnder(full, cpFinal) || MatchesOrUnder(final, cpFinal)))
+                        return L.T("클라우드 자격 증명 경로의 파일은 인증 파일로 읽지 않습니다.");
+                }
             }
         }
         catch { }

@@ -392,22 +392,22 @@ public partial class MainWindow
 
         // 편집하던 호스트가 그사이 목록에서 지워졌으면(클라우드 동기화·Claude delete_host 등) 조용히 버리지 않고 묻는다
         var editing = _editing;
-        if (ssh && _edJumpId is { } jid)
-        {
-            var probe = new HostEntry { Id = editing?.Id ?? Guid.Empty, Protocol = Protocol.Ssh, JumpHostId = editing?.JumpHostId };
-            var jump = _hosts.FirstOrDefault(x => x.Id == jid);
-            if (jump == null || McpHostRules.JumpError(probe, jump) != null)
-            {
-                EditorError.Text = jump == null ? L.T("삭제된 점프 서버") : McpHostRules.JumpError(probe, jump)!;
-                return null;
-            }
-        }
         var readd = false;
         if (editing != null && !_hosts.Contains(editing))
         {
             if (Dialog.Show(this, L.F("편집하던 호스트 '{0}' 이(가) 그사이 목록에서 삭제되었습니다 (클라우드 동기화 등).\n편집한 내용으로 새 호스트를 추가할까요?", editing.DisplayName),
                     L.T("호스트 편집"), MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return null;
             readd = true;
+        }
+        if (ssh && _edJumpId is { } jid)
+        {
+            var probe = new HostEntry { Id = editing?.Id ?? Guid.Empty, Protocol = Protocol.Ssh, JumpHostId = readd ? null : editing?.JumpHostId };
+            var jump = _hosts.FirstOrDefault(x => x.Id == jid);
+            if (jump == null || McpHostRules.JumpError(probe, jump) != null)
+            {
+                EditorError.Text = jump == null ? L.T("삭제된 점프 서버") : McpHostRules.JumpError(probe, jump)!;
+                return null;
+            }
         }
 
         var h = editing ?? _template?.Clone() ?? new HostEntry();
@@ -422,15 +422,31 @@ public partial class MainWindow
         var prevJumpHostId = h.JumpHostId;
 
         if (changed[FProto]) h.Protocol = ssh ? Protocol.Ssh : Protocol.Rdp;
+        var effectiveSsh = h.Protocol == Protocol.Ssh;
         if (changed[FAddress])
         {
             h.Address = address;
             if (h.PrivateIp != null) h.PrivateIp = address;
         }
+        else if (editing != null && !readd)
+        {
+            var normAddr = PortForwards.NormalizeHost(h.PrimaryAddress);
+            if (!string.Equals(h.PrimaryAddress, normAddr, StringComparison.Ordinal))
+            {
+                h.Address = normAddr;
+                if (h.PrivateIp != null) h.PrivateIp = normAddr;
+            }
+        }
         if (changed[FPublicIp] || changed[FUsePublic])
         {
             h.PublicIp = publicIp.Length > 0 ? publicIp : null;
             h.UsePublicIp = EdUsePublic.IsChecked == true && h.PublicIp != null;
+        }
+        else if (editing != null && !readd && h.PublicIp != null)
+        {
+            var normPub = PortForwards.NormalizeHost(h.PublicIp);
+            if (!string.Equals(h.PublicIp, normPub, StringComparison.Ordinal))
+                h.PublicIp = normPub.Length > 0 ? normPub : null;
         }
         if (changed[FPort])
         {
@@ -444,12 +460,14 @@ public partial class MainWindow
         if (changed[FUser]) h.Username = EdUser.Text.Trim();
         // 평문이 같으면 다시 암호화하지 않는다 (암호문이 바뀌면 열린 탭이 "계정이 바뀜" 으로 보고 세션에서 입력한 계정을 버렸다)
         if (changed[FPassword] && h.Password != EdPassword.Password) h.Password = EdPassword.Password;
-        if (changed[FKey] || changed[FProto]) h.KeyPath = ssh && EdKey.Text.Trim().Length > 0 ? EdKey.Text.Trim() : null;
-        if (changed[FNoNla] || changed[FProto]) h.RdpDisableNla = !ssh && EdNoNla.IsChecked == true;
-        if (changed[FGateway] || changed[FProto]) h.RdpGateway = !ssh ? gateway : null;
+        if (changed[FKey] || changed[FProto]) h.KeyPath = effectiveSsh && EdKey.Text.Trim().Length > 0 ? EdKey.Text.Trim() : null;
+        if (changed[FNoNla] || changed[FProto]) h.RdpDisableNla = !effectiveSsh && EdNoNla.IsChecked == true;
+        if (changed[FGateway] || changed[FProto]) h.RdpGateway = !effectiveSsh ? gateway : null;
         if (_edClearAnswers) h.PromptAnswers = null;
-        if (changed[FJump] || changed[FProto]) h.JumpHostId = ssh ? _edJumpId : null;
-        if (changed[FForwards] || changed[FProto]) h.PortForwards = ssh ? PortForwards.CloneList(_edForwards) : null;
+        if (changed[FJump] || changed[FProto]) h.JumpHostId = effectiveSsh ? _edJumpId : null;
+        if (changed[FForwards] || changed[FProto]) h.PortForwards = effectiveSsh ? PortForwards.CloneList(_edForwards) : null;
+        if (!effectiveSsh) { h.KeyPath = null; h.JumpHostId = null; h.PortForwards = null; }
+        else { h.RdpDisableNla = false; h.RdpGateway = null; }
 
         if (readd)
         {

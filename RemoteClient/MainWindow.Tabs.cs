@@ -56,6 +56,17 @@ public partial class MainWindow
         }
     }
 
+    /// <summary>열린 탭이 가리키던 호스트가 목록에 남아 있고 대상(프로토콜·포트·주소)이 바뀌지 않았는지</summary>
+    internal static bool IsSameSessionTarget(
+        bool inHosts,
+        Protocol boundProto, int boundPort, string boundPrimary, string boundConnAddr,
+        Protocol curProto, int curPort, string curPrimary, string curConnAddr) =>
+        inHosts
+        && curProto == boundProto
+        && curPort == boundPort
+        && (string.Equals(curPrimary, boundPrimary, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(curConnAddr, boundConnAddr, StringComparison.OrdinalIgnoreCase));
+
     /// <summary>탭 열기 본체 — 실패하면 예외를 던진다 (<see cref="Connect"/> 가 Vault 실패를 알리고 삼킨다)</summary>
     private SessionTab ConnectCore(HostEntry saved, bool? usePublic = null)
     {
@@ -66,24 +77,37 @@ public partial class MainWindow
         if (ReferenceEquals(host, saved)) host = saved.Clone();
         host = AttachJump(saved, host);
         var viaPublic = saved.HasPublicIp && host.Address == saved.PublicIp && saved.PublicIp != saved.PrimaryAddress;
+        var boundProto = host.Protocol;
+        var boundPort = host.Port;
+        var boundPrimary = saved.PrimaryAddress;
+        var boundConnAddr = host.Address;
+        bool IsSameTarget()
+        {
+            var curConnAddr = (usePublic ?? saved.UsePublicIp) && saved.HasPublicIp ? saved.PublicIp! : saved.PrimaryAddress;
+            return IsSameSessionTarget(_hosts.Contains(saved), boundProto, boundPort, boundPrimary, boundConnAddr,
+                saved.Protocol, saved.Port, saved.PrimaryAddress, curConnAddr);
+        }
         // 접속 때 입력한 계정 저장 (목록에 있는 호스트만. 빠른 접속은 저장 안 함)
-        Action<string, string>? save = _hosts.Contains(saved) ? (u, p) => SaveEnteredCredentials(saved, u, p) : null;
+        Action<string, string>? save = _hosts.Contains(saved) ? (u, p) => { if (IsSameTarget()) SaveEnteredCredentials(saved, u, p); } : null;
         // 다시 연결할 때 저장된 호스트·Vault 의 최신 계정을 반영 (탭을 연 뒤 Vault 비밀번호를 고친 경우)
         CloudProfile? Profile() => _profiles.FirstOrDefault(p => p.Id == saved.CloudProfileId);
         var source = _hosts.Contains(saved)
-            ? new SessionSource(() => AttachJump(saved, saved.ForConnection(Profile(), usePublic)), () => saved.CredentialSourceText(Profile()),
-                () => saved.PromptAnswers, (question, answer) =>
+            ? new SessionSource(
+                () => IsSameTarget() ? AttachJump(saved, saved.ForConnection(Profile(), usePublic)) : null,
+                () => IsSameTarget() ? saved.CredentialSourceText(Profile()) : null,
+                () => IsSameTarget() ? saved.PromptAnswers : null,
+                (question, answer) =>
                 {
-                    if (!_hosts.Contains(saved)) return;
+                    if (!IsSameTarget()) return;
                     // "Choose [1] Push, or [2] TOTP" 같은 고정 선택을 이 호스트에 기억 (호스트 편집에서 지울 수 있음)
                     (saved.PromptAnswers ??= [])[question] = answer;
                     SaveHosts();
                 },
-                SaveJumpCredentials: (u, p) =>
+                SaveJumpCredentials: (jumpId, u, p) =>
                 {
                     // 점프 서버가 요구해 바꾼 비밀번호 — 점프 서버 호스트(또는 그 Vault 계정)에 대상 서버와 같은 방식으로 저장
-                    if (saved.JumpHostId is { } jid &&
-                        _hosts.FirstOrDefault(x => x.Id == jid && x.Protocol == Protocol.Ssh && !ReferenceEquals(x, saved)) is { } jumpSaved)
+                    if (!IsSameTarget()) return;
+                    if (_hosts.FirstOrDefault(x => x.Id == jumpId && x.Protocol == Protocol.Ssh && !ReferenceEquals(x, saved)) is { } jumpSaved)
                         SaveEnteredCredentials(jumpSaved, u, p);
                 })
             : null;
@@ -120,7 +144,7 @@ public partial class MainWindow
             var others = VaultUsers(entry.Id).Where(h => !ReferenceEquals(h, saved)).ToList();
             if (others.Count == 0) { ApplyEnteredToVault(saved, entry, user, password, 0); return; }
             // 묻는 창은 세션 콜백(RDP ActiveX 로그인 이벤트 등) 밖에서 띄운다
-            _ = PromptSharedVaultSaveAsync(saved, entry.Id, user, password);
+            _ = PromptSharedVaultSaveAsync(saved, entry.Id, entry.Updated, saved.Protocol, saved.PrimaryAddress, saved.Port, user, password);
             return;
         }
         else if (saved.ResolveVault(profile) is var (vaultId, source) && source == "host")
@@ -137,7 +161,7 @@ public partial class MainWindow
                 {
                     var others = VaultUsers(v.Id).Where(h => !ReferenceEquals(h, saved)).ToList();
                     if (others.Count == 0) ApplyEnteredToVault(saved, v, user, password, 0, keepHostUsername: true);
-                    else _ = PromptSharedVaultSaveAsync(saved, v.Id, user, password);
+                    else _ = PromptSharedVaultSaveAsync(saved, v.Id, v.Updated, saved.Protocol, saved.PrimaryAddress, saved.Port, user, password);
                 }
             }
             // 직접 고른 Vault 계정이 우선인 호스트에 다른 사용자명으로 들어옴 — 호스트에 적어도 쓰이지 않으므로 저장하지 않는다
@@ -152,7 +176,8 @@ public partial class MainWindow
         RefreshHosts();
     }
 
-    private async Task PromptSharedVaultSaveAsync(HostEntry saved, Guid entryId, string user, string password)
+    private async Task PromptSharedVaultSaveAsync(HostEntry saved, Guid entryId, DateTime expectedUpdated,
+        Protocol expectedProto, string expectedAddr, int expectedPort, string user, string password)
     {
         try
         {
@@ -160,9 +185,20 @@ public partial class MainWindow
             await SessionPromptGate.Gate.WaitAsync();
             try
             {
+                bool IsTargetStillValid(VaultEntry e)
+                {
+                    if (!_hosts.Contains(saved)) return false;
+                    if (saved.Protocol != expectedProto || saved.Port != expectedPort
+                        || !string.Equals(saved.PrimaryAddress, expectedAddr, StringComparison.OrdinalIgnoreCase)) return false;
+                    var profile = _profiles.FirstOrDefault(p => p.Id == saved.CloudProfileId);
+                    if (saved.ResolveVault(profile) != (entryId, "host")) return false;
+                    return string.IsNullOrWhiteSpace(e.Username) || string.Equals(e.Username, user, StringComparison.Ordinal);
+                }
+
                 if (!_hosts.Contains(saved)) return;
                 var current = VaultStore.Get(entryId);
-                if (current == null || current.Password == password) return;
+                if (current == null || current.Updated != expectedUpdated || current.Password == password) return;
+                if (!IsTargetStillValid(current)) return;
                 var openedAt = current.Updated;
                 var others = VaultUsers(entryId).Where(h => !ReferenceEquals(h, saved)).ToList();
                 var choice = others.Count == 0 ? 0 : AskSharedVaultSave(current, others, saved.Protocol);
@@ -170,11 +206,14 @@ public partial class MainWindow
                 if (choice == 0)
                 {
                     if (VaultStore.Get(entryId) is not { } latest || latest.Updated != openedAt) return;
+                    if (!IsTargetStillValid(latest)) return;
                     ApplyEnteredToVault(saved, latest, user, password, 0, keepHostUsername: string.IsNullOrWhiteSpace(latest.Username));
                 }
                 else if (choice == 1)
                 {
-                    ApplyEnteredToVault(saved, current, user, password, 1);
+                    if (VaultStore.Get(entryId) is not { } latest || latest.Updated != openedAt) return;
+                    if (!IsTargetStillValid(latest)) return;
+                    ApplyEnteredToVault(saved, latest, user, password, 1);
                 }
             }
             finally { SessionPromptGate.Gate.Release(); }

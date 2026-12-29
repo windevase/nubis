@@ -71,10 +71,13 @@ public class Audit20CoreLoginVaultTests
             Assert.True(File.Exists(path));
             Assert.True(SafeFile.IsProtected(File.ReadAllBytes(path)));
             Assert.Equal(FileAttributes.None, File.GetAttributes(path) & FileAttributes.ReadOnly);
+            Assert.True(SafeFile.IsProtected(File.ReadAllBytes(bak)));
+            Assert.Equal(FileAttributes.None, File.GetAttributes(bak) & FileAttributes.ReadOnly);
 
-            // Subsequent saves must not fail due to an inherited ReadOnly attribute
-            SafeFile.WriteProtected(path, JsonSerializer.Serialize(new SampleDoc("updated")), keepBackup: false);
+            // Subsequent saves with backup rotation must succeed and rotate the previous encrypted doc into .bak
+            SafeFile.WriteProtected(path, JsonSerializer.Serialize(new SampleDoc("updated")));
             Assert.Contains("updated", SafeFile.UnprotectBytes(File.ReadAllBytes(path)));
+            Assert.Contains("ro-bak", SafeFile.UnprotectBytes(File.ReadAllBytes(bak)));
         }
         finally
         {
@@ -107,6 +110,13 @@ public class Audit20CoreLoginVaultTests
             Assert.Equal("ro-corrupt-bak", loaded.Name);
             Assert.True(SafeFile.IsProtected(File.ReadAllBytes(path)));
             Assert.Equal(FileAttributes.None, File.GetAttributes(path) & FileAttributes.ReadOnly);
+            Assert.True(SafeFile.IsProtected(File.ReadAllBytes(bak)));
+            Assert.Equal(FileAttributes.None, File.GetAttributes(bak) & FileAttributes.ReadOnly);
+
+            // Subsequent saves with backup rotation must succeed and rotate the previous encrypted doc into .bak
+            SafeFile.WriteProtected(path, JsonSerializer.Serialize(new SampleDoc("updated")));
+            Assert.Contains("updated", SafeFile.UnprotectBytes(File.ReadAllBytes(path)));
+            Assert.Contains("ro-corrupt-bak", SafeFile.UnprotectBytes(File.ReadAllBytes(bak)));
         }
         finally
         {

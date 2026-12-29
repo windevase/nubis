@@ -375,7 +375,7 @@ public sealed partial class OciProvider : ICloudProvider
                         && a.Str("instanceId").Length > 0 && a.Str("vnicId").Length > 0)
             .GroupBy(a => a.Str("instanceId"))
             .ToDictionary(g => g.Key, g => g
-                .OrderBy(a => a.TryGetProperty("nicIndex", out var n) && n.ValueKind == JsonValueKind.Number ? n.GetInt32() : int.MaxValue)
+                .OrderBy(a => a.TryGetProperty("nicIndex", out var n) && n.ValueKind == JsonValueKind.Number && n.TryGetInt32(out var idx) ? idx : int.MaxValue)
                 .Select(a => a.Str("vnicId")).Distinct().ToList());
 
     /// <summary>VNIC 응답 → (주 VNIC 여부, 사설 IP, 공인 IP)</summary>

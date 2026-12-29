@@ -549,6 +549,12 @@ public static class KubectlArgs
         var kuberc = Environment.GetEnvironmentVariable("KUBERC");
         if (!string.IsNullOrWhiteSpace(kuberc) && !kuberc.Trim().Equals("off", StringComparison.OrdinalIgnoreCase))
             AddIfValid(kuberc);
+        try
+        {
+            foreach (var op in KubeFileGuard.CustomOciProtectedPaths())
+                AddIfValid(op);
+        }
+        catch { }
         return dirs;
     }
 

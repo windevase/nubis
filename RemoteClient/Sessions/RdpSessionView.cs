@@ -76,8 +76,11 @@ public sealed partial class RdpSessionView : UserControl, ISessionView
         {
             if (_closed) return;
             _loggedIn = true;
-            _credentialsVerified = true;
-            _forcePrompt = false;
+            if (ShouldSaveOnLogin(_credSspOff))
+            {
+                _credentialsVerified = true;
+                _forcePrompt = false;
+            }
             if (!TryUpdateDisplay()) { _displayRetryTimer.Stop(); _displayRetryTimer.Start(); }
             // 로그인에 성공한 계정만 저장
             if (_pendingSave && _user != null && _password != null)

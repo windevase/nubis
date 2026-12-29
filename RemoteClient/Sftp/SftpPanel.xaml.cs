@@ -75,6 +75,10 @@ public partial class SftpPanel : UserControl
     private readonly Func<Task<string?>>? _getTerminalCwd;
     private readonly Func<SshClient?>? _getShell;
     private SftpClient? _client;
+    private SftpClient? _retiringClient;
+
+    internal static bool IsReusableClient(SftpClient? ready, SftpClient? retiring) =>
+        ready is { IsConnected: true } && !ReferenceEquals(ready, retiring);
     private string _cwd = "";
     private string _home = "/";
     private CancellationTokenSource? _cts;
@@ -200,7 +204,7 @@ public partial class SftpPanel : UserControl
 
     private async Task<SftpClient> ClientAsync()
     {
-        if (_client is { IsConnected: true } ready) return ready;
+        if (IsReusableClient(_client, Volatile.Read(ref _retiringClient))) return _client!;
         await _clientLock.WaitAsync();
         try { return await ClientCoreAsync(); }
         finally { _clientLock.Release(); }
@@ -210,14 +214,22 @@ public partial class SftpPanel : UserControl
     private async Task<SftpClient> ClientCoreAsync()
     {
         if (_closed) throw new OperationCanceledException();
-        if (_client is { IsConnected: true } ready) return ready;   // 기다리는 동안 다른 쪽이 열었음
+        if (IsReusableClient(_client, Volatile.Read(ref _retiringClient))) return _client!;   // 기다리는 동안 다른 쪽이 열었음
         var auth = _getAuth() ?? throw new InvalidOperationException(L.T("터미널 로그인이 끝난 뒤 사용할 수 있습니다.\n잠시 후 새로고침을 누르세요."));
         // 터미널이 끊겨 있거나 다시 연결하는 중이면 기다린다 — 그 사이 새로고침·편집 저장이 별도 로그인(OTP 창)을 띄우지 않게
         if (_getShell != null && _getShell() is not { IsConnected: true })
             throw new InvalidOperationException(L.T("터미널 연결을 기다리는 중입니다. 터미널이 다시 연결된 뒤 새로고침을 누르세요."));
         var old = _client;   // 터미널이 재연결돼 이미 끊긴 채널일 수 있다
         _client = null;
-        DisposeLater(old);
+        if (old != null)
+        {
+            if (ReferenceEquals(old, Volatile.Read(ref _retiringClient)))
+            {
+                _home = "/";
+                Interlocked.CompareExchange(ref _retiringClient, null, old);
+            }
+            DisposeAfterTransfer(old);
+        }
 
         var client = await OpenClientAsync(auth);
         if (_closed)
@@ -334,6 +346,24 @@ public partial class SftpPanel : UserControl
     {
         if (c == null) return;
         Task.Run(() => SshAuth.DisposeClient(c));
+    }
+
+    /// <summary>진행 중인 전송이 끝난 뒤 연결을 닫는다 (없거나 이미 끝났으면 바로)</summary>
+    private void DisposeAfterTransfer(SftpClient old)
+    {
+        Task transfer;
+        lock (_transferLock) transfer = _activeTransfer;
+        if (transfer.IsCompleted)
+        {
+            DisposeLater(old);
+            return;
+        }
+        _ = Task.Run(async () =>
+        {
+            try { await transfer; }
+            catch { }
+            finally { DisposeLater(old); }
+        });
     }
 
     // 이동 요청 번호 — 빠르게 연달아 이동하면(터미널에서 cd 를 이어서 친 경우) 마지막 요청의 목록만 화면에 반영

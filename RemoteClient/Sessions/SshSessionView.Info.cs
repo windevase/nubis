@@ -78,9 +78,7 @@ public sealed partial class SshSessionView
         if (!_term.IsReady || _term.HasUnrenderedOutput) return false;
         var screen = await _term.ReadPromptScreenAsync(4);
         if (_status != SessionStatus.Connected || !_term.IsReady || _term.HasUnrenderedOutput) return false;
-        var home = _sftp is { IsOpen: true } ? _sftp.Home : null;
-        var cwd = _lastCwd ?? (TerminalCwd.CursorLineHasText(screen) ? TerminalCwd.Resolve(screen, home ?? "~", _promptCwd ?? home) : null) ?? _promptCwd;
-        var ok = CanAutoApprovePromptScreen(screen, _authUser, _loginPromptHost, _sftp?.RunAs, _osc7ForeignHost, cwd);
+        var ok = CanAutoApprovePromptScreen(screen, _authUser, _loginPromptHost, _sftp?.RunAs, _osc7ForeignHost, _lastCwd);
         if (ok && _loginPromptHost == null && MatchingLoginPromptHost(screen, _authUser) is { } matched)
             _loginPromptHost = matched;
         return ok;

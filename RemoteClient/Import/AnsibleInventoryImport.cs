@@ -67,15 +67,19 @@ public static partial class AnsibleInventoryImport
             return r;
         }
         var varsDir = Path.GetDirectoryName(full);
-        return Parse(ImportText.ReadFile(full), varsDir, DefaultBlockPath(varsDir));
+        return Parse(ImportText.ReadFile(full), varsDir, null);
     }
 
-    /// <summary>기본 변수 파일 차단 규칙: UNC · \??\ 장치 경로 · UNC 로 이어지는 심볼릭 링크 거부</summary>
-    internal static Func<string, string?> DefaultBlockPath(string? baseDir) => path =>
+    /// <summary>기본 변수 파일 차단 규칙: UNC · \??\ 장치 경로 · 드라이브·루트 기준 상대 경로 · UNC 로 이어지는 심볼릭 링크 거부</summary>
+    internal static Func<string, string?> DefaultBlockPath(string? baseDir) => WithDefaultBlock(null, baseDir);
+
+    internal static Func<string, string?> WithDefaultBlock(Func<string, string?>? extra, string? baseDir) => path =>
     {
         var t = (path ?? "").Trim();
         if (IsNonUncDevicePrefix(t))
             return L.T("네트워크·장치 경로는 따라 읽지 않습니다.");
+        if (Path.IsPathRooted(t) && !Path.IsPathFullyQualified(t))
+            return L.T("드라이브·루트 기준 상대 경로(C:x · \\x)는 읽지 않습니다. 전체 경로로 적어 주세요.");
         if (McpImport.IsUncLike(t))
         {
             var allowed = false;
@@ -120,7 +124,7 @@ public static partial class AnsibleInventoryImport
             }
         }
         catch { }
-        return null;
+        return path is null ? null : extra?.Invoke(path);
     };
 
     private static bool IsNonUncDevicePrefix(string s)
@@ -156,7 +160,7 @@ public static partial class AnsibleInventoryImport
         var inv = new Inventory();
         if (LooksLikeYaml(text)) ParseYaml(text, inv);
         else ParseIni(text, inv);
-        if (!string.IsNullOrEmpty(varsDir)) LoadVarsDirs(inv, varsDir, blockPath, readFile);
+        if (!string.IsNullOrEmpty(varsDir)) LoadVarsDirs(inv, varsDir, WithDefaultBlock(blockPath, varsDir), readFile);
         return inv.Build();
     }
 

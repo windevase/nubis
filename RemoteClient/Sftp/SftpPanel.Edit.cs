@@ -206,8 +206,9 @@ public partial class SftpPanel
             }
             await Task.Run(CleanupEditTemp);   // 임시 폴더가 많으면 디스크를 오래 훑는다 — UI 스레드에서 돌리지 않는다
             var host = SafeLocalName(_getAuth()?.Host.DisplayName ?? "sftp");
-            dir = Path.Combine(EditTempRoot, host, Guid.NewGuid().ToString("N")[..8]);
-            EnsureProtectedTempRoot(dir);
+            var candidateDir = Path.Combine(EditTempRoot, host, Guid.NewGuid().ToString("N")[..8]);
+            EnsureProtectedTempRoot(candidateDir);
+            dir = candidateDir;
             var local = Path.Combine(dir, SafeLocalName(item.Name));
 
             // 받는 중에는 .part 로 — 취소·실패 때 반쯤 받은 파일이 편집 파일로 남지 않게
@@ -822,31 +823,37 @@ public partial class SftpPanel
     }
 
     /// <summary>폴더 삭제 — 읽기 전용 사본(읽기 전용 속성)이 있으면 속성을 풀고 다시. 재분석 지점은 따라가지 않고 링크만 제거</summary>
-    private static void ForceDeleteDir(string d)
+    internal static void ForceDeleteDir(string d)
     {
         try
         {
-            if (!Directory.Exists(d)) return;
-            if ((File.GetAttributes(d) & FileAttributes.ReparsePoint) != 0)
+            var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(d));
+            var parent = Path.GetDirectoryName(full);
+            if (string.IsNullOrEmpty(parent) || SecureTempFile.HasReparsePoint(parent)) return;
+            if (!Directory.Exists(full)) return;
+            if ((File.GetAttributes(full) & FileAttributes.ReparsePoint) != 0)
             {
-                Directory.Delete(d, false);
+                Directory.Delete(full, false);
                 return;
             }
-            Directory.Delete(d, true);
+            Directory.Delete(full, true);
         }
         catch (UnauthorizedAccessException)
         {
             try
             {
-                if ((File.GetAttributes(d) & FileAttributes.ReparsePoint) != 0)
+                var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(d));
+                var parent = Path.GetDirectoryName(full);
+                if (string.IsNullOrEmpty(parent) || SecureTempFile.HasReparsePoint(parent)) return;
+                if ((File.GetAttributes(full) & FileAttributes.ReparsePoint) != 0)
                 {
-                    Directory.Delete(d, false);
+                    Directory.Delete(full, false);
                     return;
                 }
                 var opts = new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint, IgnoreInaccessible = true };
-                foreach (var f in Directory.EnumerateFiles(d, "*", opts))
+                foreach (var f in Directory.EnumerateFiles(full, "*", opts))
                     try { File.SetAttributes(f, FileAttributes.Normal); } catch { }
-                Directory.Delete(d, true);
+                Directory.Delete(full, true);
             }
             catch { }
         }

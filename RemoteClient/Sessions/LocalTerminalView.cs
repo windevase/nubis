@@ -106,8 +106,15 @@ public sealed class LocalTerminalView : UserControl, ISessionView
     }
 
     /// <summary>화면에 PowerShell 프롬프트가 보이는가 (send_to_terminal 의 읽기 전용 자동 승인 조건)</summary>
-    public async Task<bool> IsAtPromptAsync() =>
-        _description == null && _status == SessionStatus.Connected && TerminalCwd.PowerShellCwdAtCursor(await _term.ReadPromptScreenAsync(4)) != null;
+    public async Task<bool> IsAtPromptAsync()
+    {
+        if (_description != null || _status != SessionStatus.Connected) return false;
+        _term.FlushIfUnthrottled();
+        if (!_term.IsReady || _term.HasUnrenderedOutput) return false;
+        var screen = await _term.ReadPromptScreenAsync(4);
+        if (_status != SessionStatus.Connected || !_term.IsReady || _term.HasUnrenderedOutput) return false;
+        return TerminalCwd.PowerShellCwdAtCursor(screen) != null;
+    }
 
     public bool SendText(string text)
     {

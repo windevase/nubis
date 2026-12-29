@@ -172,22 +172,133 @@ public static partial class ReadOnlyCommands
         }
     }
 
-    /// <summary>글롭(* ? [..])을 정규식으로 (* · ? 는 / 를 넘지 않는다). 이해할 수 없는 [ 는 글자 그대로</summary>
-    private static string GlobToRegex(string g)
+    /// <summary>글롭 대괄호 식([..])의 닫는 ']' 위치를 찾는다. '/' 를 만나면 닫히지 않은 것(-1). Windows 는 선두 '!'/'^' · POSIX 서브 대괄호를 해석하지 않고 백틱 이스케이프(`x)를 건너뛴다. Linux 는 선두 '!'/'^', 선두 리터럴 ']', 유효한 POSIX 클래스([:...:], [=...=], [....])를 건너뛴다. 닫히지 않으면 -1</summary>
+    private static int FindGlobBracketEnd(string g, int start, bool windows, out bool ambiguous)
+    {
+        ambiguous = false;
+        var limit = g.IndexOf('/', start + 1);
+        if (limit < 0) limit = g.Length;
+        var p = start + 1;
+        if (!windows && p < limit && g[p] is '!' or '^') p++;
+        if (p < limit && g[p] == ']') p++;
+        while (p < limit)
+        {
+            var c = g[p];
+            if (windows && c == '`' && p + 1 < limit) { p += 2; continue; }
+            if (c == ']') return p;
+            if (!windows && c == '[' && p + 1 < limit && g[p + 1] is ':' or '=' or '.')
+            {
+                var kind = g[p + 1];
+                var close = g.IndexOf($"{kind}]", p + 2, limit - (p + 2), StringComparison.Ordinal);
+                if (close >= 0)
+                {
+                    var valid = kind == ':'
+                        ? close > p + 2 && g[(p + 2)..close].All(char.IsAsciiLetterLower)
+                        : close == p + 3 && g[p + 2] is not (']' or '/');
+                    if (valid && g.IndexOf(']', close + 2, limit - (close + 2)) >= 0)
+                    {
+                        p = close + 2;
+                        continue;
+                    }
+                    ambiguous = true;
+                }
+            }
+            p++;
+        }
+        return -1;
+    }
+
+    /// <summary>POSIX 대괄호 식([: :] · [= =] · [. .])이 모호하게 쓰여 글롭 해석이 갈릴 수 있는지 검사한다</summary>
+    private static bool HasAmbiguousPosixBracket(string s)
+    {
+        for (var i = 0; i < s.Length; i++)
+        {
+            if (s[i] != '[') continue;
+            var end = FindGlobBracketEnd(s, i, windows: false, out var ambiguous);
+            if (ambiguous) return true;
+            if (end >= 0) i = end;
+        }
+        return false;
+    }
+
+    /// <summary>안전하게 좁힌 정규식 문자 클래스로 바꿀 수 있는 대괄호 본문인지 검사한다 (안전하지 않으면 false → [^/] 로 보수 처리)</summary>
+    private static bool IsSafeGlobBracketBody(string body, bool windows, out string regexBody)
+    {
+        regexBody = "";
+        if (body.Length == 0) return false;
+        var p = 0;
+        var neg = false;
+        if (body[p] is '!' or '^')
+        {
+            if (windows) return false;
+            neg = true;
+            p++;
+            if (p >= body.Length) return false;
+        }
+        var content = body[p..];
+        static bool IsSafeChar(char c) =>
+            (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c is '_' or '.';
+        static int RangeCategory(char c) =>
+            c is >= '0' and <= '9' ? 1 : c is >= 'A' and <= 'Z' ? 2 : c is >= 'a' and <= 'z' ? 3 : 0;
+
+        for (var k = 0; k < content.Length; k++)
+        {
+            var c = content[k];
+            if (c == '-')
+            {
+                if (k == 0 || k == content.Length - 1) continue;
+                return false;
+            }
+            if (!IsSafeChar(c)) return false;
+            if (k + 2 < content.Length && content[k + 1] == '-')
+            {
+                var hi = content[k + 2];
+                var catLo = RangeCategory(c);
+                var catHi = RangeCategory(hi);
+                if (catLo == 0 || catLo != catHi || c > hi) return false;
+                k += 2;
+            }
+        }
+        regexBody = (neg ? "^" : "") + content;
+        return true;
+    }
+
+    /// <summary>대괄호 식([..])과 * · ? 를 제외한 리터럴 문자가 하나라도 있는지 (중첩 POSIX 클래스 [[:alpha:]] 의 ']' 를 리터럴로 오인하지 않는다)</summary>
+    private static bool HasGlobLiteral(string last, bool windows = false)
+    {
+        for (var i = 0; i < last.Length; i++)
+        {
+            var c = last[i];
+            if (c is '*' or '?') continue;
+            if (c == '[')
+            {
+                var end = FindGlobBracketEnd(last, i, windows, out var ambiguous);
+                if (ambiguous) return true;
+                if (end >= 0) { i = end; continue; }
+            }
+            return true;
+        }
+        return false;
+    }
+
+    /// <summary>글롭(* ? [..])을 정규식으로 (* · ? 는 / 를 넘지 않는다). 닫히지 않은 [ 는 글자 그대로, 안전하지 않은 [..] 는 보수적으로 [^/]</summary>
+    private static string GlobToRegex(string g, bool windows = false)
     {
         var sb = new StringBuilder();
         for (var i = 0; i < g.Length; i++)
         {
             var c = g[i];
-            if (c == '*') sb.Append("[^/]*");
+            if (windows && c == '`' && i + 1 < g.Length && g[i + 1] != '/')
+                sb.Append(Regex.Escape(g[++i].ToString()));
+            else if (c == '*') sb.Append("[^/]*");
             else if (c == '?') sb.Append("[^/]");
             else if (c == '[')
             {
-                var end = g.IndexOf(']', Math.Min(i + 2, g.Length));
-                var body = end < 0 ? "" : g[(i + 1)..end];
-                if (body.StartsWith('!')) body = "^" + body[1..];
-                if (end < 0 || !Regex.IsMatch(body, @"^\^?[A-Za-z0-9_.\-]+\z", RegexOptions.CultureInvariant)) { sb.Append(@"\["); continue; }
-                sb.Append('[').Append(body).Append(']');
+                var end = FindGlobBracketEnd(g, i, windows, out _);
+                if (end < 0) { sb.Append(@"\["); continue; }
+                var body = g[(i + 1)..end];
+                if (IsSafeGlobBracketBody(body, windows, out var regexBody)) sb.Append('[').Append(regexBody).Append(']');
+                else sb.Append("[^/]");
                 i = end;
             }
             else sb.Append(Regex.Escape(c.ToString()));
@@ -198,20 +309,32 @@ public static partial class ReadOnlyCommands
     private static bool IsRootedSecretPath(string n) => n.StartsWith('/') || DriveRx.IsMatch(n);
 
     /// <summary>정규화한 경로에 와일드카드가 있고 그것이 비밀 경로와 겹칠 수 있다</summary>
-    private static bool SecretGlobHit(string n, bool bareWildcard)
+    private static bool SecretGlobHit(string n, bool bareWildcard, bool windows = false)
     {
+        if (!windows && HasAmbiguousPosixBracket(n)) return true;
         var slash = n.LastIndexOf('/');
         var last = slash < 0 ? n : n[(slash + 1)..];
-        var hasLiteral = Regex.Replace(last, @"\[[^\]]*\]|[*?]", "", RegexOptions.CultureInvariant).Length > 0;
+        var hasLiteral = HasGlobLiteral(last, windows);
         var rooted = IsRootedSecretPath(n);
         // cat * · grep x dir/* : 현재 폴더(어디인지 모름)의 모든 파일이라 키 파일이 섞일 수 있다
         if (!rooted && !hasLiteral) return bareWildcard;
-        var g = GlobToRegex(n);
+        var g = GlobToRegex(n, windows);
         var full = new Regex("^" + (rooted ? "" : "(?:.*/)?") + g + "$", SecOpts);
         if (SecretSamples.Any(full.IsMatch)) return true;
         if (!hasLiteral) return false;
-        var lastRx = new Regex("^" + GlobToRegex(last) + "$", SecOpts);
+        var lastRx = new Regex("^" + GlobToRegex(last, windows) + "$", SecOpts);
         return SecretLeafNames.Any(lastRx.IsMatch);
+    }
+
+    private static string UnescapePsWildcard(string s)
+    {
+        var sb = new StringBuilder(s.Length);
+        for (var i = 0; i < s.Length; i++)
+        {
+            if (s[i] == '`' && i + 1 < s.Length) { sb.Append(s[++i]); continue; }
+            sb.Append(s[i]);
+        }
+        return sb.ToString();
     }
 
     private static readonly Regex PublicCertRx = new(@"^/etc/ssl/certs/[^/]+\.pem$", SecOpts | RegexOptions.Compiled);
@@ -239,7 +362,13 @@ public static partial class ReadOnlyCommands
                 var trimmed = (n.StartsWith('/') ? "/" : "") + string.Join("/", n.Split('/').Select(c => c.TrimEnd('.', ' ')).Where(c => c.Length > 0));
                 if (trimmed != n && (SecretFileHit(trimmed) || SecretRegRx.IsMatch(trimmed))) return true;
             }
-            if (n.IndexOfAny(GlobChars) >= 0 && SecretGlobHit(n, bareWildcard)) return true;
+            if (n.IndexOfAny(GlobChars) >= 0 && SecretGlobHit(n, bareWildcard, windows)) return true;
+            if (windows && n.Contains('`'))
+            {
+                var unesc = UnescapePsWildcard(n);
+                if (SecretFileHit(unesc) || SecretRegRx.IsMatch(unesc)) return true;
+                if (unesc.IndexOfAny(GlobChars) >= 0 && SecretGlobHit(unesc, bareWildcard, windows: true)) return true;
+            }
         }
         return false;
     }
@@ -316,7 +445,7 @@ public static partial class ReadOnlyCommands
 
     private static readonly string[] GrepValueLong =
     {
-        "include", "exclude", "exclude-dir", "exclude-from", "max-count", "after-context", "before-context", "regexp", "file",
+        "include", "exclude", "exclude-dir", "exclude-from", "max-count", "after-context", "before-context", "context", "regexp", "file",
         "directories", "devices", "label", "binary-files", "group-separator",
     };
 

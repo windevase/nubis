@@ -26,7 +26,7 @@ public class Audit11ClaudeMcpTests
     public void Grep_Context_DoesNotSwallowTarget(string cmd) => Assert.False(Sh(cmd));
 
     [Theory]
-    [InlineData("grep --context error /var/log/syslog")]
+    [InlineData("grep --context 2 error /var/log/syslog")]
     [InlineData("grep --context=2 error /var/log/syslog")]
     public void Grep_Context_AllowedOnLogFile(string cmd) => Assert.True(Sh(cmd));
 

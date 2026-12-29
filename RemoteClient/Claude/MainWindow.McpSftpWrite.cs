@@ -125,14 +125,24 @@ public partial class MainWindow
     }
 
     /// <summary>상위 폴더가 링크를 거쳐 다른 곳에 있으면 승인 창에 실제 위치를 알린다 (번역된 문구, 없으면 "")</summary>
-    private static string LinkedParentNote(SftpClient c, string path)
+    private static string LinkedParentNote(string parent, string? expectedParentCanon) =>
+        parent != "/" && expectedParentCanon is { Length: > 0 } && !string.Equals(expectedParentCanon, parent, StringComparison.Ordinal)
+            ? L.F("\n⚠ 상위 경로가 심볼릭 링크를 거칩니다 — 실제 위치: {0}", McpHelpers.VisibleControlChars(expectedParentCanon))
+            : "";
+
+    private static string? CaptureParentCanon(SftpClient c, string path)
     {
         var parent = SftpPanel.ParentPath(path);
-        if (parent == "/") return "";
-        string real;
-        try { real = c.Get(parent).FullName; }
-        catch (Renci.SshNet.Common.SftpPathNotFoundException) { throw new McpToolException($"상위 폴더가 없습니다: {parent}"); }
-        return real.Length > 0 && real != parent ? L.F("\n⚠ 상위 경로가 심볼릭 링크를 거칩니다 — 실제 위치: {0}", McpHelpers.VisibleControlChars(real)) : "";
+        return parent == "/" ? null : (SftpRaw.TryCanonicalPath(c, parent) ?? throw new McpToolException($"상위 폴더가 없습니다: {parent}"));
+    }
+
+    private static void VerifyParentCanon(SftpClient c, string path, string? expectedParentCanon)
+    {
+        var parent = SftpPanel.ParentPath(path);
+        if (parent == "/") return;
+        var actual = SftpRaw.TryCanonicalPath(c, parent);
+        if (McpSftpRules.ParentCanonChanged(parent, expectedParentCanon, actual))
+            throw new McpToolException($"승인을 기다리는 사이 상위 경로의 실제 위치가 바뀌어 중단했습니다: {path}");
     }
 
     /// <summary>
@@ -197,14 +207,17 @@ public partial class MainWindow
         return await SftpWriteOpAsync("sftp_mkdir", t, L.T("Claude 가 원격 폴더 만들기를 요청합니다"), L.T("승인하면 서버에 아래 폴더를 만듭니다."),
             (c, _) =>
             {
+                var parentPath = SftpPanel.ParentPath(path);
+                var expectedParentCanon = CaptureParentCanon(c, path);
                 if (TryLStat(c, path) is { } existing) throw new McpToolException($"이미 있습니다 ({KindText(existing)}): {path}");
-                var note = LinkedParentNote(c, path);
-                var parent = c.GetAttributes(SftpPanel.ParentPath(path));
-                if (!parent.IsDirectory) throw new McpToolException($"상위 경로가 폴더가 아닙니다: {SftpPanel.ParentPath(path)}");
-                return (0, $"새 폴더: {path}", note);
+                var parent = c.GetAttributes(parentPath);
+                if (!parent.IsDirectory) throw new McpToolException($"상위 경로가 폴더가 아닙니다: {parentPath}");
+                var note = LinkedParentNote(parentPath, expectedParentCanon);
+                return (expectedParentCanon, $"새 폴더: {path}", note);
             },
-            (c, _, _) =>
+            (c, _, expectedParentCanon) =>
             {
+                VerifyParentCanon(c, path, expectedParentCanon);
                 if (TryLStat(c, path) is { } existing) throw new McpToolException($"승인을 기다리는 사이 생겼습니다 ({KindText(existing)}): {path}");
                 c.CreateDirectory(path);
                 return ($"폴더를 만들었습니다: {path}", path);
@@ -227,15 +240,27 @@ public partial class MainWindow
             L.T("승인하면 서버에서 아래 항목의 이름을 바꿉니다. 심볼릭 링크는 링크 자체의 이름만 바뀝니다."),
             (c, _) =>
             {
+                var parentPath = SftpPanel.ParentPath(path);
+                var expectedParentCanon = CaptureParentCanon(c, path);
                 var attr = TryLStat(c, path) ?? throw new McpToolException($"원격 경로가 없습니다: {path}");
+                var expectedCanon = !attr.IsSymbolicLink && attr.IsDirectory
+                    ? (SftpRaw.TryCanonicalPath(c, path) ?? throw new McpToolException($"원격 경로가 없습니다: {path}"))
+                    : null;
                 GuardHomeAndProtected(c, path, attr, "이름을 바꿀");
                 if (TryLStat(c, newPath) is { } dest) throw new McpToolException($"이미 같은 이름이 있습니다 ({KindText(dest)}): {newPath}");
-                return (attr.IsSymbolicLink, $"이름 변경: {path} → {newPath} ({KindText(attr)})", LinkedParentNote(c, path));
+                VerifyParentCanon(c, path, expectedParentCanon);
+                if (expectedCanon != null && SftpRaw.TryCanonicalPath(c, path) != expectedCanon)
+                    throw new McpToolException($"확인하는 사이 실제 위치가 바뀌어 중단했습니다: {path}");
+                return ((WasLink: attr.IsSymbolicLink, WasDir: attr.IsDirectory, ExpectedCanon: expectedCanon, ExpectedParentCanon: expectedParentCanon),
+                    $"이름 변경: {path} → {newPath} ({KindText(attr)})", LinkedParentNote(parentPath, expectedParentCanon));
             },
-            (c, _, wasLink) =>
+            (c, _, info) =>
             {
+                VerifyParentCanon(c, path, info.ExpectedParentCanon);
                 var now = TryLStat(c, path) ?? throw new McpToolException($"승인을 기다리는 사이 없어졌습니다: {path}");
-                if (now.IsSymbolicLink != wasLink) throw new McpToolException($"승인을 기다리는 사이 종류가 바뀌어 바꾸지 않았습니다: {path}");
+                if (now.IsSymbolicLink != info.WasLink || now.IsDirectory != info.WasDir) throw new McpToolException($"승인을 기다리는 사이 종류가 바뀌어 바꾸지 않았습니다: {path}");
+                if (info.ExpectedCanon != null && SftpRaw.TryCanonicalPath(c, path) != info.ExpectedCanon)
+                    throw new McpToolException($"승인을 기다리는 사이 실제 위치가 바뀌어 바꾸지 않았습니다: {path}");
                 if (TryLStat(c, newPath) != null) throw new McpToolException($"승인을 기다리는 사이 같은 이름이 생겼습니다: {newPath}");
                 // 경로를 그대로 보낸다 — RenameFile 은 REALPATH 로 링크를 따라가 원본을 옮겨 버린다
                 SftpRaw.Rename(c, path, newPath);
@@ -278,7 +303,13 @@ public partial class MainWindow
                 var parentNotes = new List<string>();
                 foreach (var path in paths)
                 {
+                    var parentPath = SftpPanel.ParentPath(path);
+                    var expectedParentCanon = CaptureParentCanon(c, path);
                     var attr = TryLStat(c, path) ?? throw new McpToolException($"원격 경로가 없습니다: {path}");
+                    var isPlainDir = attr.IsDirectory && !attr.IsSymbolicLink;
+                    var expectedCanon = isPlainDir
+                        ? (SftpRaw.TryCanonicalPath(c, path) ?? throw new McpToolException($"원격 경로가 없습니다: {path}"))
+                        : null;
                     GuardHomeAndProtected(c, path, attr, "지울");
                     int f0 = files, d0 = dirs, l0 = links;
                     var preview = new List<string>();
@@ -298,25 +329,20 @@ public partial class MainWindow
                             Count(ChildPath(p, f.Name), f.IsDirectory && !f.IsSymbolicLink, f.IsSymbolicLink, depth + 1);
                         }
                     }
-                    Count(path, attr.IsDirectory && !attr.IsSymbolicLink, attr.IsSymbolicLink, 0);
+                    Count(path, isPlainDir, attr.IsSymbolicLink, 0);
                     if (capped)
                         throw new McpToolException($"항목이 {MaxSftpDeleteItems}개를 넘어 지우지 않았습니다 (승인 창에 정확한 수를 보일 수 없음). 더 작은 단위로 나눠 지우세요.");
+                    VerifyParentCanon(c, path, expectedParentCanon);
+                    if (expectedCanon != null && SftpRaw.TryCanonicalPath(c, path) != expectedCanon)
+                        throw new McpToolException($"확인하는 사이 실제 위치가 바뀌어 중단했습니다: {path}");
                     int pf = files - f0, pd = dirs - d0, pl = links - l0;
-                    var isPlainDir = attr.IsDirectory && !attr.IsSymbolicLink;
-                    var expectedCanon = isPlainDir
-                        ? (SftpRaw.TryCanonicalPath(c, path) ?? throw new McpToolException($"원격 경로가 없습니다: {path}"))
-                        : null;
-                    var parentPath = SftpPanel.ParentPath(path);
-                    var expectedParentCanon = parentPath == "/"
-                        ? null
-                        : (SftpRaw.TryCanonicalPath(c, parentPath) ?? throw new McpToolException($"상위 폴더가 없습니다: {parentPath}"));
                     targets.Add(new DeleteTarget(path, isPlainDir, attr.IsSymbolicLink, pf + pd + pl, expectedCanon, expectedParentCanon));
                     if (!multi)
                         lines.Add($"삭제: {path} ({KindText(attr)})\n{McpSftpRules.CountText(pf, pd, pl, false)}" +
                                   (preview.Count > 0 ? "\n안의 항목:\n" + string.Join("\n", preview) + (pf + pd + pl - 1 > preview.Count ? "\n  …" : "") : ""));
                     else
                         lines.Add($"  {path} ({KindText(attr)}{(pd + pf + pl > 1 ? $" — {McpSftpRules.CountText(pf, pd, pl, false)}" : "")})");
-                    if (LinkedParentNote(c, path) is { Length: > 0 } pn && !parentNotes.Contains(pn)) parentNotes.Add(pn);
+                    if (LinkedParentNote(parentPath, expectedParentCanon) is { Length: > 0 } pn && !parentNotes.Contains(pn)) parentNotes.Add(pn);
                 }
                 var what = multi
                     ? $"삭제 ({paths.Count}개, 모두 {McpSftpRules.CountText(files, dirs, links, false)}):\n" + string.Join("\n", lines)
@@ -415,6 +441,8 @@ public partial class MainWindow
             createOnly ? L.T("승인하면 서버에 아래 내용으로 새 파일을 만듭니다.") : L.T("승인하면 서버의 파일을 아래 내용으로 바꿉니다 (임시 파일에 쓴 뒤 바꿔치기, 권한 유지)."),
             (c, _) =>
             {
+                var parentPath = SftpPanel.ParentPath(path);
+                var expectedParentCanon = CaptureParentCanon(c, path);
                 var attr = TryLStat(c, path);
                 if (McpSftpRules.LinkOverwriteRefusal(path, attr != null, attr?.IsSymbolicLink) is { } link) throw new McpToolException(link);
                 // 있는 파일을 덮어쓰려면 링크를 건드리지 않는 교체(posix-rename)가 필요하다 — 없으면 승인 전에 거부 (RenameFile 로 대신하지 않음)
@@ -424,9 +452,9 @@ public partial class MainWindow
                 // 탭의 sudo 권한으로 열었으면 승인 전이므로 지금 수정 시각 · 크기를 알려 주지 않는다 (승인 없이 다른 사용자 권한의 정보가 새지 않게)
                 if (McpSftpRules.WriteConflict(attr != null, attr?.LastWriteTimeUtc, attr?.Size, expectedMtime, expectedSize, createOnly, showActual: !t.Elevated) is { } conflict)
                     throw new McpToolException(conflict);
-                var note = LinkedParentNote(c, path);
-                var parent = c.GetAttributes(SftpPanel.ParentPath(path));
-                if (!parent.IsDirectory) throw new McpToolException($"상위 경로가 폴더가 아닙니다: {SftpPanel.ParentPath(path)}");
+                var parent = c.GetAttributes(parentPath);
+                if (!parent.IsDirectory) throw new McpToolException($"상위 경로가 폴더가 아닙니다: {parentPath}");
+                var note = LinkedParentNote(parentPath, expectedParentCanon);
                 // 이전 내용 (승인 창의 바뀜 요약용 — Claude 에게는 돌려주지 않음). 크거나 바이너리면 크기만 비교
                 string? oldText = null;
                 var bytes = newBytes;
@@ -440,16 +468,18 @@ public partial class MainWindow
                         // 원래 파일에 UTF-8 BOM 이 있었으면 유지한다 (sftp_read 결과에는 BOM 이 보이지 않아 말없이 지워지지 않게)
                         if (old.AsSpan().StartsWith(Utf8Bom) && !bytes.AsSpan().StartsWith(Utf8Bom)) bytes = [.. Utf8Bom, .. bytes];
                     }
+                    VerifyParentCanon(c, path, expectedParentCanon);
                 }
                 var what = $"파일 쓰기: {path}\n" + McpSftpRules.DiffSummary(oldText?.TrimStart('\uFEFF'), attr?.Size ?? -1, content, bytes.Length);
                 var warn = sensitive ? L.T("\n⚠ 비밀 정보나 시스템 설정이 들어 있을 수 있는 경로입니다.") : "";
                 // 원본 모드는 위의 LSTAT 결과를 그대로 쓴다 (setuid/setgid 파일은 덮어써도 권한이 유지되므로 승인 때 알린다)
                 if (attr != null && SftpPanel.SetidOverwriteModeText(SftpRaw.ModeOf(attr)) is { } setidMode)
                     warn += L.F("\n대상 파일에 setuid/setgid 권한이 있습니다 (모드 {0}) — 덮어써도 이 권한이 유지됩니다.", setidMode);
-                return ((Exists: attr != null, Mtime: attr?.LastWriteTimeUtc, Size: attr?.Size, Bytes: bytes), what, warn + note);
+                return ((Exists: attr != null, Mtime: attr?.LastWriteTimeUtc, Size: attr?.Size, Bytes: bytes, ExpectedParentCanon: expectedParentCanon), what, warn + note);
             },
             (c, ct, info) =>
             {
+                VerifyParentCanon(c, path, info.ExpectedParentCanon);
                 // 승인을 기다리는 사이 바뀌었는지 다시 본다 (승인 창에 보인 기준과 같아야 씀)
                 var now = TryLStat(c, path);
                 if (McpSftpRules.LinkOverwriteRefusal(path, now != null, now?.IsSymbolicLink) is { } link) throw new McpToolException(link);

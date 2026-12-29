@@ -404,8 +404,8 @@ public sealed class AzureProvider : ICloudProvider
     internal static AksInfo ParseAks(JsonElement c)
     {
         var props = c.Obj("properties");
-        var fqdn = props.Str("fqdn");
-        if (fqdn.Length == 0) fqdn = props.Str("privateFQDN");
+        var fqdn = props.Str("fqdn").Trim();
+        if (fqdn.Length == 0) fqdn = props.Str("privateFQDN").Trim();
         var version = props.Str("currentKubernetesVersion");
         if (version.Length == 0) version = props.Str("kubernetesVersion");
         var power = props.Obj("powerState").Str("code");
@@ -434,7 +434,7 @@ public sealed class AzureProvider : ICloudProvider
     /// </summary>
     internal static CloudCluster BuildAksCluster(AksInfo a, string kubeconfig, string? tenantId = null)
     {
-        var endpoint = a.Fqdn.Length > 0 ? "https://" + a.Fqdn : "";
+        var endpoint = a.Fqdn.Length > 0 ? OciProvider.WithHttps(a.Fqdn) : "";
         string yaml, context;
         K8sAuthKind auth;
         if (a.Aad)
@@ -508,7 +508,7 @@ public sealed class AzureProvider : ICloudProvider
         var clusterName = ctx != null ? Str(ctx, "cluster") : null;
         var item = clusters.FirstOrDefault(c => clusterName != null && Str(c, "name") == clusterName) ?? clusters.FirstOrDefault();
         if (item == null || Get(item, "cluster") is not YamlMappingNode cm) return (null, null);
-        return (Str(cm, "server"), Str(cm, "certificate-authority-data"));
+        return (Str(cm, "server")?.Trim(), Str(cm, "certificate-authority-data")?.Trim());
     }
 
     /// <summary>구독에 리소스 공급자가 등록되지 않았다는 ARM 오류인지 (MissingSubscriptionRegistration)</summary>

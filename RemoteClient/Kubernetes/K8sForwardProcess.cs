@@ -76,6 +76,7 @@ public sealed class K8sForward : IPortForwardRow
         var run = ++_run;
         State = PortForwardState.Starting;
         StatusText = L.T("시작하는 중…");
+        Process? p = null;
         Process? started = null;
         try
         {
@@ -105,29 +106,31 @@ public sealed class K8sForward : IPortForwardRow
             psi.Environment["KUBECONFIG"] = _cfg.Path;
             psi.Environment["KUBERC"] = "off";
 
-            var p = new Process { StartInfo = psi, EnableRaisingEvents = true };
+            p = new Process { StartInfo = psi };
             p.OutputDataReceived += (_, e) => OnLine(run, e.Data, stderr: false);
             p.ErrorDataReceived += (_, e) => OnLine(run, e.Data, stderr: true);
-            p.Exited += (_, _) => Ui(() => OnExited(p));
+            var proc = p;
+            p.Exited += (_, _) => Ui(() => OnExited(proc));
             p.Start();
             started = p;
             ProcessJob.Add(p);
-            _proc = p;
             try { p.StandardInput.Close(); } catch { }
             p.BeginOutputReadLine();
             p.BeginErrorReadLine();
+            _proc = p;
+            p.EnableRaisingEvents = true;
         }
         catch (Exception ex)
         {
+            _proc = null;
             // 실행한 뒤에 실패했으면 kubectl 을 남기지 않는다
             if (started != null)
             {
                 try { if (!started.HasExited) started.Kill(entireProcessTree: true); } catch { }
-                try { started.Dispose(); } catch { }
             }
+            try { p?.Dispose(); } catch { }
             CleanupConfig();
             K8sPortForward.Release(LocalPort, this);
-            _proc = null;
             State = PortForwardState.Failed;
             StatusText = CloudProviders.FirstLine(ex.Message);
             StateChanged?.Invoke(this);

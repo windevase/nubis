@@ -323,7 +323,7 @@ internal static class McpK8sRules
         if (colonIdx + 3 >= t.Length || t[colonIdx + 1] != '/' || t[colonIdx + 2] != '/' || t[colonIdx + 3] is '/' or '\\')
             return false;
         static bool IsSchemeBoundary(string s, int schemeStart) =>
-            schemeStart == 0 || !(char.IsAsciiLetterOrDigit(s[schemeStart - 1]) || s[schemeStart - 1] is '-' or '_' or '.');
+            schemeStart == 0 || !(char.IsAsciiLetterOrDigit(s[schemeStart - 1]) || s[schemeStart - 1] is '-' or '_' or '.' or '+' or '\\');
         return (colonIdx >= 4 && t.AsSpan(colonIdx - 4, 4).Equals("http", StringComparison.OrdinalIgnoreCase) && IsSchemeBoundary(t, colonIdx - 4)) ||
                (colonIdx >= 5 && t.AsSpan(colonIdx - 5, 5).Equals("https", StringComparison.OrdinalIgnoreCase) && IsSchemeBoundary(t, colonIdx - 5));
     }

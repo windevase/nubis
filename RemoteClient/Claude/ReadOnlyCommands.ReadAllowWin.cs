@@ -45,14 +45,14 @@ public static partial class ReadOnlyCommands
     /// <summary>Windows: 파일 내용을 읽어도 되는 위치인가. 로그 폴더 · hosts · 로그 형태 이름(어디든). 상대 경로는 로그 형태 이름만</summary>
     internal static bool ReadAllowedWindows(string raw)
     {
-        if (!WinPathShape(raw, out var n) || SecretPathHit(n, windows: true) || !GlobShapeOk(n)) return false;
+        if (!WinPathShape(raw, out var n) || SecretPathHit(n, windows: true) || !GlobShapeOk(n, windows: true)) return false;
         if (WinDriveRx.IsMatch(n) && (WinLogDirRx.IsMatch(n) || WinHostsRx.IsMatch(n))) return true;
         return LogNameRx.IsMatch(n[(n.LastIndexOf('/') + 1)..]);
     }
 
     /// <summary>Windows 재귀 검색(findstr /s · Get-ChildItem -Recurse | Select-String) 대상: 위의 로그 폴더 하위만</summary>
     private static bool RecursiveAllowedWindows(string raw) =>
-        WinPathShape(raw, out var n) && !SecretPathHit(n, windows: true) && GlobShapeOk(n) && WinDriveRx.IsMatch(n) && WinLogDirRx.IsMatch(n);
+        WinPathShape(raw, out var n) && !SecretPathHit(n, windows: true) && GlobShapeOk(n, windows: true) && WinDriveRx.IsMatch(n) && WinLogDirRx.IsMatch(n);
 
     // ---------------------------------------------------------------- Windows: 내용을 읽는 기본 명령의 인자 분류
 

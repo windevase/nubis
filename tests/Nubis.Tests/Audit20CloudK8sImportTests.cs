@@ -122,15 +122,29 @@ public class Audit20CloudK8sImportTests
     [Fact]
     public void K5_Kubeconfig_ContextAuth_And_Extract_Handle_Relative_Exec()
     {
+        var baseDir = Path.GetTempPath();
         var yaml =
             "apiVersion: v1\nkind: Config\n" +
             "clusters:\n- name: c1\n  cluster: {server: 'https://127.0.0.1:6443'}\n" +
             "users:\n- name: u1\n  user: {exec: {apiVersion: 'client.authentication.k8s.io/v1beta1', command: 'bin/plugin.exe'}}\n" +
             "contexts:\n- name: ctx\n  context: {cluster: c1, user: u1}\n";
         var doc = Kubeconfig.Load(yaml);
-        var info = KubeconfigImport.Describe(doc, Path.GetTempPath(), Array.Empty<K8sCluster>());
+        var info = KubeconfigImport.Describe(doc, baseDir, Array.Empty<K8sCluster>());
         var ctx = Assert.Single(info);
         Assert.True(Path.IsPathFullyQualified(ctx.ExecCommand!));
+        Assert.Null(KubeconfigImport.BlockedFile(doc, "ctx", baseDir, pasted: false));
+        var extracted = Kubeconfig.Extract(doc, "ctx", baseDir);
+        Assert.Equal(ctx.ExecCommand, Kubeconfig.ExecCommand(extracted));
+
+        // Malformed relative exec.command (control char / invalid path)
+        var badYaml =
+            "apiVersion: v1\nkind: Config\n" +
+            "clusters:\n- name: c1\n  cluster: {server: 'https://127.0.0.1:6443'}\n" +
+            "users:\n- name: u1\n  user: {exec: {apiVersion: 'client.authentication.k8s.io/v1beta1', command: \"bin/bad\\tplugin.exe\"}}\n" +
+            "contexts:\n- name: ctx\n  context: {cluster: c1, user: u1}\n";
+        var badDoc = Kubeconfig.Load(badYaml);
+        Assert.NotNull(KubeconfigImport.BlockedFile(badDoc, "ctx", baseDir, pasted: false));
+        Assert.Throws<FormatException>(() => Kubeconfig.Extract(badDoc, "ctx", baseDir));
     }
 
     // ─── K6: GcpProvider & OciProvider bracket bare IPv6 endpoints ───
@@ -356,5 +370,44 @@ public class Audit20CloudK8sImportTests
         Assert.Equal(expectedUser, h.Username);
         bool hasPasswordWarning = r.Warnings.Any(w => w.Contains("비밀번호") || w.Contains("password", StringComparison.OrdinalIgnoreCase));
         Assert.Equal(expectedHadPassword, hasPasswordWarning);
+    }
+
+    // ─── SshConfigImport CanonicalKey (FinalPath) Include cycle detection ───
+
+    [Fact]
+    public void K7_SshConfigImport_Detects_Include_Cycle_Via_Canonical_FinalPath()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "nubis-audit20-cycle-" + Guid.NewGuid().ToString("N"));
+        var targetDir = Path.Combine(root, "real");
+        var linkDir = Path.Combine(root, "link");
+        Directory.CreateDirectory(targetDir);
+        try
+        {
+            var psi = new System.Diagnostics.ProcessStartInfo("cmd.exe", $"/c mklink /J \"{linkDir}\" \"{targetDir}\"")
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+            };
+            using (var proc = System.Diagnostics.Process.Start(psi))
+            {
+                proc?.WaitForExit(5000);
+            }
+            if (!Directory.Exists(linkDir)) return;
+
+            var confPath = Path.Combine(targetDir, "a.conf");
+            var aliasPath = Path.Combine(linkDir, "a.conf");
+            File.WriteAllText(confPath, $"Include \"{aliasPath}\"\nHost web\n  HostName 10.0.0.1\n");
+
+            var res = SshConfigImport.ParseFile(confPath);
+            Assert.Single(res.Hosts);
+            Assert.Contains(res.Warnings, w => w.Contains("순환") || w.Contains("cycle", StringComparison.OrdinalIgnoreCase) || w.Contains("중복") || w.Contains("이미 읽는 중") || w.Contains("건너뛰었습니다"));
+        }
+        finally
+        {
+            try { if (Directory.Exists(linkDir)) Directory.Delete(linkDir, recursive: false); } catch { }
+            try { Directory.Delete(root, recursive: true); } catch { }
+        }
     }
 }

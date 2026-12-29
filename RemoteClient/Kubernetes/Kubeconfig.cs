@@ -311,6 +311,7 @@ public static partial class Kubeconfig
     /// </summary>
     public static (K8sAuthKind Kind, string? Command) ContextAuth(KubeconfigDoc doc, string context, string? baseDir)
     {
+        baseDir = string.IsNullOrWhiteSpace(baseDir) ? null : baseDir;
         var root = doc.Root;
         var userName = Named(root, "contexts", context) is { } ci && Map(ci, "context") is { } ctx ? Str(ctx, "user") ?? "" : "";
         var user = Named(root, "users", userName) is { } ui ? Map(ui, "user") : null;
@@ -415,6 +416,7 @@ public static partial class Kubeconfig
     /// <summary>item(name + body) 의 사본 — body 안 파일 경로 키를 baseDir 기준 절대 경로로</summary>
     private static YamlMappingNode WithResolvedPaths(YamlMappingNode item, string bodyKey, string[] pathKeys, string? baseDir, bool exec)
     {
+        baseDir = string.IsNullOrWhiteSpace(baseDir) ? null : baseDir;
         if (baseDir == null || Map(item, bodyKey) is not { } body) return item;
         var newBody = CopyMap(body);
         foreach (var k in pathKeys)
@@ -505,7 +507,7 @@ public static partial class Kubeconfig
             // 그대로 읽으면 기준 폴더 자체를 파일로 읽으려다 가져오기가 실패한다
             if (v is not YamlScalarNode { Value: { Length: > 0 } path }) continue;
             var bytes = ReadReferenced(path, baseDir, rule.FileKey, allowedDirs);
-            copy.Add(rule.DataKey, Q(rule.Base64 ? Convert.ToBase64String(bytes) : System.Text.Encoding.UTF8.GetString(bytes).Trim()));
+            copy.Add(rule.DataKey, Q(rule.Base64 ? Convert.ToBase64String(bytes) : System.Text.Encoding.UTF8.GetString(bytes).Trim().Trim('\uFEFF').Trim()));
         }
         return copy;
     }
@@ -517,12 +519,16 @@ public static partial class Kubeconfig
     /// </summary>
     private static void ResolveExecCommand(YamlMappingNode user, string? baseDir, bool required)
     {
+        baseDir = string.IsNullOrWhiteSpace(baseDir) ? null : baseDir;
         if (Map(user, "exec") is not { } exec || Get(exec, "command") is not YamlScalarNode { Value: { } cmd }) return;
         if (cmd.Any(char.IsControl))
         {
             if (required) throw new FormatException(L.T("exec 명령 경로를 해석할 수 없습니다. 읽지 않습니다."));
             return;
         }
+        var t = cmd.Trim();
+        if (required && McpK8sRules.IsUncDeviceOrFileUrl(t))
+            throw new FormatException(L.T("exec 명령 경로를 해석할 수 없습니다. 읽지 않습니다."));
         if (IsRelativeWithSeparator(cmd))
         {
             if (baseDir == null)
@@ -531,12 +537,14 @@ public static partial class Kubeconfig
                 return;
             }
             string resolved;
-            try { resolved = Path.GetFullPath(Path.Combine(baseDir, cmd.Trim())); }
+            try { resolved = Path.GetFullPath(Path.Combine(baseDir, t)); }
             catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
             {
                 if (required) throw new FormatException(L.T("exec 명령 경로를 해석할 수 없습니다. 읽지 않습니다."));
                 return;
             }
+            if (required && McpK8sRules.IsUncDeviceOrFileUrl(resolved))
+                throw new FormatException(L.T("exec 명령 경로를 해석할 수 없습니다. 읽지 않습니다."));
             if (required && !Path.IsPathFullyQualified(resolved))
                 throw new FormatException(L.T("드라이브·루트 기준 상대 경로(C:x · \\x)는 읽지 않습니다. 전체 경로로 적어 주세요."));
             var copy = CopyMap(exec);
@@ -544,7 +552,6 @@ public static partial class Kubeconfig
             user.Children[new YamlScalarNode("exec")] = copy;
             return;
         }
-        var t = cmd.Trim();
         if (required && IsPathLikeCommand(t) && !Path.IsPathFullyQualified(t))
             throw new FormatException(L.T("드라이브·루트 기준 상대 경로(C:x · \\x)는 읽지 않습니다. 전체 경로로 적어 주세요."));
     }
@@ -566,6 +573,7 @@ public static partial class Kubeconfig
     /// </summary>
     internal static string? ResolvePath(string path, string? baseDir)
     {
+        baseDir = string.IsNullOrWhiteSpace(baseDir) ? null : baseDir;
         var expanded = path;
         var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         if (expanded == "~") expanded = home;
@@ -625,6 +633,8 @@ public static partial class Kubeconfig
             if (cmdPath.Any(char.IsControl))
                 throw new FormatException(L.T("exec 명령 경로를 해석할 수 없습니다. 읽지 않습니다."));
             var t = cmdPath.Trim();
+            if (McpK8sRules.IsUncDeviceOrFileUrl(t))
+                throw new FormatException(L.T("exec 명령 경로를 해석할 수 없습니다. 읽지 않습니다."));
             if (IsPathLikeCommand(t) && !Path.IsPathFullyQualified(t))
                 throw new FormatException(L.T("드라이브·루트 기준 상대 경로(C:x · \\x)는 읽지 않습니다. 전체 경로로 적어 주세요."));
         }

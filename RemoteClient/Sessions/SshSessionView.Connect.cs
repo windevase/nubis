@@ -499,7 +499,7 @@ public sealed partial class SshSessionView
         if (string.IsNullOrEmpty(old) || old == newPassword) return;
         _jumpPasswordChange = NextJumpPasswordChange(_jumpPasswordChange, jump.Id, jump.Username, old, newPassword);
         jump.Password = newPassword;   // 접속용 사본 — 이 탭의 다음 연결(Reload 없는 빠른 접속 포함)도 새 값으로
-        _source?.SaveJumpCredentials?.Invoke(jump.Username, newPassword);
+        _source?.SaveJumpCredentials?.Invoke(jump.Id, jump.Username, newPassword);
     }
 
     private bool _askCredentials, _hostKeyAccepted, _hostKeyRejected, _retriedAfterHostKey, _triedPublic, _publicRetryPending;

@@ -153,6 +153,7 @@ public partial class SftpPanel
         try { alive = old.IsConnected; } catch { alive = false; }
         if (wasRunAs || old is not SharedSftpClient shared || !shared.UsesSessionOf(_getShell?.Invoke()) || !alive)
         {
+            System.Threading.Volatile.Write(ref _retiringClient, old);
             bool transferIdle;
             lock (_transferLock) transferIdle = _activeTransfer.IsCompleted;
             if (transferIdle && _clientLock.Wait(0))
@@ -166,6 +167,7 @@ public partial class SftpPanel
                         _home = "/";
                         detached = true;
                     }
+                    System.Threading.Interlocked.CompareExchange(ref _retiringClient, null, old);
                 }
                 finally { _clientLock.Release(); }
                 if (detached) DisposeLater(old);
@@ -182,7 +184,11 @@ public partial class SftpPanel
         var detached = false;
         try
         {
-            if (_closed) return;
+            if (_closed)
+            {
+                System.Threading.Interlocked.CompareExchange(ref _retiringClient, null, old);
+                return;
+            }
             await _clientLock.WaitAsync();
             try
             {
@@ -192,6 +198,7 @@ public partial class SftpPanel
                     _home = "/";
                     detached = true;
                 }
+                System.Threading.Interlocked.CompareExchange(ref _retiringClient, null, old);
             }
             finally { _clientLock.Release(); }
             if (!detached) return;

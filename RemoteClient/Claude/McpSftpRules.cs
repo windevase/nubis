@@ -376,6 +376,12 @@ public static class McpSftpRules
     /// <summary>서버가 '/' 가 든 이름을 돌려줘 중단 — MCP 결과·감사 로그용 한국어 원문 (이름의 제어 문자는 드러낸다). SftpRaw 의 예외 문구는 패널용(번역됨)이라 쓰지 않는다</summary>
     public static string UnsafeNameMessage(string name) => $"서버가 '/' 가 든 이름을 돌려줘 중단했습니다: {McpHelpers.VisibleControlChars(name)}";
 
+    /// <summary>승인을 기다리는 사이 상위 경로의 실제 위치(REALPATH)가 바뀌었는지 판정한다 ("/" 는 검사 대상이 아님)</summary>
+    public static bool ParentCanonChanged(string parentPath, string? expectedCanon, string? actualCanon) =>
+        SftpRaw.NormalizeCanon(parentPath) != "/" &&
+        (actualCanon == null || expectedCanon == null ||
+         !string.Equals(SftpRaw.NormalizeCanon(actualCanon), SftpRaw.NormalizeCanon(expectedCanon), StringComparison.Ordinal));
+
     /// <summary>폴더 삭제 도중 폴더가 바뀌어(없어짐 · 링크로 바뀜 · 목록이 다른 곳의 것) 중단 — MCP 결과·감사 로그용 한국어 원문</summary>
     public static string TreeChangedMessage(string path) =>
         $"지우는 도중 폴더가 바뀌어(없어짐 · 링크로 바뀜 · 목록이 다른 폴더의 것) 중단했습니다: {McpHelpers.VisibleControlChars(path)} — 이미 지운 항목은 되돌릴 수 없으니 상태를 다시 확인하세요.";

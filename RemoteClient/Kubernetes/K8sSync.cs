@@ -91,7 +91,7 @@ public static class K8sSync
     {
         var s = (endpoint ?? "").Trim();
         if (s.Length == 0) return "";
-        var withScheme = s.Contains("://", StringComparison.Ordinal) ? s : "https://" + s;
+        var withScheme = OciProvider.WithHttps(s);
         if (Uri.TryCreate(withScheme, UriKind.Absolute, out var u) && (u.Scheme == Uri.UriSchemeHttps || u.Scheme == Uri.UriSchemeHttp) && u.Host.Length > 0)
             return $"{u.Scheme}://{u.Host}:{u.Port}{u.AbsolutePath.TrimEnd('/')}".ToLowerInvariant();
         return s.TrimEnd('/').ToLowerInvariant();

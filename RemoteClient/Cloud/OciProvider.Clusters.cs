@@ -181,9 +181,9 @@ public sealed partial class OciProvider
     internal static (string type, string host) OkeEndpoint(JsonElement cluster)
     {
         var ep = cluster.Obj("endpoints");
-        if (ep.Str("publicEndpoint") is { Length: > 0 } pub) return ("PUBLIC_ENDPOINT", pub);
-        if (ep.Str("privateEndpoint") is { Length: > 0 } priv) return ("PRIVATE_ENDPOINT", priv);
-        if (ep.Str("kubernetes") is { Length: > 0 } legacy) return ("LEGACY_KUBERNETES", legacy);
+        if (ep.Str("publicEndpoint").Trim() is { Length: > 0 } pub) return ("PUBLIC_ENDPOINT", pub);
+        if (ep.Str("privateEndpoint").Trim() is { Length: > 0 } priv) return ("PRIVATE_ENDPOINT", priv);
+        if (ep.Str("kubernetes").Trim() is { Length: > 0 } legacy) return ("LEGACY_KUBERNETES", legacy);
         return ("PUBLIC_ENDPOINT", "");
     }
 
@@ -195,8 +195,12 @@ public sealed partial class OciProvider
     internal static string WithHttps(string endpoint)
     {
         var s = endpoint.Trim();
-        if (s.Contains("://", StringComparison.Ordinal)) return s;
+        if (s.Length == 0) return "";
         int cut = s.IndexOfAny(new[] { '/', '?', '#' });
+        var sep = s.IndexOf("://", StringComparison.Ordinal);
+        if (sep > 0 && (cut < 0 || sep < cut) && char.IsAsciiLetter(s[0]) &&
+            s[..sep].All(c => char.IsAsciiLetterOrDigit(c) || c is '+' or '-' or '.'))
+            return s;
         var authority = cut >= 0 ? s[..cut] : s;
         var rest = cut >= 0 ? s[cut..] : "";
         if (!authority.StartsWith('[') && ImportMerge.IsValidIpv6WithOptionalZone(authority))

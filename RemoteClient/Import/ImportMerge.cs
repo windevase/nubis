@@ -275,6 +275,7 @@ public static partial class ImportMerge
         var addrs = new JumpAddressSet();
         // 가져온 SSH 호스트 색인 (점프 서버가 또 점프 서버를 거치는지 미리 보기 위함) — 이름 · 주소 · 주소|포트
         var importedJump = new Dictionary<string, ImportedHost>(StringComparer.OrdinalIgnoreCase);
+        var jumpSeen = new HashSet<string>(StringComparer.Ordinal);
         foreach (var h in list)
         {
             // 점프 서버는 SSH 호스트만 될 수 있다 (등록할 때도 SSH 만 찾음) — RDP 항목 이름으로 "찾음" 이라 미리 보이지 않게
@@ -282,9 +283,10 @@ public static partial class ImportMerge
             var rawJumpTrimmed = (h.Address ?? "").Trim();
             var (ha, hp) = SplitHostPort(rawJumpTrimmed);
             if (ValidateHostAddress(h, Protocol.Ssh, rawJumpTrimmed, ha) != null) continue;
+            var pp = h.Port ?? hp ?? d.SshPort;
+            if (!jumpSeen.Add(Key(Protocol.Ssh, ha, pp))) continue;
             var cleanName = CleanText(h.Name).Trim();
             if (cleanName.Length > 0) { names.Add(cleanName); importedJump.TryAdd("n:" + cleanName, h); }
-            var pp = h.Port ?? hp ?? d.SshPort;
             addrs.Add(ha, pp);
             importedJump.TryAdd("a:" + ha, h);
             importedJump.TryAdd("a:" + ha + "|" + pp.ToString(System.Globalization.CultureInfo.InvariantCulture), h);
@@ -515,11 +517,19 @@ public static partial class ImportMerge
             if (close > 0)
             {
                 var host6 = s[1..close];
-                return s.Length > close + 2 && s[close + 1] == ':' && int.TryParse(s[(close + 2)..], out var p6) ? (host6, p6) : (host6, null);
+                var rest = s[(close + 1)..];
+                if (rest.Length == 0) return (host6, null);
+                if (rest.Length > 1 && rest[0] == ':' &&
+                    int.TryParse(rest[1..], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var p6) &&
+                    p6 is >= 1 and <= 65535)
+                    return (host6, p6);
+                return (s, null);
             }
         }
         var colon = s.IndexOf(':');
-        if (colon > 0 && colon == s.LastIndexOf(':') && int.TryParse(s[(colon + 1)..], out var port))
+        if (colon > 0 && colon == s.LastIndexOf(':') &&
+            int.TryParse(s[(colon + 1)..], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var port) &&
+            port is >= 1 and <= 65535)
             return (s[..colon], port);
         return (s, null);
     }

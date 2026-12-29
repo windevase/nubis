@@ -51,14 +51,15 @@ public static partial class ReadOnlyCommands
     /// 정규화한 경로에서 와일드카드는 마지막 구성 요소에만 있고, 그 이름이 . · .. 와 겹치지 않는다
     /// (.* 는 오래된 bash 에서 .. 로 펼쳐져 위 폴더를 훑는다. 맨 앞이 . · [ 인 이름만 본다)
     /// </summary>
-    private static bool GlobShapeOk(string n)
+    private static bool GlobShapeOk(string n, bool windows = false)
     {
         if (n.IndexOfAny(GlobChars) < 0) return true;
         var slash = n.LastIndexOf('/');
         if (slash >= 0 && n[..slash].IndexOfAny(GlobChars) >= 0) return false;
         var last = n[(slash + 1)..];
-        if (last.Length == 0 || (last[0] != '.' && last[0] != '[')) return true;   // 맨 앞이 와일드카드 · 글자면 . · .. 로 펼쳐지지 않는다 (* 는 점 파일을 건너뛴다)
-        var rx = new Regex("^" + GlobToRegex(last) + "$", RegexOptions.CultureInvariant);
+        if (!windows && HasAmbiguousPosixBracket(last)) return false;
+        if (last.Length == 0 || (last[0] != '.' && last[0] != '[' && !(windows && last[0] == '`'))) return true;   // 맨 앞이 와일드카드 · 글자면 . · .. 로 펼쳐지지 않는다 (* 는 점 파일을 건너뛴다)
+        var rx = new Regex("^" + GlobToRegex(last, windows) + "$", RegexOptions.CultureInvariant);
         return !rx.IsMatch("..") && !rx.IsMatch(".");
     }
 
@@ -131,9 +132,9 @@ public static partial class ReadOnlyCommands
     private static readonly ReadSpec GrepSpec = new()
     {
         FirstIsPattern = true, ShortValue = "ABCDdmX", ShortPattern = "e", ShortPathPattern = "f", ShortRecursive = "rR", DirRecurse = true,
-        LongValue = S("after-context before-context max-count include exclude exclude-dir directories devices label binary-files group-separator"),
+        LongValue = S("after-context before-context context max-count include exclude exclude-dir directories devices label binary-files group-separator"),
         LongPattern = S("regexp"), LongPathPattern = S("file"), LongPath = S("exclude-from"), LongRecursive = S("recursive dereference-recursive"),
-        LongFlag = S("context ignore-case no-ignore-case invert-match word-regexp line-regexp count files-with-matches files-without-match only-matching quiet silent " +
+        LongFlag = S("ignore-case no-ignore-case invert-match word-regexp line-regexp count files-with-matches files-without-match only-matching quiet silent " +
                      "no-messages with-filename no-filename line-number byte-offset initial-tab null null-data text basic-regexp extended-regexp fixed-strings " +
                      "perl-regexp no-group-separator line-buffered unix-byte-offsets binary color colour help version"),
     };

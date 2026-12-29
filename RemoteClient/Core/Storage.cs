@@ -157,11 +157,15 @@ public static class AppPaths
         if (!File.Exists(legacyFile) || !File.Exists(target)) return;
         var legacyBytes = File.ReadAllBytes(legacyFile);
         if (SafeFile.IsProtected(legacyBytes)) return;
-        var legacyText = Encoding.UTF8.GetString(legacyBytes).TrimStart('﻿');
+        string legacyText;
+        try { legacyText = SafeFile.StrictUtf8.GetString(legacyBytes).TrimStart('\uFEFF'); }
+        catch (DecoderFallbackException) { return; }
         var targetBytes = File.ReadAllBytes(target);
         if (!SafeFile.IsProtected(targetBytes))
         {
-            var targetText = Encoding.UTF8.GetString(targetBytes).TrimStart('﻿');
+            string targetText;
+            try { targetText = SafeFile.StrictUtf8.GetString(targetBytes).TrimStart('\uFEFF'); }
+            catch (DecoderFallbackException) { return; }
             if (targetText != legacyText) return;
             SafeFile.WriteProtected(target, targetText, keepBackup: false);
             targetBytes = File.ReadAllBytes(target);
@@ -187,9 +191,24 @@ public static class SafeFile
     /// 임시 파일에 쓰고 디스크까지 내린(Flush) 뒤 원본과 바꾼다. 쓰는 도중 전원이 꺼져도 0바이트 원본이 남지 않게.
     /// keepBackup 이면 바뀌기 전 원본을 .bak 으로 남긴다 (File.Replace). 원본이 없거나 Replace 를 못 쓰는 환경이면 Move
     /// </summary>
+    internal static readonly UTF8Encoding StrictUtf8 = new(false, throwOnInvalidBytes: true);
+
+    private static void TryClearReadOnly(string path)
+    {
+        try
+        {
+            if (!File.Exists(path)) return;
+            var attr = File.GetAttributes(path);
+            if ((attr & FileAttributes.ReparsePoint) == 0 && (attr & FileAttributes.ReadOnly) != 0)
+                File.SetAttributes(path, attr & ~FileAttributes.ReadOnly);
+        }
+        catch { }
+    }
+
     internal static void WriteDurable(string path, byte[] bytes, bool keepBackup)
     {
         var tmp = path + ".tmp";
+        TryClearReadOnly(tmp);
         using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough))
         {
             fs.Write(bytes, 0, bytes.Length);
@@ -207,6 +226,7 @@ public static class SafeFile
                     {
                         try
                         {
+                            TryClearReadOnly(BackupPath(path));
                             File.Replace(tmp, path, BackupPath(path), ignoreMetadataErrors: true);
                             return;
                         }
@@ -245,7 +265,7 @@ public static class SafeFile
     public static string UnprotectBytes(byte[] bytes) =>
         IsProtected(bytes)
             ? Encoding.UTF8.GetString(ProtectedData.Unprotect(bytes[Magic.Length..], FileEntropy, DataProtectionScope.CurrentUser))
-            : Encoding.UTF8.GetString(bytes).TrimStart('﻿');
+            : StrictUtf8.GetString(bytes).TrimStart('\uFEFF');
 
     /// <param name="keepBackup">false = 직전 원본을 .bak 으로 남기지 않는다 (평문 → 암호화 변환처럼 예전 내용을 남기면 안 될 때)</param>
     public static void WriteProtected(string path, string content, bool keepBackup = true) =>
@@ -440,8 +460,9 @@ public static class SafeFile
             if (!File.Exists(bak) || IsProtectedFile(bak)) return;
             var bytes = File.ReadAllBytes(bak);
             if (IsProtected(bytes)) return;
-            var plain = new UTF8Encoding(false, throwOnInvalidBytes: true).GetString(bytes).TrimStart('\uFEFF');
+            var plain = StrictUtf8.GetString(bytes).TrimStart('\uFEFF');
             if (parse(plain) == null) return;
+            TryClearReadOnly(bak);
             WriteDurable(bak, ProtectBytes(plain), keepBackup: false);
         }
         catch { /* 다음 저장 때 .bak 이 암호화된 본으로 바뀐다 */ }

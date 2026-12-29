@@ -255,6 +255,7 @@ public sealed class XtermView : UserControl
             core.ProcessFailed += OnProcessFailed;
             core.NewWindowRequested += OnNewWindowRequested;
             core.NavigationStarting += OnNavigationStarting;
+            core.FrameNavigationStarting += OnNavigationStarting;
             core.Navigate(PageUrl);
         }, () => _closed, () =>
         {
@@ -1064,11 +1065,15 @@ public sealed class XtermView : UserControl
     }
 
     private static readonly System.Text.RegularExpressions.Regex AnsiStripRegex = new(
-        @"(?:\x1b\[|\u009b)[0-9;?<=>]*[ -/]*[@-~]|(?:\x1b\]|\u009d)[^\x07\x1b\u009c]*(?:\x07|\x1b\\|\u009c)?|(?:\x1b[PX^_]|[\u0090\u0098\u009e\u009f])[^\x1b\u009c]*(?:\x1b\\|\u009c)?|\x1b[()][0-9A-Za-z]|\x1b[=>78]|\r",
+        @"(?:\x1b\[|\u009b)[0-9:;?<=>]*[ -/]*[@-~]|(?:\x1b\]|\u009d)[^\x07\x1b\u009c]*(?:\x07|\x1b\\|\u009c)?|(?:\x1b[PX^_]|[\u0090\u0098\u009e\u009f])[^\x1b\u009c]*(?:\x1b\\|\u009c)?|\x1b[()][0-9A-Za-z]|\x1b[=>78]|\r",
         System.Text.RegularExpressions.RegexOptions.Compiled | System.Text.RegularExpressions.RegexOptions.NonBacktracking);
 
     private static readonly System.Text.RegularExpressions.Regex AnsiStripKeepCrRegex = new(
-        @"(?:\x1b\[|\u009b)[0-9;?<=>]*[ -/]*[@-~]|(?:\x1b\]|\u009d)[^\x07\x1b\u009c]*(?:\x07|\x1b\\|\u009c)?|(?:\x1b[PX^_]|[\u0090\u0098\u009e\u009f])[^\x1b\u009c]*(?:\x1b\\|\u009c)?|\x1b[()][0-9A-Za-z]|\x1b[=>78]",
+        @"(?:\x1b\[|\u009b)[0-9:;?<=>]*[ -/]*[@-~]|(?:\x1b\]|\u009d)[^\x07\x1b\u009c]*(?:\x07|\x1b\\|\u009c)?|(?:\x1b[PX^_]|[\u0090\u0098\u009e\u009f])[^\x1b\u009c]*(?:\x1b\\|\u009c)?|\x1b[()][0-9A-Za-z]|\x1b[=>78]",
+        System.Text.RegularExpressions.RegexOptions.Compiled | System.Text.RegularExpressions.RegexOptions.NonBacktracking);
+
+    private static readonly System.Text.RegularExpressions.Regex ControlStringStripRegex = new(
+        @"(?:\x1b\]|\u009d)[^\x07\x1b\u009c]*(?:\x07|\x1b\\|\u009c)?|(?:\x1b[PX^_]|[\u0090\u0098\u009e\u009f])[^\x1b\u009c]*(?:\x1b\\|\u009c)?",
         System.Text.RegularExpressions.RegexOptions.Compiled | System.Text.RegularExpressions.RegexOptions.NonBacktracking);
 
     private const int MaxCsiParam = 10000;
@@ -1080,6 +1085,7 @@ public sealed class XtermView : UserControl
         var curIndex = 0;
         var val = 0;
         var hasDigit = false;
+        var inSub = false;
         for (var k = start; k < end; k++)
         {
             var c = s[k];
@@ -1089,11 +1095,19 @@ public sealed class XtermView : UserControl
                 curIndex++;
                 val = 0;
                 hasDigit = false;
+                inSub = false;
+            }
+            else if (c == ':')
+            {
+                inSub = true;
             }
             else if (c is >= '0' and <= '9')
             {
-                hasDigit = true;
-                val = val >= MaxCsiParam ? MaxCsiParam : Math.Min(MaxCsiParam, val * 10 + (c - '0'));
+                if (!inSub)
+                {
+                    hasDigit = true;
+                    val = val >= MaxCsiParam ? MaxCsiParam : Math.Min(MaxCsiParam, val * 10 + (c - '0'));
+                }
             }
             else
             {
@@ -1132,7 +1146,7 @@ public sealed class XtermView : UserControl
                 {
                     var pStart = ch == '\u009b' ? i + 1 : i + 2;
                     var j = pStart;
-                    while (j < line.Length && line[j] is (>= '0' and <= '9') or ';' or '?' or '<' or '=' or '>') j++;
+                    while (j < line.Length && line[j] is >= '0' and <= '?') j++;
                     var pEnd = j;
                     while (j < line.Length && line[j] is >= ' ' and <= '/') j++;
                     if (j < line.Length && line[j] is >= '@' and <= '~')
@@ -1166,6 +1180,12 @@ public sealed class XtermView : UserControl
                                     if (param == 0)
                                     {
                                         if (pos < buf.Count) buf.RemoveRange(pos, buf.Count - pos);
+                                    }
+                                    else if (param == 1)
+                                    {
+                                        var end = Math.Min(pos + 1, buf.Count);
+                                        var space = new System.Text.Rune(' ');
+                                        for (var k = 0; k < end; k++) buf[k] = space;
                                     }
                                     else if (param == 2)
                                     {
@@ -1344,7 +1364,7 @@ public sealed class XtermView : UserControl
             while (j >= 0)
             {
                 var ch = CharAt(pending, outBuf, j);
-                if ((ch >= '0' && ch <= '9') || ch == ';') j--;
+                if ((ch >= '0' && ch <= '9') || ch == ';' || ch == ':') j--;
                 else break;
             }
             if (j >= 1 && CharAt(pending, outBuf, j) == '?')
@@ -1354,6 +1374,7 @@ public sealed class XtermView : UserControl
                 if (isCsi)
                 {
                     var val = 0;
+                    var inSub = false;
                     for (var k = j + 1; k < i; k++)
                     {
                         var d = CharAt(pending, outBuf, k);
@@ -1361,8 +1382,13 @@ public sealed class XtermView : UserControl
                         {
                             if (val is 47 or 1047 or 1049) return last == 'h';
                             val = 0;
+                            inSub = false;
                         }
-                        else
+                        else if (d == ':')
+                        {
+                            inSub = true;
+                        }
+                        else if (!inSub)
                         {
                             val = val > 10000 ? 10001 : val * 10 + (d - '0');
                         }
@@ -1428,6 +1454,7 @@ public sealed class XtermView : UserControl
             slice = outBuf.ToString(extractStart - pLen, total - extractStart);
         }
 
+        slice = ControlStringStripRegex.Replace(slice, "");
         var all = slice.Replace("\r\n", "\n").Split('\n');
         var tailLines = all[Math.Max(0, all.Length - lines)..];
         for (var i = 0; i < tailLines.Length; i++)
@@ -1500,6 +1527,7 @@ public sealed class XtermView : UserControl
                 core.ProcessFailed -= OnProcessFailed;
                 core.NewWindowRequested -= OnNewWindowRequested;
                 core.NavigationStarting -= OnNavigationStarting;
+                core.FrameNavigationStarting -= OnNavigationStarting;
             }
         }
         catch { }

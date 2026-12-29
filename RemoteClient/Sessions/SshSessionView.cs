@@ -114,7 +114,7 @@ public sealed partial class SshSessionView : UserControl, ISessionView
             var foreign = _osc7ForeignHost;
             var accepted = AcceptOsc7(host, ref _osc7Host, ref foreign);
             _osc7ForeignHost = foreign;
-            if (!accepted) return;
+            if (!accepted) { _lastCwd = null; return; }
             _lastCwd = cwd;
             if (SettingsStore.Current.SftpFollowTerminal && _sftp is { IsVisible: true }) _ = _sftp.FollowAsync(cwd);
         };

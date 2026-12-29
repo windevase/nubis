@@ -177,10 +177,16 @@ public partial class SftpPanel
             var lstat = await Task.Run(() => TryLStatAttributes(c, remote), ct);
             if (lstat is { IsSymbolicLink: true })
             {
-                var resolved = await Task.Run(() => c.Get(remote), ct);
+                ISftpFile resolved;
+                try { resolved = await Task.Run(() => c.Get(remote), ct); }
+                catch (SftpPathNotFoundException ex)
+                {
+                    throw new IOException(L.F("업로드 대상이 끊긴 심볼릭 링크라 중단했습니다: {0}", remote), ex);
+                }
                 if (resolved.IsSymbolicLink)
                     throw new IOException(L.F("업로드 대상이 끊긴 심볼릭 링크라 중단했습니다: {0}", remote));
                 ThrowIfNonUploadableTarget(resolved.Attributes, remote, rawReplace);
+                old = resolved.Attributes;
                 if (!string.IsNullOrEmpty(resolved.FullName))
                     targetPath = resolved.FullName;
             }
@@ -385,6 +391,12 @@ public partial class SftpPanel
         var now = await Task.Run(() => refuseLink && SftpRaw.LStatSupported && remote.StartsWith('/') ? TryLStatAttributes(c, remote) : TryGetAttributes(c, remote), ct);
         if (refuseLink && now is { IsSymbolicLink: true })
             throw rawReplace ? new McpToolException(McpSftpRules.LinkChangedMessage(remote)) : new IOException(L.F("업로드 대상이 심볼릭 링크로 바뀌어 중단했습니다: {0}", remote));
+        if (!refuseLink && now == null && SftpRaw.LStatSupported && remote.StartsWith('/'))
+        {
+            var lstat = await Task.Run(() => TryLStatAttributes(c, remote), ct);
+            if (lstat is { IsSymbolicLink: true })
+                throw new IOException(L.F("업로드 대상이 끊긴 심볼릭 링크라 중단했습니다: {0}", remote));
+        }
         ThrowIfNonUploadableTarget(now, remote, rawReplace);
     }
 
