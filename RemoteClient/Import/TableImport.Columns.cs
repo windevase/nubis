@@ -191,10 +191,29 @@ public static partial class TableImport
         // "10. 0. 0. 1" · "10.0.0.1 (VIP)" 처럼 IP 에 공백·설명이 섞인 칸: 공백을 빼서 IP 가 되면 그것, 아니면 첫 토큰이 IP 면 그것
         if (addressRaw.Any(char.IsWhiteSpace))
         {
+            static bool MergesAsciiAlnum(string s)
+            {
+                var t = s.Trim();
+                bool prevAlnum = false, sawWs = false;
+                foreach (var ch in t)
+                {
+                    if (char.IsWhiteSpace(ch)) { sawWs = true; continue; }
+                    bool alnum = char.IsAsciiLetterOrDigit(ch);
+                    if (sawWs && prevAlnum && alnum) return true;
+                    prevAlnum = alnum;
+                    sawWs = false;
+                }
+                return false;
+            }
             var squeezed = new string(addressRaw.Where(ch => !char.IsWhiteSpace(ch)).ToArray());
             var firstToken = addressRaw.Trim().Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)[0];
-            if (IsIpLiteral(SplitAddress(squeezed).Host)) addressRaw = squeezed;
-            else if (IsIpLiteral(SplitAddress(firstToken).Host)) addressRaw = firstToken;
+            var squeezedHost = SplitAddress(squeezed).Host;
+            var firstHost = SplitAddress(firstToken).Host;
+            if (!MergesAsciiAlnum(addressRaw) && IsIpLiteral(squeezedHost) &&
+                (!IsIpLiteral(firstHost) || squeezedHost.Equals(firstHost, StringComparison.OrdinalIgnoreCase)))
+                addressRaw = squeezed;
+            else if (IsIpLiteral(firstHost))
+                addressRaw = firstToken;
         }
         var addr = SplitAddress(addressRaw, out var pwInAddr);
         if (pwInAddr) hadPassword = true;

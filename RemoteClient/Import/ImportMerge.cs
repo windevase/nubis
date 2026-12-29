@@ -258,6 +258,18 @@ public static partial class ImportMerge
         var rows = new List<ImportRow>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
 
+        static string? ValidateHostAddress(ImportedHost h, Protocol proto, string rawTrimmed, string address) =>
+            proto == Protocol.Local ? L.T("SSH 또는 RDP 서버만 가져올 수 있습니다.")
+            : address.Length == 0 ? L.T("주소가 없습니다.")
+            : !IsValidAddress(address) ? L.T("주소 형식이 올바르지 않습니다.")
+            // 콜론이 하나뿐이면 IPv6 가 아니라 포트를 읽지 못한 "host:99999" · "host:ssh" 같은 값 (그대로 두면 접속할 수 없는 호스트가 생김)
+            : address.Count(c => c == ':') == 1 ? L.T("주소 뒤의 포트 형식이 올바르지 않습니다.")
+            // 괄호가 남아 있으면 SplitHostPort 가 읽지 못한 "[v6]:0" · "[v6]:99999" · "[v6]x" (괄호째 등록되면 접속할 수 없음)
+            : address.IndexOfAny(new[] { '[', ']' }) >= 0 ? L.T("주소 뒤의 포트 형식이 올바르지 않습니다.")
+            : (rawTrimmed.StartsWith('[') || address.Contains(':') || address.Contains('%')) && !IsValidIpv6WithOptionalZone(address) ? L.T("주소 형식이 올바르지 않습니다.")
+            : (h.Port is < 1 or > 65535) ? L.T("포트는 1~65535 사이여야 합니다.")
+            : null;
+
         // 점프 서버를 찾을 수 있는지 미리 보기 위한 이름·주소 (가져온 것 + 기존 SSH 호스트)
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var addrs = new JumpAddressSet();
@@ -267,24 +279,15 @@ public static partial class ImportMerge
         {
             // 점프 서버는 SSH 호스트만 될 수 있다 (등록할 때도 SSH 만 찾음) — RDP 항목 이름으로 "찾음" 이라 미리 보이지 않게
             if (InferProtocol(h) != Protocol.Ssh) continue;
-            var cleanName = CapMetadata(h.Name).Trim();
+            var rawJumpTrimmed = (h.Address ?? "").Trim();
+            var (ha, hp) = SplitHostPort(rawJumpTrimmed);
+            if (ValidateHostAddress(h, Protocol.Ssh, rawJumpTrimmed, ha) != null) continue;
+            var cleanName = CleanText(h.Name).Trim();
             if (cleanName.Length > 0) { names.Add(cleanName); importedJump.TryAdd("n:" + cleanName, h); }
-            if (!string.IsNullOrWhiteSpace(h.Address))
-            {
-                var rawJumpTrimmed = h.Address.Trim();
-                var (ha, hp) = SplitHostPort(h.Address);
-                if (IsValidAddress(ha) &&
-                    ha.Count(c => c == ':') != 1 &&
-                    ha.IndexOfAny(new[] { '[', ']' }) < 0 &&
-                    (h.Port is null or (>= 1 and <= 65535)) &&
-                    !((rawJumpTrimmed.StartsWith('[') || ha.Contains(':') || ha.Contains('%')) && !IsValidIpv6WithOptionalZone(ha)))
-                {
-                    var pp = h.Port ?? hp ?? d.SshPort;
-                    addrs.Add(ha, pp);
-                    importedJump.TryAdd("a:" + ha, h);
-                    importedJump.TryAdd("a:" + ha + "|" + pp.ToString(System.Globalization.CultureInfo.InvariantCulture), h);
-                }
-            }
+            var pp = h.Port ?? hp ?? d.SshPort;
+            addrs.Add(ha, pp);
+            importedJump.TryAdd("a:" + ha, h);
+            importedJump.TryAdd("a:" + ha + "|" + pp.ToString(System.Globalization.CultureInfo.InvariantCulture), h);
         }
         SshLookup? existingSsh = null;
         var keptJump = new HashSet<object>(ReferenceEqualityComparer.Instance);    // 점프가 남는 가져온 줄
@@ -302,16 +305,7 @@ public static partial class ImportMerge
             var proto = InferProtocol(h);
             var rawTrimmed = (h.Address ?? "").Trim();
             var address = SplitHostPort(rawTrimmed).Host;
-            var error = proto == Protocol.Local ? L.T("SSH 또는 RDP 서버만 가져올 수 있습니다.")
-                : address.Length == 0 ? L.T("주소가 없습니다.")
-                : !IsValidAddress(address) ? L.T("주소 형식이 올바르지 않습니다.")
-                // 콜론이 하나뿐이면 IPv6 가 아니라 포트를 읽지 못한 "host:99999" · "host:ssh" 같은 값 (그대로 두면 접속할 수 없는 호스트가 생김)
-                : address.Count(c => c == ':') == 1 ? L.T("주소 뒤의 포트 형식이 올바르지 않습니다.")
-                // 괄호가 남아 있으면 SplitHostPort 가 읽지 못한 "[v6]:0" · "[v6]:99999" · "[v6]x" (괄호째 등록되면 접속할 수 없음)
-                : address.IndexOfAny(new[] { '[', ']' }) >= 0 ? L.T("주소 뒤의 포트 형식이 올바르지 않습니다.")
-                : (rawTrimmed.StartsWith('[') || address.Contains(':') || address.Contains('%')) && !IsValidIpv6WithOptionalZone(address) ? L.T("주소 형식이 올바르지 않습니다.")
-                : (h.Port is < 1 or > 65535) ? L.T("포트는 1~65535 사이여야 합니다.")
-                : null;
+            var error = ValidateHostAddress(h, proto, rawTrimmed, address);
             if (error != null)
             {
                 rows.Add(new ImportRow(h, ImportStatus.Invalid, null, null, error));
@@ -323,7 +317,7 @@ public static partial class ImportMerge
             var jumpCandidate = false;
             if (McpHelpers.HasInvisibleChars(CapMetadata(h.Name)) || McpHelpers.HasInvisibleChars(CapMetadata(h.Group)) || McpHelpers.HasInvisibleChars(CapMetadata(h.Username)))
                 notes.Add(L.T("이름·그룹·사용자명의 제어 문자·보이지 않는 문자를 지웠습니다."));
-            var jumpSpec = CapMetadata(h.JumpHost).Trim();
+            var jumpSpec = CleanText(h.JumpHost).Trim();
             if (jumpSpec.Length > 0)
             {
                 if (host.Protocol != Protocol.Ssh) notes.Add(L.T("RDP 는 점프 서버를 쓰지 않아 무시합니다."));
@@ -389,7 +383,7 @@ public static partial class ImportMerge
         foreach (var row in plan.Rows)
         {
             if (row.Host is not { } src || row.Status is ImportStatus.Invalid or ImportStatus.Duplicate) continue;
-            var name = CapMetadata(row.Source.Name).Trim();
+            var name = CleanText(row.Source.Name).Trim();
             var match = index.Find(src.Protocol, src.Address, src.Port);
             // 고르지 않은 줄이라도 이미 목록에 있으면 점프 서버 이름으로 찾을 수 있게
             if (match != null && name.Length > 0) byName.TryAdd(name, match);
@@ -424,7 +418,7 @@ public static partial class ImportMerge
         var usedAsJump = new HashSet<Guid>();
         foreach (var (row, host) in added)
         {
-            var spec = CapMetadata(row.Source.JumpHost).Trim();
+            var spec = CleanText(row.Source.JumpHost).Trim();
             if (spec.Length == 0 || host.Protocol != Protocol.Ssh) continue;
             ssh ??= new SshLookup(existing);
             var jump = ResolveJump(spec, byName, ssh);

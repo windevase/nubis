@@ -34,6 +34,7 @@ public sealed class DeviceFlow
             var t = raw.Length > 0 ? raw : "organizations";
             if (LoginConfig.HasInvalidSegment(t))
                 throw new LoginException(L.T("Microsoft 테넌트를 넣으세요 (회사 계정이면 organizations)."));
+            if (Guid.TryParse(t, out var tg)) t = tg.ToString("D");
             return Uri.EscapeDataString(t);
         }
     }
@@ -171,7 +172,7 @@ public sealed class DeviceFlow
                     throw new LoginException(L.T("로그인 정보 형식이 올바르지 않습니다."));
                 var tid = Str(claims, "tid");
                 var cfgTenant = _cfg.Tenant.Trim();
-                if (Guid.TryParse(cfgTenant, out _) && !string.Equals(tid, cfgTenant, StringComparison.OrdinalIgnoreCase))
+                if (Guid.TryParse(cfgTenant, out var expectedTid) && (!Guid.TryParse(tid, out var actualTid) || actualTid != expectedTid))
                     throw new LoginException(L.T("로그인 정보 형식이 올바르지 않습니다."));
                 // email 클레임은 사용자가 바꿀 수 있고 확인되지 않은 값일 수 있어 허용 판단에 쓰지 않는다 (preferred_username 만)
                 var account = Str(claims, "preferred_username") ?? throw new LoginException(L.T("Microsoft 계정 이름을 읽지 못했습니다."));
@@ -197,10 +198,11 @@ public sealed class DeviceFlow
 
     /// <summary>Microsoft 개인 계정(MSA) 테넌트 — 아무 이메일로나 만들 수 있어 도메인 허용 규칙에 쓰지 않는다</summary>
     public const string MicrosoftConsumerTenant = "9188040d-6c67-4c5b-b112-36a304b66dad";
+    internal static readonly Guid MicrosoftConsumerTenantGuid = new(MicrosoftConsumerTenant);
 
     /// <summary>Microsoft: 회사·학교(Entra) 계정이면 true. 개인 계정 테넌트이거나 tid 가 없으면 false</summary>
     public static bool MicrosoftDomainVerified(string? tid) =>
-        !string.IsNullOrWhiteSpace(tid) && !string.Equals(tid.Trim(), MicrosoftConsumerTenant, StringComparison.OrdinalIgnoreCase);
+        !string.IsNullOrWhiteSpace(tid) && Guid.TryParse(tid.Trim(), out var g) && g != Guid.Empty && g != MicrosoftConsumerTenantGuid;
 
     /// <summary>Microsoft: B2B 게스트 토큰 여부 (acct != 0 또는 idp 가 iss 와 다름)</summary>
     public static bool MicrosoftIsGuest(JsonElement claims)

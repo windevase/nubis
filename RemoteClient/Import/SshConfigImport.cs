@@ -107,9 +107,15 @@ public static class SshConfigImport
             return Build(st);
         }
         st.TotalChars = text.Length;
-        st.Reading.Add(full);
+        st.Reading.Add(CanonicalKey(full));
         ParseText(text, Path.GetFileName(full), 0, st);
         return Build(st);
+    }
+
+    private static string CanonicalKey(string file)
+    {
+        try { return McpHelpers.FinalPath(Path.GetFullPath(file)); }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { return file; }
     }
 
     /// <summary>
@@ -122,6 +128,8 @@ public static class SshConfigImport
         var t = path.Trim();
         if (IsNonUncDevicePrefix(t))
             return L.T("네트워크·장치 경로는 따라 읽지 않습니다.");
+        if (Path.IsPathRooted(t) && !Path.IsPathFullyQualified(t))
+            return L.T("드라이브·루트 기준 상대 경로(C:x · \\x)는 읽지 않습니다. 전체 경로로 적어 주세요.");
         if (McpImport.IsUncLike(t))
         {
             var allowed = false;
@@ -309,9 +317,7 @@ public static class SshConfigImport
                 st.Warnings.Add(L.F("Include 파일을 건너뛰었습니다: {0} ({1})", file, why));
                 continue;
             }
-            string key;
-            try { key = Path.GetFullPath(file); }
-            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { key = file; }
+            var key = CanonicalKey(file);
             if (st.Reading.Contains(key))
             {
                 if (st.CycleWarned.Add(key)) st.Warnings.Add(L.F("Include 가 자기 자신을 다시 포함해 건너뛰었습니다: {0}", file));

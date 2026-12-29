@@ -492,6 +492,15 @@ public static class KubectlArgs
             Path.Combine(home, ".kube"), Path.Combine(home, ".aws"), Path.Combine(home, ".azure"), Path.Combine(home, ".oci"),
             Path.Combine(home, ".tccli"), Path.Combine(home, ".docker"), Path.Combine(home, ".config", "gcloud"), Path.Combine(appData, "gcloud"),
         };
+        var tempFinal = McpHelpers.FinalPath(Path.GetTempPath()).TrimEnd('\\', '/');
+        bool IsRootOrBroad(string dir)
+        {
+            var trimmed = dir.TrimEnd('\\', '/');
+            if (trimmed.Length == 0 || McpImport.IsUncLike(dir) || McpHelpers.IsDevicePathPrefix(dir)) return true;
+            if (Path.GetPathRoot(dir) is { } pr && string.Equals(pr.TrimEnd('\\', '/'), trimmed, StringComparison.OrdinalIgnoreCase)) return true;
+            if (tempFinal.Length > 0 && string.Equals(trimmed, tempFinal, StringComparison.OrdinalIgnoreCase)) return true;
+            return KubeFileGuard.IsBroadContainerDir(dir);
+        }
         void AddIfValid(string? raw, bool isAws = false)
         {
             if (string.IsNullOrWhiteSpace(raw)) return;
@@ -503,14 +512,18 @@ public static class KubectlArgs
             if (p.Length == 0 || !Path.IsPathFullyQualified(p) || McpImport.IsUncLike(p) || McpHelpers.IsDevicePathPrefix(p)) return;
             string full;
             try { full = Path.GetFullPath(p); } catch { return; }
-            if (Path.GetPathRoot(full) is { } pr && string.Equals(pr.TrimEnd('\\', '/'), full.TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase)) return;
+            var final = McpHelpers.FinalPath(full);
+            if (IsRootOrBroad(full) || IsRootOrBroad(final)) return;
             dirs.Add(full);
             if (isAws)
             {
                 var parent = Path.GetDirectoryName(full);
-                if (!string.IsNullOrEmpty(parent) && !McpImport.IsUncLike(parent) && !McpHelpers.IsDevicePathPrefix(parent) &&
-                    !(Path.GetPathRoot(parent) is { } ppr && string.Equals(ppr.TrimEnd('\\', '/'), parent.TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase)))
-                    dirs.Add(Path.Combine(parent, "credentials"));
+                if (!string.IsNullOrEmpty(parent))
+                {
+                    var parentFinal = McpHelpers.FinalPath(parent);
+                    if (!IsRootOrBroad(parent) && !IsRootOrBroad(parentFinal))
+                        dirs.Add(Path.Combine(parent, "credentials"));
+                }
             }
         }
         try
@@ -527,6 +540,15 @@ public static class KubectlArgs
         AddIfValid(Environment.GetEnvironmentVariable("CLOUDSDK_CONFIG"));
         AddIfValid(Environment.GetEnvironmentVariable("AZURE_CONFIG_DIR"));
         AddIfValid(Environment.GetEnvironmentVariable("OCI_CLI_CONFIG_FILE"));
+        try
+        {
+            foreach (var kp in KubeconfigImport.DefaultPaths)
+                AddIfValid(kp);
+        }
+        catch { }
+        var kuberc = Environment.GetEnvironmentVariable("KUBERC");
+        if (!string.IsNullOrWhiteSpace(kuberc) && !kuberc.Trim().Equals("off", StringComparison.OrdinalIgnoreCase))
+            AddIfValid(kuberc);
         return dirs;
     }
 

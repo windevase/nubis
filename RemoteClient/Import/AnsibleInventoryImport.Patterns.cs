@@ -34,8 +34,11 @@ public static partial class AnsibleInventoryImport
         int colon = masked.LastIndexOf(':');
         if (colon > 0 && masked.IndexOf(':') == colon && colon < masked.Length - 1 && masked.Substring(colon + 1).All(char.IsAsciiDigit))
         {
-            if (int.TryParse(body.AsSpan(colon + 1), NumberStyles.None, CultureInfo.InvariantCulture, out var p)) port = p;
-            body = body.Substring(0, colon);
+            if (int.TryParse(body.AsSpan(colon + 1), NumberStyles.None, CultureInfo.InvariantCulture, out var p) && p is >= 1 and <= 65535)
+            {
+                port = p;
+                body = body.Substring(0, colon);
+            }
         }
         var names = new List<string>();
         var stepBudget = (int)Math.Clamp((long)Math.Max(limit, 1) * (MaxRangesPerPattern + 2), 64, 600_000);

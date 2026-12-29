@@ -138,6 +138,12 @@
   // 셸이 알려주는 현재 폴더 (OSC 7: ESC ] 7 ; file://host/path BEL) → SFTP 패널이 따라감
   // 서버가 마음대로 보내는 값이라 4096자 넘는 값은 버리고, 초당 최대 4회로 제한한다 (마지막 값은 지연 전송)
   let osc7Last = 0, osc7Timer = 0, osc7Pending = null;
+  function flushOsc7() {
+    if (osc7Timer) { clearTimeout(osc7Timer); osc7Timer = 0; }
+    if (osc7Pending === null) return;
+    const d = osc7Pending; osc7Pending = null; osc7Last = Date.now();
+    post({ t: 'cwd', d });
+  }
   term.parser.registerOscHandler(7, data => {
     if (typeof data !== 'string' || data.length > 4096) return true;
     const now = Date.now();
@@ -146,12 +152,7 @@
       post({ t: 'cwd', d: data });
     } else {
       osc7Pending = data;
-      if (!osc7Timer) osc7Timer = setTimeout(() => {
-        osc7Timer = 0;
-        if (osc7Pending === null) return;
-        const d = osc7Pending; osc7Pending = null; osc7Last = Date.now();
-        post({ t: 'cwd', d });
-      }, Math.max(0, 250 - (now - osc7Last)));
+      if (!osc7Timer) osc7Timer = setTimeout(flushOsc7, Math.max(0, 250 - (now - osc7Last)));
     }
     return true;
   });
@@ -232,6 +233,12 @@
     const out = readLines(b, Math.max(0, end - n + 1), end);
     while (out.length && out[out.length - 1] === '') out.pop();
     return out.join('\n');
+  }
+  function readPromptScreen(lines) {
+    if (writesInFlight > 0 || osc7Pending !== null || term.buffer.active.type !== 'normal') return '';
+    const b = term.buffer.active;
+    const e = b.baseY + b.cursorY;
+    return readLines(b, Math.max(0, e - lines + 1), e).join('\n');
   }
   // start ~ end 줄을 읽되 화면 폭을 넘어 접힌 줄(isWrapped)은 앞줄에 이어 붙인다 (readBuffer · 프롬프트 감시 공용)
   function readLines(b, start, end) {
@@ -840,7 +847,7 @@
     const m = e.data;
     switch (m.t) {
       // 다 그린 뒤 글자 수를 앱에 돌려준다 — 앱은 안 그려진 분량이 많으면 보내기를 멈춘다 (흐름 제어)
-      case 'out': { findDirty = true; const n = m.d.length; ++writesInFlight; term.write(m.d, () => { writesInFlight = Math.max(0, writesInFlight - 1); post({ t: 'ack', n }); afterWrite(); }); break; }
+      case 'out': { findDirty = true; const n = m.d.length; ++writesInFlight; term.write(m.d, () => { writesInFlight = Math.max(0, writesInFlight - 1); flushOsc7(); post({ t: 'ack', n }); afterWrite(); }); break; }
       case 'offline': showReconnect(String(m.label || '')); break;
       case 'online': hideReconnect(); break;
       case 'watch':

@@ -134,9 +134,14 @@ public static partial class ReadOnlyCommands
     private static bool ShJqOk(List<string> a) =>
         !a.Any(x => LongPrefix(x, "rawfile", "slurpfile", "argfile", "run-tests", "from-file", "library-path", "args", "jsonargs") || ShortHas(x, "fL") || JqUnsafeRx.IsMatch(x));
 
+    private static readonly HashSet<string> PsLongFlags = new(StringComparer.Ordinal)
+    {
+        "forest", "headers", "no-headers", "no-heading", "context", "help", "version", "info",
+    };
+
     private static readonly HashSet<string> PsLongValue = new(StringComparer.Ordinal)
     {
-        "user", "User", "group", "Group", "pid", "ppid", "tty", "sid", "format", "sort", "cols", "columns", "lines", "rows", "width",
+        "user", "User", "group", "Group", "pid", "ppid", "quick-pid", "tty", "sid", "format", "sort", "cols", "columns", "lines", "rows", "width",
     };
 
     /// <summary>ps 출력 형식 지정(-o · -O · --format · BSD o)에 환경 변수 항목(environ · env)이 있다</summary>
@@ -147,9 +152,25 @@ public static partial class ReadOnlyCommands
 
     private static readonly Regex PsNumericListRx = new(@"^[0-9,\s]+$", RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
-    private static bool PsCouldParseAsBsdEnv(string word, bool allowArgOpts = true, string? nextArg = null)
+    private static readonly Regex PsBsdPidListRx = new(
+        @"^[+-]?(?:0[xX][0-9A-Fa-f]+|0[bB][01]+|[0-9]+)(?:[\t \r\n\v\f,]+[+-]?(?:0[xX][0-9A-Fa-f]+|0[bB][01]+|[0-9]+))*\z",
+        RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
+    private static bool IsBsdPidList(string s)
     {
+        var t = s.Trim(' ', '\t', '\r', '\n', '\v', '\f', ',');
+        return t.Length > 0 && PsBsdPidListRx.IsMatch(t);
+    }
+
+    private static bool PsCouldParseAsBsdEnv(string word, bool allowArgOpts, IReadOnlyList<string> a, int nextIndex, bool checkDesyncTail = true)
+    {
+        if (word.StartsWith("--", StringComparison.Ordinal)) return true;
         var sawEnv = false;
+        var desynced = false;
+        bool TailHasEnv() => desynced && checkDesyncTail && nextIndex < a.Count &&
+            Enumerable.Range(nextIndex, a.Count - nextIndex).Any(j =>
+                a[j].StartsWith("--", StringComparison.Ordinal) ||
+                PsCouldParseAsBsdEnv(a[j].StartsWith('-') ? a[j][1..] : a[j], true, a, j + 1, checkDesyncTail: false));
         for (var idx = 0; idx < word.Length; idx++)
         {
             var ch = word[idx];
@@ -158,21 +179,40 @@ public static partial class ReadOnlyCommands
             if (ch is 'o' or 'O')
             {
                 var rest = word[(idx + 1)..];
-                if (rest.Length == 0) return sawEnv || (nextArg != null && PsFormatHasEnv(nextArg));
-                return sawEnv || PsFormatHasEnv(rest);
+                if (rest.Length == 0)
+                {
+                    if (sawEnv || (nextIndex < a.Count && PsFormatHasEnv(a[nextIndex]))) return true;
+                    if (allowArgOpts && nextIndex < a.Count) { desynced = true; nextIndex++; }
+                    return TailHasEnv();
+                }
+                return sawEnv || PsFormatHasEnv(rest) || TailHasEnv();
             }
             if (ch is 'p' or 'q')
             {
+                if (!allowArgOpts) return false;
                 var rest = word[(idx + 1)..];
-                return allowArgOpts && sawEnv && (rest.Length == 0 || rest.All(c => char.IsAsciiDigit(c) || c == ','));
+                if (rest.Length > 0 && IsBsdPidList(rest) && (sawEnv || TailHasEnv())) return true;
+                if (nextIndex < a.Count)
+                {
+                    if (!IsBsdPidList(a[nextIndex])) return false;
+                    desynced = true;
+                    nextIndex++;
+                    continue;
+                }
+                return (sawEnv && (rest.Length == 0 || IsBsdPidList(rest))) || TailHasEnv();
+            }
+            if (ch is 't' or 'U' or 'k' or 'N')
+            {
+                if (!allowArgOpts) return false;
+                if (sawEnv || TailHasEnv()) return true;
+                if (nextIndex < a.Count) { desynced = true; nextIndex++; continue; }
+                return false;
             }
             if (char.IsAsciiDigit(ch))
-                return sawEnv && word[idx..].All(c => char.IsAsciiDigit(c) || c == ',');
-            if (ch is 't' or 'U' or 'k' or 'N')
-                return allowArgOpts && sawEnv;
+                return (sawEnv && IsBsdPidList(word[idx..])) || TailHasEnv();
             return false;
         }
-        return sawEnv;
+        return sawEnv || TailHasEnv();
     }
 
     /// <summary>
@@ -182,30 +222,62 @@ public static partial class ReadOnlyCommands
     /// </summary>
     private static bool ShPsOk(List<string> a)
     {
-        if (a.Count > 0 && Regex.IsMatch(a[0], @"^[A-Za-z0-9]*[eE][A-Za-z0-9]*$")) return false;
         var hasDashE = false;
         var hasBsdOpt = false;
         var hasUnixSelection = false;
         var hasUnixFormatMod = false;
         var hasCustomFormat = false;
+        var hasBigO = false;
+        var hasJ = false;
+        var hasF = false;
+        var hasBigF = false;
+        var hasL = false;
+        var hasY = false;
+        var hasM = false;
+        var hasZ = false;
+        var hasC = false;
+        var hasP = false;
+        var hasForest = false;
+        var hasSort = false;
+        var threadFlags = 0;
         for (var i = 0; i < a.Count; i++)
         {
             var x = a[i];
+            if (x == "--") return false;
             if (x.StartsWith("--", StringComparison.Ordinal))
             {
                 var eq = x.IndexOf('=');
-                var name = eq < 0 ? x[2..] : x[2..eq];
-                if (LongPrefix(x, "format"))
+                var hasEq = eq >= 0;
+                var name = hasEq ? x[2..eq] : x[2..];
+                if (PsLongFlags.Contains(name))
+                {
+                    if (hasEq) return false;
+                    if (name == "forest") { hasUnixFormatMod = true; hasForest = true; }
+                    else if (name == "context") { hasUnixFormatMod = true; hasZ = true; }
+                    continue;
+                }
+                if (!PsLongValue.Contains(name)) return false;
+                if (!hasEq && i + 1 >= a.Count) return false;
+                var val = hasEq ? x[(eq + 1)..] : a[++i];
+                if (val.Length == 0) return false;
+                if (name == "format")
                 {
                     hasCustomFormat = true;
-                    if (PsFormatHasEnv(eq >= 0 ? x[(eq + 1)..] : At(a, i + 1))) return false;
+                    if (PsFormatHasEnv(val)) return false;
                 }
-                if (name is "user" or "User" or "group" or "Group" or "pid" or "ppid" or "tty" or "sid")
-                    hasUnixSelection = true;
-                if (eq < 0 && PsLongValue.Contains(name))
+                else if (name == "sort")
                 {
-                    if (i + 1 >= a.Count) return false;
-                    i++;   // --user root (값은 BSD 글자 묶음이 아니다)
+                    hasSort = true;
+                }
+                else if (name is "pid" or "ppid" or "quick-pid" or "sid")
+                {
+                    hasUnixSelection = true;
+                    if (!PsNumericListRx.IsMatch(val)) return false;
+                }
+                else if (name is "user" or "User" or "group" or "Group" or "tty")
+                {
+                    hasUnixSelection = true;
+                    if (PsCouldParseAsBsdEnv(val, true, a, i + 1)) return false;
                 }
                 continue;
             }
@@ -215,8 +287,28 @@ public static partial class ReadOnlyCommands
                 {
                     var c = x[k];
                     if (c == 'e') { hasDashE = true; continue; }
-                    if ("fFlyjcMZ".IndexOf(c) >= 0) { hasUnixFormatMod = true; continue; }
-                    if ("AadHTLPmw".IndexOf(c) >= 0) continue;
+                    if ("fFlyjcMZP".IndexOf(c) >= 0)
+                    {
+                        hasUnixFormatMod = true;
+                        if (c == 'j') hasJ = true;
+                        else if (c == 'f') hasF = true;
+                        else if (c == 'F') hasBigF = true;
+                        else if (c == 'l') hasL = true;
+                        else if (c == 'y') hasY = true;
+                        else if (c == 'M') hasM = true;
+                        else if (c == 'Z') hasZ = true;
+                        else if (c == 'c') hasC = true;
+                        else if (c == 'P') hasP = true;
+                        continue;
+                    }
+                    if ("AadHTLmw".IndexOf(c) >= 0)
+                    {
+                        if (c == 'H') threadFlags |= 1;
+                        else if (c == 'T') threadFlags |= 2;
+                        else if (c == 'L') threadFlags |= 4;
+                        else if (c == 'm') threadFlags |= 8;
+                        continue;
+                    }
                     if ("CgGpqstuUoO".IndexOf(c) < 0) return false;
                     var attached = k + 1 < x.Length;
                     if (!attached && i + 1 >= a.Count) return false;
@@ -230,32 +322,86 @@ public static partial class ReadOnlyCommands
                     else if (c is 'o' or 'O')
                     {
                         hasCustomFormat = true;
+                        if (c == 'O') hasBigO = true;
                         if (PsFormatHasEnv(val)) return false;
                     }
                     else if (c is 'u' or 'U' or 'g' or 'G' or 't' or 'C')
                     {
                         hasUnixSelection = true;
-                        var nextArg = i + 1 < a.Count ? a[i + 1] : null;
-                        if (PsCouldParseAsBsdEnv(val, c != 'C', nextArg) || (attached && PsCouldParseAsBsdEnv(x[1..], c != 'C', nextArg))) return false;
+                        if (PsCouldParseAsBsdEnv(val, c != 'C', a, i + 1) || (attached && PsCouldParseAsBsdEnv(x[1..], c != 'C', a, i + 1))) return false;
                     }
                     break;
                 }
                 continue;
             }
-            // '-' 없는 인자: BSD 글자 묶음(e 포함 거부) · BSD o/O 형식 · 번호 목록
-            if (!x.All(c => char.IsAsciiLetterOrDigit(c) || c == ',')) return false;
-            var isNumeric = x.Length > 0 && x.All(c => char.IsAsciiDigit(c) || c == ',');
+            // '-' 없는 인자: BSD 글자 묶음(e 포함 거부) · BSD o/O 형식 · 인자를 받는 BSD 옵션(k/U/t/p/q) · 번호 목록
+            if (x.Length == 0) return false;
+            var isNumeric = x.All(c => char.IsAsciiDigit(c) || c == ',');
             if (!isNumeric) hasBsdOpt = true;
-            if (Regex.IsMatch(x, @"^[A-Za-z0-9]*[eE][A-Za-z0-9]*$") || PsFormatHasEnv(x)) return false;
-            var oi = x.IndexOfAny(new[] { 'o', 'O' });
-            if (oi >= 0 && x[..oi].All(char.IsAsciiLetterOrDigit))
+            for (var idx = 0; idx < x.Length; idx++)
             {
-                if (x[..oi].IndexOfAny(new[] { 'e', 'E' }) >= 0) return false;
-                var fmt = oi == x.Length - 1 ? (i + 1 < a.Count ? a[++i] : "") : x[(oi + 1)..];
-                if (PsFormatHasEnv(fmt)) return false;
+                var ch = x[idx];
+                if (ch is 'e' or 'E' or 'N') return false;
+                if (ch is 'o' or 'O')
+                {
+                    var rest = x[(idx + 1)..];
+                    if (rest.Length > 0)
+                    {
+                        if (PsFormatHasEnv(rest)) return false;
+                        hasCustomFormat = true;
+                        break;
+                    }
+                    if (i + 1 >= a.Count || PsFormatHasEnv(a[i + 1])) return false;
+                    hasCustomFormat = true;
+                    i++;
+                    break;
+                }
+                if (ch is 'p' or 'q')
+                {
+                    var rest = x[(idx + 1)..];
+                    if (rest.Length > 0)
+                    {
+                        if (!PsNumericListRx.IsMatch(rest)) return false;
+                        break;
+                    }
+                    if (i + 1 >= a.Count || !PsNumericListRx.IsMatch(a[i + 1])) return false;
+                    i++;
+                    break;
+                }
+                if (ch == 'k')
+                {
+                    if (idx + 1 < x.Length) break;
+                    if (i + 1 >= a.Count) return false;
+                    i++;
+                    break;
+                }
+                if (ch == 'U')
+                {
+                    if (idx + 1 < x.Length) break;
+                    if (i + 1 >= a.Count || a[i + 1].Length == 0 || a[i + 1].StartsWith('-')) return false;
+                    i++;
+                    break;
+                }
+                if (ch == 't')
+                {
+                    if (idx + 1 < x.Length) break;
+                    if (i + 1 >= a.Count || a[i + 1].Length == 0 || a[i + 1].StartsWith('-') || char.IsAsciiDigit(a[i + 1][0])) return false;
+                    i++;
+                    break;
+                }
+                if (char.IsAsciiDigit(ch))
+                {
+                    if (!PsNumericListRx.IsMatch(x[idx..])) return false;
+                    break;
+                }
+                if (!char.IsAsciiLetter(ch)) return false;
             }
         }
-        if (hasDashE && (hasBsdOpt || hasUnixSelection || (hasUnixFormatMod && hasCustomFormat))) return false;
+        if (hasDashE && (hasBsdOpt || hasUnixSelection || hasBigO || (hasUnixFormatMod && hasCustomFormat) ||
+            (hasJ && (hasF || hasBigF || hasL)) || (hasBigF && hasL) || (hasY && !hasL) ||
+            ((threadFlags & (threadFlags - 1)) != 0) || (hasM && hasZ) ||
+            (hasZ && (hasF || hasBigF || hasL || hasJ || hasM || hasC || hasY || hasP)) ||
+            (threadFlags != 0 && (hasSort || hasForest || hasCustomFormat)))) return false;
         return true;
     }
 

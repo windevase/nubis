@@ -100,8 +100,8 @@ public static partial class AnsibleInventoryImport
                 files.AddRange(Directory.EnumerateFiles(sub)
                     .Where(f => Path.GetExtension(f).ToLowerInvariant() is "" or ".yml" or ".yaml" or ".json")
                     .Where(f => !Path.GetFileName(f).StartsWith('.'))
-                    .Take(cap)
-                    .OrderBy(f => f, StringComparer.Ordinal));
+                    .OrderBy(f => f, StringComparer.Ordinal)
+                    .Take(cap));
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { }

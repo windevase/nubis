@@ -635,14 +635,11 @@ public partial class SftpPanel
         if (!string.Equals(fullLeaf, fullRoot, StringComparison.OrdinalIgnoreCase) && !IsUnder(fullLeaf, fullRoot))
             throw new IOException(L.T("임시 편집 경로가 허용된 폴더 범위를 벗어났습니다."));
         EnsureNotReparsePoint(fullRoot);
-        if (!Directory.Exists(fullRoot))
-            Directory.CreateDirectory(fullRoot);
-        EnsureNotReparsePoint(fullRoot);
-        EnsureTrustedTempOwner(fullRoot);
 
+        System.Security.AccessControl.DirectorySecurity? sec = null;
         try
         {
-            var sec = new System.Security.AccessControl.DirectorySecurity();
+            sec = new System.Security.AccessControl.DirectorySecurity();
             sec.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
             var flags = System.Security.AccessControl.InheritanceFlags.ContainerInherit | System.Security.AccessControl.InheritanceFlags.ObjectInherit;
             using var identity = System.Security.Principal.WindowsIdentity.GetCurrent();
@@ -655,14 +652,72 @@ public partial class SftpPanel
                 new System.Security.Principal.SecurityIdentifier(System.Security.Principal.WellKnownSidType.LocalSystemSid, null),
                 System.Security.AccessControl.FileSystemRights.FullControl, flags,
                 System.Security.AccessControl.PropagationFlags.None, System.Security.AccessControl.AccessControlType.Allow));
-            new DirectoryInfo(fullRoot).SetAccessControl(sec);
         }
-        catch (PlatformNotSupportedException) { }
-        catch (Exception ex) when (IsNtfsDrive(fullRoot))
+        catch (PlatformNotSupportedException) { sec = null; }
+
+        if (!Directory.Exists(fullRoot))
         {
-            throw new IOException(L.F("임시 폴더 권한을 보호하지 못했습니다: {0}", ex.Message), ex);
+            var pathRoot = Path.GetPathRoot(fullRoot);
+            if (!string.IsNullOrEmpty(pathRoot))
+            {
+                var rest = fullRoot.Length > pathRoot.Length ? fullRoot[pathRoot.Length..] : "";
+                var parts = rest.Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries);
+                var curParent = pathRoot;
+                for (var i = 0; i < parts.Length - 1; i++)
+                {
+                    curParent = Path.Combine(curParent, parts[i]);
+                    EnsureNotReparsePoint(curParent);
+                    if (!Directory.Exists(curParent))
+                        Directory.CreateDirectory(curParent);
+                    EnsureNotReparsePoint(curParent);
+                }
+            }
+            EnsureNotReparsePoint(fullRoot);
+            try
+            {
+                if (sec != null && IsNtfsDrive(fullRoot))
+                    FileSystemAclExtensions.Create(new DirectoryInfo(fullRoot), sec);
+                else
+                    Directory.CreateDirectory(fullRoot);
+            }
+            catch (PlatformNotSupportedException) { Directory.CreateDirectory(fullRoot); }
+            catch (Exception ex) when (IsNtfsDrive(fullRoot))
+            {
+                throw new IOException(L.F("임시 폴더 권한을 보호하지 못했습니다: {0}", ex.Message), ex);
+            }
+            EnsureNotReparsePoint(fullRoot);
+            EnsureTrustedTempOwner(fullRoot);
+            if (sec != null && IsNtfsDrive(fullRoot))
+            {
+                try
+                {
+                    var di = new DirectoryInfo(fullRoot);
+                    if (!di.GetAccessControl(System.Security.AccessControl.AccessControlSections.Access).AreAccessRulesProtected)
+                        di.SetAccessControl(sec);
+                }
+                catch (PlatformNotSupportedException) { }
+                catch (Exception ex) when (IsNtfsDrive(fullRoot))
+                {
+                    throw new IOException(L.F("임시 폴더 권한을 보호하지 못했습니다: {0}", ex.Message), ex);
+                }
+            }
         }
-        catch { }
+        else
+        {
+            EnsureNotReparsePoint(fullRoot);
+            EnsureTrustedTempOwner(fullRoot);
+            try
+            {
+                if (sec != null)
+                    new DirectoryInfo(fullRoot).SetAccessControl(sec);
+            }
+            catch (PlatformNotSupportedException) { }
+            catch (Exception ex) when (IsNtfsDrive(fullRoot))
+            {
+                throw new IOException(L.F("임시 폴더 권한을 보호하지 못했습니다: {0}", ex.Message), ex);
+            }
+            catch { }
+        }
 
         if (string.Equals(fullLeaf, fullRoot, StringComparison.OrdinalIgnoreCase))
             return;
@@ -682,11 +737,8 @@ public partial class SftpPanel
 
     private static void EnsureNotReparsePoint(string path)
     {
-        if (Directory.Exists(path) || File.Exists(path))
-        {
-            if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
-                throw new IOException(L.T("임시 폴더가 심볼릭 링크/정션으로 바뀌어 있어 중단했습니다."));
-        }
+        if (SecureTempFile.HasReparsePoint(path))
+            throw new IOException(L.T("임시 폴더가 심볼릭 링크/정션으로 바뀌어 있어 중단했습니다."));
     }
 
     private static bool IsNtfsDrive(string path)
@@ -748,8 +800,8 @@ public partial class SftpPanel
     {
         try
         {
+            if (SecureTempFile.HasReparsePoint(path)) return false;
             if (!Directory.Exists(path)) return false;
-            if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) return false;
             if (!IsNtfsDrive(path)) return true;
             var owner = new DirectoryInfo(path).GetAccessControl(System.Security.AccessControl.AccessControlSections.Owner)
                 .GetOwner(typeof(System.Security.Principal.SecurityIdentifier))
@@ -761,8 +813,9 @@ public partial class SftpPanel
         catch { return false; }
     }
 
-    private static bool IsSafeTempTree(string root)
+    internal static bool IsSafeTempTree(string root)
     {
+        if (SecureTempFile.HasReparsePoint(root)) return false;
         var nubisRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.Combine(Path.GetTempPath(), "Nubis")));
         if (IsUnder(root, nubisRoot) && !IsSafeTempDir(nubisRoot)) return false;
         return IsSafeTempDir(root);

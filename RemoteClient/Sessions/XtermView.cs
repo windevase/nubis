@@ -419,16 +419,29 @@ public sealed class XtermView : UserControl
         Dispatcher.BeginInvoke(new Action(() => OpenLink(uri)));
     }
 
-    /// <summary>링크 열기 전 사용자 확인이 필요한지 (UserInfo, Punycode/IDN, Loopback 은 항상 확인)</summary>
+    /// <summary>링크 열기 전 사용자 확인이 필요한지 (UserInfo, Punycode/IDN, Loopback/Any 은 항상 확인)</summary>
     internal static bool ShouldConfirmLink(string uri, bool requestedConfirm)
     {
         if (requestedConfirm) return true;
         if (!Uri.TryCreate(uri, UriKind.Absolute, out var u)) return true;
+        var host = u.DnsSafeHost.TrimEnd('.');
+        var zoneIdx = host.IndexOf('%');
+        var ipHost = zoneIdx >= 0 ? host[..zoneIdx] : host;
+        var isLocal = u.IsLoopback
+            || host.Equals("localhost", StringComparison.OrdinalIgnoreCase)
+            || host.EndsWith(".localhost", StringComparison.OrdinalIgnoreCase);
+        if (!isLocal && System.Net.IPAddress.TryParse(ipHost, out var ip))
+        {
+            if (ip.IsIPv4MappedToIPv6) ip = ip.MapToIPv4();
+            isLocal = System.Net.IPAddress.IsLoopback(ip)
+                || ip.Equals(System.Net.IPAddress.Any)
+                || ip.Equals(System.Net.IPAddress.IPv6Any);
+        }
         return !string.IsNullOrEmpty(u.UserInfo)
                || !string.Equals(u.Host, u.IdnHost, StringComparison.OrdinalIgnoreCase)
                || u.IdnHost.StartsWith("xn--", StringComparison.OrdinalIgnoreCase)
                || u.IdnHost.Contains(".xn--", StringComparison.OrdinalIgnoreCase)
-               || u.IsLoopback;
+               || isLocal;
     }
 
     /// <param name="confirm">
@@ -902,6 +915,18 @@ public sealed class XtermView : UserControl
         Dispatcher.BeginInvoke(FlushOutput, System.Windows.Threading.DispatcherPriority.Background);
     }
 
+    internal bool HasUnrenderedOutput
+    {
+        get { lock (_outLock) return _outBuf.Length > 0 || _unacked > 0; }
+    }
+
+    internal void FlushIfUnthrottled()
+    {
+        bool canFlush;
+        lock (_outLock) canFlush = !_throttled && _outBuf.Length > 0;
+        if (canFlush) FlushOutput();
+    }
+
     private void FlushOutput()
     {
         if (_closed)
@@ -1039,16 +1064,49 @@ public sealed class XtermView : UserControl
     }
 
     private static readonly System.Text.RegularExpressions.Regex AnsiStripRegex = new(
-        @"\x1b\[[0-9;?<=>]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[()][0-9A-Za-z]|\x1b[=>78]|\r",
-        System.Text.RegularExpressions.RegexOptions.Compiled);
+        @"(?:\x1b\[|\u009b)[0-9;?<=>]*[ -/]*[@-~]|(?:\x1b\]|\u009d)[^\x07\x1b\u009c]*(?:\x07|\x1b\\|\u009c)?|(?:\x1b[PX^_]|[\u0090\u0098\u009e\u009f])[^\x1b\u009c]*(?:\x1b\\|\u009c)?|\x1b[()][0-9A-Za-z]|\x1b[=>78]|\r",
+        System.Text.RegularExpressions.RegexOptions.Compiled | System.Text.RegularExpressions.RegexOptions.NonBacktracking);
 
     private static readonly System.Text.RegularExpressions.Regex AnsiStripKeepCrRegex = new(
-        @"\x1b\[[0-9;?<=>]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[()][0-9A-Za-z]|\x1b[=>78]",
-        System.Text.RegularExpressions.RegexOptions.Compiled);
+        @"(?:\x1b\[|\u009b)[0-9;?<=>]*[ -/]*[@-~]|(?:\x1b\]|\u009d)[^\x07\x1b\u009c]*(?:\x07|\x1b\\|\u009c)?|(?:\x1b[PX^_]|[\u0090\u0098\u009e\u009f])[^\x1b\u009c]*(?:\x1b\\|\u009c)?|\x1b[()][0-9A-Za-z]|\x1b[=>78]",
+        System.Text.RegularExpressions.RegexOptions.Compiled | System.Text.RegularExpressions.RegexOptions.NonBacktracking);
 
-    private static string CollapseCarriageReturns(string line)
+    private const int MaxCsiParam = 10000;
+    private const int MaxCursorCol = 4096;
+
+    private static int ParseCsiInt(string s, int start, int end, int index, int defaultVal)
     {
-        if (line.IndexOfAny(['\r', '\b', '\x1b']) < 0) return line;
+        if (start < end && s[start] is '?' or '<' or '=' or '>') return -1;
+        var curIndex = 0;
+        var val = 0;
+        var hasDigit = false;
+        for (var k = start; k < end; k++)
+        {
+            var c = s[k];
+            if (c == ';')
+            {
+                if (curIndex == index) return hasDigit ? val : defaultVal;
+                curIndex++;
+                val = 0;
+                hasDigit = false;
+            }
+            else if (c is >= '0' and <= '9')
+            {
+                hasDigit = true;
+                val = val >= MaxCsiParam ? MaxCsiParam : Math.Min(MaxCsiParam, val * 10 + (c - '0'));
+            }
+            else
+            {
+                return -1;
+            }
+        }
+        if (curIndex == index) return hasDigit ? val : defaultVal;
+        return defaultVal;
+    }
+
+    internal static string CollapseCarriageReturns(string line)
+    {
+        if (line.IndexOfAny(['\r', '\b', '\x1b', '\u009b', '\u009d', '\u0090', '\u0098', '\u009e', '\u009f']) < 0) return line;
         var buf = new System.Collections.Generic.List<System.Text.Rune>(line.Length);
         var pos = 0;
         var i = 0;
@@ -1067,11 +1125,12 @@ public sealed class XtermView : UserControl
                 i++;
                 continue;
             }
-            if (ch == '\x1b')
+            if (ch == '\x1b' || ch == '\u009b' || ch == '\u009d' || ch is '\u0090' or '\u0098' or '\u009e' or '\u009f')
             {
-                if (i + 1 < line.Length && line[i + 1] == '[')
+                var isCsi = ch == '\u009b' || (ch == '\x1b' && i + 1 < line.Length && line[i + 1] == '[');
+                if (isCsi)
                 {
-                    var pStart = i + 2;
+                    var pStart = ch == '\u009b' ? i + 1 : i + 2;
                     var j = pStart;
                     while (j < line.Length && line[j] is (>= '0' and <= '9') or ';' or '?' or '<' or '=' or '>') j++;
                     var pEnd = j;
@@ -1079,52 +1138,102 @@ public sealed class XtermView : UserControl
                     if (j < line.Length && line[j] is >= '@' and <= '~')
                     {
                         var cmd = line[j];
-                        var pLen = pEnd - pStart;
-                        if (cmd == 'K' || cmd == 'J')
+                        if (pEnd == j)
                         {
-                            var param = pLen == 0 ? 0 : pLen == 1 && line[pStart] is >= '0' and <= '2' ? line[pStart] - '0' : -1;
-                            if (cmd == 'K')
+                            if (cmd is 'K' or 'J')
                             {
-                                if (param == 0)
+                                var param = ParseCsiInt(line, pStart, pEnd, 0, 0);
+                                if (cmd == 'K')
                                 {
-                                    if (pos < buf.Count) buf.RemoveRange(pos, buf.Count - pos);
+                                    if (param == 0)
+                                    {
+                                        if (pos < buf.Count) buf.RemoveRange(pos, buf.Count - pos);
+                                    }
+                                    else if (param == 1)
+                                    {
+                                        var end = Math.Min(pos + 1, buf.Count);
+                                        var space = new System.Text.Rune(' ');
+                                        for (var k = 0; k < end; k++) buf[k] = space;
+                                    }
+                                    else if (param == 2)
+                                    {
+                                        buf.Clear();
+                                        pos = 0;
+                                    }
                                 }
-                                else if (param == 1)
+                                else // 'J'
                                 {
-                                    var end = Math.Min(pos + 1, buf.Count);
-                                    var space = new System.Text.Rune(' ');
-                                    for (var k = 0; k < end; k++) buf[k] = space;
-                                }
-                                else if (param == 2)
-                                {
-                                    buf.Clear();
-                                    pos = 0;
+                                    if (param == 0)
+                                    {
+                                        if (pos < buf.Count) buf.RemoveRange(pos, buf.Count - pos);
+                                    }
+                                    else if (param == 2)
+                                    {
+                                        buf.Clear();
+                                        pos = 0;
+                                    }
                                 }
                             }
-                            else // 'J'
+                            else if (cmd is 'G' or '`')
                             {
-                                if (param == 0)
+                                var n = ParseCsiInt(line, pStart, pEnd, 0, 1);
+                                if (n >= 0) pos = Math.Min(MaxCursorCol, Math.Max(1, n) - 1);
+                            }
+                            else if (cmd == 'D')
+                            {
+                                var n = ParseCsiInt(line, pStart, pEnd, 0, 1);
+                                if (n >= 0) pos = Math.Max(0, pos - Math.Max(1, n));
+                            }
+                            else if (cmd == 'C')
+                            {
+                                var n = ParseCsiInt(line, pStart, pEnd, 0, 1);
+                                if (n >= 0) pos = Math.Min(MaxCursorCol, pos + Math.Max(1, n));
+                            }
+                            else if (cmd == 'P')
+                            {
+                                var n = ParseCsiInt(line, pStart, pEnd, 0, 1);
+                                if (n >= 0 && pos < buf.Count)
+                                    buf.RemoveRange(pos, Math.Min(Math.Max(1, n), buf.Count - pos));
+                            }
+                            else if (cmd == 'X')
+                            {
+                                var n = ParseCsiInt(line, pStart, pEnd, 0, 1);
+                                if (n >= 0 && pos < buf.Count)
                                 {
-                                    if (pos < buf.Count) buf.RemoveRange(pos, buf.Count - pos);
+                                    var end = Math.Min(buf.Count, pos + Math.Max(1, n));
+                                    var space = new System.Text.Rune(' ');
+                                    for (var k = pos; k < end; k++) buf[k] = space;
                                 }
-                                else if (param == 2)
-                                {
-                                    buf.Clear();
-                                    pos = 0;
-                                }
+                            }
+                            else if (cmd is 'H' or 'f')
+                            {
+                                var col = ParseCsiInt(line, pStart, pEnd, 1, 1);
+                                if (col >= 0) pos = Math.Min(MaxCursorCol, Math.Max(1, col) - 1);
                             }
                         }
                         i = j + 1;
                         continue;
                     }
                 }
-                else if (i + 1 < line.Length && line[i + 1] == ']')
+                else if (ch == '\u009d' || (ch == '\x1b' && i + 1 < line.Length && line[i + 1] == ']'))
                 {
-                    var j = i + 2;
+                    var j = ch == '\u009d' ? i + 1 : i + 2;
                     while (j < line.Length)
                     {
-                        if (line[j] == '\x07') { j++; break; }
-                        if (line[j] == '\x1b' && j + 1 < line.Length && line[j + 1] == '\\') { j += 2; break; }
+                        if (line[j] == '\x07' || line[j] == '\u009c') { j++; break; }
+                        if (line[j] == '\x1b') { if (j + 1 < line.Length && line[j + 1] == '\\') j += 2; break; }
+                        j++;
+                    }
+                    i = j;
+                    continue;
+                }
+                else if (ch is '\u0090' or '\u0098' or '\u009e' or '\u009f' || (ch == '\x1b' && i + 1 < line.Length && line[i + 1] is 'P' or 'X' or '^' or '_'))
+                {
+                    var j = ch == '\x1b' ? i + 2 : i + 1;
+                    while (j < line.Length)
+                    {
+                        if (line[j] == '\u009c') { j++; break; }
+                        if (line[j] == '\x1b') { if (j + 1 < line.Length && line[j + 1] == '\\') j += 2; break; }
                         j++;
                     }
                     i = j;
@@ -1338,11 +1447,11 @@ public sealed class XtermView : UserControl
         {
             lock (_outLock) return Task.FromResult(ReadPendingPromptLines(_pending, _outBuf, lines));
         }
-        var script = "(function(){const b=term.buffer.active;if(b.type!=='normal')return '';const e=b.baseY+b.cursorY;return readLines(b,Math.max(0,e-" + lines + "+1),e).join('\\n');})()";
+        FlushIfUnthrottled();
+        if (HasUnrenderedOutput) return Task.FromResult("");
         return SafeExecuteScriptStringAsync(
-            () => core.ExecuteScriptAsync(script),
-            () => _closed,
-            () => { lock (_outLock) return ReadPendingPromptLines(_pending, _outBuf, lines); });
+            () => core.ExecuteScriptAsync($"readPromptScreen({lines})"),
+            () => _closed);
     }
 
     /// <summary>현재 화면 버퍼의 마지막 N 줄 (UI 스레드에서 호출)</summary>

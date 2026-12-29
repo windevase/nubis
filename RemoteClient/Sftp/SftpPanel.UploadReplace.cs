@@ -170,8 +170,24 @@ public partial class SftpPanel
             return;
         }
 
+        // 살아 있는 심볼릭 링크는 실제 대상 경로(realTarget)로 임시 파일을 만들어 교체해 링크 자체를 유지한다
+        var targetPath = remote;
+        if (!refuseLink && hasLStat)
+        {
+            var lstat = await Task.Run(() => TryLStatAttributes(c, remote), ct);
+            if (lstat is { IsSymbolicLink: true })
+            {
+                var resolved = await Task.Run(() => c.Get(remote), ct);
+                if (resolved.IsSymbolicLink)
+                    throw new IOException(L.F("업로드 대상이 끊긴 심볼릭 링크라 중단했습니다: {0}", remote));
+                ThrowIfNonUploadableTarget(resolved.Attributes, remote, rawReplace);
+                if (!string.IsNullOrEmpty(resolved.FullName))
+                    targetPath = resolved.FullName;
+            }
+        }
+
         // 임시 이름은 예측할 수 없게, 이미 있으면 실패하게(심어 둔 링크를 따라가지 않음), 내용을 쓰기 전에 0600 으로
-        var temp = UploadTempName(remote);
+        var temp = UploadTempName(targetPath);
         var created = false;
         var handleModeReady = false;
         var handleModeResult = ModeResult.Mismatch;
@@ -242,8 +258,8 @@ public partial class SftpPanel
         if (!created)
         {
             // 임시 파일을 못 만들었거나 남의 파일 → 원래 파일에 바로 덮어쓰기 (실패해도 다시 시도하지 않음)
-            await RefuseIfLinkNowAsync(c, remote, rawReplace, ct, refuseLink);
-            await UploadToAsync(c, open, remote, progress, ct);
+            await RefuseIfLinkNowAsync(c, targetPath, rawReplace, ct, refuseLink || targetPath != remote);
+            await UploadToAsync(c, open, targetPath, progress, ct);
             return;
         }
 
@@ -278,8 +294,8 @@ public partial class SftpPanel
             try
             {
                 // posix-rename: 원자적 교체 (OpenSSH)
-                if (refuseLink && SftpRaw.PosixRenameSupported && remote.StartsWith('/')) SftpRaw.PosixRename(c, temp, remote);
-                else c.RenameFile(temp, remote, true);
+                if ((refuseLink || targetPath != remote) && SftpRaw.PosixRenameSupported && targetPath.StartsWith('/')) SftpRaw.PosixRename(c, temp, targetPath);
+                else c.RenameFile(temp, targetPath, true);
                 RecordSwapSuccess(c);
                 return true;
             }
@@ -300,9 +316,9 @@ public partial class SftpPanel
         // posix-rename 미지원 등으로 교체 실패: 원본은 건드리지 않았으니 원본에 바로 덮어쓰고, 끝나면 임시 파일을 지운다.
         // 이 두 번째 전송이 실패·취소되면 원본이 일부만 덮어써졌을 수 있다 — 임시 파일은 올릴 내용의 완전한 사본이므로 지우지 않고 경로를 알린다.
         // refuseLink 면 덮어쓰기 직전에 링크·폴더·특수 파일인지 다시 보고, 아니면 폴더·특수 파일만 막는다
-        try { await RefuseIfLinkNowAsync(c, remote, rawReplace, ct, refuseLink); }
+        try { await RefuseIfLinkNowAsync(c, targetPath, rawReplace, ct, refuseLink || targetPath != remote); }
         catch { await Task.Run(() => RemoveQuietly(c, temp)); throw; }
-        await OverwriteAfterFailedSwapAsync(open, fs => UploadStreamAsync(c, fs, remote, progress, ct), () => Task.Run(() => RemoveQuietly(c, temp)), temp, ct);
+        await OverwriteAfterFailedSwapAsync(open, fs => UploadStreamAsync(c, fs, targetPath, progress, ct), () => Task.Run(() => RemoveQuietly(c, temp)), temp, ct);
     }
 
     /// <summary>

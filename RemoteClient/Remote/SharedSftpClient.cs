@@ -27,6 +27,9 @@ public sealed class SharedSftpClient : SftpClient
 
     private readonly object _borrowedSession;
 
+    internal bool UsesSessionOf(SshClient? shell) =>
+        shell != null && ReferenceEquals(_borrowedSession, SessionProperty?.GetValue(shell));
+
     private SharedSftpClient(ConnectionInfo info, object borrowedSession) : base(info)
     {
         _borrowedSession = borrowedSession;

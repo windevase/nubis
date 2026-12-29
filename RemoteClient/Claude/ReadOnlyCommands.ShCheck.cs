@@ -114,15 +114,47 @@ public static partial class ReadOnlyCommands
 
     private static bool ShZgrepArgsOk(List<string> a)
     {
-        foreach (var x in a)
+        for (var i = 0; i < a.Count; i++)
         {
+            var x = a[i];
             if (x == "--") break;
-            if (!x.StartsWith("--", StringComparison.Ordinal) || x.Contains('=')) continue;
-            var name = x[2..];
-            if (name.Length == 0) continue;
-            if (ResolveLong(GrepSpec, name, out _) is LongKind.Value or LongKind.Pattern or LongKind.PathPattern or LongKind.Path or LongKind.Ambiguous
-                && !ZgrepShiftLong.Contains(name))
-                return false;
+            if (x.StartsWith("--", StringComparison.Ordinal))
+            {
+                var eq = x.IndexOf('=');
+                if (eq >= 0) continue;
+                var name = x[2..];
+                if (name.Length == 0) continue;
+                if (ZgrepShiftLong.Contains(name))
+                {
+                    if (i + 1 >= a.Count) return false;
+                    i++;
+                    continue;
+                }
+                if (ResolveLong(GrepSpec, name, out _) is LongKind.Value or LongKind.Pattern or LongKind.PathPattern or LongKind.Path or LongKind.Ambiguous ||
+                    name.StartsWith("binary-", StringComparison.Ordinal) ||
+                    name.StartsWith("la", StringComparison.Ordinal) ||
+                    name.StartsWith("ma", StringComparison.Ordinal) ||
+                    name.StartsWith("reg", StringComparison.Ordinal))
+                    return false;
+                continue;
+            }
+            if (x.Length >= 2 && x[0] == '-')
+            {
+                for (var k = 1; k < x.Length; k++)
+                {
+                    if ("ABCDXdefm".IndexOf(x[k]) < 0) continue;
+                    if (k + 1 == x.Length)
+                    {
+                        if (i + 1 >= a.Count) return false;
+                        i++;
+                    }
+                    else if (x[k] == 'm' && !x[(k + 1)..].All(char.IsAsciiDigit))
+                    {
+                        return false;
+                    }
+                    break;
+                }
+            }
         }
         return true;
     }

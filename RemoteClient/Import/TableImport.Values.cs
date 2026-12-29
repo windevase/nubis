@@ -23,9 +23,11 @@ public static partial class TableImport
         hadPassword = false;
         var s = raw.Trim();
         Protocol? scheme = null;
+        bool hasScheme = false;
         int sep = s.IndexOf("://", StringComparison.Ordinal);
-        if (sep > 0)
+        if (sep > 0 && char.IsAsciiLetter(s[0]) && s[..sep].All(c => char.IsAsciiLetterOrDigit(c) || c is '+' or '-' or '.'))
         {
+            hasScheme = true;
             scheme = s[..sep].Trim().ToLowerInvariant() switch
             {
                 "ssh" or "sftp" => Nubis.Protocol.Ssh,
@@ -74,6 +76,16 @@ public static partial class TableImport
                 isIpOrLocalhost = IsIpLiteral(candidate) || candidate.Equals("localhost", StringComparison.OrdinalIgnoreCase);
                 return IsValidHostOnly(candidate);
             }
+            static bool IsValidBareOrDomainTail(string candidate)
+            {
+                if (IsValidAuthorityHostPort(candidate, out _, out _)) return true;
+                if (candidate.Length == 0 || candidate.StartsWith('[')) return false;
+                int colon = candidate.IndexOf(':');
+                var hostPart = colon >= 0 ? candidate[..colon] : candidate;
+                if (colon >= 0 && (candidate.IndexOf(':', colon + 1) >= 0 || ParsePort(candidate[(colon + 1)..]) == null))
+                    return false;
+                return Regex.IsMatch(hostPart, @"^[A-Za-z0-9_][A-Za-z0-9_-]*$");
+            }
 
             int lastAt = s.LastIndexOf('@');
             bool preservePasswordCut = false;
@@ -111,6 +123,16 @@ public static partial class TableImport
                                                ((s[cut] == '?' || s[cut] == '#') && s[(cut + 1)..lastAt].Contains('='));
                             preservePasswordCut = !hasUrlQuery;
                         }
+                    }
+                    var mid = s[(cut + 1)..lastAt];
+                    int midSlash = mid.IndexOf('/'), midColon = mid.IndexOf(':');
+                    var midUser = midColon >= 0 ? mid[..midColon] : mid;
+                    if (!preservePasswordCut && !hasScheme && !prefixIsIpOrLocal && lastPrefixAt < 0 && s[cut] == '/' &&
+                        (midSlash < 0 || (midColon >= 0 && midColon < midSlash)) &&
+                        midUser.Length > 0 && !midUser.Any(char.IsWhiteSpace) &&
+                        IsValidBareOrDomainTail(tail) && mid.IndexOfAny(new[] { '?', '#', '=' }) < 0)
+                    {
+                        preservePasswordCut = true;
                     }
                 }
             }

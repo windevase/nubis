@@ -654,13 +654,32 @@ public static class SftpRaw
     public static bool ListingEntryMatches(string expectedParent, string fullName, string name) =>
         string.Equals(fullName, SftpPanel.Combine(expectedParent, name), StringComparison.Ordinal);
 
-    private static void RequirePlainDirectory(SftpClient c, string path)
+    internal static string NormalizeCanon(string path)
+    {
+        if (string.IsNullOrEmpty(path)) return "";
+        var trimmed = path.TrimEnd('/');
+        return trimmed.Length == 0 ? "/" : trimmed;
+    }
+
+    internal static string? TryCanonicalPath(SftpClient c, string path)
+    {
+        try { return NormalizeCanon(c.Get(path).FullName); }
+        catch (Renci.SshNet.Common.SftpPathNotFoundException) { return null; }
+    }
+
+    private static void RequirePlainDirectory(SftpClient c, string path, string? canon)
     {
         Renci.SshNet.Sftp.SftpFileAttributes? now = null;
         try { now = LStat(c, path); }
         catch (Renci.SshNet.Common.SftpPathNotFoundException) { }
         if (!IsPlainDirectory(now != null, now?.IsSymbolicLink == true, now?.IsDirectory == true))
             throw new TreeChangedException(L.F("지우는 도중 폴더가 바뀌어(없어짐 · 링크로 바뀜) 중단했습니다: {0}", path.Replace('\n', ' ').Replace('\r', ' ')), path);
+        if (canon != null)
+        {
+            var actual = TryCanonicalPath(c, path);
+            if (!string.Equals(actual, canon, StringComparison.Ordinal))
+                throw new TreeChangedException(L.F("지우는 도중 폴더가 바뀌어(없어짐 · 링크로 바뀜) 중단했습니다: {0}", path.Replace('\n', ' ').Replace('\r', ' ')), path);
+        }
     }
 
     /// <summary>
@@ -674,12 +693,12 @@ public static class SftpRaw
     public const int MaxTreeDepth = 256;
 
     public static void DeleteTree(SftpClient c, string path, bool isDir, bool isLink, System.Threading.CancellationToken ct,
-        Action? beforeDelete = null, Action? deleted = null) =>
-        DeleteTreeCore(c, path, null, isDir, isLink, ct, beforeDelete, deleted, 0);
+        Action? beforeDelete = null, Action? deleted = null, string? expectedCanon = null, string? expectedParentCanon = null) =>
+        DeleteTreeCore(c, path, null, isDir, isLink, ct, beforeDelete, deleted, 0, expectedCanon, expectedParentCanon);
 
-    // canon: 이 폴더의 서버 쪽 실제 경로. 맨 위 폴더는 첫 항목의 FullName 에서 알아낸다 (요청 경로의 앞쪽에 링크가 있어도 정상이므로 요청 경로와 직접 비교하지 않는다)
+    // canon: 이 폴더의 서버 쪽 실제 경로. 맨 위 폴더는 사전 REALPATH(없으면 첫 항목의 FullName)에서 알아낸다 (요청 경로의 앞쪽에 링크가 있어도 정상이므로 요청 경로와 직접 비교하지 않는다)
     private static void DeleteTreeCore(SftpClient c, string path, string? canon, bool isDir, bool isLink, System.Threading.CancellationToken ct,
-        Action? beforeDelete, Action? deleted, int depth)
+        Action? beforeDelete, Action? deleted, int depth, string? expectedCanon = null, string? expectedParentCanon = null)
     {
         ct.ThrowIfCancellationRequested();
         if (depth > MaxTreeDepth)
@@ -696,13 +715,31 @@ public static class SftpRaw
         {
             case TreeStep.Gone: return;
             case TreeStep.Remove:
+                if (depth == 0)
+                {
+                    if (expectedCanon != null)
+                        throw new TreeChangedException(L.F("지우는 도중 폴더가 바뀌어(없어짐 · 링크로 바뀜) 중단했습니다: {0}", path.Replace('\n', ' ').Replace('\r', ' ')), path);
+                    if (expectedParentCanon != null)
+                    {
+                        var parent = SftpPanel.ParentPath(path);
+                        var actualParent = TryCanonicalPath(c, parent);
+                        if (!string.Equals(actualParent, NormalizeCanon(expectedParentCanon), StringComparison.Ordinal))
+                            throw new TreeChangedException(L.F("지우는 도중 폴더가 바뀌어(없어짐 · 링크로 바뀜) 중단했습니다: {0}", parent.Replace('\n', ' ').Replace('\r', ' ')), parent);
+                    }
+                }
                 beforeDelete?.Invoke();
                 Remove(c, path);
                 deleted?.Invoke();
                 return;
         }
+        if (canon == null)
+        {
+            canon = TryCanonicalPath(c, path);
+            if (expectedCanon != null && !string.Equals(canon, NormalizeCanon(expectedCanon), StringComparison.Ordinal))
+                throw new TreeChangedException(L.F("지우는 도중 폴더가 바뀌어(없어짐 · 링크로 바뀜) 중단했습니다: {0}", path.Replace('\n', ' ').Replace('\r', ' ')), path);
+        }
         var entries = c.ListDirectory(path).Where(f => f.Name is not "." and not "..").ToList();
-        RequirePlainDirectory(c, path);   // 목록을 읽는 사이 링크로 바뀌었으면 그 목록은 링크 너머의 것
+        RequirePlainDirectory(c, path, canon);   // 목록을 읽는 사이 링크로 바뀌었거나 실제 경로가 바뀌었으면 그 목록은 다른 곳의 것
         if (canon == null && entries.Count > 0)
         {
             var fn = entries[0].FullName;
@@ -716,10 +753,10 @@ public static class SftpRaw
                 throw new TreeChangedException(L.F("폴더 목록이 요청한 폴더가 아닌 곳의 것이라 중단했습니다: {0}", path.Replace('\n', ' ').Replace('\r', ' ')), path);
             DeleteTreeCore(c, ChildPath(path, f.Name), canon == null ? null : SftpPanel.Combine(canon, f.Name),
                 f.IsDirectory && !f.IsSymbolicLink, f.IsSymbolicLink, ct, beforeDelete, deleted, depth + 1);
-            if (RecheckDue(++processed)) RequirePlainDirectory(c, path);
+            if (RecheckDue(++processed)) RequirePlainDirectory(c, path, canon);
         }
         ct.ThrowIfCancellationRequested();
-        RequirePlainDirectory(c, path);   // RMDIR 직전 — 그사이 링크로 바뀌었어도 RMDIR 은 링크를 거부하지만 위 항목들은 이미 지운 뒤라 여기서도 알린다
+        RequirePlainDirectory(c, path, canon);   // RMDIR 직전 — 그사이 링크로 바뀌었어도 RMDIR 은 링크를 거부하지만 위 항목들은 이미 지운 뒤라 여기서도 알린다
         beforeDelete?.Invoke();
         RemoveDirectory(c, path);
         deleted?.Invoke();

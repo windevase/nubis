@@ -27,6 +27,9 @@ public sealed class JumpTunnel : IDisposable
         JumpName = name;
     }
 
+    internal static bool ShouldRetryJumpAddress(JumpFailure kind, bool keyErrorPresent, bool authStarted) =>
+        kind == JumpFailure.Network && !keyErrorPresent && !authStarted;
+
     /// <param name="jump">점프 서버의 접속용 사본 (계정 채워진 것)</param>
     /// <param name="prompter">대화형이면 점프 서버의 인증 질문(OTP 등)을 묻는다. null 이면 비대화형</param>
     /// <param name="verifyHostKey">점프 서버 호스트키 확인 — 거부 사유, 신뢰하면 null</param>
@@ -41,65 +44,94 @@ public sealed class JumpTunnel : IDisposable
             throw new JumpTunnelException(L.T("점프 서버로 지정한 호스트가 목록에 없습니다 (삭제됨). 호스트 편집에서 점프 서버를 다시 고르세요."), JumpFailure.Config);
         if (string.IsNullOrWhiteSpace(jump.Username))
             throw new JumpTunnelException(L.F("점프 서버 '{0}' 에 저장된 사용자명이 없습니다 (호스트·Vault 에 계정을 저장하세요).", jump.DisplayName), JumpFailure.Config);
-        ConnectionInfo connInfo;
-        try { connInfo = SshAuth.Build(jump, jump.Username, jump.Password, prompter: prompter, info: info); }
-        catch (Exception ex) when (ex is SshKeyLoadException or InvalidOperationException)
-        {
-            // 점프 서버의 키를 읽지 못함 (키 암호 틀림 등) 또는 비대화형 인증 정보 없음 — 설정 문제라 다시 시도하지 않는다
-            throw new JumpTunnelException(L.F("점프 서버 '{0}' — {1}", jump.DisplayName, ex.Message), JumpFailure.Config, ex);
-        }
-        SshClient client;
-        try { client = new SshClient(connInfo) { KeepAliveInterval = TimeSpan.FromSeconds(30) }; }
-        catch { (connInfo as IDisposable)?.Dispose(); throw; }
-        string? keyError = null;
-        var keyReceived = false;
-        client.HostKeyReceived += (_, e) =>
-        {
-            keyReceived = true;
-            e.CanTrust = (keyError = verifyHostKey(jump, e)) == null;
-        };
-        prompter?.Attach(client);
-        try { client.Connect(); }
-        catch (Exception ex)
-        {
-            // Detach 는 Dispose 전에 — 닫힌 클라이언트의 ConnectionInfo 에 접근하면 ObjectDisposedException 이 나서 진짜 사유를 덮는다
-            prompter?.Detach(client);
-            SshAuth.DisposeClient(client);
-            // 사용자가 입력 창을 취소함 — 실패가 아니다 (호출하는 쪽이 "취소" 로 처리)
-            if (ex is AuthPromptCancelledException || prompter?.Cancelled == true)
-                throw ex as AuthPromptCancelledException ?? new AuthPromptCancelledException(ex.Message);
-            var reason = keyError ?? ex.Message;
-            // 비밀번호·OTP 답을 보낸 뒤의 끊김·시간 초과(OTP·Push 대기 초과, MaxAuthTries 등)는 네트워크 실패가 아니다 —
-            // 다시 시도하면 점프 서버에 비밀번호·새 Push 가 또 나가 계정이 잠길 수 있다.
-            // 키를 신뢰했지만 인증을 시작하기 전(호스트키 확인 창을 오래 띄워 키 교환 시간 초과, 공개키만 시도 중 끊김)은 네트워크 실패로 본다.
-            // 비대화형(prompter 없음)은 인증 시작 여부를 알 수 없으므로 호스트키를 받은 뒤면 인증 단계로 본다 (예전 방식)
-            var authStarted = prompter != null ? prompter.AuthStarted : keyReceived;
-            var kind = SshFailure.JumpKind(ex, keyError != null, authStarted);
-            throw kind switch
-            {
-                JumpFailure.HostKey => new JumpTunnelException(L.F("점프 서버 '{0}' ({1}) 호스트키 확인 실패 — {2}", jump.DisplayName, $"{jump.Address}:{jump.Port}", reason), kind, ex),
-                JumpFailure.Auth => new JumpTunnelException(L.F("점프 서버 '{0}' 인증 실패 — {1}", jump.DisplayName, reason), kind, ex),
-                JumpFailure.AuthPhase => new JumpTunnelException(L.F("점프 서버 '{0}' 인증 중 연결이 끊기거나 시간이 초과되었습니다 — {1}", jump.DisplayName, reason), kind, ex),
-                _ => new JumpTunnelException(L.F("점프 서버 '{0}' ({1}) 연결 실패 — {2}", jump.DisplayName, $"{jump.Address}:{jump.Port}", reason), kind, ex),
-            };
-        }
-        prompter?.Detach(client);
+        var candidates = SshExec.AddressOrder(jump);
+        if (candidates.Count == 0)
+            candidates = [jump.Address];
 
-        try
+        JumpTunnelException? lastNetEx = null;
+        foreach (var addr in candidates)
         {
-            var forward = new ForwardedPortLocal("127.0.0.1", 0, PortForwards.NormalizeHost(targetHost), (uint)targetPort);
-            // 터널마다 연결은 하나(대상 서버로 가는 SSH 연결)뿐 — 첫 연결을 받으면 바로 리스너를 닫는다.
-            // 열어 두면 세션 내내 다른 로컬 프로세스도 이 포트로 점프 서버를 거쳐 대상 서버에 붙을 수 있다
-            forward.RequestReceived += (_, _) => CloseListener(forward);
-            client.AddForwardedPort(forward);
-            forward.Start();
-            return new JumpTunnel(client, forward, jump.DisplayName);
+            var attempt = jump.Clone();
+            attempt.OriginalAddress ??= jump.Address;
+            attempt.Address = addr;
+
+            ConnectionInfo connInfo;
+            try { connInfo = SshAuth.Build(attempt, attempt.Username, attempt.Password, prompter: prompter, info: info); }
+            catch (Exception ex) when (ex is SshKeyLoadException or InvalidOperationException)
+            {
+                // 점프 서버의 키를 읽지 못함 (키 암호 틀림 등) 또는 비대화형 인증 정보 없음 — 설정 문제라 다시 시도하지 않는다
+                throw new JumpTunnelException(L.F("점프 서버 '{0}' — {1}", attempt.DisplayName, ex.Message), JumpFailure.Config, ex);
+            }
+            SshClient client;
+            try { client = new SshClient(connInfo) { KeepAliveInterval = TimeSpan.FromSeconds(30) }; }
+            catch { (connInfo as IDisposable)?.Dispose(); throw; }
+            string? keyError = null;
+            var keyReceived = false;
+            var verifyHostKeyThrew = false;
+            client.HostKeyReceived += (_, e) =>
+            {
+                keyReceived = true;
+                try
+                {
+                    e.CanTrust = (keyError = verifyHostKey(attempt, e)) == null;
+                }
+                catch
+                {
+                    verifyHostKeyThrew = true;
+                    e.CanTrust = false;
+                    throw;
+                }
+            };
+            prompter?.Attach(client);
+            try { client.Connect(); }
+            catch (Exception ex)
+            {
+                // Detach 는 Dispose 전에 — 닫힌 클라이언트의 ConnectionInfo 에 접근하면 ObjectDisposedException 이 나서 진짜 사유를 덮는다
+                prompter?.Detach(client);
+                SshAuth.DisposeClient(client);
+                // 사용자가 입력 창을 취소함 — 실패가 아니다 (호출하는 쪽이 "취소" 로 처리)
+                if (ex is AuthPromptCancelledException || prompter?.Cancelled == true)
+                    throw ex as AuthPromptCancelledException ?? new AuthPromptCancelledException(ex.Message);
+                var reason = keyError ?? ex.Message;
+                // 비밀번호·OTP 답을 보낸 뒤의 끊김·시간 초과(OTP·Push 대기 초과, MaxAuthTries 등)는 네트워크 실패가 아니다 —
+                // 다시 시도하면 점프 서버에 비밀번호·새 Push 가 또 나가 계정이 잠길 수 있다.
+                // 키를 신뢰했지만 인증을 시작하기 전(호스트키 확인 창을 오래 띄워 키 교환 시간 초과, 공개키만 시도 중 끊김)은 네트워크 실패로 본다.
+                // 비대화형(prompter 없음)은 인증 시작 여부를 알 수 없으므로 호스트키를 받은 뒤면 인증 단계로 본다 (예전 방식)
+                var authStarted = prompter != null ? prompter.AuthStarted : keyReceived;
+                var kind = SshFailure.JumpKind(ex, keyError != null, authStarted);
+                var jex = kind switch
+                {
+                    JumpFailure.HostKey => new JumpTunnelException(L.F("점프 서버 '{0}' ({1}) 호스트키 확인 실패 — {2}", attempt.DisplayName, $"{attempt.Address}:{attempt.Port}", reason), kind, ex),
+                    JumpFailure.Auth => new JumpTunnelException(L.F("점프 서버 '{0}' 인증 실패 — {1}", attempt.DisplayName, reason), kind, ex),
+                    JumpFailure.AuthPhase => new JumpTunnelException(L.F("점프 서버 '{0}' 인증 중 연결이 끊기거나 시간이 초과되었습니다 — {1}", attempt.DisplayName, reason), kind, ex),
+                    _ => new JumpTunnelException(L.F("점프 서버 '{0}' ({1}) 연결 실패 — {2}", attempt.DisplayName, $"{attempt.Address}:{attempt.Port}", reason), kind, ex),
+                };
+                if (SshFailure.IsNetwork(ex) && !verifyHostKeyThrew && ShouldRetryJumpAddress(kind, keyError != null, authStarted))
+                {
+                    lastNetEx = jex;
+                    continue;
+                }
+                throw jex;
+            }
+            prompter?.Detach(client);
+
+            try
+            {
+                var forward = new ForwardedPortLocal("127.0.0.1", 0, PortForwards.NormalizeHost(targetHost), (uint)targetPort);
+                // 터널마다 연결은 하나(대상 서버로 가는 SSH 연결)뿐 — 첫 연결을 받으면 바로 리스너를 닫는다.
+                // 열어 두면 세션 내내 다른 로컬 프로세스도 이 포트로 점프 서버를 거쳐 대상 서버에 붙을 수 있다
+                forward.RequestReceived += (_, _) => CloseListener(forward);
+                client.AddForwardedPort(forward);
+                forward.Start();
+                return new JumpTunnel(client, forward, attempt.DisplayName);
+            }
+            catch
+            {
+                SshAuth.DisposeClient(client);
+                throw;
+            }
         }
-        catch
-        {
-            SshAuth.DisposeClient(client);
-            throw;
-        }
+        throw lastNetEx!;
     }
 
     /// <summary>ForwardedPort.RaiseClosing (SSH.NET 내부 — CloseListener 가 상태를 Stopping 으로 바꾼 뒤 Stop() 이 Closing 이벤트를 생략하는 누수 방지)</summary>

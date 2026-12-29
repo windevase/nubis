@@ -41,11 +41,12 @@ public partial class SftpPanel
     {
         if (user == _runAs) return true;
         if (RunAsFailed(user) || _busy) return false;
+        var gen = System.Threading.Volatile.Read(ref _sessionGen);
         // 진행 중인 연결 열기·목록 읽기가 끝난 뒤에 바꾼다 (쓰는 중인 연결을 닫지 않게, 연결을 두 번 열지 않게)
         await _clientLock.WaitAsync();
         try
         {
-            if (_closed) return false;
+            if (_closed || gen != System.Threading.Volatile.Read(ref _sessionGen)) return false;
             if (user == _runAs) return true;   // 기다리는 동안 이미 바뀜
             if (RunAsFailed(user) || _busy) return false;
             var previous = _runAs;
@@ -57,6 +58,7 @@ public partial class SftpPanel
             try
             {
                 await ClientCoreAsync();
+                if (_closed || gen != System.Threading.Volatile.Read(ref _sessionGen)) return false;
                 if (_runAs != user) return false;   // 전환 실패 → OpenRunAsAsync 가 로그인 계정으로 되돌림
                 UpdateRunAsBadge();
                 if (user != null) ShowStatus(L.F("터미널을 따라 SFTP 를 {0} 권한으로 엽니다.", user));
@@ -64,6 +66,7 @@ public partial class SftpPanel
             }
             catch (Exception ex)
             {
+                if (_closed || gen != System.Threading.Volatile.Read(ref _sessionGen)) return false;
                 // 어떤 실패든 기록한다 — 다음 프롬프트마다 다시 시도해 sudo 에 비밀번호를 거듭 보내지 않게 (실패 누적·faillock)
                 if (user != null && ex is not OperationCanceledException) _runAsFailed.Add(user);
                 _runAs = previous;
@@ -80,6 +83,7 @@ public partial class SftpPanel
     {
         if (_runAs is not { } user) return null;
         if (user == auth.User) { _runAs = null; return null; }
+        var gen = System.Threading.Volatile.Read(ref _sessionGen);
         var shell = _getShell?.Invoke();
         var loginPassword = SudoLoginPassword?.Invoke() ?? auth.Password;
         if (_sudoLoginPasswordUsed != null && !string.Equals(_sudoLoginPasswordUsed, loginPassword, StringComparison.Ordinal))
@@ -88,6 +92,11 @@ public partial class SftpPanel
         {
             var (client, home, password) = await Task.Run(() =>
                 SudoSftp.Open(shell, user, loginPassword, _sudoPassword, reason => Dispatcher.Invoke(() => AskSudoPassword(auth, user, reason))));
+            if (gen != System.Threading.Volatile.Read(ref _sessionGen))
+            {
+                DisposeLater(client);
+                return null;
+            }
             if (password != null)
             {
                 _sudoPassword = password;
@@ -98,6 +107,8 @@ public partial class SftpPanel
         }
         catch (Exception ex)
         {
+            if (gen != System.Threading.Volatile.Read(ref _sessionGen))
+                return null;
             // sudo 거부뿐 아니라 시간 초과·SSH 오류 등 모든 실패를 기록 — 터미널이 다시 연결될 때(ResetRunAs)까지 다시 시도하지 않는다
             // (다시 시도하면 로그인 비밀번호를 sudo -S 로 또 보내 sudo 실패가 쌓인다)
             _runAsFailed.Add(user);
@@ -122,6 +133,8 @@ public partial class SftpPanel
     /// <summary>터미널이 다시 연결됨 — 새 셸은 로그인 계정이므로 다음 연결부터 로그인 계정으로, 실패 기록(별도 연결 인증 실패 포함)도 지운다</summary>
     public void ResetRunAs() => Dispatcher.Invoke(() =>
     {
+        var wasRunAs = _runAs != null;
+        var gen = System.Threading.Interlocked.Increment(ref _sessionGen);
         _runAs = null;
         _sudoPassword = null;
         _sudoLoginPasswordUsed = null;
@@ -129,17 +142,70 @@ public partial class SftpPanel
         _separateAuthFailed = null;
         _followFailed = null;
         UpdateRunAsBadge();
-        // 끊긴 옛 연결 위의 채널은 바로 놓는다 — 패널이 숨겨져 있어 새로 고치지 않으면 다음에 쓸 때까지
-        // 닫힌 옛 SSH 세션(버퍼·소켓 개체 등)을 _client 가 붙잡고 있었다. 아직 연결돼 있는 것(새 세션 위에 이미 연 것)은 그대로 둔다
+        // 끊긴 옛 연결, sudo 전환 중이던 연결, 또는 새 터미널 세션과 다른 세션 위에 열린 채널은 바로 놓는다.
         var old = _client;
-        bool alive;
-        try { alive = old?.IsConnected ?? true; } catch { alive = false; }
-        if (!alive)
+        if (old == null)
         {
-            _client = null;
-            DisposeLater(old);
+            _home = "/";
+            return;
+        }
+        bool alive;
+        try { alive = old.IsConnected; } catch { alive = false; }
+        if (wasRunAs || old is not SharedSftpClient shared || !shared.UsesSessionOf(_getShell?.Invoke()) || !alive)
+        {
+            bool transferIdle;
+            lock (_transferLock) transferIdle = _activeTransfer.IsCompleted;
+            if (transferIdle && _clientLock.Wait(0))
+            {
+                var detached = false;
+                try
+                {
+                    if (!_closed && ReferenceEquals(_client, old))
+                    {
+                        _client = null;
+                        _home = "/";
+                        detached = true;
+                    }
+                }
+                finally { _clientLock.Release(); }
+                if (detached) DisposeLater(old);
+            }
+            else
+            {
+                _ = RetireStaleClientAsync(old, gen);
+            }
         }
     });
+
+    private async Task RetireStaleClientAsync(SftpClient old, int gen)
+    {
+        var detached = false;
+        try
+        {
+            if (_closed) return;
+            await _clientLock.WaitAsync();
+            try
+            {
+                if (!_closed && ReferenceEquals(_client, old))
+                {
+                    _client = null;
+                    _home = "/";
+                    detached = true;
+                }
+            }
+            finally { _clientLock.Release(); }
+            if (!detached) return;
+            Task transfer;
+            lock (_transferLock) transfer = _activeTransfer;
+            try
+            {
+                if (!transfer.IsCompleted) await transfer;
+            }
+            catch { }
+            finally { DisposeLater(old); }
+        }
+        catch { }
+    }
 
     private void UpdateRunAsBadge()
     {

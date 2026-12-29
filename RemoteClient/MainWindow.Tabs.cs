@@ -120,15 +120,26 @@ public partial class MainWindow
             var others = VaultUsers(entry.Id).Where(h => !ReferenceEquals(h, saved)).ToList();
             if (others.Count == 0) { ApplyEnteredToVault(saved, entry, user, password, 0); return; }
             // 묻는 창은 세션 콜백(RDP ActiveX 로그인 이벤트 등) 밖에서 띄운다
-            Dispatcher.BeginInvoke(() =>
-            {
-                if (!_hosts.Contains(saved)) return;
-                ApplyEnteredToVault(saved, entry, user, password, AskSharedVaultSave(entry, others, saved.Protocol));
-            });
+            _ = PromptSharedVaultSaveAsync(saved, entry.Id, user, password);
             return;
         }
-        else if (saved.ResolveVault(profile).source == "host")
+        else if (saved.ResolveVault(profile) is var (vaultId, source) && source == "host")
         {
+            if (VaultStore.Get(vaultId) is { } v && string.IsNullOrWhiteSpace(v.Username))
+            {
+                if (string.IsNullOrEmpty(password) || v.Password == password)
+                {
+                    saved.Username = user;
+                    SaveHosts();
+                    RefreshHosts();
+                }
+                else
+                {
+                    var others = VaultUsers(v.Id).Where(h => !ReferenceEquals(h, saved)).ToList();
+                    if (others.Count == 0) ApplyEnteredToVault(saved, v, user, password, 0, keepHostUsername: true);
+                    else _ = PromptSharedVaultSaveAsync(saved, v.Id, user, password);
+                }
+            }
             // 직접 고른 Vault 계정이 우선인 호스트에 다른 사용자명으로 들어옴 — 호스트에 적어도 쓰이지 않으므로 저장하지 않는다
             return;
         }
@@ -141,8 +152,38 @@ public partial class MainWindow
         RefreshHosts();
     }
 
+    private async Task PromptSharedVaultSaveAsync(HostEntry saved, Guid entryId, string user, string password)
+    {
+        try
+        {
+            await Dispatcher.Yield(DispatcherPriority.Normal);
+            await SessionPromptGate.Gate.WaitAsync();
+            try
+            {
+                if (!_hosts.Contains(saved)) return;
+                var current = VaultStore.Get(entryId);
+                if (current == null || current.Password == password) return;
+                var openedAt = current.Updated;
+                var others = VaultUsers(entryId).Where(h => !ReferenceEquals(h, saved)).ToList();
+                var choice = others.Count == 0 ? 0 : AskSharedVaultSave(current, others, saved.Protocol);
+                if (!_hosts.Contains(saved)) return;
+                if (choice == 0)
+                {
+                    if (VaultStore.Get(entryId) is not { } latest || latest.Updated != openedAt) return;
+                    ApplyEnteredToVault(saved, latest, user, password, 0, keepHostUsername: string.IsNullOrWhiteSpace(latest.Username));
+                }
+                else if (choice == 1)
+                {
+                    ApplyEnteredToVault(saved, current, user, password, 1);
+                }
+            }
+            finally { SessionPromptGate.Gate.Release(); }
+        }
+        catch { /* 백그라운드 저장 프롬프트 실패가 앱을 종료시키지 않게 */ }
+    }
+
     /// <param name="choice">0 = Vault 비밀번호 변경, 1 = 이 호스트에만 저장(Vault 지정 해제), 그 외 = 저장 안 함</param>
-    private void ApplyEnteredToVault(HostEntry saved, VaultEntry entry, string user, string password, int choice)
+    private void ApplyEnteredToVault(HostEntry saved, VaultEntry entry, string user, string password, int choice, bool keepHostUsername = false)
     {
         if (choice == 0)
         {
@@ -151,7 +192,8 @@ public partial class MainWindow
             copy.Password = password;
             if (!SaveVault(copy)) return;
             // 사용자명은 Vault 와 같으므로 호스트에는 비워 둔다 (계속 Vault 를 따름)
-            if (string.IsNullOrWhiteSpace(saved.Username)) saved.Username = "";
+            if (keepHostUsername) saved.Username = user;
+            else if (string.IsNullOrWhiteSpace(saved.Username)) saved.Username = "";
         }
         else if (choice == 1)
         {

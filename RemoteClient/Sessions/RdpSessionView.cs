@@ -26,7 +26,7 @@ public sealed partial class RdpSessionView : UserControl, ISessionView
     // 마지막으로 원격에 보낸 해상도·배율 (같은 값이면 UpdateSessionDisplaySettings 를 다시 부르지 않는다). default = 아직 안 보냄
     private (int w, int h, int scale) _appliedDisplay;
 
-    private bool _initialized, _closed, _loggedIn;
+    private bool _initialized, _closed, _loggedIn, _credentialsVerified;
     // 인증 실패(비밀번호 오류·계정 잠김 등)로 끊겼으면 저장된 비밀번호가 있어도 다음 연결 때 반드시 다시 묻는다 (같은 비밀번호 재시도로 계정이 잠기지 않게)
     private bool _forcePrompt;
     private string? _user, _password;
@@ -76,6 +76,7 @@ public sealed partial class RdpSessionView : UserControl, ISessionView
         {
             if (_closed) return;
             _loggedIn = true;
+            _credentialsVerified = true;
             _forcePrompt = false;
             if (!TryUpdateDisplay()) { _displayRetryTimer.Stop(); _displayRetryTimer.Start(); }
             // 로그인에 성공한 계정만 저장
@@ -270,7 +271,7 @@ public sealed partial class RdpSessionView : UserControl, ISessionView
             // Vault 파일을 읽지 못해 지정 계정을 확인할 수 없으면(VaultUnavailableException) 다른 계정으로 대신 접속하지 않고 멈춘다
             try
             {
-                if (_source?.Reload() is { } fresh && _host.RefreshCredentialsFrom(fresh)) { _user = null; _forcePrompt = false; _pendingSave = false; }
+                if (_source?.Reload() is { } fresh && _host.RefreshCredentialsFrom(fresh)) { _user = null; _forcePrompt = false; _pendingSave = false; _credentialsVerified = false; }
             }
             catch (Exception ex)
             {
@@ -279,7 +280,7 @@ public sealed partial class RdpSessionView : UserControl, ISessionView
                 return;
             }
 
-            if (_user == null || _forcePrompt)
+            if (_user == null || _password == null || _forcePrompt)
             {
                 if (_user == null)
                 {
@@ -295,6 +296,7 @@ public sealed partial class RdpSessionView : UserControl, ISessionView
                     {
                         if (_closed) return;
                         _pendingSave = false;
+                        _credentialsVerified = false;
                         cred = CredentialDialog.Ask(Window.GetWindow(this), $"{_host.DisplayName} ({_host.Address})", _user, _saveCredentials != null);
                     }
                     finally { SessionPromptGate.Gate.Release(); }
@@ -509,6 +511,11 @@ public sealed partial class RdpSessionView : UserControl, ISessionView
             _forcePrompt = true;
             _pendingSave = false;   // 실패한 계정은 저장하지 않는다
         }
+        if (!_credentialsVerified && (string.IsNullOrWhiteSpace(_host.Username) || string.IsNullOrEmpty(_host.Password)))
+        {
+            _password = null;
+            _pendingSave = false;
+        }
 
         // 로그오프·원격에서 연결 끊기·관리자가 끊음(사유 1·2·3)은 오류가 아니므로 제목을 구분한다
         ShowOverlay(info.IsNormal
@@ -535,7 +542,8 @@ public sealed partial class RdpSessionView : UserControl, ISessionView
 
     /// <summary>인증 실패로 끊긴 사유 코드인가 (다음 연결 때 저장된 비밀번호를 쓰지 않고 다시 묻는다)</summary>
     internal static bool IsAuthFailureReason(int reason) =>
-        reason is 2055 or 2567 or 2823 or 3335 or 3591 or 3847 or 4615;
+        reason is 2055 or 2311 or 2567 or 2823 or 3079 or 3335 or 3591 or 3847 or 4615
+            or 0x0300000D or 0x03000015 or 0x03000046;
 
     public System.Threading.Tasks.Task<string?> ReadTerminalAsync(int lines) => System.Threading.Tasks.Task.FromResult<string?>(null);
     public System.Threading.Tasks.Task<string?> GetSelectionAsync() => System.Threading.Tasks.Task.FromResult<string?>(null);

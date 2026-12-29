@@ -332,16 +332,22 @@ public partial class MainWindow
     private HostEntry? SaveEditor()
     {
         if (!_editorOpen) return null;   // 닫는 중 (저장 두 번 클릭 · Ctrl+S 반복)
-        var address = EdAddress.Text.Trim();
+        var address = PortForwards.NormalizeHost(EdAddress.Text);
         if (address.Length == 0) { EditorError.Text = L.T("주소를 입력하세요."); EdAddress.Focus(); return null; }
-        if (address.Any(c => char.IsWhiteSpace(c) || char.IsControl(c)) || address.Contains('@'))
+        if (address.Length > McpHostRules.MaxAddressLength
+            || address.Any(c => char.IsWhiteSpace(c) || char.IsControl(c)) || address.Contains('@')
+            || (address.Contains(':') && !ImportMerge.IsValidIpv6WithOptionalZone(address))
+            || (!address.Contains(':') && McpHostRules.AddressError("주소", address) != null))
         {
             EditorError.Text = L.T("주소에는 IP 또는 호스트명만 넣으세요. 사용자명은 아래 '사용자명' 칸에 넣습니다.");
             EdAddress.Focus();
             return null;
         }
-        var publicIp = EdPublicIp.Text.Trim();
-        if (publicIp.Any(c => char.IsWhiteSpace(c) || char.IsControl(c)) || publicIp.Contains('@'))
+        var publicIp = PortForwards.NormalizeHost(EdPublicIp.Text);
+        if (publicIp.Length > McpHostRules.MaxAddressLength
+            || publicIp.Any(c => char.IsWhiteSpace(c) || char.IsControl(c)) || publicIp.Contains('@')
+            || (publicIp.Length > 0 && ((publicIp.Contains(':') && !ImportMerge.IsValidIpv6WithOptionalZone(publicIp))
+                || (!publicIp.Contains(':') && McpHostRules.AddressError("공인 IP", publicIp) != null))))
         {
             // 주소 칸과 같은 검사 — 걸러 내지 않으면 "공인 IP로 접속" 이 "user@1.2.3.4" 같은 주소로 연결을 시도했다
             EditorError.Text = L.T("공인 IP 에는 IP 또는 호스트명만 넣으세요.");
@@ -363,7 +369,19 @@ public partial class MainWindow
             EdTags.Focus();
             return null;
         }
-        if (CheckEditorForwards(ProtoSsh.IsChecked == true) is { } fwdErr) { EditorError.Text = fwdErr; return null; }
+        var ssh = ProtoSsh.IsChecked == true;
+        string? gateway = null;
+        if (!ssh && EdGateway.Text.Trim().Length > 0)
+        {
+            gateway = McpHostRules.NormalizeGateway(EdGateway.Text, out var gwErr);
+            if (gwErr != null)
+            {
+                EditorError.Text = gwErr;
+                EdGateway.Focus();
+                return null;
+            }
+        }
+        if (CheckEditorForwards(ssh) is { } fwdErr) { EditorError.Text = fwdErr; return null; }
         EditorError.Text = "";
         // 지워진 Vault 계정을 가리키고 있으면 저장 전에 고르게 한다 — 원본 호스트를 바꾸기 전에 (취소하면 아무것도 바뀌지 않게)
         if (_edVaultId != null && VaultStore.Get(_edVaultId) == null)
@@ -374,6 +392,16 @@ public partial class MainWindow
 
         // 편집하던 호스트가 그사이 목록에서 지워졌으면(클라우드 동기화·Claude delete_host 등) 조용히 버리지 않고 묻는다
         var editing = _editing;
+        if (ssh && _edJumpId is { } jid)
+        {
+            var probe = new HostEntry { Id = editing?.Id ?? Guid.Empty, Protocol = Protocol.Ssh, JumpHostId = editing?.JumpHostId };
+            var jump = _hosts.FirstOrDefault(x => x.Id == jid);
+            if (jump == null || McpHostRules.JumpError(probe, jump) != null)
+            {
+                EditorError.Text = jump == null ? L.T("삭제된 점프 서버") : McpHostRules.JumpError(probe, jump)!;
+                return null;
+            }
+        }
         var readd = false;
         if (editing != null && !_hosts.Contains(editing))
         {
@@ -385,7 +413,6 @@ public partial class MainWindow
         var h = editing ?? _template?.Clone() ?? new HostEntry();
         // 기존 호스트는 사용자가 바꾼 칸만 반영 (새 호스트·복제·다시 추가는 전부)
         var changed = ChangedFields(editing == null || readd ? Array.Empty<string>() : _editorValues, EditorValues());
-        var ssh = ProtoSsh.IsChecked == true;
 
         var prevProtocol = h.Protocol;
         var prevAddress = h.Address;
@@ -419,7 +446,7 @@ public partial class MainWindow
         if (changed[FPassword] && h.Password != EdPassword.Password) h.Password = EdPassword.Password;
         if (changed[FKey] || changed[FProto]) h.KeyPath = ssh && EdKey.Text.Trim().Length > 0 ? EdKey.Text.Trim() : null;
         if (changed[FNoNla] || changed[FProto]) h.RdpDisableNla = !ssh && EdNoNla.IsChecked == true;
-        if (changed[FGateway] || changed[FProto]) h.RdpGateway = !ssh && EdGateway.Text.Trim().Length > 0 ? EdGateway.Text.Trim() : null;
+        if (changed[FGateway] || changed[FProto]) h.RdpGateway = !ssh ? gateway : null;
         if (_edClearAnswers) h.PromptAnswers = null;
         if (changed[FJump] || changed[FProto]) h.JumpHostId = ssh ? _edJumpId : null;
         if (changed[FForwards] || changed[FProto]) h.PortForwards = ssh ? PortForwards.CloneList(_edForwards) : null;

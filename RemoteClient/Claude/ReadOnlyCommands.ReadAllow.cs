@@ -130,7 +130,7 @@ public static partial class ReadOnlyCommands
 
     private static readonly ReadSpec GrepSpec = new()
     {
-        FirstIsPattern = true, ShortValue = "ABCDdm", ShortPattern = "e", ShortPathPattern = "f", ShortRecursive = "rR", DirRecurse = true,
+        FirstIsPattern = true, ShortValue = "ABCDdmX", ShortPattern = "e", ShortPathPattern = "f", ShortRecursive = "rR", DirRecurse = true,
         LongValue = S("after-context before-context max-count include exclude exclude-dir directories devices label binary-files group-separator"),
         LongPattern = S("regexp"), LongPathPattern = S("file"), LongPath = S("exclude-from"), LongRecursive = S("recursive dereference-recursive"),
         LongFlag = S("context ignore-case no-ignore-case invert-match word-regexp line-regexp count files-with-matches files-without-match only-matching quiet silent " +

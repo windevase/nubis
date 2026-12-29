@@ -635,10 +635,13 @@ public static class SshAuth
     /// Vault 에 키 암호까지 저장한 PKCS#8 키가 "키를 읽지 못했습니다" 로 실패하던 문제 — 그 형식은 처음부터 암호로 연다.
     /// </summary>
     /// <param name="usedPass">pass 로 키를 풀었음 (암호가 걸린 키였음)</param>
+    internal static bool IsEncryptedPkcs8(ReadOnlySpan<byte> bytes) =>
+        bytes.IndexOf("-----BEGIN ENCRYPTED PRIVATE KEY-----"u8) >= 0;
+
     private static PrivateKeyFile OpenKey(byte[] bytes, string? pass, out bool usedPass)
     {
         usedPass = false;
-        var encryptedPkcs8 = System.Text.Encoding.ASCII.GetString(bytes).Contains("-----BEGIN ENCRYPTED PRIVATE KEY-----", StringComparison.Ordinal);
+        var encryptedPkcs8 = IsEncryptedPkcs8(bytes);
         if (encryptedPkcs8)
         {
             if (string.IsNullOrEmpty(pass)) throw new SshPassPhraseNullOrEmptyException("Private key is encrypted but passphrase is empty.");
@@ -690,7 +693,7 @@ public static class SshAuth
             {
                 bytes = System.IO.File.ReadAllBytes(path);
                 // 암호 걸린 PKCS#8 은 SSH.NET 이 "암호 필요" 예외를 내지 않으므로 먼저 본다 (OpenKey 와 같은 판단)
-                if (System.Text.Encoding.ASCII.GetString(bytes).Contains("-----BEGIN ENCRYPTED PRIVATE KEY-----", StringComparison.Ordinal))
+                if (IsEncryptedPkcs8(bytes))
                 {
                     encrypted?.Add(name);
                     continue;

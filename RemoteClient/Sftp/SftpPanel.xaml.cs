@@ -195,6 +195,8 @@ public partial class SftpPanel : UserControl
     private bool _closed;
     /// <summary>별도 연결의 인증이 거부·취소됨 — 터미널이 다시 연결될 때(ResetRunAs)까지 다시 시도하지 않는다 (OTP 창 반복·계정 잠금 방지)</summary>
     private string? _separateAuthFailed;
+    /// <summary>터미널 세션 세대 번호 — ResetRunAs 때마다 증가해 진행 중이던 열기 작업이 옛 상태를 되살리지 않게 막는다</summary>
+    private int _sessionGen;
 
     private async Task<SftpClient> ClientAsync()
     {
@@ -233,12 +235,19 @@ public partial class SftpPanel : UserControl
 
     private async Task<SftpClient> OpenClientAsync((HostEntry Host, string User, string Password) auth)
     {
+        var gen = Volatile.Read(ref _sessionGen);
         // 0) 터미널이 다른 사용자로 전환돼 있으면 그 권한으로 (sudo, SftpPanel.RunAs.cs)
         if (await OpenRunAsAsync(auth) is { } runAs)
         {
+            if (gen != Volatile.Read(ref _sessionGen))
+            {
+                DisposeLater(runAs);
+                throw new OperationCanceledException();
+            }
             runAs.OperationTimeout = SftpOperationTimeout;   // 멈춘 채널에서 무한정 기다리지 않게 (별도 연결과 같은 값)
             return runAs;
         }
+        if (gen != Volatile.Read(ref _sessionGen)) throw new OperationCanceledException();
 
         // 1) 터미널 연결 위에 SFTP 채널 — 인증을 다시 하지 않는다 (OTP 서버에서 두 번 묻지 않게)
         var shell = _getShell?.Invoke();
@@ -250,12 +259,18 @@ public partial class SftpPanel : UserControl
             {
                 if (await Task.Run(() => SharedSftpClient.TryOpen(shell)) is { } shared)
                 {
+                    if (gen != Volatile.Read(ref _sessionGen))
+                    {
+                        DisposeLater(shared);
+                        throw new OperationCanceledException();
+                    }
                     shared.OperationTimeout = SftpOperationTimeout;
                     _home = shared.WorkingDirectory;
                     return shared;
                 }
                 break;   // 공유할 수 없음 (지원 안 됨 · 끊김)
             }
+            catch (OperationCanceledException) when (gen != Volatile.Read(ref _sessionGen)) { throw; }
             catch (Exception ex)
             {
                 // 서버의 세션 수 제한(MaxSessions) 등. 같은 연결에서 잠깐 쓰는 채널(서버 모니터 · OS 읽기)이 그 순간 자리를 차지했으면
@@ -263,9 +278,10 @@ public partial class SftpPanel : UserControl
                 Debug.WriteLine($"SFTP 채널을 터미널 연결에서 열지 못함: {ex.Message}");
                 if (attempt > 0 || shell is not { IsConnected: true } ||
                     !await ChannelGate.WaitBeforeRetryAsync(busyAtStart, TransientChannels?.Invoke(), ChannelGate.TransientWait)) break;
-                if (_closed) throw new OperationCanceledException();   // 기다리는 동안 패널(탭)이 닫힘 — 별도 연결로 넘어가지 않는다
+                if (_closed || gen != Volatile.Read(ref _sessionGen)) throw new OperationCanceledException();   // 기다리는 동안 패널(탭)이 닫히거나 세션이 바뀜
             }
         }
+        if (gen != Volatile.Read(ref _sessionGen)) throw new OperationCanceledException();
 
         // 2) 별도 연결 — 서버가 OTP 등을 요구하면 다시 묻는다.
         //    점프 서버를 거치는 호스트는 터미널 연결 공유로만 (점프 서버를 건너뛰고 직접 붙지 않게)
@@ -298,11 +314,17 @@ public partial class SftpPanel : UserControl
         catch (Exception ex) when (ex is Renci.SshNet.Common.SshAuthenticationException || prompter.Cancelled || SshFailure.IsPermanent(ex, prompter.AuthStarted))
         {
             SshAuth.DisposeClient(client);
-            _separateAuthFailed = ex.Message;
+            if (gen == Volatile.Read(ref _sessionGen))
+                _separateAuthFailed = ex.Message;
             var notice = buildInfo.PasswordUsedAsKeyPassphrase ? "\n" + SshAuth.PasswordUsedAsKeyPassphraseNotice() : "";
             throw new InvalidOperationException(L.F("별도 SFTP 연결의 인증에 실패했습니다: {0}\n터미널이 다시 연결될 때까지 다시 시도하지 않습니다.", ex.Message) + notice, ex);
         }
         catch { SshAuth.DisposeClient(client); throw; }
+        if (gen != Volatile.Read(ref _sessionGen))
+        {
+            SshAuth.DisposeClient(client);
+            throw new OperationCanceledException();
+        }
         _home = client.WorkingDirectory;
         return client;
     }

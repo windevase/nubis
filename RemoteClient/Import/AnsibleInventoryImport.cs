@@ -49,7 +49,7 @@ public static partial class AnsibleInventoryImport
 
     private static readonly Regex IniSection = new(@"^\[([^:\]\s]+)(?::(\w+))?\]\s*(?:[#;].*)?$", RegexOptions.CultureInvariant);
     private static readonly Regex RangePattern = new(@"\[([0-9a-zA-Z]+):([0-9a-zA-Z]+)(?::(\d+))?\]", RegexOptions.CultureInvariant);
-    private static readonly Regex YamlKeyLine = new(@"^[^\s#\[\]{},=]+:\s*(#.*)?$", RegexOptions.CultureInvariant);
+    private static readonly Regex YamlKeyLine = new(@"^[^\s#\[\]{},=]+(?<!:):\s*(#.*)?$", RegexOptions.CultureInvariant);
     private static readonly Regex YamlSectionLine = new(@"^\s+(hosts|children|vars):\s*(#.*)?$", RegexOptions.CultureInvariant);
 
     /// <summary>
@@ -176,7 +176,7 @@ public static partial class AnsibleInventoryImport
             if (t.Length == 0 || t.StartsWith('#') || t.StartsWith(';')) continue;
             if (IniSection.IsMatch(t)) return false;
             if (t == "---" || t.StartsWith('{') || t.StartsWith("%YAML", StringComparison.Ordinal)) return true;
-            if (YamlKeyLine.IsMatch(line)) return true;
+            if (YamlKeyLine.IsMatch(line) && !System.Net.IPAddress.TryParse(t, out _)) return true;
             break;
         }
         return lines.Any(l => YamlSectionLine.IsMatch(l.TrimEnd()));

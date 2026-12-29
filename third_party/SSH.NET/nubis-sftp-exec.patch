@@ -1,28 +1,58 @@
 diff --git a/src/Renci.SshNet/SftpClient.cs b/src/Renci.SshNet/SftpClient.cs
-index 947139f..51872b1 100644
+index 947139f..930ff8c 100644
 --- a/src/Renci.SshNet/SftpClient.cs
 +++ b/src/Renci.SshNet/SftpClient.cs
-@@ -2649,6 +2649,14 @@ private ISftpSession CreateAndConnectToSftpSession()
+@@ -1,4 +1,4 @@
+-﻿#nullable enable
++#nullable enable
+ using System;
+ using System.Buffers;
+ using System.Collections.Generic;
+@@ -2634,6 +2634,13 @@ protected override void Dispose(bool disposing)
+ 
+             if (disposing)
+             {
++                if (SftpServerPreamble is { Length: > 0 })
++                {
++                    System.Security.Cryptography.CryptographicOperations.ZeroMemory(SftpServerPreamble);
++                }
++
++                SftpServerPreamble = null;
++
+                 var sftpSession = _sftpSession;
+                 if (sftpSession is not null)
+                 {
+@@ -2645,22 +2652,64 @@ protected override void Dispose(bool disposing)
+ 
+         private ISftpSession CreateAndConnectToSftpSession()
+         {
+-            var sftpSession = ServiceFactory.CreateSftpSession(Session,
++            ISftpSession? sftpSession = null;
++            SubsystemSession? subsystem = null;
++            try
++            {
++                sftpSession = ServiceFactory.CreateSftpSession(Session,
                                                                 _operationTimeout,
                                                                 ConnectionInfo.Encoding,
                                                                 ServiceFactory.CreateSftpResponseFactory());
-+            var subsystem = sftpSession as SubsystemSession;
-+            SftpServerError = null;
-+            if (subsystem is not null && SftpServerCommand is not null)
-+            {
-+                subsystem.ExecCommand = SftpServerCommand;
-+                subsystem.ExecPreamble = SftpServerPreamble;
-+            }
+-            try
+-            {
++                subsystem = sftpSession as SubsystemSession;
++                SftpServerError = null;
++                if (subsystem is not null && SftpServerCommand is not null)
++                {
++                    subsystem.ExecCommand = SftpServerCommand;
++                    subsystem.ExecPreamble = SftpServerPreamble;
++                }
 +
-             try
-             {
                  sftpSession.Connect();
-@@ -2656,11 +2664,43 @@ private ISftpSession CreateAndConnectToSftpSession()
+                 return sftpSession;
              }
              catch
              {
+-                sftpSession.Dispose();
 +                SftpServerError = subsystem?.ExecError;
-                 sftpSession.Dispose();
++                sftpSession?.Dispose();
                  throw;
              }
 +            finally
@@ -62,7 +92,7 @@ index 947139f..51872b1 100644
          /// An <see cref="IProgress{T}"/> implementation that posts callbacks to the threadpool.
          /// </summary>
 diff --git a/src/Renci.SshNet/SubsystemSession.cs b/src/Renci.SshNet/SubsystemSession.cs
-index 3185cf5..bee8ca6 100644
+index 3185cf5..b086ab3 100644
 --- a/src/Renci.SshNet/SubsystemSession.cs
 +++ b/src/Renci.SshNet/SubsystemSession.cs
 @@ -1,4 +1,4 @@
@@ -106,29 +136,28 @@ index 3185cf5..bee8ca6 100644
          /// <summary>
          /// Occurs when an error occurred.
          /// </summary>
-@@ -126,17 +154,42 @@ public void Connect()
-             _channel.DataReceived += Channel_DataReceived;
-             _channel.Exception += Channel_Exception;
-             _channel.Closed += Channel_Closed;
-+            if (ExecCommand is not null)
-+            {
-+                _channel.ExtendedDataReceived += Channel_ExtendedDataReceived;
-+            }
-+
+@@ -122,21 +150,46 @@ public void Connect()
+             _session.ErrorOccured += Session_ErrorOccurred;
+             _session.Disconnected += Session_Disconnected;
+ 
+-            _channel = _session.CreateChannelSession();
+-            _channel.DataReceived += Channel_DataReceived;
+-            _channel.Exception += Channel_Exception;
+-            _channel.Closed += Channel_Closed;
+-            _channel.Open();
 +            try
 +            {
--            _channel.Open();
++                _channel = _session.CreateChannelSession();
++                _channel.DataReceived += Channel_DataReceived;
++                _channel.Exception += Channel_Exception;
++                _channel.Closed += Channel_Closed;
++                if (ExecCommand is not null)
++                {
++                    _channel.ExtendedDataReceived += Channel_ExtendedDataReceived;
++                }
++
 +                _channel.Open();
- 
--            if (!_channel.SendSubsystemRequest(_subsystemName))
--            {
--                // close channel session
--                Disconnect();
--
--                // signal subsystem failure
--                throw new SshException(string.Format(CultureInfo.InvariantCulture,
--                                                     "Subsystem '{0}' could not be executed.",
--                                                     _subsystemName));
++
 +                var started = ExecCommand is null
 +                    ? _channel.SendSubsystemRequest(_subsystemName)
 +                    : _channel.SendExecRequest(ExecCommand);
@@ -142,19 +171,26 @@ index 3185cf5..bee8ca6 100644
 +                                                         "Subsystem '{0}' could not be executed.",
 +                                                         ExecCommand ?? _subsystemName));
 +                }
-+
+ 
+-            if (!_channel.SendSubsystemRequest(_subsystemName))
 +                if (ExecCommand is not null && ExecPreamble is { Length: > 0 })
 +                {
 +                    _channel.SendData(ExecPreamble);
 +                }
 +            }
 +            finally
-+            {
+             {
+-                // close channel session
+-                Disconnect();
 +                if (ExecPreamble is { Length: > 0 })
 +                {
 +                    System.Security.Cryptography.CryptographicOperations.ZeroMemory(ExecPreamble);
 +                }
-+
+ 
+-                // signal subsystem failure
+-                throw new SshException(string.Format(CultureInfo.InvariantCulture,
+-                                                     "Subsystem '{0}' could not be executed.",
+-                                                     _subsystemName));
 +                ExecPreamble = null;
              }
  
@@ -167,7 +203,7 @@ index 3185cf5..bee8ca6 100644
                  channel.Dispose();
              }
          }
-@@ -221,6 +274,23 @@ private void Channel_DataReceived(object sender, ChannelDataEventArgs e)
+@@ -221,6 +275,23 @@ private void Channel_DataReceived(object sender, ChannelDataEventArgs e)
              }
          }
  

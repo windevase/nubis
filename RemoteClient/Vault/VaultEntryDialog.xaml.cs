@@ -70,6 +70,11 @@ public partial class VaultEntryDialog : Window
         {
             if (new FileInfo(dlg.FileName).Length > 64 * 1024) { ShowError(L.T("개인키 파일로 보기에는 너무 큽니다 (64KB 초과).")); return; }
             var text = File.ReadAllText(dlg.FileName);
+            if (string.IsNullOrWhiteSpace(text))
+            {
+                ShowError(L.F("개인키를 읽을 수 없습니다: {0}", Path.GetFileName(dlg.FileName)));
+                return;
+            }
             // 파일에서 읽은 개인키는 화면에 펼쳐 보이지 않는다 (화면 공유·녹화·어깨 너머로 새지 않게). 칸에 직접 붙여 넣으면 그 값이 우선
             KeyBox.Text = "";
             _importedKey = text;
@@ -121,6 +126,11 @@ public partial class VaultEntryDialog : Window
         var imported = clearingKey ? null : _importedKey;
         var keyText = KeyBox.Text.Trim();
         if (keyText.Length == 0 && imported != null) keyText = imported.Trim();
+        if (imported != null && keyText.Length == 0)
+        {
+            ShowError(L.F("개인키를 읽을 수 없습니다: {0}", L.T("(빈 값)")));
+            return;
+        }
         var newPass = PassphraseBox.Password;
         var clearPassword = ClearPasswordBox.IsChecked == true && newPassword.Length == 0;
         var clearKey = clearingKey && keyText.Length == 0;

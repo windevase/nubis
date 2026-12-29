@@ -59,7 +59,7 @@ public sealed class SecureTempFile : IDisposable
         }
     }
 
-    private static bool HasReparsePoint(string path)
+    internal static bool HasReparsePoint(string path)
     {
         if (string.IsNullOrWhiteSpace(path)) return true;
         string full;

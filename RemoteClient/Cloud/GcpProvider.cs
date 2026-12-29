@@ -291,14 +291,14 @@ public sealed class GcpProvider : ICloudProvider
         if (!ipDisabled)
         {
             // 공용 엔드포인트가 꺼진 사설 클러스터는 사설 엔드포인트로 (같은 VPC·VPN 에서만 닿는다)
-            var host = c.Str("endpoint");
-            if (host.Length == 0) host = c.Obj("privateClusterConfig").Str("privateEndpoint");
-            if (host.Length == 0) host = ip.Str("privateEndpoint");
+            var host = c.Str("endpoint").Trim();
+            if (host.Length == 0) host = c.Obj("privateClusterConfig").Str("privateEndpoint").Trim();
+            if (host.Length == 0) host = ip.Str("privateEndpoint").Trim();
             if (host.Length > 0) return (host, c.Obj("masterAuth").Str("clusterCaCertificate"));
         }
         var dns = cfg.Obj("dnsEndpointConfig");
         var external = dns.ValueKind == JsonValueKind.Object && dns.TryGetProperty("allowExternalTraffic", out var ax) && ax.ValueKind == JsonValueKind.True;
-        if (external && dns.Str("endpoint") is { Length: > 0 } fqdn) return (fqdn, null);
+        if (external && dns.Str("endpoint").Trim() is { Length: > 0 } fqdn) return (fqdn, null);
         return ("", null);
     }
 
@@ -348,7 +348,7 @@ public sealed class GcpProvider : ICloudProvider
                     errors.Add($"{location} · {name}: no usable control plane endpoint (status {c.Str("status")})");
                     continue;
                 }
-                var server = "https://" + host;
+                var server = OciProvider.WithHttps(host);
                 var ctx = $"gke_{project}_{location}_{name}";
                 var kubeconfig = Kubeconfig.BuildExec(ctx, server, ca, "gke-gcloud-auth-plugin", GkeAuthPluginArgs);
                 items.Add(new CloudCluster(id, name, location, server, c.Str("currentMasterVersion"),

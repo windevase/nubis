@@ -77,7 +77,7 @@ public sealed class LoginConfig
             || t.Equals("organizations", StringComparison.OrdinalIgnoreCase)
             || t.Equals("common", StringComparison.OrdinalIgnoreCase)
             || t.Equals("consumers", StringComparison.OrdinalIgnoreCase)
-            || t.Equals(DeviceFlow.MicrosoftConsumerTenant, StringComparison.OrdinalIgnoreCase);
+            || (Guid.TryParse(t, out var g) && g == DeviceFlow.MicrosoftConsumerTenantGuid);
     }
 
     internal static bool HasInvalidSegment(string value) =>
@@ -131,7 +131,7 @@ public sealed class LoginConfig
         }
         if (Provider == LoginProviderKind.Microsoft && AllowedAccounts.Any(a => a.Trim().StartsWith('@')) && IsMicrosoftMultiTenant(Tenant))
             return L.T("Microsoft 에서 @도메인 허용 규칙을 쓰려면 organizations·common 대신 해당 조직의 Tenant ID 또는 도메인을 입력하세요.");
-        if (AllowedAccounts.Count == 0 && (Provider != LoginProviderKind.GitHub || GitHubOrg.Trim().Length == 0))
+        if (!AllowedAccounts.Any(a => !string.IsNullOrWhiteSpace(a)) && (Provider != LoginProviderKind.GitHub || GitHubOrg.Trim().Length == 0))
             return Provider == LoginProviderKind.GitHub ? L.T("허용할 계정을 하나 이상 넣으세요 (또는 GitHub Organization).") : L.T("허용할 계정을 하나 이상 넣으세요.");
         if (RememberHours is < 0 or > 24 * 30) return L.T("로그인 유지 시간은 0 ~ 720 시간입니다.");
         if (OfflineDays is < 0 or > 30) return L.T("오프라인 허용 기간은 0 ~ 30 일입니다.");

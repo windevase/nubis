@@ -318,25 +318,26 @@ internal static class McpK8sRules
         return t.Trim('"', '\'').Trim();
     }
 
-    private static bool IsHttpSchemeAtColon(string t, int colonIdx) =>
-        (colonIdx >= 4 && t.AsSpan(colonIdx - 4, 4).Equals("http", StringComparison.OrdinalIgnoreCase) &&
-            (colonIdx == 4 || !char.IsAsciiLetterOrDigit(t[colonIdx - 5]))) ||
-        (colonIdx >= 5 && t.AsSpan(colonIdx - 5, 5).Equals("https", StringComparison.OrdinalIgnoreCase) &&
-            (colonIdx == 5 || !char.IsAsciiLetterOrDigit(t[colonIdx - 6])));
+    private static bool IsHttpSchemeAtColon(string t, int colonIdx)
+    {
+        if (colonIdx + 3 >= t.Length || t[colonIdx + 1] != '/' || t[colonIdx + 2] != '/' || t[colonIdx + 3] is '/' or '\\')
+            return false;
+        static bool IsSchemeBoundary(string s, int schemeStart) =>
+            schemeStart == 0 || !(char.IsAsciiLetterOrDigit(s[schemeStart - 1]) || s[schemeStart - 1] is '-' or '_' or '.');
+        return (colonIdx >= 4 && t.AsSpan(colonIdx - 4, 4).Equals("http", StringComparison.OrdinalIgnoreCase) && IsSchemeBoundary(t, colonIdx - 4)) ||
+               (colonIdx >= 5 && t.AsSpan(colonIdx - 5, 5).Equals("https", StringComparison.OrdinalIgnoreCase) && IsSchemeBoundary(t, colonIdx - 5));
+    }
 
     private static bool HasUnsafeSegment(string seg)
     {
         var t = UnquoteToken(seg);
         if (IsUncDeviceOrFileUrl(t)) return true;
-        if (!t.StartsWith("http://", StringComparison.OrdinalIgnoreCase) &&
-            !t.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+        for (var idx = t.IndexOf(':'); idx >= 0; idx = t.IndexOf(':', idx + 1))
         {
-            for (var idx = t.IndexOf(':'); idx >= 0; idx = t.IndexOf(':', idx + 1))
-            {
-                if (idx == 0 || (idx == 1 && char.IsAsciiLetter(t[0]) && t.Length >= 3 && t[2] is '\\' or '/') || IsHttpSchemeAtColon(t, idx)) continue;   // Windows 드라이브 문자(C:\) 및 http(s):// 는 허용
-                var afterColon = UnquoteToken(t[(idx + 1)..]);
-                if (IsUncDeviceOrFileUrl(afterColon)) return true;
-            }
+            if ((idx == 1 && char.IsAsciiLetter(t[0]) && t.Length >= 3 && t[2] is '\\' or '/' && (t.Length < 4 || t[3] is not ('\\' or '/'))) ||
+                IsHttpSchemeAtColon(t, idx)) continue;   // Windows 드라이브 문자(C:\) 및 http(s):// 는 허용
+            var afterColon = UnquoteToken(t[(idx + 1)..]);
+            if (IsUncDeviceOrFileUrl(afterColon)) return true;
         }
         return false;
     }
@@ -355,8 +356,13 @@ internal static class McpK8sRules
     private static bool HasUnsafeEnvValue(string v)
     {
         if (HasUnsafePathToken(v)) return true;
-        foreach (var part in v.Split(new[] { ';', ',', ' ', '\t', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
-            if (HasUnsafePathToken(part)) return true;
+        var start = 0;
+        for (var i = 0; i <= v.Length; i++)
+        {
+            if (i < v.Length && v[i] is not (';' or ',') && !char.IsWhiteSpace(v[i])) continue;
+            if (i > start && HasUnsafePathToken(v[start..i])) return true;
+            start = i + 1;
+        }
         return false;
     }
 
@@ -381,6 +387,8 @@ internal static class McpK8sRules
         var e = ExecFull(doc, context);
         if (e.Command != null)
         {
+            if (e.Command.Any(char.IsControl))
+                return L.T("exec 명령 경로를 해석할 수 없습니다. 읽지 않습니다.");
             string resolvedCmd;
             try { resolvedCmd = Kubeconfig.ContextAuth(doc, context, baseDir).Command ?? e.Command; }
             catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
@@ -389,7 +397,8 @@ internal static class McpK8sRules
             }
             if (IsUncDeviceOrFileUrl(UnquoteToken(e.Command)) || IsUncDeviceOrFileUrl(UnquoteToken(resolvedCmd)))
                 return L.F("exec 명령이 네트워크 경로(UNC)·장치 경로·file:// 입니다. 읽지 않습니다.");
-            if (IsUnsafeNonQualifiedCommandPath(e.Command))
+            if (IsUnsafeNonQualifiedCommandPath(e.Command) ||
+                (Kubeconfig.IsPathLikeCommand(UnquoteToken(resolvedCmd)) && !Path.IsPathFullyQualified(UnquoteToken(resolvedCmd))))
                 return L.T("exec 명령 경로를 해석할 수 없습니다. 읽지 않습니다.");
             foreach (var arg in e.Args)
                 if (HasUnsafeEnvValue(arg))
@@ -418,10 +427,11 @@ internal static class McpK8sRules
                 {
                     if (k is not YamlScalarNode { Value: { } key } || v is not YamlScalarNode { Value: { } rawVal }) continue;
                     if (HasUnsafeEnvValue(rawVal) ||
-                        (key == "cmd-path" && (IsUnsafeNonQualifiedCommandPath(rawVal) ||
-                            (Kubeconfig.IsPathLikeCommand(UnquoteToken(rawVal)) && !Path.IsPathFullyQualified(UnquoteToken(rawVal))))) ||
                         (key == "cmd-args" && rawVal.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Any(HasUnsafeEnvValue)))
                         return L.F("auth-provider 설정 {0} 의 값이 네트워크 경로(UNC)·장치 경로·file:// 입니다. 읽지 않습니다.", OneLine(key));
+                    if (key == "cmd-path" && (rawVal.Any(char.IsControl) || IsUnsafeNonQualifiedCommandPath(rawVal) ||
+                        (Kubeconfig.IsPathLikeCommand(UnquoteToken(rawVal)) && !Path.IsPathFullyQualified(UnquoteToken(rawVal)))))
+                        return L.T("exec 명령 경로를 해석할 수 없습니다. 읽지 않습니다.");
                 }
             }
             if (ap.Config.Count > 0)

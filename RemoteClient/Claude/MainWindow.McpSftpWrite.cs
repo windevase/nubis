@@ -245,8 +245,8 @@ public partial class MainWindow
 
     // ---------------- sftp_delete ----------------
 
-    /// <summary>sftp_delete 의 항목 하나: 승인 때 본 종류 · 항목 수 (승인 뒤 종류가 바뀌면 지우지 않음)</summary>
-    private sealed record DeleteTarget(string Path, bool IsDir, bool IsLink, int Total);
+    /// <summary>sftp_delete 의 항목 하나: 승인 때 본 종류 · 항목 수 · 실제 경로 (승인 뒤 종류나 상위 경로가 바뀌면 지우지 않음)</summary>
+    private sealed record DeleteTarget(string Path, bool IsDir, bool IsLink, int Total, string? ExpectedCanon, string? ExpectedParentCanon);
 
     private async Task<string> SftpDeleteAsync(JsonElement a)
     {
@@ -302,7 +302,15 @@ public partial class MainWindow
                     if (capped)
                         throw new McpToolException($"항목이 {MaxSftpDeleteItems}개를 넘어 지우지 않았습니다 (승인 창에 정확한 수를 보일 수 없음). 더 작은 단위로 나눠 지우세요.");
                     int pf = files - f0, pd = dirs - d0, pl = links - l0;
-                    targets.Add(new DeleteTarget(path, attr.IsDirectory && !attr.IsSymbolicLink, attr.IsSymbolicLink, pf + pd + pl));
+                    var isPlainDir = attr.IsDirectory && !attr.IsSymbolicLink;
+                    var expectedCanon = isPlainDir
+                        ? (SftpRaw.TryCanonicalPath(c, path) ?? throw new McpToolException($"원격 경로가 없습니다: {path}"))
+                        : null;
+                    var parentPath = SftpPanel.ParentPath(path);
+                    var expectedParentCanon = parentPath == "/"
+                        ? null
+                        : (SftpRaw.TryCanonicalPath(c, parentPath) ?? throw new McpToolException($"상위 폴더가 없습니다: {parentPath}"));
+                    targets.Add(new DeleteTarget(path, isPlainDir, attr.IsSymbolicLink, pf + pd + pl, expectedCanon, expectedParentCanon));
                     if (!multi)
                         lines.Add($"삭제: {path} ({KindText(attr)})\n{McpSftpRules.CountText(pf, pd, pl, false)}" +
                                   (preview.Count > 0 ? "\n안의 항목:\n" + string.Join("\n", preview) + (pf + pd + pl - 1 > preview.Count ? "\n  …" : "") : ""));
@@ -350,7 +358,7 @@ public partial class MainWindow
                                     capHit = true;
                                     throw new McpToolException($"지운 항목이 {MaxSftpDeleteItems}개에 이르러 멈췄습니다 (승인 때 {total}개). 남은 항목은 다시 확인하세요.");
                                 }
-                            }, () => deleted++);
+                            }, () => deleted++, tg.ExpectedCanon, tg.ExpectedParentCanon);
                         }
                         catch (SftpRaw.UnsafeNameException ex) { throw new McpToolException(McpSftpRules.UnsafeNameMessage(ex.Name)); }
                         catch (SftpRaw.TreeChangedException ex) { treeChanged = true; throw new McpToolException(McpSftpRules.TreeChangedMessage(ex.Path)); }

@@ -20,6 +20,8 @@ public static partial class ReadOnlyCommands
     /// <summary>레지스트리 드라이브 · 공급자 드라이브(IIS: · Variable: · Function: · WSMan:). 앞이 영숫자·_ 가 아닐 때의 `이름:` (따옴표 안 · -Path:HKLM:\x 포함)</summary>
     private static readonly Regex PsProviderDriveRx = new(@"(?<![A-Za-z0-9_])(?:hklm|hkcu|hkcr|hku|hkcc|iis|variable|function|wsman):", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
+    private static readonly char[] PsWildcardMetaChars = { '*', '?', '[', ']', '`' };
+
     /// <summary>속성 이름 안에 이게 들어 있으면 비밀(프로세스 환경 변수 · 암호 · 토큰 · IIS 앱 풀 계정 …)을 펼칠 수 있어 거부. key 는 KeyName 등에 흔해 제외 (apikey · accesskey · secretkey 만)</summary>
     private static readonly string[] PsSecretPropParts =
     {
@@ -101,7 +103,7 @@ public static partial class ReadOnlyCommands
         var valueSet = valueParams.ToHashSet(StringComparer.Ordinal);
         var switchSet = switchParams.ToHashSet(StringComparer.Ordinal);
         var props = 0;
-        bool NameOk(PsTok t) => t.Kind is PsKind.Word or PsKind.Str && t.Text.Length > 0 && t.Text.IndexOfAny(new[] { '*', '?' }) < 0;
+        bool NameOk(PsTok t) => t.Kind is PsKind.Word or PsKind.Str && t.Text.Length > 0 && t.Text.IndexOfAny(PsWildcardMetaChars) < 0;
         for (var k = 0; k < args.Count; k++)
         {
             var a = args[k];
@@ -327,11 +329,12 @@ public static partial class ReadOnlyCommands
         var hasLogSelection = false;
         var hasList = false;
         var isWinEvent = cmdlet.Equals("Get-WinEvent", StringComparison.OrdinalIgnoreCase);
+        static bool IsPsEventLog(string s) => s.Replace("`", "", StringComparison.Ordinal).Contains("powershell", StringComparison.OrdinalIgnoreCase);
         for (var k = 0; k < args.Count; k++)
         {
             var a = args[k];
             if (a.Kind is not (PsKind.Word or PsKind.Str)) continue;
-            if (a.Text.Contains("powershell", StringComparison.OrdinalIgnoreCase)) { reason = "PowerShell 이벤트 로그(스크립트 블록 로그에 비밀이 흔함)"; return false; }
+            if (IsPsEventLog(a.Text)) { reason = "PowerShell 이벤트 로그(스크립트 블록 로그에 비밀이 흔함)"; return false; }
             if (a.Kind == PsKind.Word && PsParamName(a.Text, out var p))
             {
                 if (p.Length >= 7 && "filterxml".StartsWith(p, StringComparison.Ordinal)) { reason = "-FilterXml 은 자동 승인하지 않음"; return false; }
@@ -342,7 +345,7 @@ public static partial class ReadOnlyCommands
                     // XPath 의 * 는 질의 문법 — 값은 와일드카드 검사에서 뺀다 (값 안의 powershell 은 위에서 이미 봄)
                     if (!hasInlineVal && k + 1 < args.Count && (args[k + 1].Kind is PsKind.Word or PsKind.Str))
                     {
-                        if (args[k + 1].Text.Contains("powershell", StringComparison.OrdinalIgnoreCase)) { reason = "PowerShell 이벤트 로그"; return false; }
+                        if (IsPsEventLog(args[k + 1].Text)) { reason = "PowerShell 이벤트 로그"; return false; }
                         k++;
                         if (k + 1 < args.Count && args[k + 1].Kind == PsKind.Comma) { reason = "-FilterXPath 에 배열 인자는 허용하지 않음"; return false; }
                     }
@@ -355,16 +358,16 @@ public static partial class ReadOnlyCommands
                     (p.Length >= 5 && "listprovider".StartsWith(p, StringComparison.Ordinal))))
                 {
                     var val = hasInlineVal ? a.Text[(colon + 1)..] : (k + 1 < args.Count && args[k + 1].Kind is PsKind.Word or PsKind.Str ? args[++k].Text : "");
-                    if (val.Contains("powershell", StringComparison.OrdinalIgnoreCase)) { reason = "PowerShell 이벤트 로그(스크립트 블록 로그에 비밀이 흔함)"; return false; }
-                    if (val.IndexOfAny(new[] { '*', '?' }) >= 0) { reason = "이벤트 로그 이름·공급자의 와일드카드"; return false; }
+                    if (IsPsEventLog(val)) { reason = "PowerShell 이벤트 로그(스크립트 블록 로그에 비밀이 흔함)"; return false; }
+                    if (val.IndexOfAny(PsWildcardMetaChars) >= 0) { reason = "이벤트 로그 이름·공급자의 와일드카드"; return false; }
                     if (!string.IsNullOrWhiteSpace(val)) hasLogSelection = true;
                     continue;
                 }
                 if (!isWinEvent && "logname".StartsWith(p, StringComparison.Ordinal))
                 {
                     var val = hasInlineVal ? a.Text[(colon + 1)..] : (k + 1 < args.Count && args[k + 1].Kind is PsKind.Word or PsKind.Str ? args[++k].Text : "");
-                    if (val.Contains("powershell", StringComparison.OrdinalIgnoreCase)) { reason = "PowerShell 이벤트 로그(스크립트 블록 로그에 비밀이 흔함)"; return false; }
-                    if (val.IndexOfAny(new[] { '*', '?' }) >= 0) { reason = "이벤트 로그 이름·공급자의 와일드카드"; return false; }
+                    if (IsPsEventLog(val)) { reason = "PowerShell 이벤트 로그(스크립트 블록 로그에 비밀이 흔함)"; return false; }
+                    if (val.IndexOfAny(PsWildcardMetaChars) >= 0) { reason = "이벤트 로그 이름·공급자의 와일드카드"; return false; }
                     if (!string.IsNullOrWhiteSpace(val)) hasLogSelection = true;
                     continue;
                 }
@@ -379,19 +382,19 @@ public static partial class ReadOnlyCommands
                     !(args[k + 1].Kind == PsKind.Word && PsParamName(args[k + 1].Text, out _)))
                 {
                     var next = args[++k].Text;
-                    if (next.Contains("powershell", StringComparison.OrdinalIgnoreCase)) { reason = "PowerShell 이벤트 로그(스크립트 블록 로그에 비밀이 흔함)"; return false; }
-                    if (next.IndexOfAny(new[] { '*', '?' }) >= 0) { reason = "이벤트 로그 이름·공급자의 와일드카드"; return false; }
+                    if (IsPsEventLog(next)) { reason = "PowerShell 이벤트 로그(스크립트 블록 로그에 비밀이 흔함)"; return false; }
+                    if (next.IndexOfAny(PsWildcardMetaChars) >= 0) { reason = "이벤트 로그 이름·공급자의 와일드카드"; return false; }
                 }
                 while (k + 2 < args.Count && args[k + 1].Kind == PsKind.Comma && args[k + 2].Kind is PsKind.Word or PsKind.Str)
                 {
                     k += 2;
                     var next = args[k].Text;
-                    if (next.Contains("powershell", StringComparison.OrdinalIgnoreCase)) { reason = "PowerShell 이벤트 로그(스크립트 블록 로그에 비밀이 흔함)"; return false; }
-                    if (next.IndexOfAny(new[] { '*', '?' }) >= 0) { reason = "이벤트 로그 이름·공급자의 와일드카드"; return false; }
+                    if (IsPsEventLog(next)) { reason = "PowerShell 이벤트 로그(스크립트 블록 로그에 비밀이 흔함)"; return false; }
+                    if (next.IndexOfAny(PsWildcardMetaChars) >= 0) { reason = "이벤트 로그 이름·공급자의 와일드카드"; return false; }
                 }
                 continue;
             }
-            if (a.Text.IndexOfAny(new[] { '*', '?' }) >= 0) { reason = "이벤트 로그 이름·공급자의 와일드카드"; return false; }
+            if (a.Text.IndexOfAny(PsWildcardMetaChars) >= 0) { reason = "이벤트 로그 이름·공급자의 와일드카드"; return false; }
             if (!string.IsNullOrWhiteSpace(a.Text)) hasLogSelection = true;
         }
         if (isWinEvent && !hasLogSelection)
@@ -437,7 +440,7 @@ public static partial class ReadOnlyCommands
                     else names.Add(words[0].Text);
                 }
             }
-            return PsPropNamesOk(names, src, wildcards: false, out reason);
+            return PsPropNamesOk(names, src, wildcards: true, out reason);
         }
         if (!PsPropSinks.Contains(cmdlet)) return true;
         return PsPropNamesOk(PsPropNameTokens(args), src, wildcards: true, out reason);
@@ -467,10 +470,10 @@ public static partial class ReadOnlyCommands
         reason = "";
         foreach (var n in names)
         {
-            var low = PsSafePasswordPropRx.Replace(n.ToLowerInvariant(), "");
+            var low = PsSafePasswordPropRx.Replace(n.Replace("`", "", StringComparison.Ordinal).ToLowerInvariant(), "");
             var hit = PsSecretPropParts.FirstOrDefault(part => low.Contains(part, StringComparison.Ordinal));
             if (hit != null) { reason = $"비밀을 펼칠 수 있는 속성 이름({hit}): {n}"; return false; }
-            if (!wildcards || n.IndexOfAny(new[] { '*', '?' }) < 0) continue;
+            if (!wildcards || n.IndexOfAny(PsWildcardMetaChars) < 0) continue;
             if (n != "*") { reason = $"속성 이름의 부분 와일드카드: {n}"; return false; }
             if (src != null && PsStarUnsafeSources.Contains(src)) { reason = $"{src} 의 모든 속성(*) 은 StartInfo(환경 변수)·스크립트 본문 등 비밀이 될 수 있는 속성까지 펼친다"; return false; }
         }
@@ -542,7 +545,7 @@ public static partial class ReadOnlyCommands
     {
         var names = new[] { "property", "expandproperty", "excludeproperty", "first", "last", "skip", "skiplast", "index", "unique", "wait", "inputobject" };
         var props = 0;
-        bool NameOk(PsTok t) => t.Kind is PsKind.Word or PsKind.Str && t.Text.Length > 0 && t.Text.IndexOfAny(new[] { '*', '?' }) < 0;
+        bool NameOk(PsTok t) => t.Kind is PsKind.Word or PsKind.Str && t.Text.Length > 0 && t.Text.IndexOfAny(PsWildcardMetaChars) < 0;
         for (var k = 0; k < args.Count; k++)
         {
             var a = args[k];

@@ -277,21 +277,24 @@ public static class SafeFile
             if (requireProtected && !IsProtected(bytes)) throw new InvalidDataException("Plaintext backup is not allowed.");
             return parse(UnprotectBytes(bytes));
         };
-        T FinishRecovered(T result, bool f, bool r)
+        Action<string, byte[], bool> restoreWriter = (target, bakBytes, overwrite) =>
+        {
+            if (!overwrite && File.Exists(target)) return;
+            if (requireProtected) WriteDurable(target, bakBytes, keepBackup: false);
+            else WriteProtected(target, UnprotectBytes(bakBytes), keepBackup: false);
+        };
+        T FinishRecovered(T result, bool f)
         {
             if (!f && !requireProtected)
-            {
-                if (r && OriginalPreserved(path)) EncryptRestoredFile(path);
-                ProtectPlainBackup(path);
-            }
+                ProtectPlainBackup(path, parse);
             return result;
         }
-        if (!File.Exists(path)) return FinishRecovered(LoadMissing(path, parseBytes, fallback, restoreBackup, out failed, out restoredFromBackup), failed, restoredFromBackup);
+        if (!File.Exists(path)) return FinishRecovered(LoadMissing(path, parseBytes, fallback, restoreBackup, out failed, out restoredFromBackup, restoreWriter), failed);
         byte[] bytes;
         try { bytes = ReadAllBytesRetry(path); }
         catch (Exception ex) when (IsTransientReadError(ex)) { return Unreadable(path, ex, fallback, out failed); }
-        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException) { return FinishRecovered(LoadMissing(path, parseBytes, fallback, restoreBackup, out failed, out restoredFromBackup), failed, restoredFromBackup); }
-        catch (Exception ex) { return FinishRecovered(Recover(path, parseBytes, fallback, ex.Message.Split('\n')[0], out failed, out restoredFromBackup, restoreBackup), failed, restoredFromBackup); }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException) { return FinishRecovered(LoadMissing(path, parseBytes, fallback, restoreBackup, out failed, out restoredFromBackup, restoreWriter), failed); }
+        catch (Exception ex) { return FinishRecovered(Recover(path, parseBytes, fallback, ex.Message.Split('\n')[0], out failed, out restoredFromBackup, restoreBackup, restoreWriter), failed); }
         if (requireProtected && !IsProtected(bytes))
         {
             failed = true;
@@ -306,13 +309,13 @@ public static class SafeFile
                 // 평문을 .bak 으로 남기지 않는다
                 try { WriteProtected(path, plain, keepBackup: false); } catch { }
             }
-            if (!requireProtected) ProtectPlainBackup(path);
+            if (!requireProtected) ProtectPlainBackup(path, parse);
             return value;
         }
         catch (Exception ex)
         {
             var why = ex is CryptographicException ? L.T("이 PC·이 Windows 계정에서 만든 파일이 아니라 풀 수 없습니다") : ex.Message.Split('\n')[0];
-            return FinishRecovered(Recover(path, parseBytes, fallback, why, out failed, out restoredFromBackup, restoreBackup), failed, restoredFromBackup);
+            return FinishRecovered(Recover(path, parseBytes, fallback, why, out failed, out restoredFromBackup, restoreBackup, restoreWriter), failed);
         }
     }
 
@@ -362,7 +365,7 @@ public static class SafeFile
     /// .bak 으로 복구했으면 restored = true. .bak 을 읽지 못하면 failed = true — 잠금·권한이면 원본 자리에 저장하지 않고(.bak 이
     /// 유일한 사본이라 덮으면 사라진다), 손상이면 빈 값으로 시작한다. 어느 쪽이든 빈 목록을 "정상" 으로 보지 않게 호출하는 쪽에 알린다.
     /// </summary>
-    private static T LoadMissing<T>(string path, Func<byte[], T?> parseBytes, Func<T> fallback, bool restoreBackup, out bool failed, out bool restored) where T : class
+    private static T LoadMissing<T>(string path, Func<byte[], T?> parseBytes, Func<T> fallback, bool restoreBackup, out bool failed, out bool restored, Action<string, byte[], bool>? restoreWriter = null) where T : class
     {
         failed = false;
         restored = false;
@@ -373,9 +376,15 @@ public static class SafeFile
         lock (ReportedMissing) first = ReportedMissing.Add(key);
         try
         {
-            if (parseBytes(ReadAllBytesRetry(bak)) is { } recovered)
+            var bakBytes = ReadAllBytesRetry(bak);
+            if (parseBytes(bakBytes) is { } recovered)
             {
-                try { if (!File.Exists(path)) File.Copy(bak, path, overwrite: false); } catch { /* 되돌려 쓰지 못함 — 이번 값은 .bak 그대로 쓴다 */ }
+                try
+                {
+                    if (restoreWriter != null) restoreWriter(path, bakBytes, false);
+                    else if (!File.Exists(path)) File.Copy(bak, path, overwrite: false);
+                }
+                catch { /* 되돌려 쓰지 못함 — 이번 값은 .bak 그대로 쓴다 */ }
                 if (first)
                     lock (LoadWarnings)
                         LoadWarnings.Add(L.F("{0} 이(가) 없어 직전 저장본({1})으로 복구했습니다.\n일부러 지운 것이면 {1} 도 함께 지우세요.",
@@ -412,24 +421,18 @@ public static class SafeFile
         catch { return false; }
     }
 
-    private static void EncryptRestoredFile(string path)
-    {
-        try
-        {
-            if (!File.Exists(path) || IsProtectedFile(path)) return;
-            var bytes = File.ReadAllBytes(path);
-            if (IsProtected(bytes)) return;
-            WriteProtected(path, UnprotectBytes(bytes), keepBackup: false);
-        }
-        catch { }
-    }
-
     /// <summary>
     /// 예전 평문 파일 옆에 남은 평문 직전 저장본(.bak)도 암호화한다. 원본만 암호화하면 서버 목록·계정 이름이 담긴 .bak 이
     /// 다음 저장(.bak 교체)까지 평문으로 남는다 — Vault·known_hosts 처럼 드물게 저장하는 파일은 오래 남을 수 있다.
     /// 이미 암호화된 .bak 은 건드리지 않는다.
     /// </summary>
-    internal static void ProtectPlainBackup(string path)
+    internal static void ProtectPlainBackup(string path) => ProtectPlainBackup<object>(path, s =>
+    {
+        using var doc = JsonDocument.Parse(s);
+        return doc.RootElement.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined ? null : s;
+    });
+
+    internal static void ProtectPlainBackup<T>(string path, Func<string, T?> parse) where T : class
     {
         try
         {
@@ -437,7 +440,9 @@ public static class SafeFile
             if (!File.Exists(bak) || IsProtectedFile(bak)) return;
             var bytes = File.ReadAllBytes(bak);
             if (IsProtected(bytes)) return;
-            WriteDurable(bak, ProtectBytes(UnprotectBytes(bytes)), keepBackup: false);
+            var plain = new UTF8Encoding(false, throwOnInvalidBytes: true).GetString(bytes).TrimStart('\uFEFF');
+            if (parse(plain) == null) return;
+            WriteDurable(bak, ProtectBytes(plain), keepBackup: false);
         }
         catch { /* 다음 저장 때 .bak 이 암호화된 본으로 바뀐다 */ }
     }
@@ -679,7 +684,7 @@ public static class SafeFile
     /// 직전 저장본(.bak)이 읽히면 그 내용을 원본 자리로 되돌려 쓴다 (전원이 꺼져 0바이트가 된 경우 등).
     /// 같은 손상 파일(수정 시각·크기)을 다시 읽으면 사본·경고는 다시 만들지 않는다.
     /// </summary>
-    private static T Recover<T>(string path, Func<byte[], T?> parseBytes, Func<T> fallback, string why, out bool failed, out bool restored, bool restoreBackup = true) where T : class
+    private static T Recover<T>(string path, Func<byte[], T?> parseBytes, Func<T> fallback, string why, out bool failed, out bool restored, bool restoreBackup = true, Action<string, byte[], bool>? restoreWriter = null) where T : class
     {
         restored = false;
         var first = FirstReport(path);
@@ -707,11 +712,17 @@ public static class SafeFile
                 if (File.Exists(bak))
                 {
                     bakRead = true;
-                    if (parseBytes(ReadAllBytesRetry(bak)) is { } recovered)
+                    var bakBytes = ReadAllBytesRetry(bak);
+                    if (parseBytes(bakBytes) is { } recovered)
                     {
                         // 손상된 원본의 사본을 만들지 못했으면 그 위에 .bak 을 되돌려 쓰지 않는다 (원본이 영영 사라지지 않게)
                         if (OriginalPreserved(path))
-                            try { File.Copy(bak, path, overwrite: true); } catch { /* 되돌려 쓰지 못함 — 다음 읽기도 여기로 오지만 FirstReport 로 사본·경고는 한 번만 */ }
+                            try
+                            {
+                                if (restoreWriter != null) restoreWriter(path, bakBytes, true);
+                                else File.Copy(bak, path, overwrite: true);
+                            }
+                            catch { /* 되돌려 쓰지 못함 — 다음 읽기도 여기로 오지만 FirstReport 로 사본·경고는 한 번만 */ }
                         if (first)
                             lock (LoadWarnings)
                                 LoadWarnings.Add(L.F("{0} 을(를) 읽지 못해 직전 저장본({1})으로 복구했습니다.\n{2}\n({3})",
@@ -926,7 +937,7 @@ public sealed class AppSettings
         Login.ClientId ??= "";
         Login.Tenant ??= "organizations";
         Login.AllowedAccounts ??= new();
-        Login.AllowedAccounts.RemoveAll(a => a == null);
+        Login.AllowedAccounts.RemoveAll(string.IsNullOrWhiteSpace);
         Login.GitHubOrg ??= "";
         Login.OwnerKey ??= "";
         Login.PreviousOwnerKey ??= "";

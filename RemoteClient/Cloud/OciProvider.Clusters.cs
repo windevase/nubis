@@ -192,8 +192,17 @@ public sealed partial class OciProvider
         JsonSerializer.Serialize(new Dictionary<string, string> { ["tokenVersion"] = "2.0.0", ["endpoint"] = endpointType });
 
     /// <summary>scheme 이 없으면 https:// 를 붙인다</summary>
-    internal static string WithHttps(string endpoint) =>
-        endpoint.Contains("://", StringComparison.Ordinal) ? endpoint : "https://" + endpoint;
+    internal static string WithHttps(string endpoint)
+    {
+        var s = endpoint.Trim();
+        if (s.Contains("://", StringComparison.Ordinal)) return s;
+        int cut = s.IndexOfAny(new[] { '/', '?', '#' });
+        var authority = cut >= 0 ? s[..cut] : s;
+        var rest = cut >= 0 ? s[cut..] : "";
+        if (!authority.StartsWith('[') && ImportMerge.IsValidIpv6WithOptionalZone(authority))
+            return $"https://[{authority.Replace("%", "%25", StringComparison.Ordinal)}]{rest}";
+        return "https://" + s;
+    }
 
     /// <summary>OKE 가 준 kubeconfig 에서 첫 클러스터의 server · certificate-authority-data. 없거나 형식이 다르면 FormatException</summary>
     internal static (string server, string? caData) ReadOkeServer(string yaml)
