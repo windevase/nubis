@@ -18,8 +18,7 @@ public static class TerminalCwd
         new(@"^(?:\([^)]*\)\s*)?\[[^@\s\]]+@[^\s\]]+ (?<d>[^\]]+)\][$#](?<cmd>.*)$", RegexOptions.Compiled);
     private static readonly Regex FirstArg = new(@"^\s*(?:""(?<a>[^""]*)""|'(?<a>[^']*)'|(?<a>[^\s;&|]+))", RegexOptions.Compiled);
     private static readonly Regex CdFlag = new(@"^-[LPe@]+$", RegexOptions.Compiled);
-    private static readonly Regex CompoundNav = new(@"[;&|()]", RegexOptions.Compiled);
-    private static readonly Regex NavKeyword = new(@"(?:^|[;&|()\s])(?:cd|pushd|popd)(?:$|[;&|()\s])", RegexOptions.Compiled);
+    private static readonly Regex NavInvoke = new(@"(?:^|[;&|()\s\\'""])(?:cd|pushd|popd)(?:$|[;&|()\s'""])", RegexOptions.Compiled);
 
     private static bool TryParseCdArg(string cmd, out string? arg)
     {
@@ -64,43 +63,100 @@ public static class TerminalCwd
         if (name == "/") return "/";
         if (name.StartsWith("~/")) return Combine(home, name, home);
         if (name.StartsWith('/')) return Combine("/", name, home);
-        for (var i = lines.Count - 2; i >= 0; i--)
+
+        var prompts = new List<(int LineIndex, string Dir, string Cmd)>();
+        for (var i = 0; i < lines.Count; i++)
         {
-            var prev = BracketPrompt.Match(lines[i]);
-            if (!prev.Success) continue;
-            var cmd = prev.Groups["cmd"].Value.Trim();
-            var hasOutput = i < lines.Count - 2;
-            if (CompoundNav.IsMatch(cmd) && NavKeyword.IsMatch(cmd))
-                return null;
-            if (cmd is "pushd" or "popd" || cmd.StartsWith("pushd ") || cmd.StartsWith("pushd\t") || cmd.StartsWith("popd ") || cmd.StartsWith("popd\t"))
-                return null;
-            if (!TryParseCdArg(cmd, out var arg))
-                return current != null && Leaf(current) == name ? current : null;
+            var m = BracketPrompt.Match(lines[i]);
+            if (m.Success) prompts.Add((i, m.Groups["d"].Value, m.Groups["cmd"].Value.Trim()));
+        }
+
+        var state = current;
+        for (var pIdx = 0; pIdx < prompts.Count - 1; pIdx++)
+        {
+            var prev = prompts[pIdx];
+            var next = prompts[pIdx + 1];
+            var hasOutput = next.LineIndex > prev.LineIndex + 1;
+            if (!TryParseCdArg(prev.Cmd, out var arg))
+            {
+                if (NavInvoke.IsMatch(prev.Cmd)) return null;
+                if (state != null && !MatchesDir(state, next.Dir, home)) return null;
+                continue;
+            }
             if (arg == null) return null;
 
             var isAbsOrTilde = arg == "~" || arg.StartsWith("~/") || arg.StartsWith('/');
             if (isAbsOrTilde)
             {
-                var target = Combine(current ?? "/", arg, home);
+                var target = Combine(state ?? "/", arg, home);
                 if (target == null) return null;
-                if (Leaf(target) != name) return hasOutput && current != null && Leaf(current) == name ? current : null;
-                return !hasOutput || current == null || Leaf(current) != name || target == current ? target : null;
+                if (!MatchesDir(target, next.Dir, home))
+                {
+                    if (hasOutput && state != null && MatchesDir(state, next.Dir, home)) continue;
+                    return null;
+                }
+                if (!hasOutput || state == null || !MatchesDir(state, next.Dir, home) || target == state)
+                {
+                    state = target;
+                    continue;
+                }
+                return null;
             }
-            if (current == null) return null;
-            if (prev.Groups["d"].Value != name)
+            if (state == null) return null;
+            if (prev.Dir != next.Dir)
             {
-                if (Leaf(current) == name) return current;
-                if (Leaf(current) != prev.Groups["d"].Value) return null;
-                var target = Combine(current, arg, home);
-                return target != null && Leaf(target) == name ? target : null;
+                if (hasOutput) return null;
+                if (TryStripRelative(state, arg) is { } preState && MatchesDir(preState, prev.Dir, home)
+                    && MatchesDir(state, next.Dir, home))
+                    continue;
+                if (!MatchesDir(state, prev.Dir, home)) return null;
+                var target = Combine(state, arg, home);
+                if (target == null || !MatchesDir(target, next.Dir, home)) return null;
+                state = target;
+                continue;
             }
-            if (Leaf(current) != name) return null;
-            var sameLeafTarget = Combine(current, arg, home);
+            if (!MatchesDir(state, next.Dir, home)) return null;
+            var sameLeafTarget = Combine(state, arg, home);
             if (sameLeafTarget == null) return null;
-            if (Leaf(sameLeafTarget) != name) return hasOutput ? current : null;
-            return sameLeafTarget == current && !hasOutput ? current : null;
+            if (!MatchesDir(sameLeafTarget, next.Dir, home))
+            {
+                if (hasOutput) continue;
+                return null;
+            }
+            if (sameLeafTarget == state && !hasOutput) continue;
+            return null;
         }
-        return current != null && Leaf(current) == name ? current : null;
+        return state != null && MatchesDir(state, name, home) ? state : null;
+    }
+
+    private static bool MatchesDir(string path, string dir, string home) =>
+        dir == "~" ? path == home
+        : dir == "/" ? path == "/"
+        : dir.StartsWith("~/") ? path == Combine(home, dir, home)
+        : dir.StartsWith('/') ? path == Combine("/", dir, home)
+        : path != "/" && Leaf(path) == dir;
+
+    private static string? TryStripRelative(string state, string arg)
+    {
+        var argSegs = new List<string>();
+        foreach (var s in arg.Split('/'))
+        {
+            if (s.Length == 0 || s == ".") continue;
+            if (s == "..") return null;
+            argSegs.Add(s);
+        }
+        if (argSegs.Count == 0) return null;
+        var tildeRoot = state == "~" || state.StartsWith("~/");
+        var raw = tildeRoot ? (state.Length > 2 ? state[2..] : "") : state;
+        var stateSegs = raw.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        if (stateSegs.Length < argSegs.Count) return null;
+        var offset = stateSegs.Length - argSegs.Count;
+        for (var i = 0; i < argSegs.Count; i++)
+            if (!string.Equals(stateSegs[offset + i], argSegs[i], StringComparison.Ordinal))
+                return null;
+        if (offset == 0) return tildeRoot ? "~" : "/";
+        var prefix = string.Join("/", stateSegs.Take(offset));
+        return tildeRoot ? "~/" + prefix : "/" + prefix;
     }
 
     private static readonly Regex ColonPromptUser =
@@ -163,7 +219,7 @@ public static class TerminalCwd
     public static string? Combine(string current, string arg, string home)
     {
         if (arg.Length == 0 || arg == "~") return home;
-        if (arg == "-" || arg.StartsWith('$') || arg.StartsWith("~") && !arg.StartsWith("~/")) return null;
+        if (arg == "-" || arg.IndexOfAny(new[] { '$', '`', '*', '?', '[', ']', '\\', '{', '}' }) >= 0 || (arg.StartsWith('~') && !arg.StartsWith("~/"))) return null;
         var path = arg.StartsWith("~/") ? home.TrimEnd('/') + arg[1..]
                  : arg.StartsWith('/') ? arg
                  : current.TrimEnd('/') + "/" + arg;

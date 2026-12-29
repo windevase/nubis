@@ -576,7 +576,8 @@ public static class KubectlArgs
         try { full = Path.GetFullPath(t, Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)); }
         catch { return true; }
         if (McpImport.IsUncLike(full) || McpHelpers.IsDevicePathPrefix(full)) return true;
-        var final = McpHelpers.FinalPath(full);
+        if (!McpHelpers.TryResolveLocalLinks(full, out var resolved, out var rawTarget) || rawTarget != null) return true;
+        var final = McpHelpers.FinalPath(resolved);
         if (McpImport.IsUncLike(final) || McpHelpers.IsDevicePathPrefix(final)) return true;
         if (McpHelpers.BlockedLocalCredentialReason(full, final, sshDir: null, allowSshDir: false, allowKubeDir: false, verb: "읽을") != null)
             return true;
@@ -760,7 +761,23 @@ public static class Kubectl
         {
             if (!Path.IsPathFullyQualified(command) || McpImport.IsUncLike(command) || McpHelpers.IsDevicePathPrefix(command) || command.StartsWith("file:", StringComparison.OrdinalIgnoreCase))
                 return false;
-            try { return File.Exists(command) || (!Path.HasExtension(command) && CommandExts.Any(ext => File.Exists(command + ext))); }
+            try
+            {
+                var full = Path.GetFullPath(command);
+                if (McpImport.IsUncLike(full) || McpHelpers.IsDevicePathPrefix(full)) return false;
+                if (!McpHelpers.TryResolveLocalLinks(full, out _, out var rawTarget) || rawTarget != null) return false;
+                if (File.Exists(command)) return true;
+                if (!Path.HasExtension(command))
+                {
+                    foreach (var ext in CommandExts)
+                    {
+                        var cand = command + ext;
+                        if (McpHelpers.TryResolveLocalLinks(Path.GetFullPath(cand), out _, out var extTarget) && extTarget == null && File.Exists(cand))
+                            return true;
+                    }
+                }
+                return false;
+            }
             catch { return false; }
         }
         var exts = Path.HasExtension(command) ? new[] { "" } : CommandExts;

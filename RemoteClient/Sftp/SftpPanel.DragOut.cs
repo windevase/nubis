@@ -64,7 +64,7 @@ public partial class SftpPanel
         _deferSelect = false;
         var items = Selected();
         if (items.Count == 0 || _cwd.Length == 0) return;
-        if (_busy) { ShowBusyHint(); return; }
+        if (IsTransferBusy) { ShowBusyHint(); return; }
 
         CleanupDragTemp();
         var dir = Path.Combine(DragTempRoot, Guid.NewGuid().ToString("N")[..12]);
@@ -102,7 +102,7 @@ public partial class SftpPanel
     /// </summary>
     internal bool DownloadForDrag(List<SftpItem> items, List<string> targets, string dir)
     {
-        if (_busy || _closed) return false;
+        if (IsTransferBusy || _closed) return false;
         try { EnsureProtectedTempRoot(dir); }
         catch (Exception ex) { ShowStatus(L.F("다운로드 실패: {0}", ex.Message), kind: ToastKind.Error); return false; }
         TrackTempDir(dir);

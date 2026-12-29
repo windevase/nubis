@@ -26,7 +26,7 @@ In scope: the Nubis app and its release builds. Examples:
 - the Claude panel getting around the approval prompt or the audit log
 - host-key checks being bypassed
 
-Out of scope: vulnerabilities in third-party components (report them to their projects, such as SSH.NET, xterm.js, WebView2 or the Claude Code CLI), and attacks that need code already running under the same Windows account. The [User Guide](docs/guide.md#123-security-model) explains why the second case is out of scope.
+Out of scope: vulnerabilities in third-party components (report them to their projects, such as SSH.NET, xterm.js, WebView2 or the Claude Code CLI), and attacks that need code already running under the same Windows account. The [User Guide](docs/guide.md#133-security-model) explains why the second case is out of scope.
 
 ---
 
@@ -41,4 +41,4 @@ Out of scope: vulnerabilities in third-party components (report them to their pr
 - 재현 방법과 공격자가 얻을 수 있는 것
 - 로그나 화면 캡처
 
-**범위:** Nubis 앱과 배포 파일이 대상입니다. 외부 구성요소(SSH.NET, xterm.js, WebView2, Claude Code CLI)의 취약점은 각 프로젝트에 신고해 주세요. 같은 Windows 계정에서 이미 실행 중인 코드가 필요한 공격도 대상이 아닙니다. 이유는 [사용자 가이드의 보안 모델](docs/guide.ko.md#123-보안-모델)에 있습니다.
+**범위:** Nubis 앱과 배포 파일이 대상입니다. 외부 구성요소(SSH.NET, xterm.js, WebView2, Claude Code CLI)의 취약점은 각 프로젝트에 신고해 주세요. 같은 Windows 계정에서 이미 실행 중인 코드가 필요한 공격도 대상이 아닙니다. 이유는 [사용자 가이드의 보안 모델](docs/guide.ko.md#133-보안-모델)에 있습니다.

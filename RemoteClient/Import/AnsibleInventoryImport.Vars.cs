@@ -91,7 +91,7 @@ public static partial class AnsibleInventoryImport
             foreach (var ext in new[] { "", ".yml", ".yaml", ".json" })
             {
                 var f = Path.Combine(dir, name + ext);
-                if (File.Exists(f)) files.Add(f);
+                if (blockPath?.Invoke(f) == null && File.Exists(f)) files.Add(f);
             }
             var sub = Path.Combine(dir, name);
             if (blockPath?.Invoke(sub) == null && Directory.Exists(sub))

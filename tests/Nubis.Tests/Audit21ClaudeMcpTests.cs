@@ -36,12 +36,13 @@ public class Audit21ClaudeMcpTests
     [InlineData("grep -r -E --cont 2 '/var/log/|.'")]
     [InlineData("grep --context 2 app.log")]
     [InlineData("zgrep --context 2 error /var/log/syslog")]
+    [InlineData("grep --context 2 error /var/log/syslog")]
     public void GrepContext_Audit21Misclassified_Rejected(string cmd) =>
         Assert.False(Sh(cmd), cmd);
 
     [Theory]
-    [InlineData("grep --context 2 error /var/log/syslog")]
     [InlineData("grep --context=2 error /var/log/syslog")]
+    [InlineData("grep -C 2 error /var/log/syslog")]
     [InlineData("zgrep --context=2 error /var/log/syslog.1.gz")]
     public void GrepContext_Audit21Legitimate_Allowed(string cmd) =>
         Assert.True(Sh(cmd), cmd);

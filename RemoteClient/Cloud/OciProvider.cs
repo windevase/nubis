@@ -252,47 +252,68 @@ public sealed partial class OciProvider : ICloudProvider
         return signer;
     }
 
+    /// <summary>oci session refresh 출력 버퍼 상한 (파이프가 막히지 않게 끝까지 읽되 메모리는 제한)</summary>
+    private const int RefreshMaxOutputChars = 16384;
+
+    /// <summary>oci session refresh 실행용 ProcessStartInfo 생성 (일시 환경 변수 제거, 현재 폴더 실행 방지)</summary>
+    internal static ProcessStartInfo PrepareRefreshStartInfo(string profile, string configFile)
+    {
+        // 작업 폴더를 사용자 폴더로, cmd 는 전체 경로로 — 현재 폴더(앱 실행 위치)의 oci.bat 등이 먼저 실행되지 않게
+        var psi = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "cmd.exe"))
+        {
+            WorkingDirectory = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            WindowStyle = ProcessWindowStyle.Hidden,
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+        };
+        // oci 는 설치 방식에 따라 oci.exe / oci.cmd 등이라 cmd 로 찾게 한다 (프로필 이름은 호출 전에 검증)
+        foreach (var a in new[] { "/d", "/c", "oci", "session", "refresh", "--profile", profile }) psi.ArgumentList.Add(a);
+        var persistent = ChildEnvironment.PersistentNames();
+        foreach (var k in psi.Environment.Keys.ToList())
+            if (ChildEnvironment.ShouldDrop(k, persistent)) psi.Environment.Remove(k);
+        psi.Environment["NoDefaultCurrentDirectoryInExePath"] = "1";   // cmd 가 현재 폴더를 PATH 보다 먼저 검색하지 않게
+        psi.Environment["OCI_CLI_CONFIG_FILE"] = configFile;
+        psi.Environment["OCI_CLI_SUPPRESS_FILE_PERMISSIONS_WARNING"] = "True";
+        return psi;
+    }
+
     /// <summary>oci session refresh 를 창 없이 실행 (최대 60초, 실패는 무시 — 결과는 토큰 만료 시각으로 다시 판단)</summary>
     private static async Task TryRefreshSessionAsync(string profile, CancellationToken ct)
     {
         if (!ProfileNamePattern.IsMatch(profile)) return;
-        Process? proc = null;
         try
         {
-            // 작업 폴더를 사용자 폴더로, cmd 는 전체 경로로 — 현재 폴더(앱 실행 위치)의 oci.bat 등이 먼저 실행되지 않게
-            var psi = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "cmd.exe"))
-            {
-                WorkingDirectory = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                WindowStyle = ProcessWindowStyle.Hidden,
-                RedirectStandardInput = true,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-            };
-            // oci 는 설치 방식에 따라 oci.exe / oci.cmd 등이라 cmd 로 찾게 한다 (프로필 이름은 위에서 검증)
-            foreach (var a in new[] { "/d", "/c", "oci", "session", "refresh", "--profile", profile }) psi.ArgumentList.Add(a);
-            psi.Environment["NoDefaultCurrentDirectoryInExePath"] = "1";   // cmd 가 현재 폴더를 PATH 보다 먼저 검색하지 않게
-            psi.Environment["OCI_CLI_CONFIG_FILE"] = OciConfig.ConfigPath;
-            psi.Environment["OCI_CLI_SUPPRESS_FILE_PERMISSIONS_WARNING"] = "True";
-            proc = Process.Start(psi);
+            var psi = PrepareRefreshStartInfo(profile, OciConfig.ConfigPath);
+            using var proc = Process.Start(psi);
             if (proc == null) return;
-            proc.StandardInput.Close();
-            // 출력은 버리되 끝까지 읽어 파이프가 막히지 않게
-            _ = proc.StandardOutput.ReadToEndAsync();
-            _ = proc.StandardError.ReadToEndAsync();
-            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            cts.CancelAfter(RefreshTimeout);
-            try { await proc.WaitForExitAsync(cts.Token); }
-            catch (OperationCanceledException)
+            ProcessJob.Add(proc);
+            try { proc.StandardInput.Close(); } catch { }
+            // 출력은 버리되 끝까지 읽어 파이프가 막히지 않게 (크기 제한)
+            var outTask = Kubectl.ReadCappedAsync(proc.StandardOutput, RefreshMaxOutputChars);
+            var errTask = Kubectl.ReadCappedAsync(proc.StandardError, RefreshMaxOutputChars);
+            try
             {
-                try { proc.Kill(entireProcessTree: true); } catch { }
-                ct.ThrowIfCancellationRequested();
+                using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                using var killOnCancel = cts.Token.Register(() => { try { proc.Kill(entireProcessTree: true); } catch { } });
+                cts.CancelAfter(RefreshTimeout);
+                try { await proc.WaitForExitAsync(cts.Token).ConfigureAwait(false); }
+                catch (OperationCanceledException)
+                {
+                    try { proc.Kill(entireProcessTree: true); } catch { }
+                    try { proc.WaitForExit(1000); } catch { }
+                    ct.ThrowIfCancellationRequested();
+                }
+            }
+            finally
+            {
+                try { await Task.WhenAll(outTask, errTask).ConfigureAwait(false); } catch { }
             }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
         catch { }
-        finally { proc?.Dispose(); }
     }
 
     private static InvalidOperationException LoginNeeded(OciProfile prof, string detail) =>

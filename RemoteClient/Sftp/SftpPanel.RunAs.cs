@@ -40,7 +40,7 @@ public partial class SftpPanel
     public async Task<bool> RunAsAsync(string? user)
     {
         if (user == _runAs) return true;
-        if (RunAsFailed(user) || _busy) return false;
+        if (RunAsFailed(user) || IsTransferBusy) return false;
         var gen = System.Threading.Volatile.Read(ref _sessionGen);
         // 진행 중인 연결 열기·목록 읽기가 끝난 뒤에 바꾼다 (쓰는 중인 연결을 닫지 않게, 연결을 두 번 열지 않게)
         await _clientLock.WaitAsync();
@@ -48,7 +48,7 @@ public partial class SftpPanel
         {
             if (_closed || gen != System.Threading.Volatile.Read(ref _sessionGen)) return false;
             if (user == _runAs) return true;   // 기다리는 동안 이미 바뀜
-            if (RunAsFailed(user) || _busy) return false;
+            if (RunAsFailed(user) || IsTransferBusy) return false;
             var previous = _runAs;
             _runAs = user;
             _followFailed = null;   // 다른 사용자 권한이면 같은 폴더도 열릴 수 있다

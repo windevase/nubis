@@ -32,7 +32,7 @@ public static partial class Kubeconfig
             if (m == null) return;
             foreach (var (fileKey, dataKey) in rules)
             {
-                if (Has(m, dataKey)) continue;
+                if (!ShouldReadFileKey(m, fileKey, dataKey)) continue;
                 if (Get(m, fileKey) is not YamlScalarNode { Value: { Length: > 0 } p }) continue;
                 list.Add(new KubeFileRef(context, prefix + fileKey, p, ResolvePath(p, baseDir) ?? p, server));
             }

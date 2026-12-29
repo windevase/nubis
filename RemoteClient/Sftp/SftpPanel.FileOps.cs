@@ -54,6 +54,11 @@ public partial class SftpPanel
 
     private bool _preparingDelete;
 
+    internal bool IsTransferBusy => _busy || _preparingDelete;
+
+    internal static bool CanExecuteConfirmedDelete(bool closed, bool busy, int capturedGen, int currentGen, string? capturedRunAs, string? currentRunAs) =>
+        !closed && !busy && capturedGen == currentGen && string.Equals(capturedRunAs, currentRunAs, StringComparison.Ordinal);
+
     internal readonly record struct DeleteTarget<T>(T Item, bool IsPlainDir, bool IsLink, string? ExpectedCanon, string? ExpectedParentCanon);
 
     internal static System.Collections.Generic.List<DeleteTarget<T>> PrepareDeleteTargets<T>(
@@ -109,34 +114,41 @@ public partial class SftpPanel
         }
         // 확인 창을 띄우기 전에 각 대상(폴더) 또는 상위 폴더(파일·링크)의 실제 경로를 잡아, 창이 열린 사이 경로가 바뀐 경우 중단한다
         System.Collections.Generic.List<DeleteTarget<SftpItem>> targets;
+        var capturedGen = 0;
+        string? capturedRunAs = null;
         _preparingDelete = true;
         try
         {
             try
             {
-                targets = await WithClientLockAsync(c => Task.Run(() =>
+                targets = await WithClientLockAsync(c =>
                 {
-                    var lstats = new System.Collections.Concurrent.ConcurrentDictionary<string, Renci.SshNet.Sftp.SftpFileAttributes?>(StringComparer.Ordinal);
-                    if (items.Count > 1)
+                    capturedGen = Volatile.Read(ref _sessionGen);
+                    capturedRunAs = _runAs;
+                    return Task.Run(() =>
                     {
-                        Parallel.ForEach(items, new ParallelOptions { MaxDegreeOfParallelism = 8 }, (i, state) =>
+                        var lstats = new System.Collections.Concurrent.ConcurrentDictionary<string, Renci.SshNet.Sftp.SftpFileAttributes?>(StringComparer.Ordinal);
+                        if (items.Count > 1)
                         {
-                            if (_closed) { state.Stop(); return; }
-                            lstats[i.FullName] = TryLStatAttributes(c, i.FullName);
-                        });
-                    }
-                    else
-                    {
-                        lstats[items[0].FullName] = TryLStatAttributes(c, items[0].FullName);
-                    }
-                    return PrepareDeleteTargets(
-                        items,
-                        i => i.FullName,
-                        i => lstats.TryGetValue(i.FullName, out var a) && a is { IsDirectory: true },
-                        path => lstats.TryGetValue(path, out var a) ? a?.IsSymbolicLink : null,
-                        path => SftpRaw.TryCanonicalPath(c, path),
-                        ParentPath);
-                }));
+                            Parallel.ForEach(items, new ParallelOptions { MaxDegreeOfParallelism = 8 }, (i, state) =>
+                            {
+                                if (_closed) { state.Stop(); return; }
+                                lstats[i.FullName] = TryLStatAttributes(c, i.FullName);
+                            });
+                        }
+                        else
+                        {
+                            lstats[items[0].FullName] = TryLStatAttributes(c, items[0].FullName);
+                        }
+                        return PrepareDeleteTargets(
+                            items,
+                            i => i.FullName,
+                            i => lstats.TryGetValue(i.FullName, out var a) && a is { IsDirectory: true },
+                            path => lstats.TryGetValue(path, out var a) ? a?.IsSymbolicLink : null,
+                            path => SftpRaw.TryCanonicalPath(c, path),
+                            ParentPath);
+                    });
+                });
             }
             catch (Exception ex)
             {
@@ -149,7 +161,13 @@ public partial class SftpPanel
             var msg = L.F("{0}개 항목을 서버에서 삭제할까요?", targets.Count) + (dirs > 0 ? L.F("\n(폴더 {0}개는 안의 내용까지 모두 삭제)", dirs) : "") +
                       "\n\n" + string.Join("\n", targets.Take(10).Select(t => t.Item.FullName)) + (targets.Count > 10 ? "\n..." : "");
             if (Dialog.Show(Window.GetWindow(this)!, msg, L.T("삭제 확인"), MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return;
+            if (_closed) return;
             if (_busy) { ShowBusyHint(); return; }   // 확인 창을 띄운 사이 다른 전송이 시작됨
+            if (!CanExecuteConfirmedDelete(_closed, _busy, capturedGen, Volatile.Read(ref _sessionGen), capturedRunAs, _runAs))
+            {
+                ShowStatus(L.T("세션이나 권한이 바뀌어 삭제를 중단했습니다."), kind: ToastKind.Warning);
+                return;
+            }
         }
         finally
         {
@@ -164,6 +182,12 @@ public partial class SftpPanel
             try
             {
                 var c = await ClientAsync();
+                if (!CanExecuteConfirmedDelete(_closed, busy: false, capturedGen, Volatile.Read(ref _sessionGen), capturedRunAs, _runAs))
+                {
+                    result = L.T("세션이나 권한이 바뀌어 삭제를 중단했습니다.");
+                    kind = ToastKind.Warning;
+                    return;
+                }
                 await Task.Run(() =>
                 {
                     foreach (var (i, isPlainDir, isLink, expCanon, expParentCanon) in targets)

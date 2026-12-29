@@ -385,6 +385,9 @@ public partial class SftpPanel
             : L.F("장치·FIFO·소켓 같은 특수 파일은 열 수 없습니다: {0}", remote));
     }
 
+    internal static bool IsBrokenSymlinkOnFollow(bool refuseLink, SftpFileAttributes? statAttr) =>
+        !refuseLink && statAttr is { IsSymbolicLink: true };
+
     private static async Task RefuseIfLinkNowAsync(SftpClient c, string remote, bool rawReplace, CancellationToken ct, bool refuseLink = true)
     {
         ct.ThrowIfCancellationRequested();
@@ -397,6 +400,8 @@ public partial class SftpPanel
             if (lstat is { IsSymbolicLink: true })
                 throw new IOException(L.F("업로드 대상이 끊긴 심볼릭 링크라 중단했습니다: {0}", remote));
         }
+        if (IsBrokenSymlinkOnFollow(refuseLink, now))
+            throw new IOException(L.F("업로드 대상이 끊긴 심볼릭 링크라 중단했습니다: {0}", remote));
         ThrowIfNonUploadableTarget(now, remote, rawReplace);
     }
 

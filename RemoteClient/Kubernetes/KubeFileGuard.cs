@@ -51,7 +51,11 @@ public static class KubeFileGuard
         catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { return L.T("잘못된 경로입니다."); }
         if (McpImport.IsUncLike(full) || McpHelpers.IsDevicePathPrefix(full))
             return L.T("네트워크 경로(UNC)·장치 경로의 인증 파일은 읽지 않습니다.");
-        var final = McpHelpers.FinalPath(full);
+        if (!McpHelpers.TryResolveLocalLinks(full, out var resolved, out var rawTarget))
+            return L.T("잘못된 경로입니다.");
+        if (rawTarget != null)
+            return L.T("네트워크 경로(UNC)·장치 경로로 이어지는 링크는 읽지 않습니다.");
+        var final = McpHelpers.FinalPath(resolved);
         if (McpImport.IsUncLike(final) || McpHelpers.IsDevicePathPrefix(final))
             return L.T("네트워크 경로(UNC)·장치 경로의 인증 파일은 읽지 않습니다.");
         var isTokenFile = field == "tokenFile";

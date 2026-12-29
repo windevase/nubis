@@ -56,14 +56,18 @@ public partial class MainWindow
         }
     }
 
-    /// <summary>열린 탭이 가리키던 호스트가 목록에 남아 있고 대상(프로토콜·포트·주소)이 바뀌지 않았는지</summary>
+    /// <summary>열린 탭이 가리키던 호스트가 목록에 남아 있고 대상(프로토콜·포트·주소·점프·게이트웨이)이 바뀌지 않았는지</summary>
     internal static bool IsSameSessionTarget(
         bool inHosts,
         Protocol boundProto, int boundPort, string boundPrimary, string boundConnAddr,
-        Protocol curProto, int curPort, string curPrimary, string curConnAddr) =>
+        Protocol curProto, int curPort, string curPrimary, string curConnAddr,
+        Guid? boundJumpHostId = null, Guid? curJumpHostId = null,
+        string? boundRdpGateway = null, string? curRdpGateway = null) =>
         inHosts
         && curProto == boundProto
         && curPort == boundPort
+        && curJumpHostId == boundJumpHostId
+        && string.Equals(curRdpGateway ?? "", boundRdpGateway ?? "", StringComparison.OrdinalIgnoreCase)
         && (string.Equals(curPrimary, boundPrimary, StringComparison.OrdinalIgnoreCase)
             || string.Equals(curConnAddr, boundConnAddr, StringComparison.OrdinalIgnoreCase));
 
@@ -81,11 +85,18 @@ public partial class MainWindow
         var boundPort = host.Port;
         var boundPrimary = saved.PrimaryAddress;
         var boundConnAddr = host.Address;
+        var boundJumpHostId = saved.JumpHostId;
+        var boundRdpGateway = saved.RdpGateway;
+        (Guid Id, int Port, string PrimaryAddress, string ConnAddr, Guid? NestedJumpId)? boundJump =
+            host.Jump is { IsMissingJump: false } bj
+                ? (bj.Id, bj.Port, bj.PrimaryAddress, bj.Address, bj.JumpHostId)
+                : null;
         bool IsSameTarget()
         {
             var curConnAddr = (usePublic ?? saved.UsePublicIp) && saved.HasPublicIp ? saved.PublicIp! : saved.PrimaryAddress;
             return IsSameSessionTarget(_hosts.Contains(saved), boundProto, boundPort, boundPrimary, boundConnAddr,
-                saved.Protocol, saved.Port, saved.PrimaryAddress, curConnAddr);
+                saved.Protocol, saved.Port, saved.PrimaryAddress, curConnAddr,
+                boundJumpHostId, saved.JumpHostId, boundRdpGateway, saved.RdpGateway);
         }
         // 접속 때 입력한 계정 저장 (목록에 있는 호스트만. 빠른 접속은 저장 안 함)
         Action<string, string>? save = _hosts.Contains(saved) ? (u, p) => { if (IsSameTarget()) SaveEnteredCredentials(saved, u, p); } : null;
@@ -93,7 +104,14 @@ public partial class MainWindow
         CloudProfile? Profile() => _profiles.FirstOrDefault(p => p.Id == saved.CloudProfileId);
         var source = _hosts.Contains(saved)
             ? new SessionSource(
-                () => IsSameTarget() ? AttachJump(saved, saved.ForConnection(Profile(), usePublic)) : null,
+                () =>
+                {
+                    if (!IsSameTarget()) return null;
+                    var reloaded = AttachJump(saved, saved.ForConnection(Profile(), usePublic));
+                    if (reloaded.Jump is { IsMissingJump: false } rj)
+                        boundJump = (rj.Id, rj.Port, rj.PrimaryAddress, rj.Address, rj.JumpHostId);
+                    return reloaded;
+                },
                 () => IsSameTarget() ? saved.CredentialSourceText(Profile()) : null,
                 () => IsSameTarget() ? saved.PromptAnswers : null,
                 (question, answer) =>
@@ -107,7 +125,12 @@ public partial class MainWindow
                 {
                     // 점프 서버가 요구해 바꾼 비밀번호 — 점프 서버 호스트(또는 그 Vault 계정)에 대상 서버와 같은 방식으로 저장
                     if (!IsSameTarget()) return;
-                    if (_hosts.FirstOrDefault(x => x.Id == jumpId && x.Protocol == Protocol.Ssh && !ReferenceEquals(x, saved)) is { } jumpSaved)
+                    if (_hosts.FirstOrDefault(x => x.Id == jumpId && x.Protocol == Protocol.Ssh && !ReferenceEquals(x, saved)) is { } jumpSaved
+                        && boundJump is { } bj
+                        && jumpSaved.Id == bj.Id
+                        && IsSameSessionTarget(_hosts.Contains(jumpSaved), Protocol.Ssh, bj.Port, bj.PrimaryAddress, bj.ConnAddr,
+                            jumpSaved.Protocol, jumpSaved.Port, jumpSaved.PrimaryAddress, jumpSaved.EffectiveAddress,
+                            bj.NestedJumpId, jumpSaved.JumpHostId))
                         SaveEnteredCredentials(jumpSaved, u, p);
                 })
             : null;
@@ -144,7 +167,8 @@ public partial class MainWindow
             var others = VaultUsers(entry.Id).Where(h => !ReferenceEquals(h, saved)).ToList();
             if (others.Count == 0) { ApplyEnteredToVault(saved, entry, user, password, 0); return; }
             // 묻는 창은 세션 콜백(RDP ActiveX 로그인 이벤트 등) 밖에서 띄운다
-            _ = PromptSharedVaultSaveAsync(saved, entry.Id, entry.Updated, saved.Protocol, saved.PrimaryAddress, saved.Port, user, password);
+            _ = PromptSharedVaultSaveAsync(saved, entry.Id, entry.Updated, saved.Protocol, saved.PrimaryAddress, saved.Port,
+                saved.PublicIp, saved.UsePublicIp, saved.JumpHostId, saved.RdpGateway, user, password);
             return;
         }
         else if (saved.ResolveVault(profile) is var (vaultId, source) && source == "host")
@@ -161,7 +185,8 @@ public partial class MainWindow
                 {
                     var others = VaultUsers(v.Id).Where(h => !ReferenceEquals(h, saved)).ToList();
                     if (others.Count == 0) ApplyEnteredToVault(saved, v, user, password, 0, keepHostUsername: true);
-                    else _ = PromptSharedVaultSaveAsync(saved, v.Id, v.Updated, saved.Protocol, saved.PrimaryAddress, saved.Port, user, password);
+                    else _ = PromptSharedVaultSaveAsync(saved, v.Id, v.Updated, saved.Protocol, saved.PrimaryAddress, saved.Port,
+                        saved.PublicIp, saved.UsePublicIp, saved.JumpHostId, saved.RdpGateway, user, password);
                 }
             }
             // 직접 고른 Vault 계정이 우선인 호스트에 다른 사용자명으로 들어옴 — 호스트에 적어도 쓰이지 않으므로 저장하지 않는다
@@ -177,7 +202,9 @@ public partial class MainWindow
     }
 
     private async Task PromptSharedVaultSaveAsync(HostEntry saved, Guid entryId, DateTime expectedUpdated,
-        Protocol expectedProto, string expectedAddr, int expectedPort, string user, string password)
+        Protocol expectedProto, string expectedAddr, int expectedPort,
+        string? expectedPublicIp, bool expectedUsePublicIp, Guid? expectedJumpHostId, string? expectedRdpGateway,
+        string user, string password)
     {
         try
         {
@@ -189,7 +216,11 @@ public partial class MainWindow
                 {
                     if (!_hosts.Contains(saved)) return false;
                     if (saved.Protocol != expectedProto || saved.Port != expectedPort
-                        || !string.Equals(saved.PrimaryAddress, expectedAddr, StringComparison.OrdinalIgnoreCase)) return false;
+                        || !string.Equals(saved.PrimaryAddress, expectedAddr, StringComparison.OrdinalIgnoreCase)
+                        || !string.Equals(saved.PublicIp ?? "", expectedPublicIp ?? "", StringComparison.OrdinalIgnoreCase)
+                        || saved.UsePublicIp != expectedUsePublicIp
+                        || saved.JumpHostId != expectedJumpHostId
+                        || !string.Equals(saved.RdpGateway ?? "", expectedRdpGateway ?? "", StringComparison.OrdinalIgnoreCase)) return false;
                     var profile = _profiles.FirstOrDefault(p => p.Id == saved.CloudProfileId);
                     if (saved.ResolveVault(profile) != (entryId, "host")) return false;
                     return string.IsNullOrWhiteSpace(e.Username) || string.Equals(e.Username, user, StringComparison.Ordinal);

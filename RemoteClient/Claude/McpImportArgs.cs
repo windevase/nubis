@@ -413,7 +413,13 @@ internal static class McpImport
         catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { return "잘못된 경로입니다."; }
         // 정규화 결과로 한 번 더 (파일을 여는 FinalPath 보다 먼저 — 여는 순간 접속이 일어남)
         if (IsUncLike(full)) return "네트워크 경로(UNC)의 파일은 읽을 수 없습니다. 이 PC 로 복사한 뒤 드라이브 경로(C:\\...)를 쓰세요.";
-        var final = McpHelpers.FinalPath(full);
+        if (!McpHelpers.TryResolveLocalLinks(full, out var resolved, out var rawTarget)) return "잘못된 경로입니다.";
+        if (rawTarget != null)
+        {
+            if (McpHelpers.IsLocalOrAdminUnc(rawTarget)) return "이 PC 를 가리키는 네트워크 경로로 이어지는 링크는 쓸 수 없습니다.";
+            return "네트워크 경로로 이어지는 링크는 읽을 수 없습니다.";
+        }
+        var final = McpHelpers.FinalPath(resolved);
         // 로컬 심볼릭 링크 · 정션이 네트워크 공유를 가리키는 경우
         if (IsUncLike(final)) return "네트워크 경로로 이어지는 링크는 읽을 수 없습니다.";
         if (McpHelpers.IsLocalOrAdminUnc(final)) return "이 PC 를 가리키는 네트워크 경로로 이어지는 링크는 쓸 수 없습니다.";

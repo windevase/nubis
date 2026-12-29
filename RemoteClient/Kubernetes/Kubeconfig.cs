@@ -120,7 +120,14 @@ public static partial class Kubeconfig
         return null;
     }
 
-    private static bool Has(YamlMappingNode m, string key) => Get(m, key) != null;
+    /// <summary>값이 비어 있지 않은 스칼라인지 (YAML plain null/~ 포함 시 false)</summary>
+    internal static bool HasScalarValue(YamlMappingNode m, string key) =>
+        Get(m, key) is YamlScalarNode { Value: { Length: > 0 } v } s &&
+        !(s.Style is ScalarStyle.Plain or ScalarStyle.Any && v is "null" or "~" or "NULL" or "Null");
+
+    /// <summary>파일 참조 키를 읽어야 하는지 — 파일 값이 있어야 하고, tokenFile 은 항상 우선이며 나머지는 data 키 값이 비어 있을 때만</summary>
+    internal static bool ShouldReadFileKey(YamlMappingNode m, string fileKey, string dataKey) =>
+        HasScalarValue(m, fileKey) && (fileKey == "tokenFile" || !HasScalarValue(m, dataKey));
 
     private static string? Str(YamlMappingNode m, string key) => Get(m, key) is YamlScalarNode s ? s.Value : null;
 
@@ -499,15 +506,16 @@ public static partial class Kubeconfig
         foreach (var (k, v) in m.Children)
         {
             var key = (k as YamlScalarNode)?.Value;
+            if (rules.Any(r => r.DataKey == key && ShouldReadFileKey(m, r.FileKey, r.DataKey)))
+                continue;
             var rule = rules.FirstOrDefault(r => r.FileKey == key);
             if (rule.FileKey == null) { copy.Add(k, v); continue; }
-            // 같은 맵에 내용 키가 이미 있으면 그것이 우선 (kubectl 과 같음) — 파일 키는 버린다
-            if (Has(m, rule.DataKey)) continue;
-            // 빈 값(certificate-authority: "")·스칼라가 아닌 값은 kubectl 처럼 없는 것으로 본다 (ReferencedFiles 와 같은 규칙) —
-            // 그대로 읽으면 기준 폴더 자체를 파일로 읽으려다 가져오기가 실패한다
+            // 같은 맵에 유효한 내용 키가 이미 있으면 그것이 우선 (tokenFile 은 kubectl 과 같이 항상 우선) — 파일 키는 버린다
+            if (!ShouldReadFileKey(m, rule.FileKey, rule.DataKey)) continue;
+            // 빈 값(certificate-authority: "")·스칼라가 아닌 값은 kubectl 처럼 없는 것으로 본다 (ReferencedFiles 와 같은 규칙)
             if (v is not YamlScalarNode { Value: { Length: > 0 } path }) continue;
             var bytes = ReadReferenced(path, baseDir, rule.FileKey, allowedDirs);
-            copy.Add(rule.DataKey, Q(rule.Base64 ? Convert.ToBase64String(bytes) : System.Text.Encoding.UTF8.GetString(bytes).Trim().Trim('\uFEFF').Trim()));
+            copy.Children[new YamlScalarNode(rule.DataKey)] = Q(rule.Base64 ? Convert.ToBase64String(bytes) : System.Text.Encoding.UTF8.GetString(bytes).Trim().Trim('\uFEFF').Trim());
         }
         return copy;
     }
@@ -547,13 +555,26 @@ public static partial class Kubeconfig
                 throw new FormatException(L.T("exec 명령 경로를 해석할 수 없습니다. 읽지 않습니다."));
             if (required && !Path.IsPathFullyQualified(resolved))
                 throw new FormatException(L.T("드라이브·루트 기준 상대 경로(C:x · \\x)는 읽지 않습니다. 전체 경로로 적어 주세요."));
+            if (required && (!McpHelpers.TryResolveLocalLinks(resolved, out _, out var execRawTarget) || execRawTarget != null))
+                throw new FormatException(L.T("exec 명령 경로를 해석할 수 없습니다. 읽지 않습니다."));
             var copy = CopyMap(exec);
             copy.Children[new YamlScalarNode("command")] = Q(resolved);
             user.Children[new YamlScalarNode("exec")] = copy;
             return;
         }
-        if (required && IsPathLikeCommand(t) && !Path.IsPathFullyQualified(t))
-            throw new FormatException(L.T("드라이브·루트 기준 상대 경로(C:x · \\x)는 읽지 않습니다. 전체 경로로 적어 주세요."));
+        if (required && IsPathLikeCommand(t))
+        {
+            if (!Path.IsPathFullyQualified(t))
+                throw new FormatException(L.T("드라이브·루트 기준 상대 경로(C:x · \\x)는 읽지 않습니다. 전체 경로로 적어 주세요."));
+            string fullCmd;
+            try { fullCmd = Path.GetFullPath(t); }
+            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+            {
+                throw new FormatException(L.T("exec 명령 경로를 해석할 수 없습니다. 읽지 않습니다."));
+            }
+            if (!McpHelpers.TryResolveLocalLinks(fullCmd, out _, out var execRawTarget) || execRawTarget != null)
+                throw new FormatException(L.T("exec 명령 경로를 해석할 수 없습니다. 읽지 않습니다."));
+        }
     }
 
     /// <summary>"bin/plugin", ".\x.exe" 처럼 경로 구분자가 든 상대 경로인지 (그냥 "aws" 는 PATH 에서 찾는 명령)</summary>
@@ -635,17 +656,31 @@ public static partial class Kubeconfig
             var t = cmdPath.Trim();
             if (McpK8sRules.IsUncDeviceOrFileUrl(t))
                 throw new FormatException(L.T("exec 명령 경로를 해석할 수 없습니다. 읽지 않습니다."));
-            if (IsPathLikeCommand(t) && !Path.IsPathFullyQualified(t))
-                throw new FormatException(L.T("드라이브·루트 기준 상대 경로(C:x · \\x)는 읽지 않습니다. 전체 경로로 적어 주세요."));
+            if (IsPathLikeCommand(t))
+            {
+                if (!Path.IsPathFullyQualified(t))
+                    throw new FormatException(L.T("드라이브·루트 기준 상대 경로(C:x · \\x)는 읽지 않습니다. 전체 경로로 적어 주세요."));
+                string fullCmd;
+                try { fullCmd = Path.GetFullPath(t); }
+                catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+                {
+                    throw new FormatException(L.T("exec 명령 경로를 해석할 수 없습니다. 읽지 않습니다."));
+                }
+                if (!McpHelpers.TryResolveLocalLinks(fullCmd, out _, out var apRawTarget) || apRawTarget != null)
+                    throw new FormatException(L.T("exec 명령 경로를 해석할 수 없습니다. 읽지 않습니다."));
+            }
         }
         if (Get(cfg, "idp-certificate-authority") is not { } fileNode) return;
+        var inlineIdpCa = ShouldReadFileKey(cfg, "idp-certificate-authority", "idp-certificate-authority-data");
         var newCfg = new YamlMappingNode();
         foreach (var (k, v) in cfg.Children)
         {
-            if (k is YamlScalarNode { Value: "idp-certificate-authority" })
+            var key = (k as YamlScalarNode)?.Value;
+            if (key == "idp-certificate-authority-data" && inlineIdpCa) continue;
+            if (key == "idp-certificate-authority")
             {
-                if (Has(cfg, "idp-certificate-authority-data") || fileNode is not YamlScalarNode { Value: { Length: > 0 } path }) continue;
-                newCfg.Add("idp-certificate-authority-data", Q(Convert.ToBase64String(ReadReferenced(path, baseDir, "idp-certificate-authority", allowedDirs))));
+                if (!inlineIdpCa || fileNode is not YamlScalarNode { Value: { Length: > 0 } path }) continue;
+                newCfg.Children[new YamlScalarNode("idp-certificate-authority-data")] = Q(Convert.ToBase64String(ReadReferenced(path, baseDir, "idp-certificate-authority", allowedDirs)));
             }
             else newCfg.Add(k, v);
         }

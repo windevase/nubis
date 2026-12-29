@@ -193,7 +193,7 @@ public static class SafeFile
     /// </summary>
     internal static readonly UTF8Encoding StrictUtf8 = new(false, throwOnInvalidBytes: true);
 
-    private static void TryClearReadOnly(string path)
+    internal static void TryClearReadOnly(string path)
     {
         try
         {

@@ -44,8 +44,102 @@ public partial class SftpPanel
         None,
         TurnedIntoSymlink,
         BrokenSymlink,
+        TargetPathChanged,
         RemoteMissing,
         ChangedOnServer,
+    }
+
+    internal static EditConflictKind ClassifyEditCanonicalState(
+        string? expectedCanon,
+        string? actualCanon,
+        string? expectedParentCanon,
+        string? actualParentCanon,
+        bool remoteMissing)
+    {
+        if (!remoteMissing && expectedCanon != null && !string.Equals(expectedCanon, actualCanon, StringComparison.Ordinal))
+            return EditConflictKind.TargetPathChanged;
+        if (expectedParentCanon != null && !string.Equals(expectedParentCanon, actualParentCanon, StringComparison.Ordinal))
+            return EditConflictKind.TargetPathChanged;
+        return EditConflictKind.None;
+    }
+
+    internal static bool ShouldAbortCanonicalRecheck(
+        bool nowIsLink,
+        bool remoteMissing,
+        string? expectedCanon,
+        string? actualCanon,
+        string? expectedParentCanon,
+        string? actualParentCanon)
+    {
+        if (expectedParentCanon != null && !string.Equals(expectedParentCanon, actualParentCanon, StringComparison.Ordinal))
+            return true;
+        if (nowIsLink)
+            return expectedCanon is { Length: > 0 } targetCanon && !string.Equals(actualCanon, targetCanon, StringComparison.Ordinal);
+        if (!remoteMissing && expectedCanon != null && !string.Equals(expectedCanon, actualCanon, StringComparison.Ordinal))
+            return true;
+        return false;
+    }
+
+    internal sealed class LimitedEditWriteStream : Stream
+    {
+        private readonly Stream _inner;
+        private readonly long _maxBytes;
+        private long _written;
+
+        public LimitedEditWriteStream(Stream inner, long maxBytes)
+        {
+            ArgumentNullException.ThrowIfNull(inner);
+            ArgumentOutOfRangeException.ThrowIfNegative(maxBytes);
+            _inner = inner;
+            _maxBytes = maxBytes;
+        }
+
+        public override bool CanRead => false;
+        public override bool CanSeek => false;
+        public override bool CanWrite => _inner.CanWrite;
+        public override long Length => _inner.Length;
+        public override long Position
+        {
+            get => _inner.Position;
+            set => _inner.Position = value;
+        }
+
+        private void TrackWrite(int count)
+        {
+            if (count < 0 || _written > _maxBytes - count)
+                throw new InvalidOperationException(L.T("파일이 너무 커서(2GB 초과) 받아서 편집할 수 없습니다."));
+            _written += count;
+        }
+
+        public override void Flush() => _inner.Flush();
+        public override Task FlushAsync(CancellationToken cancellationToken) => _inner.FlushAsync(cancellationToken);
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count)
+        {
+            TrackWrite(count);
+            _inner.Write(buffer, offset, count);
+        }
+
+        public override void Write(ReadOnlySpan<byte> buffer)
+        {
+            TrackWrite(buffer.Length);
+            _inner.Write(buffer);
+        }
+
+        public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+        {
+            TrackWrite(count);
+            return _inner.WriteAsync(buffer, offset, count, cancellationToken);
+        }
+
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            TrackWrite(buffer.Length);
+            return _inner.WriteAsync(buffer, cancellationToken);
+        }
     }
 
     internal static EditConflictKind ClassifyEditRemoteState(bool openedAsLink, bool nowIsLink, bool remoteMissing, bool changedOnServer)
@@ -62,6 +156,8 @@ public partial class SftpPanel
         public required string Remote { get; init; }
         public required string Local { get; init; }
         public bool OpenedAsLink { get; set; }
+        public string? ExpectedCanon { get; set; }
+        public string? ExpectedParentCanon { get; set; }
         public DateTime RemoteMtime { get; set; }
         public long RemoteSize { get; set; }
         public string Hash { get; set; } = "";
@@ -165,7 +261,7 @@ public partial class SftpPanel
             _edits.Remove(item.FullName);
         }
         if (item.IsSpecial) { ShowStatus(L.F("장치·FIFO·소켓 같은 특수 파일은 열 수 없습니다: {0}", item.Name)); return; }
-        if (_busy) { ShowBusyHint(); return; }
+        if (IsTransferBusy) { ShowBusyHint(); return; }
         if (ClassifyEditSize(0, item.Size) == EditSizeAction.RejectTooLarge)
         {
             ShowStatus(L.T("파일이 너무 커서(2GB 초과) 받아서 편집할 수 없습니다."), kind: ToastKind.Error);
@@ -174,7 +270,8 @@ public partial class SftpPanel
         if (item.Size > EditConfirmBytes &&
             Dialog.Show(Window.GetWindow(this)!, L.F("{0} 파일입니다. 받아서 편집할까요?", HumanSize(item.Size)), L.T("편집"),
                 MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
-        if (_busy) { ShowBusyHint(); return; }   // 확인 창을 띄운 사이 다른 전송이 시작됨
+        if (_closed) return;
+        if (IsTransferBusy) { ShowBusyHint(); return; }   // 확인 창을 띄운 사이 다른 전송이 시작됨
         await RunTrackedTransferAsync(async () =>
         {
         // 연결을 기다리기 전에 전송 중으로 표시 — 그 사이 다른 작업·사용자 전환이 끼어들지 않게
@@ -195,6 +292,7 @@ public partial class SftpPanel
                 throw new InvalidOperationException(L.T("파일이 너무 커서(2GB 초과) 받아서 편집할 수 없습니다."));
             if (sizeAction == EditSizeAction.Confirm)
             {
+                var initialOpenedAsLink = openedAsLink;
                 if (_closed || ct.IsCancellationRequested) throw new OperationCanceledException();
                 var ok = await Dispatcher.InvokeAsync(() =>
                 {
@@ -202,8 +300,25 @@ public partial class SftpPanel
                     return Dialog.Show(Window.GetWindow(this)!, L.F("{0} 파일입니다. 받아서 편집할까요?", HumanSize(attr.Size)), L.T("편집"),
                         MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes;
                 });
-                if (!ok) throw new OperationCanceledException();
+                if (!ok || _closed) throw new OperationCanceledException();
+                openedAsLink = await Task.Run(() => SftpRaw.LStatSupported && item.FullName.StartsWith('/') ? TryLStatAttributes(c, item.FullName)?.IsSymbolicLink == true : item.IsLink, ct);
+                if (openedAsLink != initialOpenedAsLink)
+                    throw new IOException(L.F("편집 대상의 링크 상태가 바뀌어 중단했습니다: {0}", item.FullName));
+                attr = await Task.Run(() => c.GetAttributes(item.FullName), ct);
+                if (attr.IsDirectory || IsSpecialFile(attr.IsSocket, attr.IsNamedPipe, attr.IsCharacterDevice, attr.IsBlockDevice))
+                    throw new InvalidOperationException(L.F("장치·FIFO·소켓 같은 특수 파일은 열 수 없습니다: {0}", item.Name));
+                if (ClassifyEditSize(item.Size, attr.Size) == EditSizeAction.RejectTooLarge)
+                    throw new InvalidOperationException(L.T("파일이 너무 커서(2GB 초과) 받아서 편집할 수 없습니다."));
             }
+            var (expectedCanon, expectedParentCanon) = await Task.Run(() =>
+            {
+                var canon = SftpRaw.TryCanonicalPath(c, item.FullName);
+                var p = ParentPath(item.FullName);
+                var parentCanon = p != "/" ? SftpRaw.TryCanonicalPath(c, p) : null;
+                return (canon, parentCanon);
+            }, ct);
+            if (expectedCanon == null)
+                throw new IOException(L.T("실제 경로를 확인할 수 없습니다."));
             await Task.Run(CleanupEditTemp);   // 임시 폴더가 많으면 디스크를 오래 훑는다 — UI 스레드에서 돌리지 않는다
             var host = SafeLocalName(_getAuth()?.Host.DisplayName ?? "sftp");
             var candidateDir = Path.Combine(EditTempRoot, host, Guid.NewGuid().ToString("N")[..8]);
@@ -219,7 +334,8 @@ public partial class SftpPanel
             });
             var part = local + ".part";
             await using (var fs = File.Create(part))
-                await c.DownloadFileAsync(item.FullName, fs, progress, ct);
+            await using (var limited = new LimitedEditWriteStream(fs, Math.Min((long)int.MaxValue, Array.MaxLength)))
+                await c.DownloadFileAsync(item.FullName, limited, progress, ct);
             // 해시는 백그라운드에서 — 큰 파일(수십 MB)이면 UI 스레드가 멈췄다
             var hash = await Task.Run(() => HashFile(part));
             // 받는 사이 탭이 닫힘(Close 가 _edits 를 비운 뒤) — 여기서 세션을 만들면 감시가 새고(ActiveEditDirs 영구 보유),
@@ -228,7 +344,17 @@ public partial class SftpPanel
             File.Move(part, local);
             MarkFromInternet(local);
 
-            var s = new EditSession { Remote = item.FullName, Local = local, OpenedAsLink = openedAsLink, RemoteMtime = attr.LastWriteTimeUtc, RemoteSize = attr.Size, Hash = hash };
+            var s = new EditSession
+            {
+                Remote = item.FullName,
+                Local = local,
+                OpenedAsLink = openedAsLink,
+                ExpectedCanon = expectedCanon,
+                ExpectedParentCanon = expectedParentCanon,
+                RemoteMtime = attr.LastWriteTimeUtc,
+                RemoteSize = attr.Size,
+                Hash = hash,
+            };
             HoldEditDir(dir);
             // 감시를 걸다 실패하면(감시 한도 등) 만든 감시·디바운스와 ActiveEditDirs 보유를 바로 놓는다 — _edits 에 안 들어가 아무도 정리하지 않게 되므로
             try { Watch(s); }
@@ -322,17 +448,24 @@ public partial class SftpPanel
             if (hash == s.Hash) return;   // 내용이 같으면(저장만 누름) 올리지 않음
 
             // 1) 충돌 확인 — 연결 잠금은 서버에 묻는 동안만 잡는다 (확인 창을 띄운 채로 잡고 있지 않게)
-            var (nowIsLink, attr) = await WithClientLockAsync(c => Task.Run(() =>
+            var (nowIsLink, attr, actualCanon, actualParentCanon) = await WithClientLockAsync(c => Task.Run(() =>
             {
                 var hasLStat = SftpRaw.LStatSupported && s.Remote.StartsWith('/');
                 var lstat = hasLStat ? TryLStatAttributes(c, s.Remote) : null;
                 var isLink = lstat is { IsSymbolicLink: true };
-                if (!s.OpenedAsLink && isLink) return (true, (SftpFileAttributes?)null);
-                if (hasLStat && lstat == null) return (false, (SftpFileAttributes?)null);
-                if (hasLStat && !isLink) return (false, lstat);
+                if (!s.OpenedAsLink && isLink) return (true, (SftpFileAttributes?)null, (string?)null, (string?)null);
+                var p = ParentPath(s.Remote);
+                var parentCanon = p != "/" ? SftpRaw.TryCanonicalPath(c, p) : null;
+                if (hasLStat && lstat == null) return (false, (SftpFileAttributes?)null, (string?)null, parentCanon);
+                if (hasLStat && !isLink)
+                {
+                    var canon = SftpRaw.TryCanonicalPath(c, s.Remote);
+                    return (false, lstat, canon, parentCanon);
+                }
                 var target = TryGetAttributes(c, s.Remote);
-                if (target is { IsSymbolicLink: true }) return (true, (SftpFileAttributes?)null);
-                return (isLink, target);
+                if (target is { IsSymbolicLink: true }) return (true, (SftpFileAttributes?)null, (string?)null, parentCanon);
+                var targetCanon = target != null ? SftpRaw.TryCanonicalPath(c, s.Remote) : null;
+                return (isLink, target, targetCanon, parentCanon);
             }));
             if (IsNonUploadableTarget(attr))
                 throw new IOException(attr!.IsDirectory
@@ -345,6 +478,8 @@ public partial class SftpPanel
                 changedOnServer: attr != null && (attr.LastWriteTimeUtc != s.RemoteMtime || attr.Size != s.RemoteSize));
             if (conflict == EditConflictKind.TurnedIntoSymlink)
                 throw new IOException(L.F("업로드 대상이 심볼릭 링크로 바뀌어 중단했습니다: {0}", s.Remote));
+            if (ClassifyEditCanonicalState(s.ExpectedCanon, actualCanon, s.ExpectedParentCanon, actualParentCanon, remoteMissing: attr == null) == EditConflictKind.TargetPathChanged)
+                throw new IOException(L.F("편집 대상의 실제 경로가 바뀌어 중단했습니다: {0}", s.Remote));
             if (conflict == EditConflictKind.BrokenSymlink)
                 throw new IOException(L.F("업로드 대상이 끊긴 심볼릭 링크라 중단했습니다: {0}", s.Remote));
             if (conflict == EditConflictKind.RemoteMissing)
@@ -382,15 +517,51 @@ public partial class SftpPanel
             uint lostSpecial = 0;   // 원래 파일의 특수 권한(setuid·setgid·sticky)을 새 파일에 못 건 경우
             await WithClientLockAsync(async c =>
             {
-                await UploadOneAsync(c, () => new MemoryStream(data, writable: false), s.Remote,
+                var uploadPath = s.Remote;
+                var uploadNoFollow = !nowIsLink;
+                var isRemoteMissing = conflict == EditConflictKind.RemoteMissing;
+                var (recheckIsLink, recheckCanon, recheckParentCanon) = await Task.Run(() =>
+                {
+                    var p = ParentPath(s.Remote);
+                    var curParentCanon = p != "/" ? SftpRaw.TryCanonicalPath(c, p) : null;
+                    var hasLStat = SftpRaw.LStatSupported && s.Remote.StartsWith('/');
+                    var curIsLink = nowIsLink;
+                    if (!nowIsLink && hasLStat && TryLStatAttributes(c, s.Remote) is { IsSymbolicLink: true })
+                        curIsLink = true;
+                    string? curCanon = null;
+                    if (nowIsLink || !isRemoteMissing)
+                        curCanon = SftpRaw.TryCanonicalPath(c, s.Remote);
+                    else if (TryGetAttributes(c, s.Remote) != null)
+                        curCanon = SftpRaw.TryCanonicalPath(c, s.Remote);
+                    return (curIsLink, curCanon, curParentCanon);
+                }, timeout.Token);
+                if (!nowIsLink && recheckIsLink)
+                    throw new IOException(L.F("업로드 대상이 심볼릭 링크로 바뀌어 중단했습니다: {0}", s.Remote));
+                if (ShouldAbortCanonicalRecheck(nowIsLink, isRemoteMissing && recheckCanon == null, s.ExpectedCanon, recheckCanon, s.ExpectedParentCanon, recheckParentCanon))
+                    throw new IOException(L.F("편집 대상의 실제 경로가 바뀌어 중단했습니다: {0}", s.Remote));
+                if (nowIsLink && s.ExpectedCanon is { Length: > 0 } targetCanon)
+                {
+                    uploadPath = targetCanon;
+                    uploadNoFollow = true;
+                }
+                await UploadOneAsync(c, () => new MemoryStream(data, writable: false), uploadPath,
                     NoProgress<Renci.SshNet.UploadFileProgressReport>.Instance, timeout.Token,
-                    noFollowSymlink: !nowIsLink,
+                    noFollowSymlink: uploadNoFollow,
                     onSpecialBitsLost: bits => lostSpecial = bits);
-                var a = await Task.Run(() => c.GetAttributes(s.Remote));
+                var (a, updatedCanon, updatedParentCanon) = await Task.Run(() =>
+                {
+                    var attrs = c.GetAttributes(s.Remote);
+                    var canon = SftpRaw.TryCanonicalPath(c, s.Remote);
+                    var p = ParentPath(s.Remote);
+                    var parentCanon = p != "/" ? SftpRaw.TryCanonicalPath(c, p) : null;
+                    return (attrs, canon, parentCanon);
+                });
                 // 기준값은 잠금을 놓기 전에 바꾼다 — 그 사이 탭을 닫으면 Close 가 옛 기준으로 "서버 파일이 바뀜"이라 잘못 판단하지 않게
                 s.OpenedAsLink = nowIsLink;
                 s.RemoteMtime = a.LastWriteTimeUtc;
                 s.RemoteSize = a.Size;
+                if (updatedCanon != null) s.ExpectedCanon = updatedCanon;
+                if (updatedParentCanon != null) s.ExpectedParentCanon = updatedParentCanon;
                 s.Hash = hash;
                 return a;
             });
@@ -424,17 +595,24 @@ public partial class SftpPanel
             if (c is not { IsConnected: true })
                 return L.F("{0}\n→ 연결이 끊겨 올리지 못했습니다. ({1})", s.Remote, s.Local);
             // GetAttributes 는 취소를 모른다(응답 대기 최대 60초) — 기다리기만 멈추고, 연결은 Close 가 곧 닫는다
-            var (nowIsLink, attr) = await Task.Run(() =>
+            var (nowIsLink, attr, actualCanon, actualParentCanon) = await Task.Run(() =>
             {
                 var hasLStat = SftpRaw.LStatSupported && s.Remote.StartsWith('/');
                 var lstat = hasLStat ? TryLStatAttributes(c, s.Remote) : null;
                 var isLink = lstat is { IsSymbolicLink: true };
-                if (!s.OpenedAsLink && isLink) return (true, (SftpFileAttributes?)null);
-                if (hasLStat && lstat == null) return (false, (SftpFileAttributes?)null);
-                if (hasLStat && !isLink) return (false, lstat);
+                if (!s.OpenedAsLink && isLink) return (true, (SftpFileAttributes?)null, (string?)null, (string?)null);
+                var p = ParentPath(s.Remote);
+                var parentCanon = p != "/" ? SftpRaw.TryCanonicalPath(c, p) : null;
+                if (hasLStat && lstat == null) return (false, (SftpFileAttributes?)null, (string?)null, parentCanon);
+                if (hasLStat && !isLink)
+                {
+                    var canon = SftpRaw.TryCanonicalPath(c, s.Remote);
+                    return (false, lstat, canon, parentCanon);
+                }
                 var target = TryGetAttributes(c, s.Remote);
-                if (target is { IsSymbolicLink: true }) return (true, (SftpFileAttributes?)null);
-                return (isLink, target);
+                if (target is { IsSymbolicLink: true }) return (true, (SftpFileAttributes?)null, (string?)null, parentCanon);
+                var targetCanon = target != null ? SftpRaw.TryCanonicalPath(c, s.Remote) : null;
+                return (isLink, target, targetCanon, parentCanon);
             }).WaitAsync(ct);
             if (IsNonUploadableTarget(attr))
                 return $"{s.Remote}\n→ {(attr!.IsDirectory
@@ -447,6 +625,8 @@ public partial class SftpPanel
                 changedOnServer: attr != null && (attr.LastWriteTimeUtc != s.RemoteMtime || attr.Size != s.RemoteSize));
             if (conflict == EditConflictKind.TurnedIntoSymlink)
                 return L.F("{0}\n→ 편집 대상이 심볼릭 링크로 바뀌어 올리지 않았습니다. ({1})", s.Remote, s.Local);
+            if (ClassifyEditCanonicalState(s.ExpectedCanon, actualCanon, s.ExpectedParentCanon, actualParentCanon, remoteMissing: attr == null) == EditConflictKind.TargetPathChanged)
+                return L.F("{0}\n→ 편집 대상의 실제 경로가 바뀌어 올리지 않았습니다. ({1})", s.Remote, s.Local);
             if (conflict == EditConflictKind.BrokenSymlink)
                 return L.F("{0}\n→ 편집을 시작한 뒤 서버 파일이 사라져 올리지 않았습니다. ({1})", s.Remote, s.Local);
             if (conflict == EditConflictKind.RemoteMissing)
@@ -455,9 +635,31 @@ public partial class SftpPanel
                 return L.F("{0}\n→ 편집을 시작한 뒤 서버 파일이 바뀌어 올리지 않았습니다. ({1})", s.Remote, s.Local);
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
             timeout.CancelAfter(EditUploadTimeout(data.Length));
-            await UploadOneAsync(c, () => new MemoryStream(data, writable: false), s.Remote,
+            var uploadPath = s.Remote;
+            var uploadNoFollow = !nowIsLink;
+            var (recheckIsLink, recheckCanon, recheckParentCanon) = await Task.Run(() =>
+            {
+                var p = ParentPath(s.Remote);
+                var curParentCanon = p != "/" ? SftpRaw.TryCanonicalPath(c, p) : null;
+                var hasLStat = SftpRaw.LStatSupported && s.Remote.StartsWith('/');
+                var curIsLink = nowIsLink;
+                if (!nowIsLink && hasLStat && TryLStatAttributes(c, s.Remote) is { IsSymbolicLink: true })
+                    curIsLink = true;
+                var curCanon = SftpRaw.TryCanonicalPath(c, s.Remote);
+                return (curIsLink, curCanon, curParentCanon);
+            }).WaitAsync(timeout.Token);
+            if (!nowIsLink && recheckIsLink)
+                return L.F("{0}\n→ 편집 대상이 심볼릭 링크로 바뀌어 올리지 않았습니다. ({1})", s.Remote, s.Local);
+            if (ShouldAbortCanonicalRecheck(nowIsLink, remoteMissing: false, s.ExpectedCanon, recheckCanon, s.ExpectedParentCanon, recheckParentCanon))
+                return L.F("{0}\n→ 편집 대상의 실제 경로가 바뀌어 올리지 않았습니다. ({1})", s.Remote, s.Local);
+            if (nowIsLink && s.ExpectedCanon is { Length: > 0 } targetCanon)
+            {
+                uploadPath = targetCanon;
+                uploadNoFollow = true;
+            }
+            await UploadOneAsync(c, () => new MemoryStream(data, writable: false), uploadPath,
                 NoProgress<Renci.SshNet.UploadFileProgressReport>.Instance, timeout.Token,
-                noFollowSymlink: !nowIsLink);
+                noFollowSymlink: uploadNoFollow);
             s.Hash = hash;
             return null;
         }
@@ -592,6 +794,7 @@ public partial class SftpPanel
         ".appinstaller", ".jnlp", ".ade", ".adp", ".mda", ".mdb", ".mde", ".accde", ".ins", ".isp", ".job", ".pyc", ".pyo", ".mof",
         ".mht", ".mhtml",
         ".udl", ".printerexport", ".iqy", ".dqy", ".oqy", ".rqy", ".xla", ".xlam", ".ppa", ".ppam", ".slk", ".cdxml", ".mjs", ".cjs", ".ahk", ".au3",
+        ".deskthemepack", ".msrcincident", ".diagpkg", ".wll", ".accda", ".accdr", ".accdt", ".accdu",
     };
 
     /// <summary>%TEMP%\Nubis 폴더를 현재 사용자 + SYSTEM 전용 DACL 로 보호하고, 루트부터 leafDir 까지 모든 경로 구간이 재분석 지점이 아닌지 확인하며 생성한다</summary>

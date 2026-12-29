@@ -154,6 +154,7 @@ public class Audit8ShFix5Tests
     [InlineData("column -tn /var/log/x.log")]
     [InlineData("column -t /etc/shadow")]
     [InlineData("grep --co x /var/log/x.log")]                  // context · count · color · colour 모호
+    [InlineData("grep --inc=*.log -r x /var/log")]              // include · include-dir 모호 (BSD/macOS grep)
     [InlineData("column -t")]
     public void column_옵션과_모호한_약어는_거부(string cmd) => Assert.False(Sh(cmd), cmd);
 
@@ -165,7 +166,6 @@ public class Audit8ShFix5Tests
     [InlineData("column --table --output-separator=' ' /var/log/x.log")]
     [InlineData("cat /var/log/syslog | column -t")]
     [InlineData("grep --include=*.log -r x /var/log")]
-    [InlineData("grep --inc=*.log -r x /var/log")]
     public void column_정상(string cmd) => Assert.True(Sh(cmd), cmd);
 
     // ---- 6. pip

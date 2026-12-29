@@ -445,7 +445,7 @@ public static partial class ReadOnlyCommands
 
     private static readonly string[] GrepValueLong =
     {
-        "include", "exclude", "exclude-dir", "exclude-from", "max-count", "after-context", "before-context", "context", "regexp", "file",
+        "include", "include-dir", "exclude", "exclude-dir", "exclude-from", "max-count", "after-context", "before-context", "context", "regexp", "file",
         "directories", "devices", "label", "binary-files", "group-separator",
     };
 
@@ -468,6 +468,12 @@ public static partial class ReadOnlyCommands
                 if (LongPrefix(x, "recursive", "dereference-recursive")) recursive = true;
                 if (!isDiff)
                 {
+                    if (!hasEq)
+                    {
+                        if (LongPrefix(x, "context")) return false;
+                        var kind = ResolveLong(GrepSpec, x[2..], out _);
+                        if (kind is LongKind.Unknown or LongKind.Ambiguous) return false;
+                    }
                     if (LongPrefix(x, "directories"))
                     {
                         var val = hasEq ? x[(x.IndexOf('=') + 1)..] : At(a, i + 1);

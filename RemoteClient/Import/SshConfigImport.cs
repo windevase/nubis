@@ -155,7 +155,40 @@ public static class SshConfigImport
                 }
                 if (!allowed) return L.T("네트워크·장치 경로는 따라 읽지 않습니다.");
             }
-            var final = McpHelpers.FinalPath(full);
+            string? allowedUncRoot = null;
+            if (McpImport.IsUncLike(baseDir) && !IsNonUncDevicePrefix(baseDir))
+            {
+                try
+                {
+                    var b = Path.GetFullPath(baseDir);
+                    if (McpImport.IsUncLike(b) && !IsNonUncDevicePrefix(b)) allowedUncRoot = b;
+                }
+                catch { allowedUncRoot = null; }
+            }
+            if (!McpHelpers.TryResolveLocalLinks(full, out var resolved, out var rawTarget, allowedUncRoot))
+                return L.T("네트워크·장치 경로는 따라 읽지 않습니다.");
+            if (rawTarget != null)
+            {
+                if (IsNonUncDevicePrefix(rawTarget))
+                    return L.T("네트워크·장치 경로는 따라 읽지 않습니다.");
+                if (McpImport.IsUncLike(rawTarget))
+                {
+                    var allowed = false;
+                    if (McpImport.IsUncLike(baseDir) && !IsNonUncDevicePrefix(baseDir))
+                    {
+                        try
+                        {
+                            var rawFull = Path.GetFullPath(rawTarget);
+                            allowed = !IsNonUncDevicePrefix(rawFull) && McpImport.IsUncLike(rawFull) && IsSameOrUnder(rawFull, Path.GetFullPath(baseDir));
+                            rawTarget = rawFull;
+                        }
+                        catch { allowed = false; }
+                    }
+                    if (!allowed) return L.T("네트워크 경로로 이어지는 링크는 읽지 않습니다.");
+                }
+                else return L.T("네트워크·장치 경로는 따라 읽지 않습니다.");
+            }
+            var final = rawTarget != null ? rawTarget : McpHelpers.FinalPath(resolved);
             if (IsNonUncDevicePrefix(final))
                 return L.T("네트워크·장치 경로는 따라 읽지 않습니다.");
             if (McpImport.IsUncLike(final))
@@ -166,14 +199,14 @@ public static class SshConfigImport
                     try
                     {
                         var bFull = Path.GetFullPath(baseDir);
-                        allowed = IsSameOrUnder(final, bFull) || IsSameOrUnder(final, McpHelpers.FinalPath(bFull));
+                        allowed = IsSameOrUnder(final, bFull) || (rawTarget == null && IsSameOrUnder(final, McpHelpers.FinalPath(bFull)));
                     }
                     catch { allowed = false; }
                 }
                 if (!allowed) return L.T("네트워크 경로로 이어지는 링크는 읽지 않습니다.");
             }
         }
-        catch { }
+        catch { return L.T("네트워크·장치 경로는 따라 읽지 않습니다."); }
         return extra?.Invoke(path);
     };
 

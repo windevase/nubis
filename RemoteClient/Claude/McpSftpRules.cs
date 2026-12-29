@@ -358,15 +358,58 @@ public static class McpSftpRules
     }
 
     /// <summary>
-    /// sftp_read: 서버가 푼 실제 경로(realpath)가 요청 경로와 다르고 비밀 경로면, 그 실제 경로를 보여 주는 승인을 한 번 더 받아야 하는가.
-    /// 요청 경로를 이미 승인받았어도(요청 경로가 비밀이라 물음) 링크 너머의 실제 경로는 사용자가 못 본 것이다. 끝의 '/' 차이는 무시
+    /// sftp_read / sftp_list: 서버가 푼 실제 경로(realpath)가 요청 경로와 다르면, 그 실제 경로를 보여 주는 승인을 한 번 더 받아야 하는가.
+    /// requireAllRedirects=true (sudo 탭 · 자동 승인 꺼짐)면 모든 리다이렉트(민감 경로 여부 무관)에 승인을 요구한다.
+    /// 요청 경로가 상대 경로일 때 workingDirectory 가 있으면 결합하고, Windows OpenSSH 드라이브 경로("C:/..." · "/c:/...")와 "."/".." 를 정규화해 비교한다.
     /// </summary>
-    public static bool NeedsRealPathApproval(string requested, string? real)
+    public static bool NeedsRealPathApproval(string requested, string? real, bool requireAllRedirects = false, string? workingDirectory = null)
     {
         if (string.IsNullOrEmpty(real)) return false;
-        var a = requested.TrimEnd('/');
-        var b = real.TrimEnd('/');
-        return a != b && McpHelpers.IsSensitiveRemotePath(real);
+        var expected = NormalizeSftpComparePath(requested, workingDirectory);
+        var actual = NormalizeSftpComparePath(real);
+        if (expected == actual) return false;
+        return requireAllRedirects || McpHelpers.IsSensitiveRemotePath(real);
+    }
+
+    private static string NormalizeSftpComparePath(string path, string? workingDirectory = null)
+    {
+        static bool IsDrivePrefix(string s) => s.Length >= 2 && char.IsAsciiLetter(s[0]) && s[1] == ':' && (s.Length == 2 || s[2] == '/');
+        static bool IsSlashDrivePrefix(string s) => s.Length >= 3 && s[0] == '/' && char.IsAsciiLetter(s[1]) && s[2] == ':' && (s.Length == 3 || s[3] == '/');
+
+        var p = path.Replace('\\', '/').Trim();
+        if (p.Length == 0) return "";
+        if (IsDrivePrefix(p))
+            p = "/" + char.ToUpperInvariant(p[0]) + p[1..];
+        else if (IsSlashDrivePrefix(p))
+            p = "/" + char.ToUpperInvariant(p[1]) + p[2..];
+        else if (!p.StartsWith('/') && !string.IsNullOrWhiteSpace(workingDirectory))
+        {
+            var wd = workingDirectory.Replace('\\', '/').Trim();
+            if (IsDrivePrefix(wd)) wd = "/" + char.ToUpperInvariant(wd[0]) + wd[1..];
+            else if (IsSlashDrivePrefix(wd)) wd = "/" + char.ToUpperInvariant(wd[1]) + wd[2..];
+            if (wd.StartsWith('/'))
+                p = wd.TrimEnd('/') + "/" + p;
+        }
+
+        var abs = p.StartsWith('/');
+        var stack = new List<string>();
+        foreach (var part in p.Split('/'))
+        {
+            if (part.Length == 0 || part == ".") continue;
+            if (part == "..")
+            {
+                if (stack.Count > 0 && stack[^1] != "..")
+                {
+                    if (!(abs && stack.Count == 1 && stack[0].Length == 2 && char.IsAsciiLetter(stack[0][0]) && stack[0][1] == ':'))
+                        stack.RemoveAt(stack.Count - 1);
+                }
+                else if (!abs) stack.Add("..");
+                continue;
+            }
+            stack.Add(part);
+        }
+        var norm = (abs ? "/" : "") + string.Join("/", stack);
+        return norm.Length == 0 && abs ? "/" : norm;
     }
 
     /// <summary>sftp_upload: 로컬 폴더를 훑으며 건너뛴 항목(정션·심볼릭 링크 폴더·열 수 없는 항목) 안내 — 없으면 빈 문자열</summary>

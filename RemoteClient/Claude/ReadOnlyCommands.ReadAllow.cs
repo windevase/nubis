@@ -132,7 +132,7 @@ public static partial class ReadOnlyCommands
     private static readonly ReadSpec GrepSpec = new()
     {
         FirstIsPattern = true, ShortValue = "ABCDdmX", ShortPattern = "e", ShortPathPattern = "f", ShortRecursive = "rR", DirRecurse = true,
-        LongValue = S("after-context before-context context max-count include exclude exclude-dir directories devices label binary-files group-separator"),
+        LongValue = S("after-context before-context context max-count include include-dir exclude exclude-dir directories devices label binary-files group-separator"),
         LongPattern = S("regexp"), LongPathPattern = S("file"), LongPath = S("exclude-from"), LongRecursive = S("recursive dereference-recursive"),
         LongFlag = S("ignore-case no-ignore-case invert-match word-regexp line-regexp count files-with-matches files-without-match only-matching quiet silent " +
                      "no-messages with-filename no-filename line-number byte-offset initial-tab null null-data text basic-regexp extended-regexp fixed-strings " +
@@ -311,13 +311,21 @@ public static partial class ReadOnlyCommands
                     case LongKind.Pattern: patternByOpt = true; if (!hasEq) Next(); break;
                     case LongKind.Value2: if (!hasEq) { Next(); Next(); } break;
                     case LongKind.Value:
+                        if (sp.DirRecurse && full == "context" && !hasEq)
+                        {
+                            paths.Add(AmbiguousOptionMarker);
+                            break;
+                        }
                         val ??= Next();
                         if (sp.DirRecurse && full == "directories" && IsGrepDirectoryRecurse(val)) recursive = true;
                         break;
                     case LongKind.Recursive: recursive = true; break;
                     case LongKind.Flag: break;
                     case LongKind.Ambiguous: paths.Add(AmbiguousOptionMarker); break;
-                    default: if (val != null) paths.Add(val); break;   // 모르는 옵션의 값은 경로일 수 있다 (값 없는 모르는 옵션은 플래그로 보고 다음 낱말을 위치 인자로 검사)
+                    default:
+                        if (val != null) paths.Add(val);
+                        else if (sp.FirstIsPattern) paths.Add(AmbiguousOptionMarker);
+                        break;   // 모르는 옵션의 값은 경로일 수 있다 (FirstIsPattern 명령은 공백 구분 모르는 긴 옵션도 거부)
                 }
                 continue;
             }

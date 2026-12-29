@@ -177,7 +177,9 @@ internal static class McpK8sRules
         try { full = Path.GetFullPath(t); }
         catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { return "잘못된 경로입니다."; }
         if (McpImport.IsUncLike(full) || McpHelpers.IsDevicePathPrefix(full)) return "네트워크 경로(UNC)·장치 경로의 인증 파일은 읽지 않습니다.";
-        var final = McpHelpers.FinalPath(full);
+        if (!McpHelpers.TryResolveLocalLinks(full, out var resolved, out var rawTarget)) return "잘못된 경로입니다.";
+        if (rawTarget != null) return "네트워크 경로(UNC)·장치 경로로 이어지는 링크는 읽지 않습니다.";
+        var final = McpHelpers.FinalPath(resolved);
         if (McpImport.IsUncLike(final) || McpHelpers.IsDevicePathPrefix(final)) return "네트워크 경로(UNC)·장치 경로로 이어지는 링크는 읽지 않습니다.";
         static bool Under(string p, string dir)
         {
@@ -328,10 +330,33 @@ internal static class McpK8sRules
                (colonIdx >= 5 && t.AsSpan(colonIdx - 5, 5).Equals("https", StringComparison.OrdinalIgnoreCase) && IsSchemeBoundary(t, colonIdx - 5));
     }
 
+    private static bool HasEmbeddedUncDeviceOrFileUrl(string t)
+    {
+        static bool Sep(char c) => c is '\\' or '/';
+        for (var i = 0; i < t.Length; i++)
+        {
+            if (i + 3 < t.Length && Sep(t[i]) && t[i + 1] == '?' && t[i + 2] == '?' && Sep(t[i + 3]))
+                return true;
+            if (i + 1 < t.Length && Sep(t[i]) && Sep(t[i + 1]))
+            {
+                var isHttpSlashes = t[i] == '/' && t[i + 1] == '/' && i > 0 && t[i - 1] == ':' && IsHttpSchemeAtColon(t, i - 1);
+                if (!isHttpSlashes) return true;
+            }
+            if (i + 5 <= t.Length && t.AsSpan(i, 5).Equals("file:", StringComparison.OrdinalIgnoreCase))
+            {
+                var boundary = i == 0
+                    || !(char.IsAsciiLetterOrDigit(t[i - 1]) || t[i - 1] is '-' or '_' or '.')
+                    || (i == 2 && t[0] is '-' or '/' && char.IsAsciiLetterOrDigit(t[1]));
+                if (boundary) return true;
+            }
+        }
+        return false;
+    }
+
     private static bool HasUnsafeSegment(string seg)
     {
         var t = UnquoteToken(seg);
-        if (IsUncDeviceOrFileUrl(t)) return true;
+        if (IsUncDeviceOrFileUrl(t) || HasEmbeddedUncDeviceOrFileUrl(t)) return true;
         for (var idx = t.IndexOf(':'); idx >= 0; idx = t.IndexOf(':', idx + 1))
         {
             if ((idx == 1 && char.IsAsciiLetter(t[0]) && t.Length >= 3 && t[2] is '\\' or '/' && (t.Length < 4 || t[3] is not ('\\' or '/'))) ||
@@ -400,6 +425,18 @@ internal static class McpK8sRules
             if (IsUnsafeNonQualifiedCommandPath(e.Command) ||
                 (Kubeconfig.IsPathLikeCommand(UnquoteToken(resolvedCmd)) && !Path.IsPathFullyQualified(UnquoteToken(resolvedCmd))))
                 return L.T("exec 명령 경로를 해석할 수 없습니다. 읽지 않습니다.");
+            var unquotedCmd = UnquoteToken(resolvedCmd);
+            if (Kubeconfig.IsPathLikeCommand(unquotedCmd) && Path.IsPathFullyQualified(unquotedCmd))
+            {
+                string fullCmd;
+                try { fullCmd = Path.GetFullPath(unquotedCmd); }
+                catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+                {
+                    return L.T("exec 명령 경로를 해석할 수 없습니다. 읽지 않습니다.");
+                }
+                if (!McpHelpers.TryResolveLocalLinks(fullCmd, out _, out var cmdRawTarget) || cmdRawTarget != null)
+                    return L.T("exec 명령 경로를 해석할 수 없습니다. 읽지 않습니다.");
+            }
             foreach (var arg in e.Args)
                 if (HasUnsafeEnvValue(arg))
                     return L.F("exec 인자가 네트워크 경로(UNC)·장치 경로·file:// 입니다. 읽지 않습니다.");
@@ -429,9 +466,25 @@ internal static class McpK8sRules
                     if (HasUnsafeEnvValue(rawVal) ||
                         (key == "cmd-args" && rawVal.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Any(HasUnsafeEnvValue)))
                         return L.F("auth-provider 설정 {0} 의 값이 네트워크 경로(UNC)·장치 경로·file:// 입니다. 읽지 않습니다.", OneLine(key));
-                    if (key == "cmd-path" && (rawVal.Any(char.IsControl) || IsUnsafeNonQualifiedCommandPath(rawVal) ||
-                        (Kubeconfig.IsPathLikeCommand(UnquoteToken(rawVal)) && !Path.IsPathFullyQualified(UnquoteToken(rawVal)))))
-                        return L.T("exec 명령 경로를 해석할 수 없습니다. 읽지 않습니다.");
+                    if (key == "cmd-path")
+                    {
+                        if (rawVal.Any(char.IsControl) || IsUnsafeNonQualifiedCommandPath(rawVal))
+                            return L.T("exec 명령 경로를 해석할 수 없습니다. 읽지 않습니다.");
+                        var unquotedApCmd = UnquoteToken(rawVal);
+                        if (Kubeconfig.IsPathLikeCommand(unquotedApCmd))
+                        {
+                            if (!Path.IsPathFullyQualified(unquotedApCmd))
+                                return L.T("exec 명령 경로를 해석할 수 없습니다. 읽지 않습니다.");
+                            string fullApCmd;
+                            try { fullApCmd = Path.GetFullPath(unquotedApCmd); }
+                            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+                            {
+                                return L.T("exec 명령 경로를 해석할 수 없습니다. 읽지 않습니다.");
+                            }
+                            if (!McpHelpers.TryResolveLocalLinks(fullApCmd, out _, out var apRawTarget) || apRawTarget != null)
+                                return L.T("exec 명령 경로를 해석할 수 없습니다. 읽지 않습니다.");
+                        }
+                    }
                 }
             }
             if (ap.Config.Count > 0)

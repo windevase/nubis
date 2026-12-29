@@ -293,6 +293,11 @@ public partial class MainWindow
         if (preApproved)
             await ApproveRemoteRead("sftp_list", t, what, sensitive);
 
+        static string? SafeWorkDir(Renci.SshNet.SftpClient sftp)
+        {
+            try { return sftp.WorkingDirectory; }
+            catch { return null; }
+        }
         (string dir, string real, string? output) result;
         try
         {
@@ -300,7 +305,9 @@ public partial class MainWindow
             {
                 var d = path.Length > 0 ? path : c.WorkingDirectory;
                 var r = c.Get(d).FullName;
-                if (McpSftpRules.NeedsRealPathApproval(d, r))
+                if (McpSftpRules.NeedsRealPathApproval(d, r,
+                    requireAllRedirects: t.Elevated || !SettingsStore.Current.AutoApproveReadOnly,
+                    workingDirectory: SafeWorkDir(c)))
                     return (d, r, (string?)null);
                 var listDir = r.Length > 0 ? r : d;
                 var items = c.ListDirectory(listDir).Where(f => f.Name is not "." and not "..")
@@ -332,7 +339,7 @@ public partial class MainWindow
         {
             var d2 = path.Length > 0 ? path : c.WorkingDirectory;
             var r2 = c.Get(d2).FullName;
-            if (r2 != real && McpSftpRules.NeedsRealPathApproval(d2, r2))
+            if (r2 != real)
                 throw new McpToolException("승인을 기다리는 동안 원격 폴더의 실제 경로가 바뀌어 목록을 읽지 않았습니다.");
             var listDir = r2.Length > 0 ? r2 : d2;
             var items = c.ListDirectory(listDir).Where(f => f.Name is not "." and not "..")
@@ -388,6 +395,11 @@ public partial class MainWindow
         if (preApproved)
             await ApproveRemoteRead("sftp_read", t, what, sensitive);
 
+        static string? SafeWorkDir(Renci.SshNet.SftpClient sftp)
+        {
+            try { return sftp.WorkingDirectory; }
+            catch { return null; }
+        }
         (string real, string? output) result;
         try
         {
@@ -397,7 +409,9 @@ public partial class MainWindow
                 // 요청 경로가 비밀 경로라 이미 물었어도 링크 너머의 실제 경로는 사용자가 못 본 것이므로, 실제 경로가 다르고 비밀 경로면
                 // 채널을 닫은 뒤 실제 경로를 보여 주는 승인을 한 번 더 받는다 (거부하면 읽지 않음).
                 var r = c.Get(path).FullName;
-                if (McpSftpRules.NeedsRealPathApproval(path, r))
+                if (McpSftpRules.NeedsRealPathApproval(path, r,
+                    requireAllRedirects: t.Elevated || !SettingsStore.Current.AutoApproveReadOnly,
+                    workingDirectory: SafeWorkDir(c)))
                     return (r, (string?)null);
                 var readPath = r.Length > 0 ? r : path;
                 return (r, ReadRemoteText(c, h, path, readPath, max, tail));
@@ -423,7 +437,7 @@ public partial class MainWindow
         return await WithSftp(t, c =>
         {
             var r2 = c.Get(path).FullName;
-            if (r2 != real && McpSftpRules.NeedsRealPathApproval(path, r2))
+            if (r2 != real)
                 throw new McpToolException("승인을 기다리는 동안 원격 파일의 실제 경로가 바뀌어 읽지 않았습니다.");
             var readPath = r2.Length > 0 ? r2 : path;
             return ReadRemoteText(c, h, path, readPath, max, tail);

@@ -21,7 +21,7 @@ public sealed partial class SshSessionView
 
         var screen = await _term.ReadPromptScreenAsync(8);
         var onCursor = TerminalCwd.CursorLineHasText(screen);
-        var promptUser = onCursor ? TerminalCwd.PromptUser(screen) : null;
+        var promptUser = onCursor && !_osc7ForeignHost ? TerminalCwd.PromptUser(screen) : null;
         lines.Add($"로그인 계정: {_authUser ?? _host.Username}");
         if (promptUser != null && promptUser != _authUser) lines.Add($"현재 셸 사용자: {promptUser} (sudo su - 등으로 전환됨)");
 
@@ -30,6 +30,7 @@ public sealed partial class SshSessionView
         string? cwd;
         string how;
         if (_lastCwd != null) { cwd = _lastCwd; how = "셸이 알려준 값 (OSC 7)"; }
+        else if (_osc7ForeignHost) { cwd = null; how = ""; }
         else
         {
             cwd = (onCursor ? TerminalCwd.Resolve(screen, home ?? "~", _promptCwd ?? home) : null) ?? _promptCwd;

@@ -39,14 +39,14 @@ public partial class SftpPanel
 
     private void OnDragOver(object sender, DragEventArgs e)
     {
-        var ok = !_busy && _cwd.Length > 0 && e.Data.GetDataPresent(DataFormats.FileDrop) && !IsOwnDrag(e.Data);
+        var ok = !IsTransferBusy && _cwd.Length > 0 && e.Data.GetDataPresent(DataFormats.FileDrop) && !IsOwnDrag(e.Data);
         e.Effects = ok ? DragDropEffects.Copy : DragDropEffects.None;
         if (ok)
         {
             DropHintText.Text = L.F("{0} 에 업로드", DropTarget(e));
             DropHint.Visibility = Visibility.Visible;
         }
-        else if (_busy && e.Data.GetDataPresent(DataFormats.FileDrop))
+        else if (IsTransferBusy && e.Data.GetDataPresent(DataFormats.FileDrop))
         {
             DropHintText.Text = L.T("다른 전송이 진행 중입니다. 끝난 뒤 다시 놓아 주세요.");
             DropHint.Visibility = Visibility.Visible;
@@ -60,7 +60,7 @@ public partial class SftpPanel
     private async void OnDrop(object sender, DragEventArgs e)
     {
         DropHint.Visibility = Visibility.Collapsed;
-        if (_busy) { ShowBusyHint(); return; }
+        if (IsTransferBusy) { ShowBusyHint(); return; }
         if (_cwd.Length == 0 || IsOwnDrag(e.Data)) return;
         var target = DropTarget(e);
         // 다른 SFTP 패널에서 끌어온 경우 여기서 GetData 가 원본 서버에서 임시 폴더로 받아 온다 (서버 간 복사)
@@ -76,17 +76,18 @@ public partial class SftpPanel
 
     private async void OnUploadClick(object sender, RoutedEventArgs e)
     {
-        if (_busy) { ShowBusyHint(); return; }   // 파일을 다 고른 뒤에 말없이 무시되지 않게
+        if (IsTransferBusy) { ShowBusyHint(); return; }   // 파일을 다 고른 뒤에 말없이 무시되지 않게
         if (_cwd.Length == 0) return;   // 아직 목록을 못 열었음 — 파일을 다 고른 뒤 말없이 무시되지 않게 창을 띄우지 않는다
         var dlg = new Microsoft.Win32.OpenFileDialog { Multiselect = true, Title = L.F("{0} 에 업로드할 파일", _cwd) };
         if (dlg.ShowDialog(Window.GetWindow(this)) != true) return;
-        if (_busy) { ShowBusyHint(); return; }   // 고르는 사이 다른 전송이 시작됨
+        if (_closed) return;
+        if (IsTransferBusy) { ShowBusyHint(); return; }   // 고르는 사이 다른 전송이 시작됨
         await UploadAsync(dlg.FileNames, _cwd);
     }
 
     private async Task UploadAsync(string[] localPaths, string target)
     {
-        if (_busy || target.Length == 0) return;
+        if (IsTransferBusy || target.Length == 0) return;
         await RunTrackedTransferAsync(async () =>
         {
         // 준비(폴더 훑기·서버에 같은 이름이 있는지 확인)도 오래 걸릴 수 있어 처음부터 전송 중으로 표시한다 —
@@ -312,10 +313,12 @@ public partial class SftpPanel
     {
         var items = Selected();
         if (items.Count == 0) return;
-        if (_busy) { ShowBusyHint(); return; }
+        if (IsTransferBusy) { ShowBusyHint(); return; }
         var downloads = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
         var dlg = new Microsoft.Win32.OpenFolderDialog { Title = L.T("다운로드할 폴더 선택"), InitialDirectory = downloads };
         if (dlg.ShowDialog(Window.GetWindow(this)) != true) return;
+        if (_closed) return;
+        if (IsTransferBusy) { ShowBusyHint(); return; }
         await DownloadAsync(items, dlg.FolderName, openWhenDone: false);
     }
 
@@ -336,10 +339,12 @@ public partial class SftpPanel
     /// <summary>임시 폴더로 받아 기본 프로그램으로 열기 (로그·설정 파일 확인용)</summary>
     private async Task OpenFileAsync(SftpItem item)
     {
+        if (IsTransferBusy) { ShowBusyHint(); return; }
         if (item.Size > 200L * 1024 * 1024 &&
             Dialog.Show(Window.GetWindow(this)!, L.F("{0} 파일입니다. 받아서 열까요?", HumanSize(item.Size)), L.T("열기"),
                 MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
-        if (_busy) { ShowBusyHint(); return; }
+        if (_closed) return;
+        if (IsTransferBusy) { ShowBusyHint(); return; }
         string dir;
         try
         {
@@ -356,7 +361,7 @@ public partial class SftpPanel
 
     private async Task DownloadAsync(List<SftpItem> items, string localDir, bool openWhenDone)
     {
-        if (_busy) return;
+        if (IsTransferBusy) return;
         // 선택한 항목끼리(대소문자만 다른 이름·a:b 와 a_b) 또는 이미 있는 파일과 겹치면 "이름 (1)" — 조용히 덮어쓰지 않게
         var targets = UniqueTargets(items.Select(i => (i.Name, i.IsDir)), localDir, p => File.Exists(p) || Directory.Exists(p));
         var plan = items.Zip(targets, (i, t) => (i, t)).ToList();
@@ -383,7 +388,7 @@ public partial class SftpPanel
     /// </summary>
     private Task<List<string>?> DownloadCoreAsync(List<(SftpItem Item, string Local)> plan, string localDir, string destLabel)
     {
-        if (_busy) return Task.FromResult<List<string>?>(null);
+        if (IsTransferBusy) return Task.FromResult<List<string>?>(null);
         return RunTrackedTransferAsync<List<string>?>(async () =>
         {
         // 연결을 기다리기 전에 전송 중으로 표시 — 그 사이 다른 전송이 끼어들어 서로의 상태(_busy·_cts)를 지우지 않게

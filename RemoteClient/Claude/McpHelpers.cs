@@ -580,8 +580,20 @@ public static class McpHelpers
         catch { return "잘못된 경로입니다."; }
         if (IsLocalOrAdminUnc(full))
             return "이 PC 를 가리키는 네트워크 경로나 관리 공유($)는 업로드할 수 없습니다. 드라이브 경로(C:\\...)를 쓰세요.";
+        var resolved = full;
+        if (!McpImport.IsUncLike(full))
+        {
+            if (!TryResolveLocalLinks(full, out resolved, out var rawTarget))
+                return "잘못된 경로입니다.";
+            if (rawTarget != null)
+            {
+                if (IsLocalOrAdminUnc(rawTarget))
+                    return "이 PC 를 가리키는 네트워크 경로나 관리 공유($)로 이어지는 링크는 업로드할 수 없습니다.";
+                return "장치 경로는 업로드할 수 없습니다. 드라이브 경로(C:\\...)나 일반 네트워크 공유 경로를 쓰세요.";
+            }
+        }
         // 실제 경로: 8.3 짧은 이름(ABCDEF~1)·심볼릭 링크·정션을 풀어 최종 경로로 비교한다. 파일이 없으면 GetFullPath 값
-        var final = FinalPath(full);
+        var final = FinalPath(resolved);
         if (IsLocalOrAdminUnc(final))
             return "이 PC 를 가리키는 네트워크 경로나 관리 공유($)로 이어지는 링크는 업로드할 수 없습니다.";
         if (PathIsUnderAny(full, final, dataDir)) return "Nubis 데이터 폴더(계정·Vault·설정)의 파일은 업로드할 수 없습니다.";
@@ -641,6 +653,330 @@ public static class McpHelpers
             }
         }
         catch { return true; }   // 판단할 수 없으면 막는다
+        return false;
+    }
+
+    private const uint FSCTL_GET_REPARSE_POINT = 0x000900A8;
+    private const uint IO_REPARSE_TAG_MOUNT_POINT = 0xA0000003;
+    private const uint IO_REPARSE_TAG_SYMLINK = 0xA000000C;
+    private const uint FILE_FLAG_BACKUP_SEMANTICS = 0x02000000;
+    private const uint FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000;
+    private const uint OPEN_EXISTING = 3;
+    private const uint FILE_SHARE_ALL = 7;
+    private const int ERROR_NOT_A_REPARSE_POINT = 4390;
+    private const int MAXIMUM_REPARSE_DATA_BUFFER_SIZE = 16 * 1024;
+
+    /// <summary>
+    /// FSCTL_GET_REPARSE_POINT 로 읽은 REPARSE_DATA_BUFFER 에서 SubstituteName 원문을 꺼낸다 (\??\ 접두어를 보존).
+    /// 정션(0xA0000003)·심볼릭 링크(0xA000000C)가 아닌 리파스 포인트(OneDrive 클라우드·WOF 등)는 target = null 로 성공(true) 반환.
+    /// 버퍼가 잘렸거나 오프셋·길이가 범위를 벗어나거나 홀수 바이트 길이이면 fail-closed(false).
+    /// </summary>
+    internal static bool TryParseReparseTarget(ReadOnlySpan<byte> buf, out string? target, out bool isRelative)
+    {
+        target = null;
+        isRelative = false;
+        if (buf.Length < 8) return false;
+        var tag = System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(buf[..4]);
+        var dataLen = System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(buf.Slice(4, 2));
+        if (8 + dataLen > buf.Length) return false;
+
+        if (tag == IO_REPARSE_TAG_MOUNT_POINT)
+        {
+            if (buf.Length < 16 || dataLen < 8) return false;
+            var subOffset = System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(buf.Slice(8, 2));
+            var subLen = System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(buf.Slice(10, 2));
+            if ((subOffset & 1) != 0 || (subLen & 1) != 0 || subLen == 0) return false;
+            if (8 + subOffset + subLen > dataLen || 16 + subOffset + subLen > buf.Length) return false;
+            target = System.Text.Encoding.Unicode.GetString(buf.Slice(16 + subOffset, subLen));
+            isRelative = false;
+            return true;
+        }
+        if (tag == IO_REPARSE_TAG_SYMLINK)
+        {
+            if (buf.Length < 20 || dataLen < 12) return false;
+            var subOffset = System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(buf.Slice(8, 2));
+            var subLen = System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(buf.Slice(10, 2));
+            var flags = System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(buf.Slice(16, 4));
+            if ((subOffset & 1) != 0 || (subLen & 1) != 0 || subLen == 0) return false;
+            if (12 + subOffset + subLen > dataLen || 20 + subOffset + subLen > buf.Length) return false;
+            target = System.Text.Encoding.Unicode.GetString(buf.Slice(20 + subOffset, subLen));
+            isRelative = (flags & 1) != 0;
+            return true;
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// 있는 경로의 앞부분부터(루트 → 대상) 리파스 포인트(심볼릭 링크·정션) 메타데이터만 FSCTL_GET_REPARSE_POINT 로 읽어(\??\ 보존 — 링크 대상이나 네트워크에 닿지 않음)
+    /// UNC·장치 경로·\??\Volume{GUID}\·\??\GLOBALROOT\ 대상을 FinalPath/File.Exists 이전에 잡아낸다. 최대 32단계까지 따라가고, 알 수 없는 I/O 오류나 순환·드라이브 상대 대상은 fail-closed(false).
+    /// allowedUncRoot 가 비어 있지 않은 비장치 UNC 루트이면 그 아래의 UNC 경로는 바로 중단하지 않고 세그먼트별 리파스 포인트를 검사하되, 루트 밖으로 나가거나 장치 경로로 바뀌면 차단한다.
+    /// </summary>
+    internal static bool TryResolveLocalLinks(string fullPath, out string resolvedPath, out string? rawUncOrDeviceTarget, string? allowedUncRoot = null)
+    {
+        static bool IsUncOrDeviceTarget(string p) =>
+            McpImport.IsUncLike(p)
+            || IsDevicePathPrefix(p)
+            || p.StartsWith(@"\??\", StringComparison.Ordinal)
+            || p.StartsWith("/??/", StringComparison.Ordinal);
+
+        static string AppendTail(string target, string tail)
+        {
+            if (tail.Length == 0) return target;
+            var sep = target.Contains('/') && !target.Contains('\\') ? '/' : '\\';
+            return target.TrimEnd('\\', '/') + sep + tail.TrimStart('\\', '/');
+        }
+
+        static bool IsDriveRelative(string p) =>
+            p.Length >= 2 && char.IsAsciiLetter(p[0]) && p[1] == ':' && (p.Length == 2 || p[2] is not ('\\' or '/'));
+
+        static bool IsSameOrUnderPath(string candidate, string root)
+        {
+            var c = candidate.TrimEnd('\\', '/').Replace('/', '\\');
+            var r = root.TrimEnd('\\', '/').Replace('/', '\\');
+            return r.Length > 0 && (c.Equals(r, StringComparison.OrdinalIgnoreCase)
+                || c.StartsWith(r + '\\', StringComparison.OrdinalIgnoreCase));
+        }
+
+        static bool IsUnreachableNetError(IOException ex) =>
+            (ex.HResult & 0xFFFF) is 53 /* ERROR_BAD_NETPATH */ or 59 /* ERROR_UNEXP_NET_ERR */
+                or 64 /* ERROR_NETNAME_DELETED */ or 67 /* ERROR_BAD_NET_NAME */
+                or 1231 /* ERROR_NETWORK_UNREACHABLE */ or 1232 /* ERROR_HOST_UNREACHABLE */;
+
+        resolvedPath = fullPath;
+        rawUncOrDeviceTarget = null;
+        if (string.IsNullOrWhiteSpace(fullPath)) return false;
+
+        var allowUncRoot = !string.IsNullOrWhiteSpace(allowedUncRoot)
+            && !IsDevicePathPrefix(allowedUncRoot)
+            && McpImport.IsUncLike(allowedUncRoot)
+            ? allowedUncRoot
+            : null;
+        var startUnderAllowedUnc = allowUncRoot != null
+            && !IsDevicePathPrefix(fullPath)
+            && McpImport.IsUncLike(fullPath)
+            && IsSameOrUnderPath(fullPath, allowUncRoot);
+
+        if (!startUnderAllowedUnc && IsUncOrDeviceTarget(fullPath))
+        {
+            rawUncOrDeviceTarget = fullPath;
+            return true;
+        }
+
+        var curPath = fullPath;
+        for (var hops = 0; hops < 32; hops++)
+        {
+            string? root;
+            try { root = Path.GetPathRoot(curPath); }
+            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { return false; }
+            if (string.IsNullOrEmpty(root)) return false;
+
+            var rest = curPath[root.Length..];
+            var segs = rest.Split(['\\', '/'], StringSplitOptions.RemoveEmptyEntries);
+            var cur = root;
+            var followed = false;
+
+            for (var i = 0; i < segs.Length; i++)
+            {
+                if (segs[i].IndexOfAny(['*', '?']) >= 0) break;
+                cur = Path.Combine(cur, segs[i]);
+                FileAttributes attr;
+                try
+                {
+                    attr = File.GetAttributes(cur);
+                }
+                catch (FileNotFoundException)
+                {
+                    break;
+                }
+                catch (DirectoryNotFoundException)
+                {
+                    break;
+                }
+                catch (IOException ex) when (allowUncRoot != null && IsUnreachableNetError(ex))
+                {
+                    break;
+                }
+                catch
+                {
+                    return false;
+                }
+
+                if ((attr & FileAttributes.ReparsePoint) == 0) continue;
+
+                string? target;
+                bool isRelative;
+                using (var h = CreateFileW(cur, 0, FILE_SHARE_ALL, IntPtr.Zero, OPEN_EXISTING,
+                    FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, IntPtr.Zero))
+                {
+                    if (h.IsInvalid)
+                    {
+                        var err = System.Runtime.InteropServices.Marshal.GetLastWin32Error();
+                        if (err is 2 /* ERROR_FILE_NOT_FOUND */ or 3 /* ERROR_PATH_NOT_FOUND */) break;
+                        return false;
+                    }
+                    var buf = new byte[MAXIMUM_REPARSE_DATA_BUFFER_SIZE];
+                    if (!DeviceIoControl(h, FSCTL_GET_REPARSE_POINT, IntPtr.Zero, 0, buf, (uint)buf.Length, out var returned, IntPtr.Zero))
+                    {
+                        var err = System.Runtime.InteropServices.Marshal.GetLastWin32Error();
+                        if (err == ERROR_NOT_A_REPARSE_POINT) continue;
+                        return false;
+                    }
+                    if (!TryParseReparseTarget(buf.AsSpan(0, (int)returned), out target, out isRelative))
+                        return false;
+                }
+
+                if (target == null) continue;
+                var tail = i + 1 < segs.Length ? string.Join(Path.DirectorySeparatorChar, segs[(i + 1)..]) : "";
+
+                if (!isRelative)
+                {
+                    string? localTarget = null;
+                    if (target.StartsWith(@"\??\", StringComparison.Ordinal))
+                    {
+                        var afterPrefix = target[4..];
+                        if (afterPrefix.Length >= 2 && char.IsAsciiLetter(afterPrefix[0]) && afterPrefix[1] == ':')
+                        {
+                            if (afterPrefix.Length == 2) localTarget = afterPrefix + @"\";
+                            else if (afterPrefix[2] is '\\' or '/') localTarget = afterPrefix;
+                            else return false; // \??\X:foo (드라이브 상대)
+                        }
+                        else
+                        {
+                            var normalized = target.StartsWith(@"\??\UNC\", StringComparison.OrdinalIgnoreCase)
+                                ? @"\\" + target[8..]
+                                : target;
+                            var rawTarget = AppendTail(normalized, tail);
+                            if (McpImport.IsUncLike(rawTarget) && !IsDevicePathPrefix(rawTarget))
+                            {
+                                string normUnc;
+                                try { normUnc = Path.GetFullPath(rawTarget); }
+                                catch { return false; }
+                                if (allowUncRoot != null && !IsDevicePathPrefix(normUnc) && McpImport.IsUncLike(normUnc) && IsSameOrUnderPath(normUnc, allowUncRoot))
+                                {
+                                    curPath = normUnc;
+                                    followed = true;
+                                    break;
+                                }
+                                rawTarget = normUnc;
+                            }
+                            rawUncOrDeviceTarget = rawTarget;
+                            resolvedPath = fullPath;
+                            return true;
+                        }
+                    }
+                    else if (target.Length >= 3 && char.IsAsciiLetter(target[0]) && target[1] == ':' && target[2] is '\\' or '/')
+                    {
+                        localTarget = target;
+                    }
+                    else
+                    {
+                        var rawTarget = AppendTail(target, tail);
+                        if (McpImport.IsUncLike(rawTarget) && !IsDevicePathPrefix(rawTarget))
+                        {
+                            string normUnc;
+                            try { normUnc = Path.GetFullPath(rawTarget); }
+                            catch { return false; }
+                            if (allowUncRoot != null && !IsDevicePathPrefix(normUnc) && McpImport.IsUncLike(normUnc) && IsSameOrUnderPath(normUnc, allowUncRoot))
+                            {
+                                curPath = normUnc;
+                                followed = true;
+                                break;
+                            }
+                            rawTarget = normUnc;
+                        }
+                        rawUncOrDeviceTarget = rawTarget;
+                        resolvedPath = fullPath;
+                        return true;
+                    }
+
+                    string nextLocal;
+                    try
+                    {
+                        nextLocal = AppendTail(localTarget, tail);
+                        nextLocal = Path.GetFullPath(nextLocal);
+                    }
+                    catch { return false; }
+                    if (allowUncRoot != null && !IsSameOrUnderPath(nextLocal, allowUncRoot))
+                    {
+                        rawUncOrDeviceTarget = nextLocal;
+                        resolvedPath = fullPath;
+                        return true;
+                    }
+                    curPath = nextLocal;
+                    followed = true;
+                    break;
+                }
+
+                if (IsUncOrDeviceTarget(target))
+                {
+                    var rawTarget = AppendTail(target, tail);
+                    if (McpImport.IsUncLike(rawTarget) && !IsDevicePathPrefix(rawTarget))
+                    {
+                        try { rawTarget = Path.GetFullPath(rawTarget); }
+                        catch { return false; }
+                    }
+                    rawUncOrDeviceTarget = rawTarget;
+                    resolvedPath = fullPath;
+                    return true;
+                }
+                if (IsDriveRelative(target))
+                    return false;
+
+                string next;
+                try
+                {
+                    var parent = Path.GetDirectoryName(cur) ?? root;
+                    next = Path.GetFullPath(target, parent);
+                    if (tail.Length > 0) next = AppendTail(next, tail);
+                    if (IsUncOrDeviceTarget(next))
+                    {
+                        if (McpImport.IsUncLike(next) && !IsDevicePathPrefix(next))
+                        {
+                            var normUnc = Path.GetFullPath(next);
+                            if (allowUncRoot != null && !IsDevicePathPrefix(normUnc) && McpImport.IsUncLike(normUnc) && IsSameOrUnderPath(normUnc, allowUncRoot))
+                            {
+                                curPath = normUnc;
+                                followed = true;
+                                break;
+                            }
+                            next = normUnc;
+                        }
+                        rawUncOrDeviceTarget = next;
+                        resolvedPath = fullPath;
+                        return true;
+                    }
+                    next = Path.GetFullPath(next);
+                }
+                catch
+                {
+                    return false;
+                }
+                if (IsUncOrDeviceTarget(next))
+                {
+                    if (allowUncRoot == null || IsDevicePathPrefix(next) || !McpImport.IsUncLike(next) || !IsSameOrUnderPath(next, allowUncRoot))
+                    {
+                        rawUncOrDeviceTarget = next;
+                        resolvedPath = fullPath;
+                        return true;
+                    }
+                }
+                if (allowUncRoot != null && !IsSameOrUnderPath(next, allowUncRoot))
+                {
+                    rawUncOrDeviceTarget = next;
+                    resolvedPath = fullPath;
+                    return true;
+                }
+                curPath = next;
+                followed = true;
+                break;
+            }
+
+            if (!followed)
+            {
+                resolvedPath = curPath;
+                return true;
+            }
+        }
         return false;
     }
 
@@ -772,6 +1108,11 @@ public static class McpHelpers
     [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)]
     private static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFileW(string fileName, uint desiredAccess, uint shareMode,
         IntPtr securityAttributes, uint creationDisposition, uint flagsAndAttributes, IntPtr templateFile);
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
+    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+    private static extern bool DeviceIoControl(Microsoft.Win32.SafeHandles.SafeFileHandle device, uint ioControlCode,
+        IntPtr inBuffer, uint inBufferSize, byte[] outBuffer, uint outBufferSize, out uint bytesReturned, IntPtr overlapped);
 
     [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)]
     private static extern uint GetFinalPathNameByHandleW(Microsoft.Win32.SafeHandles.SafeFileHandle file, System.Text.StringBuilder path,
