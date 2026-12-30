@@ -331,8 +331,12 @@ public static class McpHelpers
     public static bool HasInvisibleChars(string text)
     {
         for (var i = 0; i < text.Length; i++)
-            if (text[i] < 0x20 || text[i] is >= '\x7f' and <= '\x9f' || IsInvisibleFormatChar(text, i))
+        {
+            var c = text[i];
+            if (c is >= ' ' and <= '~') continue;
+            if (c < 0x20 || c is >= '\x7f' and <= '\x9f' || IsInvisibleFormatChar(text, i))
                 return true;
+        }
         return false;
     }
 

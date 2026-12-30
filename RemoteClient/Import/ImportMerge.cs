@@ -151,43 +151,52 @@ public sealed record ImportPlanResult(ImportPlan Plan, IReadOnlyList<ImportRow> 
 public static partial class ImportMerge
 {
     /// <summary>ImportedHost 를 새 HostEntry 로 (주소·포트 검사는 하지 않음 — Plan 이 한다)</summary>
-    public static HostEntry ToHostEntry(ImportedHost h, ImportDefaults d)
+    public static HostEntry ToHostEntry(ImportedHost h, ImportDefaults d) => ToHostEntry(h, d, null);
+
+    private static HostEntry ToHostEntry(ImportedHost h, ImportDefaults d, Dictionary<string, (string Cleaned, bool HasInvisible)>? cleanCache)
     {
         var proto = InferProtocol(h);
         var (address, addrPort) = SplitHostPort(h.Address);
         // 모든 파서의 공통 출구 — 이름·그룹·사용자명·OS·게이트웨이의 제어·양방향 문자는 여기서 지운다
         // (승인 창·감사 로그·목록에서 줄을 속이거나 글자 순서를 뒤집지 못하게)
-        var name = CleanText(h.Name).Trim();
+        var name = CleanTextCached(h.Name, cleanCache).Cleaned.Trim();
         var vault = proto == Protocol.Rdp ? d.RdpVaultId : d.SshVaultId;
+        var cleanGroup = CleanTextCached(h.Group, cleanCache).Cleaned;
         return new HostEntry
         {
             Label = name.Length > 0 ? name : address,
             Address = address,
             Protocol = proto,
             Port = h.Port ?? addrPort ?? (proto == Protocol.Rdp ? d.RdpPort : d.SshPort),
-            Group = ResolveGroup(CleanText(h.Group), d),
+            Group = ResolveGroupCleaned(cleanGroup, d, cleanCache),
             // Vault 를 지정하면 계정은 Vault 가 정한다 (호스트에 따로 적지 않음)
-            Username = vault == null ? CleanText(h.Username).Trim() : "",
+            Username = vault == null ? CleanTextCached(h.Username, cleanCache).Cleaned.Trim() : "",
             VaultId = vault,
-            Os = string.IsNullOrWhiteSpace(h.Os) ? null : CleanText(h.Os).Trim(),
+            Os = string.IsNullOrWhiteSpace(h.Os) ? null : CleanTextCached(h.Os, cleanCache).Cleaned.Trim(),
             // RDP 전용 값은 RDP 호스트에만 (호스트 편집기 · MCP 와 같은 규칙)
-            RdpGateway = proto == Protocol.Rdp && !string.IsNullOrWhiteSpace(h.RdpGateway) ? CleanText(h.RdpGateway).Trim() : null,
+            RdpGateway = proto == Protocol.Rdp && !string.IsNullOrWhiteSpace(h.RdpGateway) ? CleanTextCached(h.RdpGateway, cleanCache).Cleaned.Trim() : null,
             RdpDisableNla = proto == Protocol.Rdp && h.RdpDisableNla,
         };
     }
 
-    /// <summary>이름·그룹·사용자명·메모 등 사람이 읽는 메타데이터 필드 최대 길이</summary>
-    public const int MaxMetadataLength = 1024;
-
-    /// <summary>
-    /// 이름·그룹·사용자명처럼 사람이 읽는 값에서 제어 문자(줄바꿈·탭 등)는 공백으로, 보이지 않는 서식·양방향 문자는 지운다.
-    /// 길이는 <see cref="MaxMetadataLength"/> 자로 제한한다. 아무것도 걸리지 않으면 같은 문자열을 그대로 돌려준다 (수천 줄 가져오기에서 할당을 피함)
-    /// </summary>
-    public static string CleanText(string? s)
+    private static (string Cleaned, bool HasInvisible) CleanTextCached(string? s, Dictionary<string, (string Cleaned, bool HasInvisible)>? cache)
     {
-        if (string.IsNullOrEmpty(s)) return "";
-        if (s.Length > MaxMetadataLength) s = s.Substring(0, MaxMetadataLength);
-        if (!McpHelpers.HasInvisibleChars(s)) return s;
+        if (string.IsNullOrEmpty(s)) return ("", false);
+        if (cache != null && cache.TryGetValue(s, out var hit)) return hit;
+        var capped = s.Length > MaxMetadataLength ? s.Substring(0, MaxMetadataLength) : s;
+        var hasInv = McpHelpers.HasInvisibleChars(capped);
+        var cleaned = hasInv ? StripInvisible(capped) : capped;
+        var res = (cleaned, hasInv);
+        if (cache != null)
+        {
+            if (cache.Count >= 4096) cache.Clear();
+            cache[s] = res;
+        }
+        return res;
+    }
+
+    private static string StripInvisible(string s)
+    {
         var sb = new System.Text.StringBuilder(s.Length);
         for (var i = 0; i < s.Length; i++)
         {
@@ -200,6 +209,15 @@ public static partial class ImportMerge
         }
         return sb.ToString().Trim();
     }
+
+    /// <summary>이름·그룹·사용자명·메모 등 사람이 읽는 메타데이터 필드 최대 길이</summary>
+    public const int MaxMetadataLength = 1024;
+
+    /// <summary>
+    /// 이름·그룹·사용자명처럼 사람이 읽는 값에서 제어 문자(줄바꿈·탭 등)는 공백으로, 보이지 않는 서식·양방향 문자는 지운다.
+    /// 길이는 <see cref="MaxMetadataLength"/> 자로 제한한다. 아무것도 걸리지 않으면 같은 문자열을 그대로 돌려준다 (수천 줄 가져오기에서 할당을 피함)
+    /// </summary>
+    public static string CleanText(string? s) => CleanTextCached(s, null).Cleaned;
 
     private static string CapMetadata(string? s) =>
         string.IsNullOrEmpty(s) ? "" : s.Length > MaxMetadataLength ? s.Substring(0, MaxMetadataLength) : s;
@@ -242,11 +260,14 @@ public static partial class ImportMerge
     }
 
     /// <summary>그룹: "모두 이 그룹으로" 가 우선, 아니면 "앞에 붙일 이름 / 가져온 그룹"</summary>
-    public static string ResolveGroup(string? group, ImportDefaults d)
+    public static string ResolveGroup(string? group, ImportDefaults d) =>
+        ResolveGroupCleaned(CleanText(group), d, null);
+
+    private static string ResolveGroupCleaned(string cleanGroup, ImportDefaults d, Dictionary<string, (string Cleaned, bool HasInvisible)>? cleanCache)
     {
-        if (d.GroupOverride != null) return CleanText(d.GroupOverride).Trim();
-        var p = CleanText(d.GroupPrefix).Trim();
-        var g = CleanText(group).Trim();
+        if (d.GroupOverride != null) return CleanTextCached(d.GroupOverride, cleanCache).Cleaned.Trim();
+        var p = CleanTextCached(d.GroupPrefix, cleanCache).Cleaned.Trim();
+        var g = cleanGroup.Trim();
         if (p.Length > 0 && g.Length > 0) return $"{p} / {g}";
         return p.Length > 0 ? p : g;
     }
@@ -270,6 +291,7 @@ public static partial class ImportMerge
             : (h.Port is < 1 or > 65535) ? L.T("포트는 1~65535 사이여야 합니다.")
             : null;
 
+        var cleanCache = new Dictionary<string, (string Cleaned, bool HasInvisible)>(ReferenceEqualityComparer.Instance);
         // 점프 서버를 찾을 수 있는지 미리 보기 위한 이름·주소 (가져온 것 + 기존 SSH 호스트)
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var addrs = new JumpAddressSet();
@@ -285,7 +307,7 @@ public static partial class ImportMerge
             if (ValidateHostAddress(h, Protocol.Ssh, rawJumpTrimmed, ha) != null) continue;
             var pp = h.Port ?? hp ?? d.SshPort;
             if (!jumpSeen.Add(Key(Protocol.Ssh, ha, pp))) continue;
-            var cleanName = CleanText(h.Name).Trim();
+            var cleanName = CleanTextCached(h.Name, cleanCache).Cleaned.Trim();
             if (cleanName.Length > 0) { names.Add(cleanName); importedJump.TryAdd("n:" + cleanName, h); }
             addrs.Add(ha, pp);
             importedJump.TryAdd("a:" + ha, h);
@@ -314,12 +336,12 @@ public static partial class ImportMerge
                 continue;
             }
 
-            var host = ToHostEntry(h, d);
+            var host = ToHostEntry(h, d, cleanCache);
             var notes = new List<string>();
             var jumpCandidate = false;
-            if (McpHelpers.HasInvisibleChars(CapMetadata(h.Name)) || McpHelpers.HasInvisibleChars(CapMetadata(h.Group)) || McpHelpers.HasInvisibleChars(CapMetadata(h.Username)))
+            if (CleanTextCached(h.Name, cleanCache).HasInvisible || CleanTextCached(h.Group, cleanCache).HasInvisible || CleanTextCached(h.Username, cleanCache).HasInvisible)
                 notes.Add(L.T("이름·그룹·사용자명의 제어 문자·보이지 않는 문자를 지웠습니다."));
-            var jumpSpec = CleanText(h.JumpHost).Trim();
+            var jumpSpec = CleanTextCached(h.JumpHost, cleanCache).Cleaned.Trim();
             if (jumpSpec.Length > 0)
             {
                 if (host.Protocol != Protocol.Ssh) notes.Add(L.T("RDP 는 점프 서버를 쓰지 않아 무시합니다."));
