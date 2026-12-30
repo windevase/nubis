@@ -67,7 +67,7 @@ public sealed class PseudoConsoleProcess : IDisposable
     private IntPtr _hpc;
     private SafeFileHandle? _inputWrite, _outputRead;
     private FileStream? _input;
-    private IntPtr _hProcess, _hThread;
+    private IntPtr _hProcess;
     private readonly object _procLock = new();   // _hProcess 닫기 ↔ TerminateProcess
     private IntPtr _job;   // KILL_ON_JOB_CLOSE Job (PTY 수명 동안 유지, KillTreeOnClose 일 때만)
     // 읽기 스레드·입력 작업 줄에서도 읽는다
@@ -130,9 +130,12 @@ public sealed class PseudoConsoleProcess : IDisposable
                         EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED, env, workingDir, ref si, out var pi))
                     throw new Win32Exception(Marshal.GetLastWin32Error(), L.F("프로세스 실행 실패: {0}", commandLine));
                 _hProcess = pi.hProcess;
-                _hThread = pi.hThread;
                 try { if (KillTreeOnClose) _job = CreateKillOnCloseJob(pi.hProcess); }
-                finally { ResumeThread(pi.hThread); }
+                finally
+                {
+                    try { ResumeThread(pi.hThread); }
+                    finally { if (pi.hThread != IntPtr.Zero) CloseHandle(pi.hThread); }
+                }
             }
             finally { Marshal.FreeHGlobal(env); }
         }
@@ -304,9 +307,18 @@ public sealed class PseudoConsoleProcess : IDisposable
         if (job != IntPtr.Zero) CloseHandle(job);
         // ClosePseudoConsole 은 남은 출력이 다 읽힐 때까지 대기할 수 있어 UI 스레드를 막지 않게 백그라운드에서 닫는다
         _ = Task.Run(ClosePc);
-        try { _input?.Dispose(); } catch { }
-        // Start 가 FileStream 을 만들기 전에 실패했으면 _input 이 없어 입력 파이프 핸들을 직접 닫는다
-        try { _inputWrite?.Dispose(); } catch { }
+        var input = Interlocked.Exchange(ref _input, null);
+        var inputWrite = Interlocked.Exchange(ref _inputWrite, null);
+        if (input != null || inputWrite != null)
+        {
+            lock (_writeLock)
+                _writeChain = _writeChain.ContinueWith(_ =>
+                {
+                    try { input?.Dispose(); } catch { }
+                    // Start 가 FileStream 을 만들기 전에 실패했으면 _input 이 없어 입력 파이프 핸들을 직접 닫는다
+                    try { inputWrite?.Dispose(); } catch { }
+                }, TaskScheduler.Default);
+        }
         try { _outputRead?.Dispose(); } catch { }
         // _hProcess 는 WaitExitAsync 가 종료 확인 후 닫는다. 프로세스는 만들었는데 Start 가 그 전에 실패했으면(대기가 시작되지 않음) 여기서 닫는다
         if (!_waitStarted)
@@ -314,8 +326,6 @@ public sealed class PseudoConsoleProcess : IDisposable
             var hp = Interlocked.Exchange(ref _hProcess, IntPtr.Zero);
             if (hp != IntPtr.Zero) CloseHandle(hp);
         }
-        var ht = Interlocked.Exchange(ref _hThread, IntPtr.Zero);
-        if (ht != IntPtr.Zero) CloseHandle(ht);
         // 구독자(탭의 람다)를 놓는다 — 종료 대기가 끝나기 전까지 이 객체가 살아 있어도 화면을 붙잡지 않게.
         // Exited 는 WaitExitAsync 가 아직 부를 수 있지만, 닫는 쪽(LocalTerminalView)은 닫힌 뒤의 종료 알림을 쓰지 않는다
         Output = null;

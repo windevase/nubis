@@ -356,6 +356,8 @@ public static partial class ReadOnlyCommands
                     return false;
                 }
                 if (i >= a.Count) return false;
+                // 프로그램 뒤의 위치 인자 var=val 은 파일이 아니라 변수 대입이라 입력 파일이 없으면 표준 입력을 기다린다 (-v var=val 만 허용)
+                if (a.Skip(i + 1).Any(x => Regex.IsMatch(x, @"^[A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*=", RegexOptions.CultureInvariant))) return false;
                 // 프로그램 안의 system(…)(공백 허용), 파이프(| "cmd", "cmd" | getline), 리디렉션(print > "f"), getline, @load 등 거부
                 // ENVIRON(환경 변수 — 비밀값) · ARGV · ARGC 도 거부
                 return !a.Any(x => Regex.IsMatch(x, @"\bsystem\b") || x.Contains("getline") || x.IndexOfAny(new[] { '|', '>', '@' }) >= 0 ||
@@ -386,7 +388,7 @@ public static partial class ReadOnlyCommands
                        && a.Where(x => x.StartsWith('-')).All(x => x is "-n" or "-c" or "-v");
             }
             case "ntpq":
-                return a.All(x => x is "-p" or "-n" or "-pn" or "-np");
+                return a.Any(x => x is "-p" or "-pn" or "-np") && a.All(x => x is "-p" or "-n" or "-pn" or "-np");
             case "ss":
                 return !a.Any(x => ShortHas(x, "KDE") || LongPrefix(x, "kill", "diag", "events"));   // -K 소켓 종료, -D 파일로 덤프, -E/--events 는 끝없이 지켜봄
             case "history":

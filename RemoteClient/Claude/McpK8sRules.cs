@@ -203,6 +203,65 @@ internal static class McpK8sRules
     }
 
     /// <summary>
+    /// MCP import_k8s_clusters 용 안전한 kubeconfig 파일 읽기: 경로 차단 검사 + 하드 링크 거부 핸들 +
+    /// 최종 경로 재검증 + 크기 제한 + 개인키 차단. 실패 시 Error 가 채워진 Source 반환.
+    /// </summary>
+    internal static KubeconfigImport.Source ReadSafeSource(string source, string dataDir, string? rootDir, string sshDir)
+    {
+        if (BlockedSourcePath(source, dataDir, rootDir, sshDir) is { } why)
+            return new("", null, why);
+        string full;
+        try { full = Path.GetFullPath(source.Trim()); }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return new("", null, "잘못된 경로입니다.");
+        }
+        if (Directory.Exists(full))
+            return new("", null, $"폴더가 아니라 kubeconfig 파일 경로를 지정하세요: {full}");
+        try
+        {
+            using var fs = McpHelpers.OpenReadNoHardLinks(full);
+            var final = McpHelpers.FinalPathOfHandle(fs.SafeFileHandle);
+            if (final == null)
+                return new("", null, "실제 경로를 확인할 수 없습니다.");
+            if (BlockedSourcePath(final, dataDir, rootDir, sshDir) is { } finalWhy)
+                return new("", null, finalWhy);
+            if (fs.Length > Kubeconfig.MaxChars)
+                return new("", null, L.T("kubeconfig 가 너무 큽니다 (1MB 이하)."));
+            using var ms = new MemoryStream((int)Math.Min(fs.Length, Kubeconfig.MaxChars));
+            var buf = new byte[16 * 1024];
+            int n;
+            while ((n = fs.Read(buf, 0, buf.Length)) > 0)
+            {
+                if (ms.Length + n > Kubeconfig.MaxChars)
+                    return new("", null, L.T("kubeconfig 가 너무 큽니다 (1MB 이하)."));
+                ms.Write(buf, 0, n);
+            }
+            var bytes = ms.ToArray();
+            string text;
+            if (bytes.Length >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE) text = Encoding.Unicode.GetString(bytes, 2, bytes.Length - 2);
+            else if (bytes.Length >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF) text = Encoding.BigEndianUnicode.GetString(bytes, 2, bytes.Length - 2);
+            else if (bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF) text = Encoding.UTF8.GetString(bytes, 3, bytes.Length - 3);
+            else
+            {
+                try { text = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true).GetString(bytes); }
+                catch (DecoderFallbackException) { text = Encoding.Default.GetString(bytes); }
+            }
+            if (McpImport.LooksLikePrivateKey(text))
+                return new("", null, "개인키가 들어 있는 파일은 읽을 수 없습니다.");
+            return new(text, Path.GetDirectoryName(final), null);
+        }
+        catch (McpHelpers.HardLinkedFileException)
+        {
+            return new("", null, "하드 링크가 여러 개인 파일은 읽을 수 없습니다.");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException or NotSupportedException)
+        {
+            return new("", null, $"{full}: {ex.Message}");
+        }
+    }
+
+    /// <summary>
     /// 가져올 context 고르기. requested 가 비면 UI 가져오기 창의 처음 체크(DefaultSelected)와 같다.
     /// 반환: (고른 것 — 이미 있는 것 포함, 없는 이름)
     /// </summary>
@@ -235,7 +294,7 @@ internal static class McpK8sRules
     public static ExecInfo ExecFull(KubeconfigDoc doc, string context)
     {
         static YamlNode? Get(YamlMappingNode m, string key) => Kubeconfig.Get(m, key);   // 검사·읽기와 같은 키 조회
-        static string? Str(YamlMappingNode m, string key) => Get(m, key) is YamlScalarNode s ? s.Value : null;
+        static string? Str(YamlMappingNode m, string key) => Get(m, key) is YamlScalarNode s && !Kubeconfig.IsPlainYamlNull(s) ? s.Value : null;
         static YamlMappingNode? Named(YamlMappingNode root, string key, string name) =>
             Get(root, key) is YamlSequenceNode seq ? seq.Children.OfType<YamlMappingNode>().FirstOrDefault(i => Str(i, "name") == name) : null;
 
@@ -246,7 +305,7 @@ internal static class McpK8sRules
         if (Named(root, "users", userName) is not { } ui || Get(ui, "user") is not YamlMappingNode user || Get(user, "exec") is not YamlMappingNode exec)
             return new ExecInfo(null, args, env);
         if (Get(exec, "args") is YamlSequenceNode a)
-            foreach (var n in a.Children) args.Add(n is YamlScalarNode s ? s.Value ?? "" : "(?)");
+            foreach (var n in a.Children) args.Add(n is YamlScalarNode s ? (Kubeconfig.IsPlainYamlNull(s) ? "" : s.Value ?? "") : "(?)");
         if (Get(exec, "env") is YamlSequenceNode e)
             foreach (var m in e.Children.OfType<YamlMappingNode>())
                 if (Str(m, "name") is { Length: > 0 } name) env.Add((name, Str(m, "value") ?? ""));
@@ -428,13 +487,15 @@ internal static class McpK8sRules
             var unquotedCmd = UnquoteToken(resolvedCmd);
             if (Kubeconfig.IsPathLikeCommand(unquotedCmd) && Path.IsPathFullyQualified(unquotedCmd))
             {
+                if (unquotedCmd.EndsWith('.'))
+                    return L.T("exec 명령 경로를 해석할 수 없습니다. 읽지 않습니다.");
                 string fullCmd;
                 try { fullCmd = Path.GetFullPath(unquotedCmd); }
                 catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
                 {
                     return L.T("exec 명령 경로를 해석할 수 없습니다. 읽지 않습니다.");
                 }
-                if (!McpHelpers.TryResolveLocalLinks(fullCmd, out _, out var cmdRawTarget) || cmdRawTarget != null)
+                if (!Kubectl.HasSafeCommandLinks(fullCmd, out _))
                     return L.T("exec 명령 경로를 해석할 수 없습니다. 읽지 않습니다.");
             }
             foreach (var arg in e.Args)
@@ -450,7 +511,7 @@ internal static class McpK8sRules
         if (Kubeconfig.AuthProviderOf(doc, context) is { } ap)
         {
             static YamlNode? Get(YamlMappingNode m, string key) => Kubeconfig.Get(m, key);
-            static string? Str(YamlMappingNode m, string key) => Get(m, key) is YamlScalarNode s ? s.Value : null;
+            static string? Str(YamlMappingNode m, string key) => Get(m, key) is YamlScalarNode s && !Kubeconfig.IsPlainYamlNull(s) ? s.Value : null;
             static YamlMappingNode? Named(YamlMappingNode root, string key, string name) =>
                 Get(root, key) is YamlSequenceNode seq ? seq.Children.OfType<YamlMappingNode>().FirstOrDefault(i => Str(i, "name") == name) : null;
 
@@ -462,7 +523,7 @@ internal static class McpK8sRules
             {
                 foreach (var (k, v) in cfg.Children)
                 {
-                    if (k is not YamlScalarNode { Value: { } key } || v is not YamlScalarNode { Value: { } rawVal }) continue;
+                    if (k is not YamlScalarNode { Value: { } key } || v is not YamlScalarNode { Value: { } rawVal } vs || Kubeconfig.IsPlainYamlNull(vs)) continue;
                     if (HasUnsafeEnvValue(rawVal) ||
                         (key == "cmd-args" && rawVal.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Any(HasUnsafeEnvValue)))
                         return L.F("auth-provider 설정 {0} 의 값이 네트워크 경로(UNC)·장치 경로·file:// 입니다. 읽지 않습니다.", OneLine(key));
@@ -475,13 +536,15 @@ internal static class McpK8sRules
                         {
                             if (!Path.IsPathFullyQualified(unquotedApCmd))
                                 return L.T("exec 명령 경로를 해석할 수 없습니다. 읽지 않습니다.");
+                            if (unquotedApCmd.EndsWith('.'))
+                                return L.T("exec 명령 경로를 해석할 수 없습니다. 읽지 않습니다.");
                             string fullApCmd;
                             try { fullApCmd = Path.GetFullPath(unquotedApCmd); }
                             catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
                             {
                                 return L.T("exec 명령 경로를 해석할 수 없습니다. 읽지 않습니다.");
                             }
-                            if (!McpHelpers.TryResolveLocalLinks(fullApCmd, out _, out var apRawTarget) || apRawTarget != null)
+                            if (!Kubectl.HasSafeCommandLinks(fullApCmd, out _))
                                 return L.T("exec 명령 경로를 해석할 수 없습니다. 읽지 않습니다.");
                         }
                     }

@@ -39,37 +39,123 @@ public static partial class ReadOnlyCommands
         command = command.Trim(' ', '\t', '\r', '\n');
         return shell switch
         {
-            CommandShell.Sh => !ShHasCdSegment(command),
+            CommandShell.Sh => !ShHasCdSegment(command) && !ShHasPagerSegment(command),
             CommandShell.Cmd => !CmdHasCdSegment(command),
             CommandShell.PowerShell => !PsHasCdSegment(command),
             _ => false,
         };
     }
 
+    private static bool UnwrapShSegment(string seg, out string cmd, out List<string> args)
+    {
+        cmd = "";
+        args = new List<string>();
+        var t = TokensWithQuote(seg, BothQuotes);
+        while (t.Count > 0)
+        {
+            if (t[0].Text == "sudo") { t.RemoveAt(0); while (t.Count > 0 && t[0].Text is "-n" or "-E" or "-H") t.RemoveAt(0); continue; }
+            if (t[0].Text == "timeout" && t.Count > 1 && Regex.IsMatch(t[1].Text, @"^\d+(?:\.\d+)?[smhd]?$", RegexOptions.CultureInvariant))
+            {
+                t.RemoveRange(0, 2);
+                continue;
+            }
+            if (t[0].Text == "nice") { t.RemoveAt(0); continue; }
+            break;
+        }
+        if (t.Count == 0) return false;
+        var name = t[0].Text;
+        if (name.Contains('/'))
+        {
+            var dir = SafeBinDirs.FirstOrDefault(d => name.StartsWith(d, StringComparison.Ordinal));
+            if (dir != null && !name.Contains("..") && !name[dir.Length..].Contains('/')) name = name[dir.Length..];
+        }
+        cmd = name;
+        args = StripRedirectWords(t.Skip(1).ToList());
+        return true;
+    }
+
     private static bool ShHasCdSegment(string command)
     {
         foreach (var (seg, _) in SplitShSegments(command))
         {
-            var t = TokensWithQuote(seg, BothQuotes);
-            while (t.Count > 0)
-            {
-                if (t[0].Text == "sudo") { t.RemoveAt(0); while (t.Count > 0 && t[0].Text is "-n" or "-E" or "-H") t.RemoveAt(0); continue; }
-                if (t[0].Text == "timeout" && t.Count > 1 && Regex.IsMatch(t[1].Text, @"^\d+(?:\.\d+)?[smhd]?$", RegexOptions.CultureInvariant))
-                {
-                    t.RemoveRange(0, 2);
-                    continue;
-                }
-                if (t[0].Text == "nice") { t.RemoveAt(0); continue; }
-                break;
-            }
-            if (t.Count == 0) continue;
-            var cmd = t[0].Text;
-            if (cmd.Contains('/'))
-            {
-                var dir = SafeBinDirs.FirstOrDefault(d => cmd.StartsWith(d, StringComparison.Ordinal));
-                if (dir != null && !cmd.Contains("..") && !cmd[dir.Length..].Contains('/')) cmd = cmd[dir.Length..];
-            }
+            if (!UnwrapShSegment(seg, out var cmd, out _)) continue;
             if (cmd is "cd" or "pushd" or "popd") return true;
+        }
+        return false;
+    }
+
+    private static bool ShHasPagerSegment(string command)
+    {
+        var segs = SplitShSegments(command);
+        for (var i = 0; i < segs.Count; i++)
+        {
+            var isPiped = i + 1 < segs.Count && segs[i + 1].Sep == "|";
+            if (isPiped) continue;
+            if (!UnwrapShSegment(segs[i].Text, out var cmd, out var args)) continue;
+            if (cmd is not ("journalctl" or "systemctl" or "timedatectl" or "localectl" or "loginctl")) continue;
+            if (cmd == "journalctl")
+            {
+                if (JournalHasNoPager(args)) continue;
+                return true;
+            }
+            var flags = cmd == "systemctl" ? SystemctlFlags : CtlFlags;
+            if (CtlHasNoPager(args, flags)) continue;
+            if (cmd == "systemctl" && SubStart(args, out var subIdx, SystemctlFlags)
+                && At(args, subIdx) is "is-active" or "is-enabled" or "is-failed")
+                continue;
+            return true;
+        }
+        return false;
+    }
+
+    private static bool JournalHasNoPager(List<string> args)
+    {
+        for (var i = 0; i < args.Count; i++)
+        {
+            var x = args[i];
+            if (!x.StartsWith('-') || Regex.IsMatch(x, @"^-\d+$")) continue;
+            if (x == "--") return false;
+            if (x.StartsWith("--", StringComparison.Ordinal))
+            {
+                var name = x[2..];
+                var eq = name.IndexOf('=');
+                var hasValue = eq >= 0;
+                if (hasValue) name = name[..eq];
+                if (name == "no-pager" && !hasValue) return true;
+                if (JournalLongFlags.Contains(name)) { if (hasValue) return false; continue; }
+                if (JournalLongOptional.Contains(name)) continue;
+                if (JournalLongValue.Contains(name)) { if (!hasValue) i++; continue; }
+                return false;
+            }
+            for (var k = 1; k < x.Length; k++)
+            {
+                var c = x[k];
+                if (JournalShortFlags.IndexOf(c) >= 0) continue;
+                if (c is 'n' or 'b') break;
+                if (JournalShortValue.IndexOf(c) >= 0)
+                {
+                    if (k == x.Length - 1) i++;
+                    break;
+                }
+                return false;
+            }
+        }
+        return false;
+    }
+
+    private static bool CtlHasNoPager(List<string> args, string[] flags)
+    {
+        for (var k = 0; k < args.Count; k++)
+        {
+            var x = args[k];
+            if (x == "--") return false;
+            if (x != "--no-pager") continue;
+            if (k == 0) return true;
+            var prev = args[k - 1];
+            if (!prev.StartsWith('-')) return true;
+            if (prev.StartsWith("--", StringComparison.Ordinal) && prev.Contains('=')) return true;
+            if (flags.Any(f => !f.EndsWith('=') && f == prev)) return true;
+            if (IsShortOpt(prev) && prev.Skip(1).All(c => flags.Any(f => f.Length == 2 && f[0] == '-' && f[1] == c))) return true;
         }
         return false;
     }

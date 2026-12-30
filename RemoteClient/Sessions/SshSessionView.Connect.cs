@@ -35,6 +35,8 @@ public sealed partial class SshSessionView
         lock (_decodeLock) _utf8.Reset();
         _osc7Host = null;   // 새 로그인 — 처음 오는 OSC 7 의 호스트를 다시 기억한다
         _osc7ForeignHost = false;
+        _switchingUser = false;
+        _deferredPromptScreen = null;
 
         // 새 연결 시도는 항상 원래(사설) 주소부터 — 지난번에 공인 IP 로 넘어갔어도 VPN 이 돌아왔으면 사설로 붙는다.
         // 공인 IP 재시도(바로 아래 catch 가 예약)일 때만 바꿔 둔 주소를 그대로 쓴다
@@ -293,6 +295,8 @@ public sealed partial class SshSessionView
             _osc7Host = null;
             _osc7ForeignHost = false;
             _lastPromptScreen = null;
+            _switchingUser = false;
+            _deferredPromptScreen = null;
             _loginPromptHost = null;   // 새 로그인 — 첫 프롬프트의 호스트를 다시 읽는다
             _ = CaptureLoginPromptHostAsync(gen);
             // 패널이 sudo 사용자(RunAs)였으면 그 폴더(/root 등)는 로그인 계정으로 못 열 수 있다 — 다시 연결 뒤 홈으로

@@ -127,7 +127,7 @@ public static partial class AnsibleInventoryImport
                 text = ImportText.ReadFile(file);
             }
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
         {
             inv.Warn(L.F("변수 파일을 읽을 수 없습니다: {0} ({1})", name, ex.Message));
             return false;

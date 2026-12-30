@@ -257,7 +257,7 @@ public partial class LoginWindow : Window
     /// <summary>https 이고 로그인 제공자 도메인(또는 그 하위 도메인)인지</summary>
     public static bool IsTrustedLoginUrl(Uri u)
     {
-        if (u.Scheme != Uri.UriSchemeHttps) return false;
+        if (u.Scheme != Uri.UriSchemeHttps || !u.IsDefaultPort || !string.IsNullOrEmpty(u.UserInfo)) return false;
         foreach (var d in new[] { "github.com", "google.com", "microsoft.com", "microsoftonline.com" })
             if (u.Host.Equals(d, StringComparison.OrdinalIgnoreCase) || u.Host.EndsWith("." + d, StringComparison.OrdinalIgnoreCase))
                 return true;

@@ -77,7 +77,10 @@ public static class WinRm
     public static Task<ExecResult> RunOneAsync(HostEntry h, string command, bool powershell, int timeoutSec, CancellationToken ct) =>
         RunOneAsync(h, command, powershell, timeoutSec, ct, null);
 
-    internal static async Task<ExecResult> RunOneAsync(HostEntry h, string command, bool powershell, int timeoutSec, CancellationToken ct, SshExec.AuthOutcome? outcome)
+    internal static Task<ExecResult> RunOneAsync(HostEntry h, string command, bool powershell, int timeoutSec, CancellationToken ct, SshExec.AuthOutcome? outcome) =>
+        RunOneCoreAsync(h, command, powershell, timeoutSec, ct, outcome, httpPortOverride: null, connectTimeoutOverride: null);
+
+    internal static async Task<ExecResult> RunOneCoreAsync(HostEntry h, string command, bool powershell, int timeoutSec, CancellationToken ct, SshExec.AuthOutcome? outcome, int? httpPortOverride, TimeSpan? connectTimeoutOverride)
     {
         var sw = Stopwatch.StartNew();
         if (string.IsNullOrWhiteSpace(h.Username) || string.IsNullOrEmpty(h.Password))
@@ -90,7 +93,10 @@ public static class WinRm
         foreach (var addr in SshExec.AddressOrder(h))
         foreach (var https in new[] { true, false })
         {
-            var where = $"{addr}:{(https ? HttpsPort : HttpPort)}";
+            var isLoopbackOverride = !https && httpPortOverride.HasValue && IPAddress.TryParse(addr, out var parsedAddr) && IPAddress.IsLoopback(parsedAddr);
+            if (httpPortOverride.HasValue && (https || !isLoopbackOverride)) continue;
+            var httpPort = isLoopbackOverride ? httpPortOverride!.Value : HttpPort;
+            var where = $"{addr}:{(https ? HttpsPort : httpPort)}";
             // 이 호스트의 어느 주소든 HTTPS 인증서를 이미 고정(저장)했으면 HTTP(5985)로 내려가지 않는다 —
             // 중간자가 5986 만 막아 HTTP+NTLM 으로 유도해 NTLM 교환을 가로채는 것(다운그레이드) 방지
             if (!https && anyHttpsPinned)
@@ -113,8 +119,14 @@ public static class WinRm
             string CleanupNote() => cleanupFailed ? "\n" + ShellCleanupFailedNote : "";
             try
             {
-                t = https ? new HttpsTransport(h, addr, cred) : new HttpEncryptedTransport(addr, cred, fallback == HttpFallback.CheckEndpoint);
-                await t.ConnectAsync(ct);
+                t = https
+                    ? new HttpsTransport(h, addr, cred)
+                    : new HttpEncryptedTransport(addr, cred, fallback == HttpFallback.CheckEndpoint, isLoopbackOverride ? httpPort : HttpPort, connectTimeoutOverride);
+                using (var connectCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
+                {
+                    connectCts.CancelAfter(connectTimeoutOverride ?? CommandPhaseTimeout(timeoutSec));
+                    await t.ConnectAsync(connectCts.Token);
+                }
                 var (code, stdout, stderr) = await ExecuteAsync(t, command, powershell, timeoutSec, () =>
                 {
                     shellCreated = true;
@@ -275,6 +287,7 @@ public static class WinRm
 
     internal static XDocument ParseSoap(string body)
     {
+        if (body.Length > 0 && body[0] == '\uFEFF') body = body[1..];
         var settings = new XmlReaderSettings
         {
             DtdProcessing = DtdProcessing.Prohibit,
@@ -328,9 +341,11 @@ public static class WinRm
         var (exe, arguments, skipCmdShell) = BuildCommand(command, powershell);
 
         // 1) 셸 생성
+        using var createCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        createCts.CancelAfter(CommandPhaseTimeout(timeoutSec));
         var created = await t.SendAsync(Envelope(t.Url, "http://schemas.xmlsoap.org/ws/2004/09/transfer/Create", null,
             "<w:OptionSet><w:Option Name=\"WINRS_NOPROFILE\">TRUE</w:Option><w:Option Name=\"WINRS_CODEPAGE\">65001</w:Option></w:OptionSet>",
-            "<rsp:Shell><rsp:InputStreams>stdin</rsp:InputStreams><rsp:OutputStreams>stdout stderr</rsp:OutputStreams></rsp:Shell>"), ct);
+            "<rsp:Shell><rsp:InputStreams>stdin</rsp:InputStreams><rsp:OutputStreams>stdout stderr</rsp:OutputStreams></rsp:Shell>"), createCts.Token);
         var shellId = created.Descendants(Rsp + "ShellId").FirstOrDefault()?.Value
                       ?? created.Descendants(Wsman + "Selector").FirstOrDefault(e => (string?)e.Attribute("Name") == "ShellId")?.Value
                       ?? throw new WinRmFatalException("셸 생성 응답에 ShellId 가 없습니다.");
@@ -338,12 +353,14 @@ public static class WinRm
         try
         {
             // 2) 명령 실행
+            using var cmdCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            cmdCts.CancelAfter(CommandPhaseTimeout(timeoutSec));
             var cmdResp = await t.SendAsync(Envelope(t.Url, "http://schemas.microsoft.com/wbem/wsman/1/windows/shell/Command", shellId,
                 "<w:OptionSet><w:Option Name=\"WINRS_CONSOLEMODE_STDIN\">TRUE</w:Option>" +
                 $"<w:Option Name=\"WINRS_SKIP_CMD_SHELL\">{(skipCmdShell ? "TRUE" : "FALSE")}</w:Option></w:OptionSet>",
                 $"<rsp:CommandLine><rsp:Command>{Xml(exe)}</rsp:Command>" +
                 (arguments != null ? $"<rsp:Arguments>{Xml(arguments)}</rsp:Arguments>" : "") +
-                "</rsp:CommandLine>"), ct);
+                "</rsp:CommandLine>"), cmdCts.Token);
             var commandId = cmdResp.Descendants(Rsp + "CommandId").FirstOrDefault()?.Value
                             ?? throw new WinRmFatalException("명령 실행 응답에 CommandId 가 없습니다.");
 
@@ -366,11 +383,18 @@ public static class WinRm
                 try
                 {
                     // 서버 대기 시간도 남은 제한 시간을 넘기지 않게 (고정 20초면 제한이 짧을 때 최대 20초 더 걸린다)
+                    var remaining = deadline - DateTime.UtcNow;
+                    using var recvCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                    recvCts.CancelAfter(ReceivePhaseTimeout(remaining));
                     recv = await t.SendAsync(Envelope(t.Url, "http://schemas.microsoft.com/wbem/wsman/1/windows/shell/Receive", shellId, null,
                         $"<rsp:Receive><rsp:DesiredStream CommandId=\"{Xml(commandId)}\">stdout stderr</rsp:DesiredStream></rsp:Receive>",
-                        ReceiveWaitSec(deadline - DateTime.UtcNow)), ct);
+                        ReceiveWaitSec(remaining)), recvCts.Token);
                 }
                 catch (WinRmFaultException f) when (f.IsOperationTimeout) { continue; }   // 아직 출력 없음
+                catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+                {
+                    throw new WinRmStoppedException($"{timeoutSec}초 안에 끝나지 않아 중단했습니다 (원격 셸 삭제).", Out(), Err());
+                }
 
                 foreach (var s in recv.Descendants(Rsp + "Stream"))
                 {
@@ -395,6 +419,183 @@ public static class WinRm
     /// <summary>Receive 의 서버 대기 시간(초): 남은 제한 시간 올림, 1 ~ MaxReceiveWaitSec</summary>
     internal static int ReceiveWaitSec(TimeSpan remaining) =>
         (int)Math.Clamp(Math.Ceiling(remaining.TotalSeconds), 1, MaxReceiveWaitSec);
+
+    /// <summary>Create/Command 요청의 제한 시간: 최소 15초</summary>
+    internal static TimeSpan CommandPhaseTimeout(int timeoutSec) =>
+        TimeSpan.FromSeconds(Math.Max(timeoutSec, 15));
+
+    /// <summary>Receive 요청의 제한 시간: 남은 제한 시간 + 서버 TimedOut 응답 여유 5초</summary>
+    internal static TimeSpan ReceivePhaseTimeout(TimeSpan remaining) =>
+        (remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero) + TimeSpan.FromSeconds(5);
+
+    internal static (bool IsMultipart, string Boundary) ParseMultipartContentType(string? contentType)
+    {
+        if (string.IsNullOrWhiteSpace(contentType)) return (false, "Encrypted Boundary");
+        var parts = contentType.Split(';', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length == 0) return (false, "Encrypted Boundary");
+        var media = parts[0];
+        var isMultipart = string.Equals(media, "multipart/encrypted", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(media, "multipart/x-multi-encrypted", StringComparison.OrdinalIgnoreCase);
+        if (!isMultipart) return (false, "Encrypted Boundary");
+        var boundary = "Encrypted Boundary";
+        for (var i = 1; i < parts.Length; i++)
+        {
+            var eq = parts[i].IndexOf('=');
+            if (eq <= 0) continue;
+            var key = parts[i][..eq].Trim();
+            if (!string.Equals(key, "boundary", StringComparison.OrdinalIgnoreCase)) continue;
+            var val = parts[i][(eq + 1)..].Trim().Trim('"');
+            if (val.Length > 0) boundary = val;
+        }
+        return (true, boundary);
+    }
+
+    internal static string DecryptMultipart(
+        byte[] raw,
+        HttpStatusCode code,
+        string? contentType,
+        Func<ReadOnlyMemory<byte>, byte[]> unwrap)
+    {
+        var (isMultipart, boundary) = ParseMultipartContentType(contentType);
+        if (!isMultipart) return UnencryptedBody(raw, code);
+
+        var delim = Encoding.ASCII.GetBytes("--" + boundary);
+        var closeDelim = Encoding.ASCII.GetBytes("--" + boundary + "--");
+        var octetMarker = Encoding.ASCII.GetBytes("application/octet-stream");
+        var pos = 0;
+        var chunkCount = 0;
+        string? declaredCharset = null;
+        using var allPlain = new MemoryStream();
+
+        while (true)
+        {
+            var metaStart = IndexOfBytes(raw, delim, pos);
+            if (metaStart < 0)
+            {
+                if (chunkCount > 0) break;
+                throw new WinRmFatalException("응답 복호화 실패 (손상된 응답 — 경계 없음)");
+            }
+            if (StartsWithBytes(raw, closeDelim, metaStart)) break;
+            metaStart += delim.Length;
+            metaStart = SkipLineEnding(raw, metaStart);
+
+            var dataBoundary = IndexOfBytes(raw, delim, metaStart);
+            if (dataBoundary < 0)
+                throw new WinRmFatalException("응답 복호화 실패 (손상된 응답 — 데이터 파트 없음)");
+            if (StartsWithBytes(raw, closeDelim, dataBoundary))
+                throw new WinRmFatalException("응답 복호화 실패 (손상된 응답 — 데이터 파트 없음)");
+
+            var metaHeader = Encoding.ASCII.GetString(raw, metaStart, dataBoundary - metaStart);
+            int? expectedChunkLen = null;
+            var origMatch = Regex.Match(metaHeader, @"OriginalContent\s*:\s*([^\r\n]+)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+            if (origMatch.Success)
+            {
+                var origVal = origMatch.Groups[1].Value;
+                var charsetMatch = Regex.Match(origVal, @"charset\s*=\s*""?\s*(utf-16be|utf-16le|utf-16)(?=$|[;\s""])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+                if (charsetMatch.Success)
+                    declaredCharset = charsetMatch.Groups[1].Value.ToLowerInvariant();
+                var lenMatch = Regex.Match(origVal, @"Length\s*=\s*(\d+)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+                if (lenMatch.Success && int.TryParse(lenMatch.Groups[1].Value, out var parsedLen))
+                    expectedChunkLen = parsedLen;
+            }
+
+            var partStart = SkipLineEnding(raw, dataBoundary + delim.Length);
+            var nextDelim = IndexOfBytes(raw, delim, partStart);
+            var markerIdx = IndexOfBytes(raw, octetMarker, partStart);
+            if (markerIdx < 0 || (nextDelim >= 0 && markerIdx >= nextDelim))
+                throw new WinRmFatalException("응답 복호화 실패 (손상된 응답 — octet-stream 없음)");
+            var payloadStart = markerIdx + octetMarker.Length;
+            var nlIdx = SkipOptionalHorizontalWhitespaceAndLineEnding(raw, payloadStart);
+            if (nlIdx < 0)
+                throw new WinRmFatalException("응답 복호화 실패 (손상된 응답)");
+            payloadStart = nlIdx;
+
+            var nextBoundary = IndexOfBytes(raw, delim, payloadStart);
+            if (nextBoundary < 0)
+                throw new WinRmFatalException("응답 복호화 실패 (손상된 응답 — 닫는 경계 없음)");
+            if (nextBoundary < payloadStart + 4)
+                throw new WinRmFatalException("응답 복호화 실패 (손상된 응답)");
+
+            var payload = raw.AsMemory(payloadStart, nextBoundary - payloadStart);
+            var sigLen = BinaryPrimitives.ReadInt32LittleEndian(payload.Span[..4]);
+            if (sigLen <= 0 || sigLen > payload.Length - 4)
+                throw new WinRmFatalException("응답 복호화 실패 (손상된 응답)");
+
+            var chunkPlain = unwrap(payload[4..]);
+            if (expectedChunkLen.HasValue && chunkPlain.Length != expectedChunkLen.Value)
+                throw new WinRmFatalException("응답 복호화 실패 (복호화 길이 불일치)");
+
+            allPlain.Write(chunkPlain, 0, chunkPlain.Length);
+            chunkCount++;
+            pos = nextBoundary;
+        }
+
+        if (chunkCount == 0)
+            throw new WinRmFatalException("응답 복호화 실패 (손상된 응답 — 암호화된 파트 없음)");
+
+        var bytes = allPlain.ToArray();
+        Encoding enc;
+        var offset = 0;
+        if (bytes.Length >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF)
+        {
+            enc = Encoding.BigEndianUnicode;
+            offset = 2;
+        }
+        else if (bytes.Length >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE)
+        {
+            enc = Encoding.Unicode;
+            offset = 2;
+        }
+        else if (bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF)
+        {
+            enc = Encoding.UTF8;
+            offset = 3;
+        }
+        else
+        {
+            enc = declaredCharset switch
+            {
+                "utf-16be" => Encoding.BigEndianUnicode,
+                "utf-16" or "utf-16le" => Encoding.Unicode,
+                _ => Encoding.UTF8,
+            };
+        }
+        return enc.GetString(bytes, offset, bytes.Length - offset);
+    }
+
+    private static bool StartsWithBytes(byte[] hay, byte[] needle, int offset)
+    {
+        if (offset < 0 || offset + needle.Length > hay.Length) return false;
+        for (var i = 0; i < needle.Length; i++)
+            if (hay[offset + i] != needle[i]) return false;
+        return true;
+    }
+
+    private static int SkipLineEnding(byte[] data, int index)
+    {
+        if (index + 1 < data.Length && data[index] == '\r' && data[index + 1] == '\n') return index + 2;
+        if (index < data.Length && data[index] == '\n') return index + 1;
+        return index;
+    }
+
+    private static int SkipOptionalHorizontalWhitespaceAndLineEnding(byte[] data, int index)
+    {
+        while (index < data.Length && (data[index] == ' ' || data[index] == '\t' || data[index] == ';')) index++;
+        if (index + 1 < data.Length && data[index] == '\r' && data[index + 1] == '\n') return index + 2;
+        if (index < data.Length && data[index] == '\n') return index + 1;
+        return -1;
+    }
+
+    private static int IndexOfBytes(byte[] hay, byte[] needle, int from = 0)
+    {
+        for (var i = from; i <= hay.Length - needle.Length; i++)
+        {
+            var ok = true;
+            for (var j = 0; j < needle.Length && ok; j++) ok = hay[i + j] == needle[j];
+            if (ok) return i;
+        }
+        return -1;
+    }
 
     /// <summary>
     /// 셸 삭제. 취소·HTTP 시간 초과 뒤에는 5985 의 NTLM 연결(연결 단위 인증)이 끊겨 있어 401·연결 오류가 나므로,
@@ -608,7 +809,7 @@ public static class WinRm
                         cert != null && PinCertificate(_host, cert),
                 },
             };
-            _http = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(60), MaxResponseContentBufferSize = MaxResponseBytes };
+            _http = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan, MaxResponseContentBufferSize = MaxResponseBytes };
         }
 
         private bool PinCertificate(string host, System.Security.Cryptography.X509Certificates.X509Certificate cert)
@@ -680,13 +881,17 @@ public static class WinRm
 
         /// <summary>연결된 원격 IP 가 사설/루프백/링크로컬인지 확인한다 (호스트 이름으로 접속할 때)</summary>
         private readonly bool _requirePrivateRemote;
+        private readonly int _port;
+        private readonly TimeSpan _connectTimeout;
 
-        public HttpEncryptedTransport(string host, NetworkCredential cred, bool requirePrivateRemote = false)
+        public HttpEncryptedTransport(string host, NetworkCredential cred, bool requirePrivateRemote = false, int port = HttpPort, TimeSpan? connectTimeout = null)
         {
             _host = NormalizeAndValidateHost(host);
             _cred = cred;
             _requirePrivateRemote = requirePrivateRemote;
-            _uri = BuildEndpointUri("http", _host, HttpPort);
+            _port = port;
+            _connectTimeout = connectTimeout ?? TimeSpan.FromSeconds(15);
+            _uri = BuildEndpointUri("http", _host, _port);
             Url = _uri.AbsoluteUri;
             _http = NewHttp();
             _auth = NewAuth();
@@ -706,7 +911,7 @@ public static class WinRm
             if (_requirePrivateRemote)
                 handler.ConnectCallback = async (ctx, token) =>
                 {
-                    if (ctx.DnsEndPoint.Port != HttpPort)
+                    if (ctx.DnsEndPoint.Port != _port)
                         throw new WinRmFatalException($"예상하지 않은 WinRM HTTP 포트입니다: {ctx.DnsEndPoint.Port}");
                     // 기본 연결과 같게 직접 연결하되, 연결된 원격 IP 가 공인이면 NTLM 을 보내기 전에 끊는다
                     var socket = new System.Net.Sockets.Socket(System.Net.Sockets.SocketType.Stream, System.Net.Sockets.ProtocolType.Tcp) { NoDelay = true };
@@ -720,7 +925,7 @@ public static class WinRm
                     }
                     catch { socket.Dispose(); throw; }
                 };
-            return new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(60), MaxResponseContentBufferSize = MaxResponseBytes };
+            return new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan, MaxResponseContentBufferSize = MaxResponseBytes };
         }
 
         private NegotiateAuthentication NewAuth() => new(new NegotiateAuthenticationClientOptions
@@ -749,11 +954,14 @@ public static class WinRm
 
         public override async Task ConnectAsync(CancellationToken ct)
         {
+            using var connectCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            connectCts.CancelAfter(_connectTimeout);
+            var token = connectCts.Token;
             // 1) NEGOTIATE → 401 + CHALLENGE
             var blob = _auth.GetOutgoingBlob(ReadOnlySpan<byte>.Empty, out var status);
             if (blob == null || status is not (NegotiateAuthenticationStatusCode.ContinueNeeded or NegotiateAuthenticationStatusCode.Completed))
                 throw new AuthenticationException($"NTLM 초기화 실패: {status}");
-            using var r1 = await PostRawAsync(null, "Negotiate " + Convert.ToBase64String(blob), ct);
+            using var r1 = await PostRawAsync(null, "Negotiate " + Convert.ToBase64String(blob), token);
             var challengeHeader = r1.Headers.WwwAuthenticate
                 .FirstOrDefault(h => (string.Equals(h.Scheme, "Negotiate", StringComparison.OrdinalIgnoreCase) || string.Equals(h.Scheme, "NTLM", StringComparison.OrdinalIgnoreCase)) && !string.IsNullOrEmpty(h.Parameter))
                 ?.Parameter;
@@ -764,7 +972,7 @@ public static class WinRm
             blob = _auth.GetOutgoingBlob(Convert.FromBase64String(challengeHeader), out status);
             if (blob == null || status != NegotiateAuthenticationStatusCode.Completed)
                 throw new AuthenticationException($"NTLM 인증 생성 실패: {status}");
-            using var r2 = await PostRawAsync(null, "Negotiate " + Convert.ToBase64String(blob), ct);
+            using var r2 = await PostRawAsync(null, "Negotiate " + Convert.ToBase64String(blob), token);
             if (r2.StatusCode == HttpStatusCode.Unauthorized)
                 throw new WinRmAuthException("인증 실패 (401) — 계정/비밀번호 확인");
         }
@@ -802,53 +1010,17 @@ public static class WinRm
             using var resp = await PostRawAsync(content, null, ct);
             var raw = await resp.Content.ReadAsByteArrayAsync(ct);
             if (resp.StatusCode == HttpStatusCode.Unauthorized) return (resp.StatusCode, "");
-            return (resp.StatusCode, Decrypt(raw, resp.StatusCode));
+            return (resp.StatusCode, Decrypt(raw, resp.StatusCode, resp.Content.Headers.ContentType?.ToString()));
         }
 
-        private string Decrypt(byte[] raw, HttpStatusCode code)
-        {
-            var marker = Encoding.ASCII.GetBytes("application/octet-stream\r\n");
-            var idx = IndexOf(raw, marker);
-            if (idx < 0) return UnencryptedBody(raw, code);
-            var start = idx + marker.Length;
-            var end = LastIndexOf(raw, Encoding.ASCII.GetBytes($"--{Boundary}--"), start);
-            if (end < 0)
-                throw new WinRmFatalException("응답 복호화 실패 (손상된 응답 — 닫는 경계 없음)");
-            var payload = raw.AsSpan(start, end - start);
-            // [서명 길이(4)][서명][암호문] → NTLM Unwrap 입력은 서명+암호문
-            if (payload.Length < 4)
-                throw new WinRmFatalException("응답 복호화 실패 (손상된 응답)");
-            var sigLen = System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(payload[..4]);
-            if (sigLen <= 0 || sigLen > payload.Length - 4)
-                throw new WinRmFatalException("응답 복호화 실패 (손상된 응답)");
-            var token = payload[4..];
-            var plain = new ArrayBufferWriter<byte>();
-            if (_auth.Unwrap(token, plain, out var wasEncrypted) != NegotiateAuthenticationStatusCode.Completed || !wasEncrypted)
-                throw new WinRmFatalException("응답 복호화 실패");
-            return Encoding.UTF8.GetString(plain.WrittenSpan);
-        }
-
-        private static int IndexOf(byte[] hay, byte[] needle, int from = 0)
-        {
-            for (var i = from; i <= hay.Length - needle.Length; i++)
+        private string Decrypt(byte[] raw, HttpStatusCode code, string? contentType) =>
+            DecryptMultipart(raw, code, contentType, token =>
             {
-                var ok = true;
-                for (var j = 0; j < needle.Length && ok; j++) ok = hay[i + j] == needle[j];
-                if (ok) return i;
-            }
-            return -1;
-        }
-
-        private static int LastIndexOf(byte[] hay, byte[] needle, int from)
-        {
-            for (var i = hay.Length - needle.Length; i >= from; i--)
-            {
-                var ok = true;
-                for (var j = 0; j < needle.Length && ok; j++) ok = hay[i + j] == needle[j];
-                if (ok) return i;
-            }
-            return -1;
-        }
+                var plain = new ArrayBufferWriter<byte>();
+                if (_auth.Unwrap(token.Span, plain, out var wasEncrypted) != NegotiateAuthenticationStatusCode.Completed || !wasEncrypted)
+                    throw new WinRmFatalException("응답 복호화 실패");
+                return plain.WrittenSpan.ToArray();
+            });
 
         public override void Dispose()
         {

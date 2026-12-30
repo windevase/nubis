@@ -120,16 +120,20 @@ public static partial class Kubeconfig
         return null;
     }
 
+    /// <summary>YAML plain null/~ 스칼라인지 (따옴표 "null" / "~" 는 false)</summary>
+    internal static bool IsPlainYamlNull(YamlScalarNode s) =>
+        s.Style is ScalarStyle.Plain or ScalarStyle.Any && s.Value is "null" or "~" or "NULL" or "Null";
+
     /// <summary>값이 비어 있지 않은 스칼라인지 (YAML plain null/~ 포함 시 false)</summary>
     internal static bool HasScalarValue(YamlMappingNode m, string key) =>
-        Get(m, key) is YamlScalarNode { Value: { Length: > 0 } v } s &&
-        !(s.Style is ScalarStyle.Plain or ScalarStyle.Any && v is "null" or "~" or "NULL" or "Null");
+        Get(m, key) is YamlScalarNode { Value.Length: > 0 } s && !IsPlainYamlNull(s);
 
     /// <summary>파일 참조 키를 읽어야 하는지 — 파일 값이 있어야 하고, tokenFile 은 항상 우선이며 나머지는 data 키 값이 비어 있을 때만</summary>
     internal static bool ShouldReadFileKey(YamlMappingNode m, string fileKey, string dataKey) =>
         HasScalarValue(m, fileKey) && (fileKey == "tokenFile" || !HasScalarValue(m, dataKey));
 
-    private static string? Str(YamlMappingNode m, string key) => Get(m, key) is YamlScalarNode s ? s.Value : null;
+    private static string? Str(YamlMappingNode m, string key) =>
+        Get(m, key) is YamlScalarNode s && !IsPlainYamlNull(s) ? s.Value : null;
 
     private static YamlMappingNode? Map(YamlMappingNode m, string key) => Get(m, key) as YamlMappingNode;
 
@@ -356,6 +360,7 @@ public static partial class Kubeconfig
             foreach (var (k, v) in cfg.Children)
             {
                 if (k is not YamlScalarNode { Value: { } key }) continue;
+                if (v is YamlScalarNode vs && IsPlainYamlNull(vs)) continue;
                 config.Add((key, AuthProviderVisibleKeys.Contains(key) && v is YamlScalarNode { Value: { } val } ? val : null));
             }
         return new AuthProviderInfo(Str(ap, "name") is { Length: > 0 } n ? n : "?", config);
@@ -489,10 +494,11 @@ public static partial class Kubeconfig
         {
             if (k is YamlScalarNode { Value: "namespace" })
             {
-                if (v is YamlScalarNode { Value: { } ns } && K8sCluster.IsValidNamespace(ns.Trim()))
+                if (v is YamlScalarNode { Value: { } ns } nsNode && !IsPlainYamlNull(nsNode) && K8sCluster.IsValidNamespace(ns.Trim()))
                     copy.Add(k, Q(ns.Trim()));
                 continue;
             }
+            if (v is YamlScalarNode vs && IsPlainYamlNull(vs)) continue;
             copy.Add(k, k is YamlScalarNode { Value: "cluster" or "user" } && v is YamlScalarNode { Style: ScalarStyle.Plain or ScalarStyle.Any, Value: { } s }
                 ? Q(s) : v);
         }
@@ -528,7 +534,7 @@ public static partial class Kubeconfig
     private static void ResolveExecCommand(YamlMappingNode user, string? baseDir, bool required)
     {
         baseDir = string.IsNullOrWhiteSpace(baseDir) ? null : baseDir;
-        if (Map(user, "exec") is not { } exec || Get(exec, "command") is not YamlScalarNode { Value: { } cmd }) return;
+        if (Map(user, "exec") is not { } exec || Str(exec, "command") is not { } cmd) return;
         if (cmd.Any(char.IsControl))
         {
             if (required) throw new FormatException(L.T("exec 명령 경로를 해석할 수 없습니다. 읽지 않습니다."));
@@ -555,7 +561,7 @@ public static partial class Kubeconfig
                 throw new FormatException(L.T("exec 명령 경로를 해석할 수 없습니다. 읽지 않습니다."));
             if (required && !Path.IsPathFullyQualified(resolved))
                 throw new FormatException(L.T("드라이브·루트 기준 상대 경로(C:x · \\x)는 읽지 않습니다. 전체 경로로 적어 주세요."));
-            if (required && (!McpHelpers.TryResolveLocalLinks(resolved, out _, out var execRawTarget) || execRawTarget != null))
+            if (required && !Kubectl.HasSafeCommandLinks(resolved, out _))
                 throw new FormatException(L.T("exec 명령 경로를 해석할 수 없습니다. 읽지 않습니다."));
             var copy = CopyMap(exec);
             copy.Children[new YamlScalarNode("command")] = Q(resolved);
@@ -566,13 +572,15 @@ public static partial class Kubeconfig
         {
             if (!Path.IsPathFullyQualified(t))
                 throw new FormatException(L.T("드라이브·루트 기준 상대 경로(C:x · \\x)는 읽지 않습니다. 전체 경로로 적어 주세요."));
+            if (t.EndsWith('.'))
+                throw new FormatException(L.T("exec 명령 경로를 해석할 수 없습니다. 읽지 않습니다."));
             string fullCmd;
             try { fullCmd = Path.GetFullPath(t); }
             catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
             {
                 throw new FormatException(L.T("exec 명령 경로를 해석할 수 없습니다. 읽지 않습니다."));
             }
-            if (!McpHelpers.TryResolveLocalLinks(fullCmd, out _, out var execRawTarget) || execRawTarget != null)
+            if (!Kubectl.HasSafeCommandLinks(fullCmd, out _))
                 throw new FormatException(L.T("exec 명령 경로를 해석할 수 없습니다. 읽지 않습니다."));
         }
     }
@@ -660,13 +668,15 @@ public static partial class Kubeconfig
             {
                 if (!Path.IsPathFullyQualified(t))
                     throw new FormatException(L.T("드라이브·루트 기준 상대 경로(C:x · \\x)는 읽지 않습니다. 전체 경로로 적어 주세요."));
+                if (t.EndsWith('.'))
+                    throw new FormatException(L.T("exec 명령 경로를 해석할 수 없습니다. 읽지 않습니다."));
                 string fullCmd;
                 try { fullCmd = Path.GetFullPath(t); }
                 catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
                 {
                     throw new FormatException(L.T("exec 명령 경로를 해석할 수 없습니다. 읽지 않습니다."));
                 }
-                if (!McpHelpers.TryResolveLocalLinks(fullCmd, out _, out var apRawTarget) || apRawTarget != null)
+                if (!Kubectl.HasSafeCommandLinks(fullCmd, out _))
                     throw new FormatException(L.T("exec 명령 경로를 해석할 수 없습니다. 읽지 않습니다."));
             }
         }

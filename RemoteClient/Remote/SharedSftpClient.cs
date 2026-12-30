@@ -54,34 +54,38 @@ public sealed class SharedSftpClient : SftpClient
     /// <param name="preamble">명령이 시작된 뒤 SFTP 보다 먼저 보낼 바이트 (sudo -S 비밀번호 줄)</param>
     public static SharedSftpClient? TryOpen(SshClient? shell, string? serverCommand = null, byte[]? preamble = null)
     {
-        if (!Supported || shell is not { IsConnected: true }) return null;
-        var session = SessionProperty!.GetValue(shell);
-        if (session == null) return null;
-        // ConnectionInfo 는 터미널 것을 그대로 쓴다 (공개 생성자는 소유하지 않으므로 닫을 때 해제하지 않음)
-        // OperationTimeout: SSH.NET 기본값은 무제한이라, 목록 조회 중에 탭이 닫혀 터미널 세션이 끊기면 요청이 응답을 영원히 기다리며
-        // 백그라운드 스레드와 탭 화면 전체를 붙잡았다 (2026-11-15 테스트베드 dotnet-dump gcroot 로 확인). 요청 하나 기준이라 큰 전송엔 영향 없음
-        var client = new SharedSftpClient(shell.ConnectionInfo, session)
-        {
-            SftpServerCommand = serverCommand, SftpServerPreamble = preamble, OperationTimeout = RequestTimeout,
-        };
-        SessionProperty.SetValue(client, session);
+        SharedSftpClient? client = null;
         try
         {
-            client.Connect();
-            return client;
-        }
-        catch (Exception ex)
-        {
-            var serverError = client.SftpServerError;
-            client.Release();
-            client.Dispose();
-            if (serverCommand != null) throw new ServerCommandException(ex.Message, serverError, ex);
-            throw;
+            if (!Supported || shell is not { IsConnected: true }) return null;
+            var session = SessionProperty!.GetValue(shell);
+            if (session == null) return null;
+            // ConnectionInfo 는 터미널 것을 그대로 쓴다 (공개 생성자는 소유하지 않으므로 닫을 때 해제하지 않음)
+            // OperationTimeout: SSH.NET 기본값은 무제한이라, 목록 조회 중에 탭이 닫혀 터미널 세션이 끊기면 요청이 응답을 영원히 기다리며
+            // 백그라운드 스레드와 탭 화면 전체를 붙잡았다 (2026-11-15 테스트베드 dotnet-dump gcroot 로 확인). 요청 하나 기준이라 큰 전송엔 영향 없음
+            client = new SharedSftpClient(shell.ConnectionInfo, session)
+            {
+                SftpServerCommand = serverCommand, SftpServerPreamble = preamble, OperationTimeout = RequestTimeout,
+            };
+            SessionProperty.SetValue(client, session);
+            try
+            {
+                client.Connect();
+                return client;
+            }
+            catch (Exception ex)
+            {
+                var serverError = client.SftpServerError;
+                client.Release();
+                client.Dispose();
+                if (serverCommand != null) throw new ServerCommandException(ex.Message, serverError, ex);
+                throw;
+            }
         }
         finally
         {
             if (preamble != null) CryptographicOperations.ZeroMemory(preamble);
-            client.SftpServerPreamble = null;
+            if (client != null) client.SftpServerPreamble = null;
         }
     }
 

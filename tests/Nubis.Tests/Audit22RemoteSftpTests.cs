@@ -202,7 +202,7 @@ public class Audit22RemoteSftpTests
         Assert.Contains("else if (IsTransferBusy && e.Data.GetDataPresent(DataFormats.FileDrop))", transfer);
         Assert.Contains("if (IsTransferBusy || target.Length == 0) return;", transfer);
         Assert.Contains("if (IsTransferBusy) return Task.FromResult<List<string>?>(null);", transfer);
-        Assert.Contains("if (dlg.ShowDialog(Window.GetWindow(this)) != true) return;\r\n        if (_closed) return;", transfer.Replace("\r\n", "\n").Replace("\n", "\r\n"));
+        Assert.Contains("if (dlg.ShowDialog(Window.GetWindow(this)) != true) return;\r\n        if (!CanExecuteConfirmedAction(_closed, capturedGen, Volatile.Read(ref _sessionGen), capturedRunAs, _runAs) ||", transfer.Replace("\r\n", "\n").Replace("\n", "\r\n"));
 
         var dragOut = File.ReadAllText(FindRepoFile("RemoteClient", "Sftp", "SftpPanel.DragOut.cs"));
         Assert.Contains("if (IsTransferBusy) { ShowBusyHint(); return; }", dragOut);

@@ -502,13 +502,18 @@ public partial class MainWindow
 
     // =================== 클러스터 탭 ===================
 
-    /// <summary>클러스터 탭을 연다 (같은 클러스터 탭이 이미 있어도 새로 — 여러 터미널이 필요할 때가 있다)</summary>
-    internal SessionTab? OpenK8sTab(K8sCluster c)
+    /// <summary>클러스터 탭을 연다 (같은 클러스터 탭이 이미 있어도 새로 — 여러 터미널이 필요할 때가 있다). interactiveUi=false 면 모달 창·페이지 전환 없이 McpToolException</summary>
+    internal SessionTab? OpenK8sTab(K8sCluster c, bool interactiveUi = true)
     {
-        if (!EnsureK8sReady(c)) return null;
+        if (!EnsureK8sReady(c, interactiveUi)) return null;
         K8sSessionView view;
         try { view = new K8sSessionView(c.Clone()); }
-        catch (Exception ex) { Dialog.Show(this, ex.Message, "Kubernetes", MessageBoxButton.OK, MessageBoxImage.Error); return null; }
+        catch (Exception ex)
+        {
+            if (!interactiveUi) throw new McpToolException(CloudProviders.FirstLine(ex.Message));
+            Dialog.Show(this, ex.Message, "Kubernetes", MessageBoxButton.OK, MessageBoxImage.Error);
+            return null;
+        }
         view.ShellRequested += (cl, pod, container) => OpenK8sPodTab(cl, pod, container, logs: false, previous: false);
         view.LogsRequested += (cl, pod, container, prev) => OpenK8sPodTab(cl, pod, container, logs: true, previous: prev);
         var tab = AddTab(new SessionTab { Id = _nextSessionId++, Title = c.Name, Protocol = Protocol.Local, View = view, K8sClusterId = c.Id });
@@ -521,10 +526,10 @@ public partial class MainWindow
         return tab;
     }
 
-    /// <summary>파드 셸·로그 탭</summary>
-    internal SessionTab? OpenK8sPodTab(K8sCluster c, K8sItem pod, string? container, bool logs, bool previous)
+    /// <summary>파드 셸·로그 탭. interactiveUi=false 면 모달 창·페이지 전환 없이 McpToolException</summary>
+    internal SessionTab? OpenK8sPodTab(K8sCluster c, K8sItem pod, string? container, bool logs, bool previous, bool interactiveUi = true)
     {
-        if (!EnsureK8sReady(c)) return null;
+        if (!EnsureK8sReady(c, interactiveUi)) return null;
         LocalTerminalView? view = null;
         try
         {
@@ -538,24 +543,28 @@ public partial class MainWindow
         {
             // 뷰는 만들었는데 탭 추가가 실패하면 닫을 기회가 없다 — 임시 kubeconfig·터미널을 여기서 정리
             try { view?.CloseSession(); } catch { }
+            if (!interactiveUi) throw new McpToolException(CloudProviders.FirstLine(ex.Message));
             Dialog.Show(this, ex.Message, "Kubernetes", MessageBoxButton.OK, MessageBoxImage.Error);
             return null;
         }
     }
 
-    /// <summary>kubectl 이 있고 인증을 풀 수 있는지. 아니면 알리고 false</summary>
-    private bool EnsureK8sReady(K8sCluster c)
+    /// <summary>kubectl 이 있고 인증을 풀 수 있는지. 아니면 알리고 false (interactiveUi=false 면 모달 창·페이지 전환 없이 McpToolException)</summary>
+    private bool EnsureK8sReady(K8sCluster c, bool interactiveUi = true)
     {
         if (Kubectl.LocateCached(SettingsStore.Current.KubectlPath) == null)
         {
-            Dialog.Show(this, L.T("kubectl 을 찾지 못했습니다. 설치하거나(winget install Kubernetes.kubectl) Kubernetes 페이지에서 경로를 지정하세요."),
-                "Kubernetes", MessageBoxButton.OK, MessageBoxImage.Warning);
+            var msg = L.T("kubectl 을 찾지 못했습니다. 설치하거나(winget install Kubernetes.kubectl) Kubernetes 페이지에서 경로를 지정하세요.");
+            if (!interactiveUi) throw new McpToolException(msg);
+            Dialog.Show(this, msg, "Kubernetes", MessageBoxButton.OK, MessageBoxImage.Warning);
             ShowPage(NavK8s);
             return false;
         }
         if (string.IsNullOrEmpty(c.Kubeconfig))
         {
-            Dialog.Show(this, L.F("'{0}' 의 인증을 풀 수 없습니다. 다시 가져오세요.", c.Name), "Kubernetes", MessageBoxButton.OK, MessageBoxImage.Warning);
+            var msg = L.F("'{0}' 의 인증을 풀 수 없습니다. 다시 가져오세요.", c.Name);
+            if (!interactiveUi) throw new McpToolException(msg);
+            Dialog.Show(this, msg, "Kubernetes", MessageBoxButton.OK, MessageBoxImage.Warning);
             return false;
         }
         return true;

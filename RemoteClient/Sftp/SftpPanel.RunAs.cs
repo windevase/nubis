@@ -49,18 +49,12 @@ public partial class SftpPanel
             if (_closed || gen != System.Threading.Volatile.Read(ref _sessionGen)) return false;
             if (user == _runAs) return true;   // 기다리는 동안 이미 바뀜
             if (RunAsFailed(user) || IsTransferBusy) return false;
-            var previous = _runAs;
-            _runAs = user;
-            _followFailed = null;   // 다른 사용자 권한이면 같은 폴더도 열릴 수 있다
-            var old = _client;
-            _client = null;
-            DisposeLater(old);
             try
             {
-                await ClientCoreAsync();
+                await ClientCoreAsync(useTargetRunAs: true, targetRunAs: user);
                 if (_closed || gen != System.Threading.Volatile.Read(ref _sessionGen)) return false;
-                if (_runAs != user) return false;   // 전환 실패 → OpenRunAsAsync 가 로그인 계정으로 되돌림
                 UpdateRunAsBadge();
+                if (_runAs != user) return false;   // 전환 실패 → 로그인 계정으로 유지/되돌림
                 if (user != null) ShowStatus(L.F("터미널을 따라 SFTP 를 {0} 권한으로 엽니다.", user));
                 return true;
             }
@@ -69,30 +63,38 @@ public partial class SftpPanel
                 if (_closed || gen != System.Threading.Volatile.Read(ref _sessionGen)) return false;
                 // 어떤 실패든 기록한다 — 다음 프롬프트마다 다시 시도해 sudo 에 비밀번호를 거듭 보내지 않게 (실패 누적·faillock)
                 if (user != null && ex is not OperationCanceledException) _runAsFailed.Add(user);
-                _runAs = previous;
                 UpdateRunAsBadge();
-                ShowMessage(ex.Message);
+                if (IsOpen) ShowStatus(ex.Message, kind: ToastKind.Warning); else ShowMessage(ex.Message);
                 return false;
             }
         }
         finally { _clientLock.Release(); }
     }
 
-    /// <summary>ClientAsync 에서: 다른 사용자 권한이면 sudo 로 연다. 실패하면 로그인 계정으로 되돌리고 null</summary>
-    private async Task<SftpClient?> OpenRunAsAsync((HostEntry Host, string User, string Password) auth)
+    /// <summary>ClientAsync 에서: 다른 사용자 권한이면 sudo 로 연다. 실패하면 로그인 계정으로 되돌리고 null (RunAsAsync 에서 호출 시 예외)</summary>
+    private async Task<SftpClient?> OpenRunAsAsync((HostEntry Host, string User, string Password) auth, string? targetRunAs, bool throwOnFailure)
     {
-        if (_runAs is not { } user) return null;
-        if (user == auth.User) { _runAs = null; return null; }
+        if (targetRunAs is not { } user) return null;
+        if (user == auth.User)
+        {
+            if (!throwOnFailure)
+            {
+                _runAs = null;
+                UpdateRunAsBadge();
+            }
+            return null;
+        }
         var gen = System.Threading.Volatile.Read(ref _sessionGen);
         var shell = _getShell?.Invoke();
         var loginPassword = SudoLoginPassword?.Invoke() ?? auth.Password;
         if (_sudoLoginPasswordUsed != null && !string.Equals(_sudoLoginPasswordUsed, loginPassword, StringComparison.Ordinal))
             _sudoPassword = null;
+        var cachedPassword = _sudoPassword;
         try
         {
             var (client, home, password) = await Task.Run(() =>
-                SudoSftp.Open(shell, user, loginPassword, _sudoPassword, reason => Dispatcher.Invoke(() => AskSudoPassword(auth, user, reason))));
-            if (gen != System.Threading.Volatile.Read(ref _sessionGen))
+                SudoSftp.Open(shell, user, loginPassword, cachedPassword, reason => Dispatcher.Invoke(() => AskSudoPassword(auth, user, reason))));
+            if (_closed || gen != System.Threading.Volatile.Read(ref _sessionGen))
             {
                 DisposeLater(client);
                 return null;
@@ -107,11 +109,17 @@ public partial class SftpPanel
         }
         catch (Exception ex)
         {
-            if (gen != System.Threading.Volatile.Read(ref _sessionGen))
+            if (_closed || gen != System.Threading.Volatile.Read(ref _sessionGen))
                 return null;
+            if (cachedPassword != null)
+            {
+                _sudoPassword = null;
+                _sudoLoginPasswordUsed = null;
+            }
             // sudo 거부뿐 아니라 시간 초과·SSH 오류 등 모든 실패를 기록 — 터미널이 다시 연결될 때(ResetRunAs)까지 다시 시도하지 않는다
             // (다시 시도하면 로그인 비밀번호를 sudo -S 로 또 보내 sudo 실패가 쌓인다)
             _runAsFailed.Add(user);
+            if (throwOnFailure) throw;
             _runAs = null;
             UpdateRunAsBadge();
             // 전송·편집 열기 중이면(BeginTransfer 가 연결보다 먼저) 전송 결과 문구에 붙여 보인다 (keepIfBusy → EndTransfer)

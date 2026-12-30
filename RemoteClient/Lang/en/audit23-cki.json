@@ -1,0 +1,5 @@
+{
+  "Include 평가가 한도({0}회 또는 {1}초)를 넘어 나머지는 건너뛰었습니다.": "Skipped remaining Include directives after exceeding the evaluation limit ({0} checks or {1}s).",
+  "… 외 {0}개 (보안 주의 항목 {1}개 포함)": "… and {0} more (including {1} with security warnings)",
+  "\n⚠ NLA(네트워크 수준 인증)가 꺼진 RDP 호스트가 포함되어 있습니다. 접속 보안이 낮아질 수 있으니 확인하세요.": "\n⚠ Includes RDP hosts with NLA (Network Level Authentication) disabled. Connection security may be reduced; please verify."
+}

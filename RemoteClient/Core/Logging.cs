@@ -12,22 +12,53 @@ namespace Nubis;
 public static class LogFiles
 {
     public const long MaxBytes = 5 * 1024 * 1024;
+    private static readonly object _lock = new();
 
     public static void Rotate(string path)
     {
-        try
+        lock (_lock) RotateCore(path);
+    }
+
+    internal static void Append(string path, string text)
+    {
+        lock (_lock)
         {
-            var fi = new FileInfo(path);
-            if (!fi.Exists || fi.Length < MaxBytes) return;
             try
             {
-                File.Move(path, path + ".1", overwrite: true);
+                if (SecureTempFile.HasReparsePoint(path)) return;
+                RotateCore(path);
+                File.AppendAllText(path, text);
             }
-            catch (IOException)
+            catch { }
+        }
+    }
+
+    private static void RotateCore(string path)
+    {
+        try
+        {
+            if (SecureTempFile.HasReparsePoint(path)) return;
+            var fi = new FileInfo(path);
+            if (!fi.Exists || fi.Length < MaxBytes) return;
+            var rotated = path + ".1";
+            if (!SecureTempFile.HasReparsePoint(rotated))
             {
-                // .1 이 뷰어 등에 잠겨 있으면 타임스탬프 회전으로 로그 무한 증가 방지
-                File.Move(path, $"{path}.{DateTime.UtcNow:yyyyMMddHHmmss}.bak", overwrite: false);
+                try
+                {
+                    File.Move(path, rotated, overwrite: true);
+                    return;
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    // .1 이 뷰어 등에 잠겨 있거나 권한이 없으면 타임스탬프 회전으로 로그 무한 증가 방지
+                }
             }
+            var stamp = DateTime.UtcNow.ToString("yyyyMMddHHmmss");
+            var baseBak = $"{path}.{stamp}";
+            var bak = $"{baseBak}.bak";
+            for (var n = 2; File.Exists(bak) || Directory.Exists(bak) || SecureTempFile.HasReparsePoint(bak); n++)
+                bak = $"{baseBak}-{n}.bak";
+            File.Move(path, bak, overwrite: false);
         }
         catch { }
     }
@@ -43,12 +74,7 @@ public static class AuditLog
     {
         lock (Gate)
         {
-            try
-            {
-                LogFiles.Rotate(FilePath);
-                File.AppendAllText(FilePath, Format(DateTime.Now, tool, targets, command, outcome));
-            }
-            catch { }
+            LogFiles.Append(FilePath, Format(DateTime.Now, tool, targets, command, outcome));
         }
     }
 
@@ -61,7 +87,7 @@ public static class AuditLog
     {
         static string OneLine(string s) => McpHelpers.VisibleControlChars(s ?? "").Replace("\n", "\\n");
         return $"[{now:yyyy-MM-dd HH:mm:ss}] {OneLine(tool)} | {OneLine(outcome)}\r\n" +
-               $"  대상: {string.Join(", ", targets.Select(OneLine))}\r\n" +
+               $"  대상: {string.Join(", ", (targets ?? Array.Empty<string>()).Select(OneLine))}\r\n" +
                $"  명령: {McpHelpers.VisibleControlChars(command ?? "").Replace("\n", "\r\n        ")}\r\n\r\n";
     }
 }

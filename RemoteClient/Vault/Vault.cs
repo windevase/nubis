@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -330,10 +331,18 @@ public static class VaultStore
     {
         if (string.IsNullOrEmpty(passphrase) && privateKey.Contains("-----BEGIN ENCRYPTED PRIVATE KEY-----", StringComparison.Ordinal))
             throw new Renci.SshNet.Common.SshPassPhraseNullOrEmptyException("Private key is encrypted but passphrase is empty.");
-        using var ms = new MemoryStream(Encoding.UTF8.GetBytes(privateKey));
-        using var pk = string.IsNullOrEmpty(passphrase) ? new PrivateKeyFile(ms) : new PrivateKeyFile(ms, passphrase);
-        var blob = pk.HostKeyAlgorithms.First().Data;
-        return $"{BlobType(blob)} {Convert.ToBase64String(blob)}";
+        var bytes = Encoding.UTF8.GetBytes(privateKey);
+        try
+        {
+            using var ms = new MemoryStream(bytes);
+            using var pk = string.IsNullOrEmpty(passphrase) ? new PrivateKeyFile(ms) : new PrivateKeyFile(ms, passphrase);
+            var blob = pk.HostKeyAlgorithms.First().Data;
+            return $"{BlobType(blob)} {Convert.ToBase64String(blob)}";
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(bytes);
+        }
     }
 
     /// <summary>

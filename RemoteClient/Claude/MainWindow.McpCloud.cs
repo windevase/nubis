@@ -141,7 +141,7 @@ public partial class MainWindow
                 try
                 {
                     var (sshFull, sshText) = ReadImportFile(sshPath, McpImportSource.SshConfig, McpImport.MaxFileBytes);
-                    var r = SshConfigImport.Parse(sshText, Path.GetDirectoryName(sshFull), includeGuard, f => ReadFollowedImportFile(f, includeGuard, McpImport.MaxFileBytes));
+                    var r = SshConfigImport.Parse(sshText, Path.GetDirectoryName(sshFull), includeGuard, f => ReadFollowedImportFile(f, includeGuard, McpImport.MaxFileBytes), sourcePath: sshFull);
                     lines.Add($"- ~/.ssh/config: 있음 ({sshPath}) — 서버 {r.Hosts.Count}개" + (r.Warnings.Count > 0 ? $", 경고 {r.Warnings.Count}건" : ""));
                 }
                 catch (Exception ex) { lines.Add($"- ~/.ssh/config: 있음 ({sshPath}) — 읽기 실패: {CloudProviders.FirstLine(ex.Message)}"); }

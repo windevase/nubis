@@ -114,6 +114,10 @@ public partial class MainWindow
                 var cur = K8sStore.Get(cluster.Id);
                 if (McpK8sRules.ClusterStaleReason(cluster, cur, checkDefaultNamespace: false) is { } staleWhy)
                     throw new McpToolException($"승인을 기다리는 동안 클러스터 상태가 바뀌어 시작하지 않았습니다 ({staleWhy}).");
+                if (string.IsNullOrEmpty(cur!.Kubeconfig))
+                    throw new McpToolException($"클러스터 '{cur.Name}' 의 인증을 풀 수 없습니다. 사용자에게 다시 가져오라고 안내하세요.");
+                if (Kubectl.Locate(SettingsStore.Current.KubectlPath) == null)
+                    throw new McpToolException("이 PC 에서 kubectl 을 찾지 못했습니다. 사용자에게 설치(winget install Kubernetes.kubectl)를 안내하세요.");
                 SessionTab? FindTab()
                 {
                     if (IntArg(a, "session_id") is { } sid)
@@ -128,7 +132,7 @@ public partial class MainWindow
                 // 탭이 없어 새로 열 때만 RDP 입력 구간 잠금 안에서 (새 탭이 선택되며 진행 중인 RDP 입력을 끊지 않게 — open_k8s_session 과 같음).
                 // 잠금을 기다리는 사이 탭이 생겼을 수 있어 안에서 다시 찾는다
                 var tab = FindTab() ?? await UnderRdpInputSectionAsync(() =>
-                    FindTab() ?? OpenK8sTab(cur!) ?? throw new McpToolException("클러스터 탭을 열지 못했습니다 (앱에 안내 창이 떴습니다)."));
+                    FindTab() ?? OpenK8sTab(cur!, interactiveUi: false) ?? throw new McpToolException("클러스터 탭을 열지 못했습니다 (kubectl 이 없거나 인증을 풀 수 없음)."));
                 // 잠금을 기다리는 사이 탭이 닫혔을 수 있다
                 if (!_tabs.Contains(tab) || tab.View is not K8sSessionView)
                     throw new McpToolException("기다리는 사이 클러스터 탭이 닫혔습니다. 다시 요청하세요.");

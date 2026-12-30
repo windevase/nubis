@@ -358,7 +358,7 @@ public class Audit21CloudK8sImportTests
         Assert.Contains("Process? p = null;", body);
         Assert.DoesNotContain("new Process { StartInfo = psi, EnableRaisingEvents = true }", body);
         Assert.Contains("var proc = p;", body);
-        Assert.Contains("p.Exited += (_, _) => Ui(() => OnExited(proc));", body);
+        Assert.Contains("p.Exited += (_, _) => Ui(() => OnExited(run, proc));", body);
 
         var pStart = body.IndexOf("p.Start();", StringComparison.Ordinal);
         var startedAssign = body.IndexOf("started = p;", StringComparison.Ordinal);

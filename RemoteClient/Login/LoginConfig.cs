@@ -194,9 +194,14 @@ public sealed class LoginState
 
     public static LoginState? Load()
     {
+        if (SecureTempFile.HasReparsePoint(AppPaths.RootDir) || SecureTempFile.HasReparsePoint(FilePath)) return null;
         // 이 앱은 login.json 의 .bak 을 만들지 않는다 — 예전 버전이 남긴 .bak(다른 계정의 기록·평문일 수 있음)이 "복구" 로 되살아나지 않게 지운다
-        SafeFile.TryClearReadOnly(SafeFile.BackupPath(FilePath));
-        try { File.Delete(SafeFile.BackupPath(FilePath)); } catch { }
+        var bak = SafeFile.BackupPath(FilePath);
+        if (!SecureTempFile.HasReparsePoint(bak))
+        {
+            SafeFile.TryClearReadOnly(bak);
+            try { File.Delete(bak); } catch { }
+        }
         if (!File.Exists(FilePath)) return null;
         var state = SafeFile.LoadProtected<LoginState>(
             FilePath,
@@ -215,10 +220,16 @@ public sealed class LoginState
     /// </summary>
     public static void Save(LoginIdentity who, LoginConfig cfg, bool orgMember = false)
     {
+        if (SecureTempFile.HasReparsePoint(AppPaths.RootDir))
+            throw new IOException("Refusing to write through a reparse point.");
         SafeFile.TryClearReadOnly(FilePath);
         SafeFile.WriteProtected(FilePath, JsonSerializer.Serialize(Create(who, cfg, orgMember, DateTime.UtcNow)), keepBackup: false);
-        SafeFile.TryClearReadOnly(SafeFile.BackupPath(FilePath));
-        try { File.Delete(SafeFile.BackupPath(FilePath)); } catch { }   // 예전 버전이 남긴 .bak
+        var bak = SafeFile.BackupPath(FilePath);
+        if (!SecureTempFile.HasReparsePoint(bak))
+        {
+            SafeFile.TryClearReadOnly(bak);
+            try { File.Delete(bak); } catch { }   // 예전 버전이 남긴 .bak
+        }
     }
 
     internal static LoginState Create(LoginIdentity who, LoginConfig cfg, bool orgMember, DateTime nowUtc)
@@ -239,11 +250,19 @@ public sealed class LoginState
 
     public static void Clear()
     {
-        SafeFile.TryClearReadOnly(FilePath);
-        try { File.Delete(FilePath); } catch { }
+        if (SecureTempFile.HasReparsePoint(AppPaths.RootDir)) return;
+        if (!SecureTempFile.HasReparsePoint(FilePath))
+        {
+            SafeFile.TryClearReadOnly(FilePath);
+            try { File.Delete(FilePath); } catch { }
+        }
         // .bak 이 남아 있으면 다음 읽기가 그것으로 복구해 로그아웃·로그인 끄기가 취소된다
-        SafeFile.TryClearReadOnly(SafeFile.BackupPath(FilePath));
-        try { File.Delete(SafeFile.BackupPath(FilePath)); } catch { }
+        var bak = SafeFile.BackupPath(FilePath);
+        if (!SecureTempFile.HasReparsePoint(bak))
+        {
+            SafeFile.TryClearReadOnly(bak);
+            try { File.Delete(bak); } catch { }
+        }
     }
 
     /// <summary>

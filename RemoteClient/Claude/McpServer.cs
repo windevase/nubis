@@ -542,8 +542,7 @@ public sealed class McpServer : IDisposable
 
     private static void Log(string msg)
     {
-        try { LogFiles.Rotate(Path.Combine(AppPaths.DataDir, "error.log"));
-            File.AppendAllText(Path.Combine(AppPaths.DataDir, "error.log"), $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] {msg}\r\n"); } catch { }
+        try { LogFiles.Append(Path.Combine(AppPaths.DataDir, "error.log"), $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] {msg}\r\n"); } catch { }
     }
 
     private volatile bool _disposed;

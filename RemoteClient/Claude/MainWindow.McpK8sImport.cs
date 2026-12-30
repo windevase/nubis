@@ -36,8 +36,7 @@ public partial class MainWindow
             }
             if (McpK8sRules.BlockedSourcePath(source, AppPaths.DataDir, AppPaths.RootDir, sshDir) is { } why) throw new McpToolException(why);
             var full = Path.GetFullPath(source);
-            if (Directory.Exists(full)) throw new McpToolException($"폴더가 아니라 kubeconfig 파일 경로를 지정하세요: {full}");
-            return (full, KubeconfigImport.ReadPath(full));
+            return (full, McpK8sRules.ReadSafeSource(source, AppPaths.DataDir, AppPaths.RootDir, sshDir));
         });
         if (src.Error != null) throw new McpToolException(src.Error);
         KubeconfigDoc doc;

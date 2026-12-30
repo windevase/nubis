@@ -746,23 +746,47 @@ public static class McpHelpers
         rawUncOrDeviceTarget = null;
         if (string.IsNullOrWhiteSpace(fullPath)) return false;
 
-        var allowUncRoot = !string.IsNullOrWhiteSpace(allowedUncRoot)
+        string? allowUncRoot = null;
+        if (!string.IsNullOrWhiteSpace(allowedUncRoot)
             && !IsDevicePathPrefix(allowedUncRoot)
-            && McpImport.IsUncLike(allowedUncRoot)
-            ? allowedUncRoot
-            : null;
-        var startUnderAllowedUnc = allowUncRoot != null
-            && !IsDevicePathPrefix(fullPath)
-            && McpImport.IsUncLike(fullPath)
-            && IsSameOrUnderPath(fullPath, allowUncRoot);
+            && McpImport.IsUncLike(allowedUncRoot))
+        {
+            try
+            {
+                var normRoot = Path.GetFullPath(allowedUncRoot);
+                if (!IsDevicePathPrefix(normRoot) && McpImport.IsUncLike(normRoot))
+                    allowUncRoot = normRoot;
+            }
+            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+            {
+                allowUncRoot = null;
+            }
+        }
 
-        if (!startUnderAllowedUnc && IsUncOrDeviceTarget(fullPath))
+        var curPath = fullPath;
+        var startUnderAllowedUnc = false;
+        if (!IsDevicePathPrefix(fullPath) && McpImport.IsUncLike(fullPath))
+        {
+            string normFull;
+            try { normFull = Path.GetFullPath(fullPath); }
+            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { return false; }
+
+            startUnderAllowedUnc = allowUncRoot != null
+                && !IsDevicePathPrefix(normFull)
+                && McpImport.IsUncLike(normFull)
+                && IsSameOrUnderPath(normFull, allowUncRoot);
+            if (!startUnderAllowedUnc)
+            {
+                rawUncOrDeviceTarget = normFull;
+                return true;
+            }
+            curPath = normFull;
+        }
+        else if (IsUncOrDeviceTarget(fullPath))
         {
             rawUncOrDeviceTarget = fullPath;
             return true;
         }
-
-        var curPath = fullPath;
         for (var hops = 0; hops < 32; hops++)
         {
             string? root;

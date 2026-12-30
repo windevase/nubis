@@ -197,6 +197,7 @@ public static class SafeFile
     {
         try
         {
+            if (SecureTempFile.HasReparsePoint(path)) return;
             if (!File.Exists(path)) return;
             var attr = File.GetAttributes(path);
             if ((attr & FileAttributes.ReparsePoint) == 0 && (attr & FileAttributes.ReadOnly) != 0)
@@ -208,6 +209,8 @@ public static class SafeFile
     internal static void WriteDurable(string path, byte[] bytes, bool keepBackup)
     {
         var tmp = path + ".tmp";
+        if (SecureTempFile.HasReparsePoint(path) || SecureTempFile.HasReparsePoint(tmp) || (keepBackup && SecureTempFile.HasReparsePoint(BackupPath(path))))
+            throw new IOException("Refusing to write through a reparse point.");
         TryClearReadOnly(tmp);
         using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough))
         {
@@ -309,6 +312,8 @@ public static class SafeFile
                 ProtectPlainBackup(path, parse);
             return result;
         }
+        if (SecureTempFile.HasReparsePoint(path))
+            return Unreadable(path, new IOException("Refusing to read through a reparse point."), fallback, out failed);
         if (!File.Exists(path)) return FinishRecovered(LoadMissing(path, parseBytes, fallback, restoreBackup, out failed, out restoredFromBackup, restoreWriter), failed);
         byte[] bytes;
         try { bytes = ReadAllBytesRetry(path); }
@@ -390,7 +395,10 @@ public static class SafeFile
         failed = false;
         restored = false;
         var bak = BackupPath(path);
-        if (!restoreBackup || !File.Exists(bak)) return fallback();
+        if (!restoreBackup) return fallback();
+        if (SecureTempFile.HasReparsePoint(bak))
+            return Unreadable(bak, new IOException("Refusing to read through a reparse point."), fallback, out failed, blockPath: path);
+        if (!File.Exists(bak)) return fallback();
         var key = KeyOf(path);
         bool first;
         lock (ReportedMissing) first = ReportedMissing.Add(key);
@@ -457,7 +465,7 @@ public static class SafeFile
         try
         {
             var bak = BackupPath(path);
-            if (!File.Exists(bak) || IsProtectedFile(bak)) return;
+            if (!File.Exists(bak) || SecureTempFile.HasReparsePoint(bak) || IsProtectedFile(bak)) return;
             var bytes = File.ReadAllBytes(bak);
             if (IsProtected(bytes)) return;
             var plain = StrictUtf8.GetString(bytes).TrimStart('\uFEFF');
@@ -481,6 +489,8 @@ public static class SafeFile
     {
         failed = false;
         Func<byte[], T?> parseBytes = bytes => parse(DecodeText(bytes));
+        if (SecureTempFile.HasReparsePoint(path))
+            return Unreadable(path, new IOException("Refusing to read through a reparse point."), fallback, out failed);
         if (!File.Exists(path)) return LoadMissing(path, parseBytes, fallback, restoreBackup, out failed, out _);
         byte[] bytes;
         try { bytes = ReadAllBytesRetry(path); }
@@ -605,7 +615,7 @@ public static class SafeFile
         if (OriginalPreserved(path)) return true;
         var key = KeyOf(path);
         // 잠겨 읽지 못한 파일: 원본(또는 그 .bak)이 남아 있는 동안은 계속 막는다. 둘 다 없어졌으면(사용자가 옮기거나 지움) 잃을 것이 없다
-        lock (LockedUnread) if (LockedUnread.Contains(key)) return !File.Exists(path) && !File.Exists(BackupPath(path));
+        lock (LockedUnread) if (LockedUnread.Contains(key)) return !File.Exists(path) && !File.Exists(BackupPath(path)) && !SecureTempFile.HasReparsePoint(path) && !SecureTempFile.HasReparsePoint(BackupPath(path));
 
         List<string> targets;
         lock (CorruptUnpreserved)
@@ -635,11 +645,17 @@ public static class SafeFile
     /// </summary>
     internal static string KeepCorruptCopy(string path)
     {
+        if (SecureTempFile.HasReparsePoint(path))
+            throw new IOException("Refusing to copy through a reparse point.");
         var kept = FindIdenticalCorruptCopy(path);
         if (kept == null)
         {
-            kept = $"{path}.corrupt-{DateTime.Now:yyyyMMdd-HHmmss}";
-            File.Copy(path, kept, overwrite: true);
+            var basePath = $"{path}.corrupt-{DateTime.Now:yyyyMMdd-HHmmss}";
+            kept = basePath;
+            for (var n = 2; File.Exists(kept); n++) kept = $"{basePath}-{n}";
+            if (SecureTempFile.HasReparsePoint(kept))
+                throw new IOException("Refusing to write through a reparse point.");
+            File.Copy(path, kept, overwrite: false);
         }
         return kept;
     }
@@ -655,6 +671,7 @@ public static class SafeFile
             {
                 try
                 {
+                    if (SecureTempFile.HasReparsePoint(copy)) continue;
                     if (new FileInfo(copy).Length != length) continue;
                     original ??= File.ReadAllBytes(path);
                     if (File.ReadAllBytes(copy).AsSpan().SequenceEqual(original.AsSpan())) return copy;
@@ -730,7 +747,7 @@ public static class SafeFile
             var bakRead = false;
             try
             {
-                if (File.Exists(bak))
+                if (File.Exists(bak) && !SecureTempFile.HasReparsePoint(bak))
                 {
                     bakRead = true;
                     var bakBytes = ReadAllBytesRetry(bak);
@@ -1013,7 +1030,7 @@ public static class SettingsStore
     {
         try
         {
-            if (!File.Exists(bakPath)) return;
+            if (!File.Exists(bakPath) || SecureTempFile.HasReparsePoint(bakPath)) return;
             var bak = JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(bakPath).TrimStart('﻿'))?.Normalize();
             if (bak?.Login == null) return;
             if (target.Login.OwnerKey.Length == 0) target.Login.OwnerKey = bak.Login.OwnerKey ?? "";
@@ -1097,8 +1114,7 @@ public static class SettingsStore
                 try
                 {
                     var log = Path.Combine(Path.GetDirectoryName(path) ?? AppPaths.DataDir, "error.log");
-                    LogFiles.Rotate(log);
-                    File.AppendAllText(log, $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] settings.json 저장 실패 ({path}): {ex.Message}\r\n");
+                    LogFiles.Append(log, $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] settings.json 저장 실패 ({path}): {ex.Message}\r\n");
                 }
                 catch { /* 로그 실패는 무시 */ }
             }
@@ -1200,7 +1216,7 @@ public static class KnownHostStore
         var path = AppPaths.KnownHostsFile;
         var exists = File.Exists(path);
         // 원본이 없어도 직전 저장본(.bak)이 있으면 LoadProtected 가 그것으로 복구한다 (빈 목록이면 모든 서버가 "처음 보는 서버" 가 된다)
-        if (!exists && !File.Exists(SafeFile.BackupPath(path))) { LoadFailed = false; _failedFile = null; _cache = null; _cacheFile = null; return new Dictionary<string, string>(); }
+        if (!exists && !File.Exists(SafeFile.BackupPath(path)) && !SecureTempFile.HasReparsePoint(path) && !SecureTempFile.HasReparsePoint(SafeFile.BackupPath(path))) { LoadFailed = false; _failedFile = null; _cache = null; _cacheFile = null; return new Dictionary<string, string>(); }
         if (SafeFile.IsLockedUnread(path)) { LoadFailed = true; _cache = null; _cacheFile = null; return null; }
         var stamp = exists ? Stamp(path) : (path, DateTime.MinValue, -1L);
         if (_failedFile is { } f && f == stamp) { LoadFailed = true; return null; }

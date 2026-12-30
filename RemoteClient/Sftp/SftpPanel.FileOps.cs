@@ -16,13 +16,31 @@ public partial class SftpPanel
         // 아직 목록을 못 열었으면(연결 실패 등) 현재 폴더가 비어 있어 Combine 이 "/이름" — 루트에 만들게 된다
         var cwd = _cwd;
         if (cwd.Length == 0) return;
+        var capturedGen = Volatile.Read(ref _sessionGen);
+        var capturedRunAs = _runAs;
         var name = PromptDialog.Ask(Window.GetWindow(this), L.T("새 폴더"), L.F("{0} 에 만들 폴더 이름", cwd));
         if (string.IsNullOrEmpty(name)) return;
+        if (!CanExecuteConfirmedAction(_closed, capturedGen, Volatile.Read(ref _sessionGen), capturedRunAs, _runAs))
+        {
+            if (!_closed) ShowStatus(L.T("세션이나 권한이 바뀌어 새 폴더 만들기를 중단했습니다."), kind: ToastKind.Warning);
+            return;
+        }
         if (ValidateRemoteName(name) is { } invalid) { Dialog.Show(Window.GetWindow(this)!, invalid, L.T("새 폴더")); return; }
         try
         {
             var path = Combine(cwd, name);
-            await WithClientLockAsync(c => Task.Run(() => { c.CreateDirectory(path); return true; }));
+            var created = await WithClientLockAsync(async c =>
+            {
+                if (!CanExecuteConfirmedAction(_closed, capturedGen, Volatile.Read(ref _sessionGen), capturedRunAs, _runAs))
+                    return false;
+                await Task.Run(() => c.CreateDirectory(path));
+                return true;
+            });
+            if (!created)
+            {
+                if (!_closed) ShowStatus(L.T("세션이나 권한이 바뀌어 새 폴더 만들기를 중단했습니다."), kind: ToastKind.Warning);
+                return;
+            }
             if (!_closed) await NavigateAsync(cwd, select: path);   // 만든 폴더를 골라 보이게 (수천 개 목록에서 찾지 않아도 되게)
         }
         catch (Exception ex) { if (!_closed) Dialog.Show(Window.GetWindow(this)!, ex.Message, L.T("새 폴더")); }
@@ -32,8 +50,15 @@ public partial class SftpPanel
     {
         if (FileList.SelectedItem is not SftpItem item) return;
         var cwd = _cwd;
+        var capturedGen = Volatile.Read(ref _sessionGen);
+        var capturedRunAs = _runAs;
         var name = PromptDialog.Ask(Window.GetWindow(this), L.T("이름 변경"), item.FullName, item.Name);
         if (string.IsNullOrEmpty(name) || name == item.Name) return;
+        if (!CanExecuteConfirmedAction(_closed, capturedGen, Volatile.Read(ref _sessionGen), capturedRunAs, _runAs))
+        {
+            if (!_closed) ShowStatus(L.T("세션이나 권한이 바뀌어 이름 변경을 중단했습니다."), kind: ToastKind.Warning);
+            return;
+        }
         // "/" 가 들어가면 다른 폴더로 옮겨지고, ".." 등은 엉뚱한 경로가 된다
         if (ValidateRemoteName(name) is { } invalid) { Dialog.Show(Window.GetWindow(this)!, invalid, L.T("이름 변경")); return; }
         try
@@ -41,12 +66,22 @@ public partial class SftpPanel
             var newPath = Combine(ParentPath(item.FullName), name);
             // 경로를 그대로 보낸다 — RenameFile 은 REALPATH 로 경로를 풀어, 목록을 읽은 뒤 그 이름이 링크로 바뀌었으면 링크가 가리키는 원본을 옮겨 버린다.
             // 링크 아닌 항목도 SftpRaw 를 쓸 수 있으면 항상 그쪽으로 (못 쓰는 버전의 링크는 SftpRaw 가 거부)
-            await WithClientLockAsync(c => Task.Run(() =>
+            var renamed = await WithClientLockAsync(async c =>
             {
-                if (SftpRaw.UseRawRename(item.IsLink, SftpRaw.Supported)) SftpRaw.Rename(c, item.FullName, newPath);
-                else c.RenameFile(item.FullName, newPath);
+                if (!CanExecuteConfirmedAction(_closed, capturedGen, Volatile.Read(ref _sessionGen), capturedRunAs, _runAs))
+                    return false;
+                await Task.Run(() =>
+                {
+                    if (SftpRaw.UseRawRename(item.IsLink, SftpRaw.Supported)) SftpRaw.Rename(c, item.FullName, newPath);
+                    else c.RenameFile(item.FullName, newPath);
+                });
                 return true;
-            }));
+            });
+            if (!renamed)
+            {
+                if (!_closed) ShowStatus(L.T("세션이나 권한이 바뀌어 이름 변경을 중단했습니다."), kind: ToastKind.Warning);
+                return;
+            }
             if (!_closed) await NavigateAsync(cwd, select: newPath);   // 정렬 위치가 바뀐 항목을 골라 보이게
         }
         catch (Exception ex) { if (!_closed) Dialog.Show(Window.GetWindow(this)!, ex.Message, L.T("이름 변경")); }
@@ -56,8 +91,11 @@ public partial class SftpPanel
 
     internal bool IsTransferBusy => _busy || _preparingDelete;
 
+    internal static bool CanExecuteConfirmedAction(bool closed, int capturedGen, int currentGen, string? capturedRunAs, string? currentRunAs) =>
+        !closed && capturedGen == currentGen && string.Equals(capturedRunAs, currentRunAs, StringComparison.Ordinal);
+
     internal static bool CanExecuteConfirmedDelete(bool closed, bool busy, int capturedGen, int currentGen, string? capturedRunAs, string? currentRunAs) =>
-        !closed && !busy && capturedGen == currentGen && string.Equals(capturedRunAs, currentRunAs, StringComparison.Ordinal);
+        !busy && CanExecuteConfirmedAction(closed, capturedGen, currentGen, capturedRunAs, currentRunAs);
 
     internal readonly record struct DeleteTarget<T>(T Item, bool IsPlainDir, bool IsLink, string? ExpectedCanon, string? ExpectedParentCanon);
 

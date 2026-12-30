@@ -258,8 +258,7 @@ public partial class App : Application
     {
         try
         {
-            LogFiles.Rotate(Path.Combine(AppPaths.DataDir, "error.log"));
-            File.AppendAllText(Path.Combine(AppPaths.DataDir, "error.log"),
+            LogFiles.Append(Path.Combine(AppPaths.DataDir, "error.log"),
                 $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] {ex}\r\n\r\n");
         }
         catch { /* 로그 실패는 무시 */ }

@@ -103,13 +103,41 @@ public static class UpdateCheck
         catch (JsonException) { return null; }
     }
 
-    /// <summary>브라우저로 열어도 되는 공식 릴리스 주소인지 (HTTPS + github.com/windevase/nubis/ 만 허용)</summary>
-    public static bool IsWebUrl(string? url) =>
-        Uri.TryCreate(url?.Trim(), UriKind.Absolute, out var u)
-        && u.Scheme == Uri.UriSchemeHttps
-        && u.IsDefaultPort
-        && u.Host.Equals("github.com", StringComparison.OrdinalIgnoreCase)
-        && u.AbsolutePath.StartsWith("/windevase/nubis/", StringComparison.OrdinalIgnoreCase);
+    /// <summary>브라우저로 열어도 되는 공식 릴리스 주소인지 (HTTPS + github.com/windevase/nubis/releases* 만 허용)</summary>
+    public static bool IsWebUrl(string? url)
+    {
+        if (!Uri.TryCreate(url?.Trim(), UriKind.Absolute, out var u)) return false;
+        if (u.Scheme != Uri.UriSchemeHttps || !u.IsDefaultPort) return false;
+        if (!string.IsNullOrEmpty(u.UserInfo) || !string.IsNullOrEmpty(u.Query)) return false;
+        if (!u.Host.Equals("github.com", StringComparison.OrdinalIgnoreCase)) return false;
+        var rawPath = u.AbsolutePath;
+        string unescaped;
+        try { unescaped = Uri.UnescapeDataString(rawPath); }
+        catch { return false; }
+        if (HasUnsafePath(rawPath) || HasUnsafePath(unescaped)) return false;
+        if (rawPath.StartsWith("/windevase/nubis/releases/download/", StringComparison.OrdinalIgnoreCase)
+            || unescaped.StartsWith("/windevase/nubis/releases/download/", StringComparison.OrdinalIgnoreCase))
+            return false;
+        if (unescaped.Equals("/windevase/nubis/releases", StringComparison.OrdinalIgnoreCase)
+            || unescaped.Equals("/windevase/nubis/releases/latest", StringComparison.OrdinalIgnoreCase))
+            return true;
+        const string tagPrefix = "/windevase/nubis/releases/tag/";
+        if (unescaped.StartsWith(tagPrefix, StringComparison.OrdinalIgnoreCase))
+        {
+            var tag = unescaped[tagPrefix.Length..];
+            return tag.Length > 0 && !tag.Contains('/');
+        }
+        return false;
+    }
+
+    private static bool HasUnsafePath(string path)
+    {
+        if (path.Contains('\\') || path.Contains("..", StringComparison.Ordinal)) return true;
+        if (path.Contains("%2f", StringComparison.OrdinalIgnoreCase) || path.Contains("%5c", StringComparison.OrdinalIgnoreCase)) return true;
+        foreach (var ch in path)
+            if (char.IsControl(ch)) return true;
+        return false;
+    }
 
     /// <summary>최신 정식 릴리스 조회. 실패(오프라인 · 레이트리밋 · 형식 오류)는 null — 부르는 쪽은 조용히 넘어간다</summary>
     public static async Task<ReleaseInfo?> FetchLatestAsync(CancellationToken ct = default)

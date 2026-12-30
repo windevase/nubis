@@ -18,6 +18,8 @@ public static class SshConfigImport
     public const int MaxIncludeDepth = 8;
     /// <summary>Include 로 파일을 읽는 전체 횟수 한도 (서로 포함하는 glob 의 경로 폭증 방지)</summary>
     public const int MaxIncludeReads = 1000;
+    /// <summary>Include 평가(비와일드카드 포함) 전체 횟수 한도</summary>
+    public const int MaxIncludeEvaluations = 10_000;
 
     /// <summary>Include 의 * ? 를 펼칠 때 훑는 항목(파일·폴더) 수 한도 — "Include C:\*\*\*" 가 디스크 전체를 훑지 않게 (파싱 한 번 전체)</summary>
     public const int MaxGlobEntries = 20000;
@@ -52,8 +54,9 @@ public static class SshConfigImport
     /// blockPath: Include 로 읽을 파일 검사 (막을 이유를 돌려주면 건너뜀) — Claude(MCP) 가 넘긴 내용이 Include 로
     /// Nubis 데이터 폴더·개인키 등을 읽지 못하게 할 때 쓴다
     /// readFile: Include 파일 읽기 함수 (테스트·샌드박스용, null 이면 File.ReadAllText)
+    /// sourcePath: 원본 파일 경로(있으면 깊이 0 순환 감지 집합에 미리 등록하고 파일 이름을 소스로 사용)
     /// </summary>
-    public static ImportResult Parse(string content, string? baseDir = null, Func<string, string?>? blockPath = null, Func<string, string>? readFile = null)
+    public static ImportResult Parse(string content, string? baseDir = null, Func<string, string?>? blockPath = null, Func<string, string>? readFile = null, string? sourcePath = null)
     {
         var st = new State(baseDir ?? SshDir)
         {
@@ -68,7 +71,14 @@ public static class SshConfigImport
             return Build(st);
         }
         st.TotalChars = text.Length;
-        ParseText(text, "config", 0, st);
+        var sourceName = "config";
+        if (!string.IsNullOrWhiteSpace(sourcePath))
+        {
+            st.Reading.Add(CanonicalKey(sourcePath, st));
+            var fn = Path.GetFileName(sourcePath);
+            if (!string.IsNullOrEmpty(fn)) sourceName = fn;
+        }
+        ParseText(text, sourceName, 0, st);
         return Build(st);
     }
 
@@ -114,11 +124,16 @@ public static class SshConfigImport
 
     private static string CanonicalKey(string file, State? st = null)
     {
-        if (st != null && st.CanonicalCache.TryGetValue(file, out var cached)) return cached;
+        var trimmed = file.Trim();
+        if (st != null && st.CanonicalCache.TryGetValue(trimmed, out var cached)) return cached;
         string key;
-        try { key = McpHelpers.FinalPath(Path.GetFullPath(file)); }
-        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { key = file; }
-        if (st != null && st.CanonicalCache.Count < 4096) st.CanonicalCache[file] = key;
+        try { key = McpHelpers.FinalPath(Path.GetFullPath(trimmed)); }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { key = trimmed; }
+        if (st != null)
+        {
+            if (st.CanonicalCache.Count >= 4096) st.CanonicalCache.Clear();
+            st.CanonicalCache[trimmed] = key;
+        }
         return key;
     }
 
@@ -260,6 +275,8 @@ public static class SshConfigImport
         public readonly HashSet<string> Reading = new(StringComparer.OrdinalIgnoreCase);
         /// <summary>순환으로 건너뛴 파일 (경고는 파일마다 한 번)</summary>
         public readonly HashSet<string> CycleWarned = new(StringComparer.OrdinalIgnoreCase);
+        /// <summary>Include 평가(비와일드카드 포함) 전체 횟수</summary>
+        public int IncludeEvaluations;
         /// <summary>Include 로 읽은 파일 수 (같은 파일을 여러 번 읽은 것도 셈)</summary>
         public int IncludeReads;
         public bool IncludeLimitWarned;
@@ -267,15 +284,17 @@ public static class SshConfigImport
         public int GlobVisited;
         public System.Diagnostics.Stopwatch? GlobWatch;
         public bool GlobLimitWarned;
-        /// <summary>파싱 한 번 동안 같은 경로에 대한 BlockPath · CanonicalKey 중복 Win32 호출 방지 (한도 4096)</summary>
-        public readonly Dictionary<string, string?> BlockCache = new(StringComparer.Ordinal);
-        public readonly Dictionary<string, string> CanonicalCache = new(StringComparer.Ordinal);
+        /// <summary>파싱 한 번 동안 같은 경로에 대한 BlockPath · CanonicalKey 중복 Win32 호출 방지 (한도 4096, 초과 시 초기화)</summary>
+        public readonly Dictionary<string, string?> BlockCache = new(StringComparer.OrdinalIgnoreCase);
+        public readonly Dictionary<string, string> CanonicalCache = new(StringComparer.OrdinalIgnoreCase);
         public string? CheckPath(string path)
         {
             if (BlockPath == null) return null;
-            if (BlockCache.TryGetValue(path, out var cached)) return cached;
-            var res = BlockPath(path);
-            if (BlockCache.Count < 4096) BlockCache[path] = res;
+            var key = path.Trim();
+            if (BlockCache.TryGetValue(key, out var cached)) return cached;
+            var res = BlockPath(key);
+            if (BlockCache.Count >= 4096) BlockCache.Clear();
+            BlockCache[key] = res;
             return res;
         }
         /// <summary>파싱 전체에서 읽은 문자 수 누적 (MaxTotalChars 한도)</summary>
@@ -330,13 +349,20 @@ public static class SshConfigImport
     /// <summary>Include 한 항목 처리 — 포함된 파일의 내용은 그 자리에 들어간 것처럼 읽는다</summary>
     private static void Include(string arg, int depth, State st)
     {
+        // 읽기/평가 한도를 이미 넘었으면 남은 Include 는 폴더를 다시 훑지 않고 넘긴다 (경고는 한 번 남김)
+        if (st.IncludeLimitWarned) return;
+        st.GlobWatch ??= System.Diagnostics.Stopwatch.StartNew();
+        if (++st.IncludeEvaluations > MaxIncludeEvaluations || st.GlobWatch.ElapsedMilliseconds > MaxGlobMilliseconds)
+        {
+            st.IncludeLimitWarned = true;
+            st.Warnings.Add(L.F("Include 평가가 한도({0}회 또는 {1}초)를 넘어 나머지는 건너뛰었습니다.", MaxIncludeEvaluations, MaxGlobMilliseconds / 1000));
+            return;
+        }
         if (depth + 1 > MaxIncludeDepth)
         {
             st.Warnings.Add(L.F("Include 가 너무 깊게 중첩되어 건너뛰었습니다: {0}", arg));
             return;
         }
-        // 읽기 한도를 이미 넘었으면 남은 Include 는 폴더를 다시 훑지 않고 넘긴다 (경고는 한 번 남김)
-        if (st.IncludeLimitWarned) return;
 
         var path = ExpandHome(arg);
         if (!Path.IsPathRooted(path)) path = Path.Combine(st.BaseDir, path);
@@ -403,7 +429,7 @@ public static class SshConfigImport
                     text = File.ReadAllText(file);
                 }
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
             {
                 st.Warnings.Add(L.F("파일을 읽을 수 없습니다: {0} ({1})", file, ex.Message));
                 continue;

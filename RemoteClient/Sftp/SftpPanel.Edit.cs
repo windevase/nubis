@@ -142,6 +142,23 @@ public partial class SftpPanel
         }
     }
 
+    internal static bool HasEditMetadataChanged(
+        DateTime expectedMtime,
+        long expectedSize,
+        int expectedUid,
+        int expectedGid,
+        uint expectedMode,
+        DateTime actualMtime,
+        long actualSize,
+        int actualUid,
+        int actualGid,
+        uint actualMode) =>
+        expectedMtime != actualMtime ||
+        expectedSize != actualSize ||
+        expectedUid != actualUid ||
+        expectedGid != actualGid ||
+        (expectedMode & ModeAllMask) != (actualMode & ModeAllMask);
+
     internal static EditConflictKind ClassifyEditRemoteState(bool openedAsLink, bool nowIsLink, bool remoteMissing, bool changedOnServer)
     {
         if (!openedAsLink && nowIsLink) return EditConflictKind.TurnedIntoSymlink;
@@ -160,6 +177,9 @@ public partial class SftpPanel
         public string? ExpectedParentCanon { get; set; }
         public DateTime RemoteMtime { get; set; }
         public long RemoteSize { get; set; }
+        public int RemoteUserId { get; set; }
+        public int RemoteGroupId { get; set; }
+        public uint RemoteMode { get; set; }
         public string Hash { get; set; } = "";
         public bool Uploading { get; set; }
         /// <summary>읽기(IOException) 연속 실패 횟수 — MaxReadRetries 부터는 느린 간격으로 재시도, 감시 이벤트가 오면 0 으로</summary>
@@ -267,10 +287,16 @@ public partial class SftpPanel
             ShowStatus(L.T("파일이 너무 커서(2GB 초과) 받아서 편집할 수 없습니다."), kind: ToastKind.Error);
             return;
         }
+        var capturedGen = Volatile.Read(ref _sessionGen);
+        var capturedRunAs = _runAs;
         if (item.Size > EditConfirmBytes &&
             Dialog.Show(Window.GetWindow(this)!, L.F("{0} 파일입니다. 받아서 편집할까요?", HumanSize(item.Size)), L.T("편집"),
                 MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
-        if (_closed) return;
+        if (!CanExecuteConfirmedAction(_closed, capturedGen, Volatile.Read(ref _sessionGen), capturedRunAs, _runAs))
+        {
+            if (!_closed) ShowStatus(L.T("세션이나 권한이 바뀌어 편집 열기를 중단했습니다."), kind: ToastKind.Warning);
+            return;
+        }
         if (IsTransferBusy) { ShowBusyHint(); return; }   // 확인 창을 띄운 사이 다른 전송이 시작됨
         await RunTrackedTransferAsync(async () =>
         {
@@ -280,6 +306,13 @@ public partial class SftpPanel
         try
         {
             var c = await ClientAsync();
+            if (!CanExecuteConfirmedAction(_closed, capturedGen, Volatile.Read(ref _sessionGen), capturedRunAs, _runAs))
+            {
+                EndTransfer(_closed ? null : L.T("세션이나 권한이 바뀌어 편집 열기를 중단했습니다."), ToastKind.Warning);
+                return;
+            }
+            var innerGen = Volatile.Read(ref _sessionGen);
+            var innerRunAs = _runAs;
             // 충돌 확인 기준(시각·크기)은 받기 "전"에 잡는다 — 받는 동안 서버 파일이 바뀌면 첫 저장 때 충돌로 묻게
             // (받은 뒤에 잡으면 받은 내용보다 새 서버 파일을 기준으로 삼아, 그 변경을 말없이 덮어쓴다)
             var openedAsLink = await Task.Run(() => SftpRaw.LStatSupported && item.FullName.StartsWith('/') ? TryLStatAttributes(c, item.FullName)?.IsSymbolicLink == true : item.IsLink, ct);
@@ -301,6 +334,8 @@ public partial class SftpPanel
                         MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes;
                 });
                 if (!ok || _closed) throw new OperationCanceledException();
+                if (!CanExecuteConfirmedAction(_closed, innerGen, Volatile.Read(ref _sessionGen), innerRunAs, _runAs) || !ReferenceEquals(_client, c))
+                    throw new IOException(L.T("세션이나 권한이 바뀌어 편집 열기를 중단했습니다."));
                 openedAsLink = await Task.Run(() => SftpRaw.LStatSupported && item.FullName.StartsWith('/') ? TryLStatAttributes(c, item.FullName)?.IsSymbolicLink == true : item.IsLink, ct);
                 if (openedAsLink != initialOpenedAsLink)
                     throw new IOException(L.F("편집 대상의 링크 상태가 바뀌어 중단했습니다: {0}", item.FullName));
@@ -353,6 +388,9 @@ public partial class SftpPanel
                 ExpectedParentCanon = expectedParentCanon,
                 RemoteMtime = attr.LastWriteTimeUtc,
                 RemoteSize = attr.Size,
+                RemoteUserId = attr.UserId,
+                RemoteGroupId = attr.GroupId,
+                RemoteMode = SftpRaw.ModeOf(attr) & ModeAllMask,
                 Hash = hash,
             };
             HoldEditDir(dir);
@@ -448,34 +486,49 @@ public partial class SftpPanel
             if (hash == s.Hash) return;   // 내용이 같으면(저장만 누름) 올리지 않음
 
             // 1) 충돌 확인 — 연결 잠금은 서버에 묻는 동안만 잡는다 (확인 창을 띄운 채로 잡고 있지 않게)
-            var (nowIsLink, attr, actualCanon, actualParentCanon) = await WithClientLockAsync(c => Task.Run(() =>
+            var capturedGen = 0;
+            string? capturedRunAs = null;
+            SftpClient? capturedClient = null;
+            var (nowIsLink, attr, actualCanon, actualParentCanon) = await WithClientLockAsync(c =>
             {
-                var hasLStat = SftpRaw.LStatSupported && s.Remote.StartsWith('/');
-                var lstat = hasLStat ? TryLStatAttributes(c, s.Remote) : null;
-                var isLink = lstat is { IsSymbolicLink: true };
-                if (!s.OpenedAsLink && isLink) return (true, (SftpFileAttributes?)null, (string?)null, (string?)null);
-                var p = ParentPath(s.Remote);
-                var parentCanon = p != "/" ? SftpRaw.TryCanonicalPath(c, p) : null;
-                if (hasLStat && lstat == null) return (false, (SftpFileAttributes?)null, (string?)null, parentCanon);
-                if (hasLStat && !isLink)
+                capturedGen = Volatile.Read(ref _sessionGen);
+                capturedRunAs = _runAs;
+                capturedClient = c;
+                return Task.Run(() =>
                 {
-                    var canon = SftpRaw.TryCanonicalPath(c, s.Remote);
-                    return (false, lstat, canon, parentCanon);
-                }
-                var target = TryGetAttributes(c, s.Remote);
-                if (target is { IsSymbolicLink: true }) return (true, (SftpFileAttributes?)null, (string?)null, parentCanon);
-                var targetCanon = target != null ? SftpRaw.TryCanonicalPath(c, s.Remote) : null;
-                return (isLink, target, targetCanon, parentCanon);
-            }));
+                    var hasLStat = SftpRaw.LStatSupported && s.Remote.StartsWith('/');
+                    var lstat = hasLStat ? TryLStatAttributes(c, s.Remote) : null;
+                    var isLink = lstat is { IsSymbolicLink: true };
+                    if (!s.OpenedAsLink && isLink) return (true, (SftpFileAttributes?)null, (string?)null, (string?)null);
+                    var p = ParentPath(s.Remote);
+                    var parentCanon = p != "/" ? SftpRaw.TryCanonicalPath(c, p) : null;
+                    if (hasLStat && lstat == null) return (false, (SftpFileAttributes?)null, (string?)null, parentCanon);
+                    if (hasLStat && !isLink)
+                    {
+                        var canon = SftpRaw.TryCanonicalPath(c, s.Remote);
+                        return (false, lstat, canon, parentCanon);
+                    }
+                    var target = TryGetAttributes(c, s.Remote);
+                    if (target is { IsSymbolicLink: true }) return (true, (SftpFileAttributes?)null, (string?)null, parentCanon);
+                    var targetCanon = target != null ? SftpRaw.TryCanonicalPath(c, s.Remote) : null;
+                    return (isLink, target, targetCanon, parentCanon);
+                });
+            });
             if (IsNonUploadableTarget(attr))
                 throw new IOException(attr!.IsDirectory
                     ? L.F("업로드 대상이 폴더여서 중단했습니다: {0}", s.Remote)
                     : L.F("장치·FIFO·소켓 같은 특수 파일은 열 수 없습니다: {0}", s.Remote));
+            var ownerOrModeChanged = attr != null && (
+                attr.UserId != s.RemoteUserId ||
+                attr.GroupId != s.RemoteGroupId ||
+                (SftpRaw.ModeOf(attr) & ModeAllMask) != (s.RemoteMode & ModeAllMask));
             var conflict = ClassifyEditRemoteState(
                 s.OpenedAsLink,
                 nowIsLink,
                 remoteMissing: attr == null,
-                changedOnServer: attr != null && (attr.LastWriteTimeUtc != s.RemoteMtime || attr.Size != s.RemoteSize));
+                changedOnServer: attr != null && HasEditMetadataChanged(
+                    s.RemoteMtime, s.RemoteSize, s.RemoteUserId, s.RemoteGroupId, s.RemoteMode,
+                    attr.LastWriteTimeUtc, attr.Size, attr.UserId, attr.GroupId, SftpRaw.ModeOf(attr) & ModeAllMask));
             if (conflict == EditConflictKind.TurnedIntoSymlink)
                 throw new IOException(L.F("업로드 대상이 심볼릭 링크로 바뀌어 중단했습니다: {0}", s.Remote));
             if (ClassifyEditCanonicalState(s.ExpectedCanon, actualCanon, s.ExpectedParentCanon, actualParentCanon, remoteMissing: attr == null) == EditConflictKind.TargetPathChanged)
@@ -489,6 +542,11 @@ public partial class SftpPanel
                     : L.F("편집을 시작한 뒤 서버의 파일이 사라졌습니다.\n\n{0}\n\n다시 올릴까요? (아니요를 누르면 이번 저장은 올리지 않습니다)", s.Remote);
                 var answer = Dialog.Show(Window.GetWindow(this)!, msg, L.T("편집 충돌"), MessageBoxButton.YesNo, MessageBoxImage.Warning);
                 if (s.Disposed || _closed) return;
+                if (!CanExecuteConfirmedAction(_closed, capturedGen, Volatile.Read(ref _sessionGen), capturedRunAs, _runAs))
+                {
+                    ShowStatus(L.T("세션이나 권한이 바뀌어 업로드를 중단했습니다."), keepIfBusy: true, kind: ToastKind.Warning);
+                    return;
+                }
                 if (answer != MessageBoxResult.Yes)
                 {
                     s.Hash = hash;   // 같은 내용으로 다시 묻지 않음
@@ -498,11 +556,19 @@ public partial class SftpPanel
             }
             else if (conflict == EditConflictKind.ChangedOnServer)
             {
-                var answer = Dialog.Show(Window.GetWindow(this)!,
-                    L.F("편집을 시작한 뒤 서버의 파일이 바뀌었습니다.\n\n{0}\n서버: {1:yyyy-MM-dd HH:mm:ss} · {2}\n\n내가 편집한 내용으로 덮어쓸까요? (아니요를 누르면 이번 저장은 올리지 않습니다)",
-                        s.Remote, attr!.LastWriteTime, HumanSize(attr.Size)),
-                    L.T("편집 충돌"), MessageBoxButton.YesNo, MessageBoxImage.Warning);
+                var curMode = SftpRaw.ModeOf(attr!) & ModeAllMask;
+                var msg = ownerOrModeChanged
+                    ? L.F("편집을 시작한 뒤 서버의 파일(소유자·그룹·권한 포함)이 바뀌었습니다.\n\n{0}\n서버: {1:yyyy-MM-dd HH:mm:ss} · {2} · UID {3}/GID {4} · 권한 {5}\n\n내가 편집한 내용으로 덮어쓸까요? (아니요를 누르면 이번 저장은 올리지 않습니다)",
+                        s.Remote, attr!.LastWriteTime, HumanSize(attr.Size), attr.UserId, attr.GroupId, Convert.ToString(curMode, 8).PadLeft(4, '0'))
+                    : L.F("편집을 시작한 뒤 서버의 파일이 바뀌었습니다.\n\n{0}\n서버: {1:yyyy-MM-dd HH:mm:ss} · {2}\n\n내가 편집한 내용으로 덮어쓸까요? (아니요를 누르면 이번 저장은 올리지 않습니다)",
+                        s.Remote, attr!.LastWriteTime, HumanSize(attr.Size));
+                var answer = Dialog.Show(Window.GetWindow(this)!, msg, L.T("편집 충돌"), MessageBoxButton.YesNo, MessageBoxImage.Warning);
                 if (s.Disposed || _closed) return;
+                if (!CanExecuteConfirmedAction(_closed, capturedGen, Volatile.Read(ref _sessionGen), capturedRunAs, _runAs))
+                {
+                    ShowStatus(L.T("세션이나 권한이 바뀌어 업로드를 중단했습니다."), keepIfBusy: true, kind: ToastKind.Warning);
+                    return;
+                }
                 if (answer != MessageBoxResult.Yes)
                 {
                     s.Hash = hash;   // 같은 내용으로 다시 묻지 않음
@@ -515,28 +581,49 @@ public partial class SftpPanel
             //    채널이 멈추면 잠금을 영원히 잡고 있지 않게 시간 제한 (2분 + 크기 비례) — 목록·사용자 전환·연결 열기가 막히지 않게
             using var timeout = new CancellationTokenSource(EditUploadTimeout(data.Length));
             uint lostSpecial = 0;   // 원래 파일의 특수 권한(setuid·setgid·sticky)을 새 파일에 못 건 경우
-            await WithClientLockAsync(async c =>
+            var uploaded = await WithClientLockAsync(async c =>
             {
+                if (s.Disposed || !CanExecuteConfirmedAction(_closed, capturedGen, Volatile.Read(ref _sessionGen), capturedRunAs, _runAs) || !ReferenceEquals(capturedClient, c))
+                    return false;
                 var uploadPath = s.Remote;
                 var uploadNoFollow = !nowIsLink;
                 var isRemoteMissing = conflict == EditConflictKind.RemoteMissing;
-                var (recheckIsLink, recheckCanon, recheckParentCanon) = await Task.Run(() =>
+                var (recheckIsLink, recheckAttr, recheckCanon, recheckParentCanon) = await Task.Run(() =>
                 {
                     var p = ParentPath(s.Remote);
                     var curParentCanon = p != "/" ? SftpRaw.TryCanonicalPath(c, p) : null;
                     var hasLStat = SftpRaw.LStatSupported && s.Remote.StartsWith('/');
+                    var lstat = hasLStat ? TryLStatAttributes(c, s.Remote) : null;
                     var curIsLink = nowIsLink;
-                    if (!nowIsLink && hasLStat && TryLStatAttributes(c, s.Remote) is { IsSymbolicLink: true })
+                    if (!nowIsLink && hasLStat && lstat is { IsSymbolicLink: true })
                         curIsLink = true;
+                    SftpFileAttributes? curAttr = null;
                     string? curCanon = null;
-                    if (nowIsLink || !isRemoteMissing)
+                    if (nowIsLink)
+                    {
+                        curAttr = TryGetAttributes(c, s.Remote);
                         curCanon = SftpRaw.TryCanonicalPath(c, s.Remote);
-                    else if (TryGetAttributes(c, s.Remote) != null)
-                        curCanon = SftpRaw.TryCanonicalPath(c, s.Remote);
-                    return (curIsLink, curCanon, curParentCanon);
+                    }
+                    else if (hasLStat)
+                    {
+                        curAttr = lstat;
+                        if (curAttr != null) curCanon = SftpRaw.TryCanonicalPath(c, s.Remote);
+                    }
+                    else
+                    {
+                        curAttr = TryGetAttributes(c, s.Remote);
+                        if (curAttr != null) curCanon = SftpRaw.TryCanonicalPath(c, s.Remote);
+                    }
+                    return (curIsLink, curAttr, curCanon, curParentCanon);
                 }, timeout.Token);
                 if (!nowIsLink && recheckIsLink)
                     throw new IOException(L.F("업로드 대상이 심볼릭 링크로 바뀌어 중단했습니다: {0}", s.Remote));
+                if (isRemoteMissing && (recheckAttr != null || recheckIsLink))
+                    throw new IOException(L.T("확인하는 사이 서버에 파일이 새로 생겨 중단했습니다."));
+                if (!isRemoteMissing && (recheckAttr == null || attr == null || HasEditMetadataChanged(
+                    attr.LastWriteTimeUtc, attr.Size, attr.UserId, attr.GroupId, SftpRaw.ModeOf(attr) & ModeAllMask,
+                    recheckAttr.LastWriteTimeUtc, recheckAttr.Size, recheckAttr.UserId, recheckAttr.GroupId, SftpRaw.ModeOf(recheckAttr) & ModeAllMask)))
+                    throw new IOException(L.T("확인하는 사이 서버의 파일(내용·소유자·권한)이 바뀌어 중단했습니다."));
                 if (ShouldAbortCanonicalRecheck(nowIsLink, isRemoteMissing && recheckCanon == null, s.ExpectedCanon, recheckCanon, s.ExpectedParentCanon, recheckParentCanon))
                     throw new IOException(L.F("편집 대상의 실제 경로가 바뀌어 중단했습니다: {0}", s.Remote));
                 if (nowIsLink && s.ExpectedCanon is { Length: > 0 } targetCanon)
@@ -546,7 +633,9 @@ public partial class SftpPanel
                 }
                 await UploadOneAsync(c, () => new MemoryStream(data, writable: false), uploadPath,
                     NoProgress<Renci.SshNet.UploadFileProgressReport>.Instance, timeout.Token,
+                    knownMissing: isRemoteMissing,
                     noFollowSymlink: uploadNoFollow,
+                    allowFallbackOverwrite: !isRemoteMissing,
                     onSpecialBitsLost: bits => lostSpecial = bits);
                 var (a, updatedCanon, updatedParentCanon) = await Task.Run(() =>
                 {
@@ -560,11 +649,20 @@ public partial class SftpPanel
                 s.OpenedAsLink = nowIsLink;
                 s.RemoteMtime = a.LastWriteTimeUtc;
                 s.RemoteSize = a.Size;
+                s.RemoteUserId = a.UserId;
+                s.RemoteGroupId = a.GroupId;
+                s.RemoteMode = SftpRaw.ModeOf(a) & ModeAllMask;
                 if (updatedCanon != null) s.ExpectedCanon = updatedCanon;
                 if (updatedParentCanon != null) s.ExpectedParentCanon = updatedParentCanon;
                 s.Hash = hash;
-                return a;
+                return true;
             });
+            if (!uploaded)
+            {
+                if (!s.Disposed && !_closed)
+                    ShowStatus(L.T("세션이나 권한이 바뀌어 업로드를 중단했습니다."), keepIfBusy: true, kind: ToastKind.Warning);
+                return;
+            }
             ShowStatus(L.F("저장됨 → 서버에 올림: {0}  ({1:HH:mm:ss}, {2})", name, DateTime.Now, HumanSize(data.Length)), kind: ToastKind.Success);
             if (lostSpecial != 0)
                 ShowStatus(L.F("{0}: 원래 파일의 특수 권한({1})을 새 파일에 걸지 못했습니다. 필요하면 서버에서 chmod 로 다시 설정하세요.", name, SpecialBitsText(lostSpecial)), keepIfBusy: true, kind: ToastKind.Warning);
@@ -622,7 +720,9 @@ public partial class SftpPanel
                 s.OpenedAsLink,
                 nowIsLink,
                 remoteMissing: attr == null,
-                changedOnServer: attr != null && (attr.LastWriteTimeUtc != s.RemoteMtime || attr.Size != s.RemoteSize));
+                changedOnServer: attr != null && HasEditMetadataChanged(
+                    s.RemoteMtime, s.RemoteSize, s.RemoteUserId, s.RemoteGroupId, s.RemoteMode,
+                    attr.LastWriteTimeUtc, attr.Size, attr.UserId, attr.GroupId, SftpRaw.ModeOf(attr) & ModeAllMask));
             if (conflict == EditConflictKind.TurnedIntoSymlink)
                 return L.F("{0}\n→ 편집 대상이 심볼릭 링크로 바뀌어 올리지 않았습니다. ({1})", s.Remote, s.Local);
             if (ClassifyEditCanonicalState(s.ExpectedCanon, actualCanon, s.ExpectedParentCanon, actualParentCanon, remoteMissing: attr == null) == EditConflictKind.TargetPathChanged)

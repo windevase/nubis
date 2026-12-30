@@ -112,7 +112,7 @@ public sealed partial class SshSessionView : UserControl, ISessionView
             if (_status != SessionStatus.Connected) return;
             // 터미널 안에서 ssh 로 다른 서버에 들어가면 그 서버의 OSC 7 이 온다 — 이 서버의 경로가 아니므로 따라가지 않는다
             var foreign = _osc7ForeignHost;
-            var accepted = AcceptOsc7(host, ref _osc7Host, ref foreign);
+            var accepted = AcceptOsc7(host, ref _osc7Host, ref foreign, _loginPromptHost);
             _osc7ForeignHost = foreign;
             if (_osc7ForeignHost) _promptCwd = null;
             if (!accepted) { _lastCwd = null; return; }
@@ -133,14 +133,42 @@ public sealed partial class SshSessionView : UserControl, ISessionView
         _term.ReconnectRequested += () => { if (_status == SessionStatus.Disconnected) Reconnect(); };
     }
 
+    /// <summary>OSC 7 호스트명이 로그인 프롬프트 호스트명과 일치하는지 (후행 점 제거, IP 의 접두사 일치 금지)</summary>
+    internal static bool Osc7HostMatchesLoginPrompt(string osc7Host, string loginPromptHost)
+    {
+        var a = osc7Host.TrimEnd('.');
+        var b = loginPromptHost.TrimEnd('.');
+        if (a.Length == 0 || b.Length == 0) return false;
+        if (string.Equals(a, b, StringComparison.OrdinalIgnoreCase)) return true;
+        if (System.Net.IPAddress.TryParse(a, out _) || System.Net.IPAddress.TryParse(b, out _)) return false;
+        if (!a.Contains('.') && b.StartsWith(a + ".", StringComparison.OrdinalIgnoreCase)) return true;
+        if (!b.Contains('.') && a.StartsWith(b + ".", StringComparison.OrdinalIgnoreCase)) return true;
+        return false;
+    }
+
     /// <summary>OSC 7 수신 시 신뢰 여부 판정 및 상태 갱신. 이 세션의 경로로 받아들여도 되면 true</summary>
-    internal static bool AcceptOsc7(string host, ref string? osc7Host, ref bool osc7ForeignHost)
+    internal static bool AcceptOsc7(string host, ref string? osc7Host, ref bool osc7ForeignHost) =>
+        AcceptOsc7(host, ref osc7Host, ref osc7ForeignHost, loginPromptHost: null);
+
+    /// <summary>OSC 7 수신 시 신뢰 여부 판정 및 상태 갱신 (로그인 프롬프트 호스트가 확정됐으면 대조한다)</summary>
+    internal static bool AcceptOsc7(string host, ref string? osc7Host, ref bool osc7ForeignHost, string? loginPromptHost)
     {
         if (osc7ForeignHost) return false;
         if (host.Length > 0)
         {
-            osc7Host ??= host;
-            if (!string.Equals(host, osc7Host, StringComparison.OrdinalIgnoreCase))
+            var trimmed = host.TrimEnd('.');
+            if (trimmed.Length == 0)
+            {
+                osc7ForeignHost = true;
+                return false;
+            }
+            if (!string.IsNullOrEmpty(loginPromptHost) && !Osc7HostMatchesLoginPrompt(trimmed, loginPromptHost))
+            {
+                osc7ForeignHost = true;
+                return false;
+            }
+            osc7Host ??= trimmed;
+            if (!string.Equals(trimmed, osc7Host.TrimEnd('.'), StringComparison.OrdinalIgnoreCase))
             {
                 osc7ForeignHost = true;
                 return false;
@@ -148,6 +176,17 @@ public sealed partial class SshSessionView : UserControl, ISessionView
             return true;
         }
         return osc7Host == null;
+    }
+
+    /// <summary>로그인 프롬프트 호스트가 처음 확정됐을 때, 이미 받아 둔 OSC 7 호스트가 다른 서버면 무효화한다</summary>
+    private void RevalidateOsc7AgainstLoginPrompt()
+    {
+        if (!string.IsNullOrEmpty(_loginPromptHost) && _osc7Host != null && !Osc7HostMatchesLoginPrompt(_osc7Host, _loginPromptHost))
+        {
+            _osc7ForeignHost = true;
+            _lastCwd = null;
+            _promptCwd = null;
+        }
     }
 
     private void OnInput(string d)
@@ -336,6 +375,7 @@ public sealed partial class SshSessionView : UserControl, ISessionView
     public Task CloseSessionAsync()
     {
         _closed = true;
+        _deferredPromptScreen = null;
         CloseMonitor();
         // 포워딩은 바로 닫는다 — 아래 SFTP 정리(최대 2분)를 기다리는 동안 이 PC 의 포트가 열려 있지 않게.
         // 이 탭이 쓰려던 포트도 앱 안 포트 현황(LocalPortRegistry)에서 뺀다

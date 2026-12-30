@@ -286,6 +286,10 @@ public partial class MainWindow
     private async Task<object> OpenK8sFromClaude(JsonElement a)
     {
         var (c, kind, pod, container, previous) = await OnUi(() => ParseK8sOpen(a));
+        if (string.IsNullOrEmpty(c.Kubeconfig))
+            throw new McpToolException($"클러스터 '{c.Name}' 의 인증을 풀 수 없습니다. 사용자에게 다시 가져오라고 안내하세요.");
+        if (Kubectl.Locate(SettingsStore.Current.KubectlPath) == null)
+            throw new McpToolException("이 PC 에서 kubectl 을 찾지 못했습니다. 사용자에게 설치(winget install Kubernetes.kubectl)를 안내하세요.");
         if (kind == "cluster")
             return await OnUiAsync<object>(() => UnderRdpInputSectionAsync<object>(() => OpenK8sClusterTabFromClaude(c)));   // 새 탭이 선택되며 진행 중인 RDP 입력을 끊지 않게
 
@@ -316,10 +320,20 @@ public partial class MainWindow
             AuditLog.Write("open_k8s_session", new[] { McpHelpers.VisibleControlChars(c.Name) }, line, $"승인 후 취소 ({staleWhy})");
             throw new McpToolException($"승인을 기다리는 동안 클러스터 상태가 바뀌어 열지 않았습니다 ({staleWhy}).");
         }
+        if (string.IsNullOrEmpty(cur!.Kubeconfig))
+        {
+            AuditLog.Write("open_k8s_session", new[] { McpHelpers.VisibleControlChars(c.Name) }, line, "승인 후 취소 (인증을 풀 수 없음)");
+            throw new McpToolException($"클러스터 '{cur.Name}' 의 인증을 풀 수 없습니다. 사용자에게 다시 가져오라고 안내하세요.");
+        }
+        if (Kubectl.Locate(SettingsStore.Current.KubectlPath) == null)
+        {
+            AuditLog.Write("open_k8s_session", new[] { McpHelpers.VisibleControlChars(c.Name) }, line, "승인 후 취소 (kubectl 없음)");
+            throw new McpToolException("이 PC 에서 kubectl 을 찾지 못했습니다. 사용자에게 설치(winget install Kubernetes.kubectl)를 안내하세요.");
+        }
         AuditLog.Write("open_k8s_session", new[] { McpHelpers.VisibleControlChars(c.Name) }, $"({(logs ? "로그" : "셸")} 탭: {target})",
             autoApproved ? "자동 승인(읽기 전용)·열기" : "승인·열기");
-        var opened = await OnUiAsync<SessionTab?>(() => UnderRdpInputSectionAsync<SessionTab?>(() => OpenK8sPodTab(cur!, pod, container, logs, previous)))
-                     ?? throw new McpToolException("탭을 열지 못했습니다 (kubectl 이 없거나 인증을 풀 수 없음 — 앱에 안내 창이 떴습니다).");
+        var opened = await OnUiAsync<SessionTab?>(() => UnderRdpInputSectionAsync<SessionTab?>(() => OpenK8sPodTab(cur!, pod, container, logs, previous, interactiveUi: false)))
+                     ?? throw new McpToolException("탭을 열지 못했습니다 (kubectl 이 없거나 인증을 풀 수 없음).");
         return $"{(logs ? "로그" : "파드 셸")} 탭을 열었습니다: session_id={opened.Id}. 출력은 read_terminal, 입력은 send_to_terminal (승인 필요, 파드 안 셸이라 PowerShell 이 아님).";
     }
 
@@ -344,7 +358,7 @@ public partial class MainWindow
 
     private object OpenK8sClusterTabFromClaude(K8sCluster c)
     {
-        var tab = OpenK8sTab(c) ?? throw new McpToolException("클러스터 탭을 열지 못했습니다 (kubectl 이 없거나 인증을 풀 수 없음 — 앱에 안내 창이 떴습니다).");
+        var tab = OpenK8sTab(c, interactiveUi: false) ?? throw new McpToolException("클러스터 탭을 열지 못했습니다 (kubectl 이 없거나 인증을 풀 수 없음).");
         AuditLog.Write("open_k8s_session", new[] { McpHelpers.VisibleControlChars(c.Name) }, "(클러스터 탭)", "열기");
         return $"클러스터 탭을 열었습니다: session_id={tab.Id}, {c.Name}. 오른쪽 터미널은 PowerShell(KUBECONFIG = 이 클러스터)입니다.";
     }

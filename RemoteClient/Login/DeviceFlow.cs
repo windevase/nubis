@@ -21,7 +21,11 @@ public sealed record DeviceCodeInfo(string UserCode, string VerificationUri, str
 /// </summary>
 public sealed class DeviceFlow
 {
-    private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(20) };
+    private static readonly HttpClient Http = new()
+    {
+        Timeout = TimeSpan.FromSeconds(20),
+        MaxResponseContentBufferSize = 1024 * 1024,
+    };
     private readonly LoginConfig _cfg;
 
     public DeviceFlow(LoginConfig cfg) => _cfg = cfg;
@@ -67,8 +71,14 @@ public sealed class DeviceFlow
     private static string? Str(JsonElement e, string name) =>
         e.ValueKind == JsonValueKind.Object && e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
 
-    private static int Int(JsonElement e, string name, int fallback) =>
-        e.ValueKind == JsonValueKind.Object && e.TryGetProperty(name, out var v) && v.TryGetInt32(out var n) ? n : fallback;
+    private static int Int(JsonElement e, string name, int fallback)
+    {
+        if (e.ValueKind != JsonValueKind.Object || !e.TryGetProperty(name, out var v) || v.ValueKind != JsonValueKind.Number)
+            return fallback;
+        if (!v.TryGetInt64(out var n))
+            return fallback;
+        return (int)Math.Clamp(n, int.MinValue, int.MaxValue);
+    }
 
     /// <summary>1단계 응답 해석 (제공자마다 이름이 조금씩 다름: verification_uri / verification_url)</summary>
     public static DeviceCodeInfo ParseDeviceCode(JsonElement r)
@@ -79,7 +89,12 @@ public sealed class DeviceFlow
         var device = Str(r, "device_code");
         var uri = Str(r, "verification_uri") ?? Str(r, "verification_url");
         if (user == null || device == null || uri == null) throw new LoginException(L.T("로그인 코드를 받지 못했습니다. Client ID 와 Device Flow 사용 설정을 확인하세요."));
-        return new DeviceCodeInfo(user, uri, device, Math.Max(1, Int(r, "interval", 5)), Int(r, "expires_in", 900));
+        return new DeviceCodeInfo(
+            user,
+            uri,
+            device,
+            Math.Clamp(Int(r, "interval", 5), 1, 60),
+            Math.Clamp(Int(r, "expires_in", 900), 1, 3600));
     }
 
     public async Task<DeviceCodeInfo> StartAsync(CancellationToken ct)
@@ -127,13 +142,13 @@ public sealed class DeviceFlow
         };
         if (_cfg.Provider == LoginProviderKind.Google) form["client_secret"] = _cfg.ClientSecret;
 
-        var interval = TimeSpan.FromSeconds(code.IntervalSec);
-        var deadline = DateTime.UtcNow.AddSeconds(code.ExpiresInSec);
+        var interval = TimeSpan.FromSeconds(Math.Clamp(code.IntervalSec, 1, 60));
+        var deadline = DateTime.UtcNow.AddSeconds(Math.Clamp(code.ExpiresInSec, 1, 3600));
         while (DateTime.UtcNow < deadline)
         {
             await Task.Delay(interval, ct);
             var (token, slow) = ParseTokenPoll(await PostFormAsync(tokenUrl, form, ct));
-            if (slow) interval += TimeSpan.FromSeconds(5);
+            if (slow) interval = TimeSpan.FromSeconds(Math.Min(60, interval.TotalSeconds + 5));
             if (token is { } t) return t;
         }
         throw new LoginException(L.T("로그인 코드가 만료되었습니다. 다시 시도하세요."));
@@ -167,7 +182,7 @@ public sealed class DeviceFlow
                 var aud = Str(claims, "aud");
                 if (!string.Equals(aud, _cfg.ClientId.Trim(), StringComparison.OrdinalIgnoreCase))
                     throw new LoginException(L.T("로그인 정보 형식이 올바르지 않습니다."));
-                if (!claims.TryGetProperty("exp", out var expEl) || !expEl.TryGetInt64(out var exp) ||
+                if (!claims.TryGetProperty("exp", out var expEl) || expEl.ValueKind != JsonValueKind.Number || !expEl.TryGetInt64(out var exp) ||
                     DateTimeOffset.FromUnixTimeSeconds(exp) <= DateTimeOffset.UtcNow.AddMinutes(-5))
                     throw new LoginException(L.T("로그인 정보 형식이 올바르지 않습니다."));
                 var tid = Str(claims, "tid");
@@ -207,7 +222,7 @@ public sealed class DeviceFlow
     /// <summary>Microsoft: B2B 게스트 토큰 여부 (acct != 0 또는 idp 가 iss 와 다름)</summary>
     public static bool MicrosoftIsGuest(JsonElement claims)
     {
-        if (claims.TryGetProperty("acct", out var acctEl) && acctEl.TryGetInt32(out var acct) && acct != 0)
+        if (claims.TryGetProperty("acct", out var acctEl) && acctEl.ValueKind == JsonValueKind.Number && acctEl.TryGetInt32(out var acct) && acct != 0)
             return true;
         var idp = Str(claims, "idp");
         var iss = Str(claims, "iss");

@@ -20,6 +20,8 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 if ($Version -notmatch '^\d+\.\d+\.\d+(\.\d+)?(-[0-9A-Za-z.-]+)?$') { throw "버전 형식이 올바르지 않습니다: $Version" }
+if ($Tag -notmatch '^[0-9A-Za-z][0-9A-Za-z._-]*$' -or $Tag -match '\.\.') { throw "태그 형식이 올바르지 않습니다: $Tag" }
+if ($ExpectedSha -notmatch '^[0-9a-fA-F]{40}$') { throw "SHA 형식이 올바르지 않습니다: $ExpectedSha" }
 $root = Split-Path -Parent $PSScriptRoot
 $patch = Join-Path $root 'third_party\SSH.NET\nubis-sftp-exec.patch'
 $outDir = Join-Path $root 'third_party\SSH.NET\packages'
@@ -34,7 +36,7 @@ try {
     git -c core.longpaths=true clone --quiet --depth 1 --branch $Tag https://github.com/sshnet/SSH.NET.git $work
     if ($LASTEXITCODE) { throw "SSH.NET $Tag 를 받지 못했습니다." }
     $actual = (git -C $work rev-parse 'HEAD^{commit}').Trim()
-    if ($actual -ne $ExpectedSha) { throw "SSH.NET $Tag 커밋이 기대와 다릅니다. 기대 $ExpectedSha · 실제 $actual" }
+    if ($actual -ne $ExpectedSha.ToLowerInvariant()) { throw "SSH.NET $Tag 커밋이 기대와 다릅니다. 기대 $ExpectedSha · 실제 $actual" }
     git -C $work apply --whitespace=nowarn $patch
     if ($LASTEXITCODE) { throw '패치가 맞지 않습니다. 작업 폴더에서 직접 고친 뒤 패치 파일을 다시 뽑으세요.' }
 

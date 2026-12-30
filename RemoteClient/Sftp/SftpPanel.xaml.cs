@@ -211,45 +211,50 @@ public partial class SftpPanel : UserControl
     }
 
     /// <summary>연결을 연다 — _clientLock 을 잡은 상태에서만 호출</summary>
-    private async Task<SftpClient> ClientCoreAsync()
+    private async Task<SftpClient> ClientCoreAsync(bool useTargetRunAs = false, string? targetRunAs = null)
     {
         if (_closed) throw new OperationCanceledException();
-        if (IsReusableClient(_client, Volatile.Read(ref _retiringClient))) return _client!;   // 기다리는 동안 다른 쪽이 열었음
+        var effectiveRunAs = useTargetRunAs ? targetRunAs : _runAs;
+        var switchingRunAs = useTargetRunAs && !string.Equals(targetRunAs, _runAs, StringComparison.Ordinal);
+        if (!switchingRunAs && IsReusableClient(_client, Volatile.Read(ref _retiringClient))) return _client!;   // 기다리는 동안 다른 쪽이 열었음
         var auth = _getAuth() ?? throw new InvalidOperationException(L.T("터미널 로그인이 끝난 뒤 사용할 수 있습니다.\n잠시 후 새로고침을 누르세요."));
         // 터미널이 끊겨 있거나 다시 연결하는 중이면 기다린다 — 그 사이 새로고침·편집 저장이 별도 로그인(OTP 창)을 띄우지 않게
         if (_getShell != null && _getShell() is not { IsConnected: true })
             throw new InvalidOperationException(L.T("터미널 연결을 기다리는 중입니다. 터미널이 다시 연결된 뒤 새로고침을 누르세요."));
-        var old = _client;   // 터미널이 재연결돼 이미 끊긴 채널일 수 있다
-        _client = null;
-        if (old != null)
-        {
-            if (ReferenceEquals(old, Volatile.Read(ref _retiringClient)))
-            {
-                _home = "/";
-                Interlocked.CompareExchange(ref _retiringClient, null, old);
-            }
-            DisposeAfterTransfer(old);
-        }
 
-        var client = await OpenClientAsync(auth);
+        var (client, usedRunAs) = await OpenClientAsync(auth, effectiveRunAs, throwOnRunAsFailure: switchingRunAs);
         if (_closed)
         {
             // 연결하는 동안 패널이 닫힘 — Close 가 놓친 연결이므로 여기서 닫는다
             DisposeLater(client);
             throw new OperationCanceledException();
         }
+        var old = _client;   // 터미널이 재연결돼 이미 끊긴 채널이거나 이전 사용자 채널일 수 있다
         _client = client;
+        if (switchingRunAs)
+        {
+            _runAs = usedRunAs;
+            _followFailed = null;   // 다른 사용자 권한이면 같은 폴더도 열릴 수 있다
+        }
+        if (old != null)
+        {
+            if (ReferenceEquals(old, Volatile.Read(ref _retiringClient)))
+            {
+                Interlocked.CompareExchange(ref _retiringClient, null, old);
+            }
+            DisposeAfterTransfer(old);
+        }
         return client;
     }
 
     /// <summary>SFTP 요청 하나의 응답 대기 한도 — 터미널 공유·sudo·별도 연결 모두 같은 값</summary>
     private static readonly TimeSpan SftpOperationTimeout = TimeSpan.FromSeconds(60);
 
-    private async Task<SftpClient> OpenClientAsync((HostEntry Host, string User, string Password) auth)
+    private async Task<(SftpClient Client, string? UsedRunAs)> OpenClientAsync((HostEntry Host, string User, string Password) auth, string? targetRunAs, bool throwOnRunAsFailure)
     {
         var gen = Volatile.Read(ref _sessionGen);
         // 0) 터미널이 다른 사용자로 전환돼 있으면 그 권한으로 (sudo, SftpPanel.RunAs.cs)
-        if (await OpenRunAsAsync(auth) is { } runAs)
+        if (await OpenRunAsAsync(auth, targetRunAs, throwOnRunAsFailure) is { } runAs)
         {
             if (gen != Volatile.Read(ref _sessionGen))
             {
@@ -257,9 +262,9 @@ public partial class SftpPanel : UserControl
                 throw new OperationCanceledException();
             }
             runAs.OperationTimeout = SftpOperationTimeout;   // 멈춘 채널에서 무한정 기다리지 않게 (별도 연결과 같은 값)
-            return runAs;
+            return (runAs, targetRunAs);
         }
-        if (gen != Volatile.Read(ref _sessionGen)) throw new OperationCanceledException();
+        if (_closed || gen != Volatile.Read(ref _sessionGen)) throw new OperationCanceledException();
 
         // 1) 터미널 연결 위에 SFTP 채널 — 인증을 다시 하지 않는다 (OTP 서버에서 두 번 묻지 않게)
         var shell = _getShell?.Invoke();
@@ -278,7 +283,7 @@ public partial class SftpPanel : UserControl
                     }
                     shared.OperationTimeout = SftpOperationTimeout;
                     _home = shared.WorkingDirectory;
-                    return shared;
+                    return (shared, null);
                 }
                 break;   // 공유할 수 없음 (지원 안 됨 · 끊김)
             }
@@ -293,7 +298,7 @@ public partial class SftpPanel : UserControl
                 if (_closed || gen != Volatile.Read(ref _sessionGen)) throw new OperationCanceledException();   // 기다리는 동안 패널(탭)이 닫히거나 세션이 바뀜
             }
         }
-        if (gen != Volatile.Read(ref _sessionGen)) throw new OperationCanceledException();
+        if (_closed || gen != Volatile.Read(ref _sessionGen)) throw new OperationCanceledException();
 
         // 2) 별도 연결 — 서버가 OTP 등을 요구하면 다시 묻는다.
         //    점프 서버를 거치는 호스트는 터미널 연결 공유로만 (점프 서버를 건너뛰고 직접 붙지 않게)
@@ -338,7 +343,7 @@ public partial class SftpPanel : UserControl
             throw new OperationCanceledException();
         }
         _home = client.WorkingDirectory;
-        return client;
+        return (client, null);
     }
 
     /// <summary>연결 닫기는 UI 스레드를 막지 않게 백그라운드에서</summary>
@@ -708,6 +713,20 @@ public partial class SftpPanel : UserControl
                     try { locked = await _clientLock.WaitAsync(Timeout.InfiniteTimeSpan, budget.Token); }
                     catch (OperationCanceledException) { }
                 }
+                if (locked)
+                {
+                    // 잠금 획득 뒤 최신 연결·전환 상태를 다시 읽는다 (Close 동기 시점과 잠금 획득 사이에 바뀐 경우)
+                    if (_client != null)
+                    {
+                        if (c != null && !ReferenceEquals(c, _client)) SshAuth.DisposeClient(c);
+                        c = _client;
+                        _client = null;
+                    }
+                    _sudoPassword = null;
+                    _sudoLoginPasswordUsed = null;
+                    runAs = _runAs;
+                    runAsFailed = new HashSet<string>(_runAsFailed, StringComparer.Ordinal);
+                }
                 SftpClient? reopened = null;
                 try
                 {
@@ -769,6 +788,8 @@ public partial class SftpPanel : UserControl
             catch (Exception ex) { Debug.WriteLine($"SFTP 패널 닫기 중 편집 업로드 실패: {ex.Message}"); }
             finally
             {
+                _sudoPassword = null;
+                _sudoLoginPasswordUsed = null;
                 SshAuth.DisposeClient(c);
                 if (locked) try { _clientLock.Release(); } catch { }
             }

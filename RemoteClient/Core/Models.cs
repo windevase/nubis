@@ -270,11 +270,19 @@ public sealed class HostEntry : INotifyPropertyChanged
     /// <summary>EffectiveVaultId 와 그 출처 ("host" · "profile" · "default" · null)</summary>
     public (Guid? id, string? source) ResolveVault(CloudProfile? p)
     {
-        if (VaultId != null && VaultStore.Get(VaultId) != null) return (VaultId, "host");
         if (Protocol == Protocol.Local) return (null, null);
-        if (!string.IsNullOrEmpty(ProtectedPassword) || !string.IsNullOrWhiteSpace(KeyPath)) return (null, null);
+        if (VaultId != null)
+        {
+            if (VaultStore.Get(VaultId) != null) return (VaultId, "host");
+            if (VaultStore.MayBeIncomplete) return (null, null);
+        }
+        if (!string.IsNullOrEmpty(ProtectedPassword) || (Protocol == Protocol.Ssh && !string.IsNullOrWhiteSpace(KeyPath))) return (null, null);
         var fromProfile = Protocol == Protocol.Rdp ? p?.RdpVaultId : p?.SshVaultId;
-        if (fromProfile != null && VaultStore.Get(fromProfile) != null) return (fromProfile, "profile");
+        if (fromProfile != null)
+        {
+            if (VaultStore.Get(fromProfile) != null) return (fromProfile, "profile");
+            if (VaultStore.MayBeIncomplete) return (null, null);
+        }
         if (p != null && (!string.IsNullOrEmpty(p.DefaultUsername) || !string.IsNullOrEmpty(p.ProtectedDefaultPassword))) return (null, null);
         var s = SettingsStore.Current;
         var global = Protocol == Protocol.Rdp ? s.DefaultRdpVaultId : s.DefaultSshVaultId;
@@ -290,7 +298,7 @@ public sealed class HostEntry : INotifyPropertyChanged
     {
         if (Protocol == Protocol.Local) return;
         if (VaultId != null && VaultStore.Get(VaultId) != null) return;
-        if (!string.IsNullOrEmpty(ProtectedPassword) || !string.IsNullOrWhiteSpace(KeyPath)) return;
+        if (!string.IsNullOrEmpty(ProtectedPassword) || (Protocol == Protocol.Ssh && !string.IsNullOrWhiteSpace(KeyPath))) return;
         var fromProfile = Protocol == Protocol.Rdp ? p?.RdpVaultId : p?.SshVaultId;
         if (fromProfile != null)
         {
@@ -309,6 +317,7 @@ public sealed class HostEntry : INotifyPropertyChanged
     /// </summary>
     public HostEntry WithDefaults(CloudProfile? p)
     {
+        if (Protocol == Protocol.Local) return this;
         // vault.json 을 읽지 못했거나 .bak 으로 복구해 읽어서 이 호스트가 고른 Vault 계정을 찾을 수 없으면, 다른 계정(프로필·설정 기본)으로 조용히 바꿔 로그인하지 않는다
         // (Get 을 먼저 불러야 한다 — 아직 적재 전이면 이 호출이 vault.json 을 읽으면서 상태 값이 정해진다)
         if (VaultId != null && VaultStore.Get(VaultId) == null && VaultStore.MayBeIncomplete)
@@ -424,7 +433,7 @@ public sealed class HostEntry : INotifyPropertyChanged
                 "profile" => L.F("클라우드 프로필 기본 Vault 계정 '{0}'", v.Name),
                 _ => L.F("기본 Vault 계정 '{0}'", v.Name),
             };
-        if (!string.IsNullOrEmpty(ProtectedPassword) || !string.IsNullOrWhiteSpace(KeyPath)) return L.T("이 호스트에 저장된 계정");
+        if (!string.IsNullOrEmpty(ProtectedPassword) || (Protocol == Protocol.Ssh && !string.IsNullOrWhiteSpace(KeyPath))) return L.T("이 호스트에 저장된 계정");
         if (p != null && (!string.IsNullOrEmpty(p.DefaultUsername) || !string.IsNullOrEmpty(p.ProtectedDefaultPassword))) return L.T("클라우드 프로필 기본 계정");
         return null;
     }

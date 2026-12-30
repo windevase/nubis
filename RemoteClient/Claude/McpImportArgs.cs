@@ -341,17 +341,30 @@ internal static class McpImport
         return sb.ToString().TrimEnd();
     }
 
-    /// <summary>승인 창 대상 목록: "+ 이름  (SSH 주소:포트)" / "~ 이름 ..." 을 max 개까지, 나머지는 "… 외 N개"</summary>
+    /// <summary>승인 창 대상 목록: 보안 주의 항목(RD 게이트웨이·NLA 끔·점프 서버)을 앞에 배치한 뒤 max 개까지, 나머지는 "… 외 N개"</summary>
     public static List<string> ApprovalTargets(IReadOnlyList<ImportRow> selected, int max = MaxApprovalTargets)
     {
+        var ordered = selected.OrderByDescending(HasSecurityExtras).ToList();
         // 이름·그룹은 파일 내용 그대로일 수 있어 제어·양방향 문자를 눈에 보이게 바꾼다 (줄을 위조하거나 글자 순서를 뒤집지 못하게)
-        var lines = selected.Take(max).Select(r =>
+        var lines = ordered.Take(max).Select(r =>
             $"{(r.Status == ImportStatus.Existing ? "~" : "+")} {McpHelpers.VisibleControlChars(r.NameText)}  ({r.ProtocolText} {McpHelpers.VisibleControlChars(r.AddressText)}:{r.PortText})" +
             (r.GroupText.Length > 0 ? $"  [{McpHelpers.VisibleControlChars(r.GroupText)}]" : "") +
             RdpExtras(r, translate: true) + JumpExtras(r, translate: true)).ToList();
-        if (selected.Count > max) lines.Add(L.F("… 외 {0}개", selected.Count - max));
+        if (ordered.Count > max)
+        {
+            var hiddenExtras = ordered.Skip(max).Count(HasSecurityExtras);
+            lines.Add(hiddenExtras > 0
+                ? L.F("… 외 {0}개 (보안 주의 항목 {1}개 포함)", ordered.Count - max, hiddenExtras)
+                : L.F("… 외 {0}개", ordered.Count - max));
+        }
         return lines;
     }
+
+    /// <summary>새 호스트 중 RD 게이트웨이 · NLA 끔 · SSH 점프 서버 등 보안 주의 표시가 있는 줄인지</summary>
+    internal static bool HasSecurityExtras(ImportRow r) =>
+        r.Status == ImportStatus.New && r.Host is { } h &&
+        ((h.Protocol == Protocol.Rdp && (h.RdpGateway is { Length: > 0 } || h.RdpDisableNla)) ||
+         (h.Protocol == Protocol.Ssh && r.Source.JumpHost is { Length: > 0 }));
 
     /// <summary>
     /// 새로 등록할 RDP 호스트의 RD 게이트웨이 · NLA 끄기 ("  · RD 게이트웨이 gw · NLA 끔", 없으면 ""). 로그인이 게이트웨이를 지나가므로
@@ -390,6 +403,10 @@ internal static class McpImport
     /// <summary>등록할 줄 중 RD 게이트웨이 또는 SSH 점프 서버를 거치는 새 호스트가 있는지 (승인 창 경고용)</summary>
     public static bool AnyRoutingHost(IEnumerable<ImportRow> selected) =>
         AnyGateway(selected) || AnyJumpHost(selected);
+
+    /// <summary>등록할 줄 중 NLA 가 꺼진 새 RDP 호스트가 있는지 (승인 창 경고용)</summary>
+    public static bool AnyDisableNla(IEnumerable<ImportRow> selected) =>
+        selected.Any(r => r.Status == ImportStatus.New && r.Host is { Protocol: Protocol.Rdp, RdpDisableNla: true });
 
     // ───────────── 경로 검사 ─────────────
 

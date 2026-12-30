@@ -216,7 +216,7 @@ public static partial class ReadOnlyCommands
         if (cmd is "awk" or "gawk" or "mawk" && operands.Count == 0 && AwkBeginOnly(a)) return false;
         if (cmd == "diff") return operands.Contains("-");
         if (cmd == "cmp") return operands.Count < 2 || operands.Contains("-");
-        return operands.Count == 0 || operands.All(o => o == "-");
+        return operands.Count == 0 || operands.Contains("-");
     }
 
     // ================================================================ file · findmnt

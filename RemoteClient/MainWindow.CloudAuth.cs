@@ -111,6 +111,21 @@ public partial class MainWindow
         return LaunchLoginCommand(cmd, out _);
     }
 
+    /// <summary>로그인 명령 실행용 ProcessStartInfo (/d 로 AutoRun 차단, NoDefaultCurrentDirectoryInExePath=1, 임시 환경 변수 제거)</summary>
+    internal static System.Diagnostics.ProcessStartInfo PrepareLoginStartInfo(string cmd)
+    {
+        var psi = new System.Diagnostics.ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "cmd.exe"), $"/d /k {cmd}")
+        {
+            UseShellExecute = false,
+            WorkingDirectory = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+        };
+        psi.Environment["NoDefaultCurrentDirectoryInExePath"] = "1";
+        var persistent = ChildEnvironment.PersistentNames();
+        foreach (var k in psi.Environment.Keys.ToList())
+            if (ChildEnvironment.ShouldDrop(k, persistent)) psi.Environment.Remove(k);
+        return psi;
+    }
+
     /// <summary>로그인 명령을 새 cmd 창에서 실행 (UI 로그인 버튼 · MCP cloud_login 공용). 화면에 보여 줄 안내 문구를 돌려준다</summary>
     private static string LaunchLoginCommand(string cmd, out bool started)
     {
@@ -121,12 +136,7 @@ public partial class MainWindow
             // 작업 폴더를 사용자 폴더로, cmd 는 전체 경로로 — 현재 폴더의 oci.bat 등이 먼저 실행되지 않게
             // 환경 변수를 정하려면 UseShellExecute=false 여야 한다 (콘솔 프로그램이라 새 콘솔 창이 그대로 뜬다).
             // NoDefaultCurrentDirectoryInExePath=1: cmd 가 현재 폴더를 PATH 보다 먼저 검색하지 않게
-            var psi = new System.Diagnostics.ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "cmd.exe"), $"/k {cmd}")
-            {
-                UseShellExecute = false,
-                WorkingDirectory = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-            };
-            psi.Environment["NoDefaultCurrentDirectoryInExePath"] = "1";
+            var psi = PrepareLoginStartInfo(cmd);
             using (System.Diagnostics.Process.Start(psi)) { }
             started = true;
             return L.F("새 창에서 '{0}' 를 실행했습니다. 로그인을 마친 뒤 동기화하세요.", cmd);

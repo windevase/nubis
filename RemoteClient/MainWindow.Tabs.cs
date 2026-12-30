@@ -71,6 +71,37 @@ public partial class MainWindow
         && (string.Equals(curPrimary, boundPrimary, StringComparison.OrdinalIgnoreCase)
             || string.Equals(curConnAddr, boundConnAddr, StringComparison.OrdinalIgnoreCase));
 
+    /// <summary>
+    /// 세션이 실제로 연결한 대상(실제 다이얼 IP 포함)이 바뀌지 않았는지 검사한다.
+    /// 미사용 IP 가 바뀐 것은 허용하되, 실제 접속 주소(boundConnAddr ↔ curConnAddr)가 바뀌면 거부한다.
+    /// </summary>
+    internal static bool IsSameBoundSession(
+        bool inHosts,
+        Protocol boundProto, int boundPort, string boundPrimary, string boundConnAddr,
+        Protocol curProto, int curPort, string curPrimary, string curConnAddr,
+        Guid? boundJumpHostId = null, Guid? curJumpHostId = null,
+        string? boundRdpGateway = null, string? curRdpGateway = null)
+    {
+        static string Norm(string? h)
+        {
+            var n = PortForwards.NormalizeHost(h);
+            if (!n.Contains('[') && !n.Contains(']') && n.Contains(':')
+                && System.Net.IPAddress.TryParse(n, out var ip)
+                && ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6)
+                return ip.ToString();
+            if (n.EndsWith('.'))
+            {
+                var stripped = n[..^1];
+                if (!System.Net.IPAddress.TryParse(stripped, out _)) n = stripped;
+            }
+            return n;
+        }
+        return IsSameSessionTarget(inHosts, boundProto, boundPort, Norm(boundPrimary), Norm(boundConnAddr),
+                curProto, curPort, Norm(curPrimary), Norm(curConnAddr),
+                boundJumpHostId, curJumpHostId, boundRdpGateway, curRdpGateway)
+            && string.Equals(Norm(curConnAddr), Norm(boundConnAddr), StringComparison.OrdinalIgnoreCase);
+    }
+
     /// <summary>탭 열기 본체 — 실패하면 예외를 던진다 (<see cref="Connect"/> 가 Vault 실패를 알리고 삼킨다)</summary>
     private SessionTab ConnectCore(HostEntry saved, bool? usePublic = null)
     {
@@ -94,7 +125,12 @@ public partial class MainWindow
         bool IsSameTarget()
         {
             var curConnAddr = (usePublic ?? saved.UsePublicIp) && saved.HasPublicIp ? saved.PublicIp! : saved.PrimaryAddress;
-            return IsSameSessionTarget(_hosts.Contains(saved), boundProto, boundPort, boundPrimary, boundConnAddr,
+            var jumpOk = boundJump is not { } bJump || (
+                _hosts.FirstOrDefault(x => x.Id == bJump.Id && x.Protocol == Protocol.Ssh && !ReferenceEquals(x, saved)) is { } js
+                && IsSameBoundSession(true, Protocol.Ssh, bJump.Port, bJump.PrimaryAddress, bJump.ConnAddr,
+                    js.Protocol, js.Port, js.PrimaryAddress, js.EffectiveAddress,
+                    bJump.NestedJumpId, js.JumpHostId));
+            return jumpOk && IsSameBoundSession(_hosts.Contains(saved), boundProto, boundPort, boundPrimary, boundConnAddr,
                 saved.Protocol, saved.Port, saved.PrimaryAddress, curConnAddr,
                 boundJumpHostId, saved.JumpHostId, boundRdpGateway, saved.RdpGateway);
         }
@@ -107,10 +143,7 @@ public partial class MainWindow
                 () =>
                 {
                     if (!IsSameTarget()) return null;
-                    var reloaded = AttachJump(saved, saved.ForConnection(Profile(), usePublic));
-                    if (reloaded.Jump is { IsMissingJump: false } rj)
-                        boundJump = (rj.Id, rj.Port, rj.PrimaryAddress, rj.Address, rj.JumpHostId);
-                    return reloaded;
+                    return AttachJump(saved, saved.ForConnection(Profile(), usePublic));
                 },
                 () => IsSameTarget() ? saved.CredentialSourceText(Profile()) : null,
                 () => IsSameTarget() ? saved.PromptAnswers : null,
@@ -128,7 +161,7 @@ public partial class MainWindow
                     if (_hosts.FirstOrDefault(x => x.Id == jumpId && x.Protocol == Protocol.Ssh && !ReferenceEquals(x, saved)) is { } jumpSaved
                         && boundJump is { } bj
                         && jumpSaved.Id == bj.Id
-                        && IsSameSessionTarget(_hosts.Contains(jumpSaved), Protocol.Ssh, bj.Port, bj.PrimaryAddress, bj.ConnAddr,
+                        && IsSameBoundSession(_hosts.Contains(jumpSaved), Protocol.Ssh, bj.Port, bj.PrimaryAddress, bj.ConnAddr,
                             jumpSaved.Protocol, jumpSaved.Port, jumpSaved.PrimaryAddress, jumpSaved.EffectiveAddress,
                             bj.NestedJumpId, jumpSaved.JumpHostId))
                         SaveEnteredCredentials(jumpSaved, u, p);

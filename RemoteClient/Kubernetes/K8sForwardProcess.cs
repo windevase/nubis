@@ -24,6 +24,7 @@ public sealed class K8sForward : IPortForwardRow
     /// <summary>실행 회차 — 이전 kubectl 의 늦게 온 출력·종료 이벤트가 다시 시작한 회차를 건드리지 않게</summary>
     private int _run;
     private SecureTempFile? _cfg;
+    private object? _portOwner;
     private bool _stopping;
     private string _lastError = "";
     private PortForwardState _state = PortForwardState.Stopped;
@@ -83,8 +84,10 @@ public sealed class K8sForward : IPortForwardRow
             var exe = Kubectl.Locate(SettingsStore.Current.KubectlPath)
                       ?? throw new FileNotFoundException(L.T("kubectl 을 찾지 못했습니다. 설치하거나(winget install Kubernetes.kubectl) Kubernetes 페이지에서 경로를 지정하세요."));
             // 이 앱의 다른 포워딩이 시작 중(아직 포트를 열기 전)이어도 겹치지 않게 먼저 잡는다 — 끝나면 OnExited · 실패 처리에서 놓는다
-            if (!K8sPortForward.TryReserve(LocalPort, this))
+            var owner = new object();
+            if (!K8sPortForward.TryReserve(LocalPort, owner))
                 throw new InvalidOperationException(L.F("로컬 포트 {0} 은(는) 다른 포트 포워딩이 쓰고 있습니다.", LocalPort));
+            _portOwner = owner;
             if (!K8sPortForward.IsLocalPortFree(LocalPort))
                 throw new InvalidOperationException(L.F("로컬 포트 {0} 을(를) 이미 다른 프로그램이 쓰고 있습니다.", LocalPort));
             _cfg = SecureTempFile.Create(SecureTempFile.K8sDir, Kubectl.EffectiveKubeconfig(_cluster));
@@ -110,7 +113,7 @@ public sealed class K8sForward : IPortForwardRow
             p.OutputDataReceived += (_, e) => OnLine(run, e.Data, stderr: false);
             p.ErrorDataReceived += (_, e) => OnLine(run, e.Data, stderr: true);
             var proc = p;
-            p.Exited += (_, _) => Ui(() => OnExited(proc));
+            p.Exited += (_, _) => Ui(() => OnExited(run, proc));
             p.Start();
             started = p;
             ProcessJob.Add(p);
@@ -130,22 +133,27 @@ public sealed class K8sForward : IPortForwardRow
             }
             try { p?.Dispose(); } catch { }
             CleanupConfig();
-            K8sPortForward.Release(LocalPort, this);
+            var failOwner = _portOwner;
+            _portOwner = null;
+            if (failOwner != null) K8sPortForward.Release(LocalPort, failOwner);
             State = PortForwardState.Failed;
             StatusText = CloudProviders.FirstLine(ex.Message);
             StateChanged?.Invoke(this);
         }
     }
 
-    /// <summary>멈춘다 (프로세스 트리를 끝내고 임시 kubeconfig 를 지운다). UI 스레드를 막지 않고 백그라운드에서 종료를 기다린다.</summary>
+    /// <summary>멈춘다 (프로세스 트리를 끝내고 임시 kubeconfig 를 지운다). 포트가 곧바로 해제되도록 짧게 대기한 뒤 나머지 정리는 백그라운드에서 수행한다.</summary>
     public void Stop()
     {
         _stopping = true;
+        ++_run;
+        _lastError = "";
         var p = _proc;
         _proc = null;
         var cfg = _cfg;
         _cfg = null;
-        K8sPortForward.Release(LocalPort, this);
+        var owner = _portOwner;
+        _portOwner = null;
         if (IsRunning || p != null)
         {
             State = PortForwardState.Stopped;
@@ -155,8 +163,13 @@ public sealed class K8sForward : IPortForwardRow
         if (p == null)
         {
             try { cfg?.Dispose(); } catch { }
+            if (owner != null) K8sPortForward.Release(LocalPort, owner);
             return;
         }
+        try { if (!p.HasExited) p.Kill(entireProcessTree: true); } catch { }
+        var exited = false;
+        try { exited = p.WaitForExit(200); } catch { }
+        if (exited && owner != null) K8sPortForward.Release(LocalPort, owner);
         System.Threading.Tasks.Task.Run(() =>
         {
             try
@@ -168,6 +181,7 @@ public sealed class K8sForward : IPortForwardRow
             {
                 try { p.Dispose(); } catch { }
                 try { cfg?.Dispose(); } catch { }
+                if (owner != null) K8sPortForward.Release(LocalPort, owner);
             }
         });
     }
@@ -206,15 +220,17 @@ public sealed class K8sForward : IPortForwardRow
         });
     }
 
-    private void OnExited(Process p)
+    private void OnExited(int run, Process p)
     {
-        if (!ReferenceEquals(_proc, p)) return;
+        if (run != _run || !ReferenceEquals(_proc, p)) return;
         int code;
         try { code = p.ExitCode; } catch { code = -1; }
         _proc = null;
         try { p.Dispose(); } catch { }
         CleanupConfig();
-        K8sPortForward.Release(LocalPort, this);
+        var owner = _portOwner;
+        _portOwner = null;
+        if (owner != null) K8sPortForward.Release(LocalPort, owner);
         if (_stopping)
         {
             State = PortForwardState.Stopped;

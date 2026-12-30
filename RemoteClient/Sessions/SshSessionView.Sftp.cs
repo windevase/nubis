@@ -102,14 +102,24 @@ public sealed partial class SshSessionView
     private bool FollowPromptUser(string screen)
     {
         if (_osc7ForeignHost || _sftp == null || _authUser == null) return false;
-        if (ResolvePromptFollowUser(screen, _authUser, ref _loginPromptHost, _osc7ForeignHost) is not { } user) return false;
+        var hadLoginHost = _loginPromptHost != null;
+        var resolved = ResolvePromptFollowUser(screen, _authUser, ref _loginPromptHost, _osc7ForeignHost);
+        if (!hadLoginHost && _loginPromptHost != null) RevalidateOsc7AgainstLoginPrompt();
+        if (_osc7ForeignHost || resolved is not { } user) return false;
         var want = user == _authUser ? null : user;
-        if (want == _sftp.RunAs || _sftp.RunAsFailed(want) || _switchingUser) return false;
+        if (want == _sftp.RunAs || _sftp.RunAsFailed(want)) return false;
+        if (_switchingUser)
+        {
+            _watchingPrompt = true;
+            _deferredPromptScreen = screen;
+            return true;
+        }
         _ = SwitchSftpUserAsync(want, screen);
         return true;
     }
 
     private bool _switchingUser;
+    private string? _deferredPromptScreen;
 
     /// <summary>로그인 직후 첫 프롬프트의 호스트 이름 (사용자 전환을 이 서버 안에서만 따라가기 위해). 다시 연결하면 새로 읽는다</summary>
     private string? _loginPromptHost;
@@ -124,12 +134,17 @@ public sealed partial class SshSessionView
             string screen;
             try { screen = await _term.ReadPromptScreenAsync(4); }
             catch { return; }
-            if (_loginPromptHost == null && MatchingLoginPromptHost(screen, _authUser) is { } host) _loginPromptHost = host;
+            if (_loginPromptHost == null && MatchingLoginPromptHost(screen, _authUser) is { } host)
+            {
+                _loginPromptHost = host;
+                RevalidateOsc7AgainstLoginPrompt();
+            }
         }
     }
 
     private async System.Threading.Tasks.Task SwitchSftpUserAsync(string? user, string screen)
     {
+        var gen = _gen;
         _switchingUser = true;
         try
         {
@@ -138,15 +153,35 @@ public sealed partial class SshSessionView
             _promptCwd = null;
             _lastPromptScreen = null;
             if (_sftp == null || !await _sftp.RunAsAsync(user)) return;
-            // 홈이 바뀌었으니(~ = /root 등) 새 홈 기준으로 프롬프트의 폴더를 다시 계산
-            if (TerminalCwd.Resolve(screen, _sftp.Home, _sftp.Home) is { } cwd)
+            if (_closed || gen != _gen || _status != SessionStatus.Connected || _sftp == null) return;
+            if (_osc7ForeignHost) { _promptCwd = null; return; }
+            // 홈이 바뀌었으니(~ = /root 등) 새 홈 기준으로 프롬프트의 폴더를 다시 계산 (전환 중 이미 온 OSC 7 이 있으면 그 값 우선)
+            if (_lastCwd is { } oscCwd)
+            {
+                await _sftp.FollowAsync(oscCwd);
+            }
+            else if (TerminalCwd.Resolve(screen, _sftp.Home, _sftp.Home) is { } cwd)
             {
                 _promptCwd = cwd;
                 await _sftp.FollowAsync(cwd);
             }
             else await _sftp.FollowAsync(_sftp.Home);
         }
-        finally { _switchingUser = false; }
+        finally
+        {
+            if (gen == _gen)
+            {
+                _switchingUser = false;
+                if (!_closed && _status == SessionStatus.Connected
+                    && System.Threading.Interlocked.Exchange(ref _deferredPromptScreen, null) is { } latest)
+                {
+                    _lastPromptScreen = null;
+                    OnPromptScreen(latest);
+                    if (!_switchingUser && _lastCwd is { } latestOsc && SettingsStore.Current.SftpFollowTerminal && _sftp is { IsVisible: true })
+                        _ = _sftp.FollowAsync(latestOsc);
+                }
+            }
+        }
     }
 
     /// <summary>
@@ -156,6 +191,11 @@ public sealed partial class SshSessionView
     private void OnPromptScreen(string screen)
     {
         if (_osc7ForeignHost || !_watchingPrompt || _sftp == null) return;
+        if (_switchingUser)
+        {
+            _deferredPromptScreen = screen;
+            return;
+        }
         // 화면이 그대로인데 다시 오는 경우(벨 등) — 같은 cd 를 이미 옮긴 폴더 기준으로 한 번 더 계산하지 않게
         if (screen == _lastPromptScreen) return;
         _lastPromptScreen = screen;

@@ -410,6 +410,7 @@ public sealed partial class RdpSessionView : UserControl, ISessionView
         try
         {
             var ts = ocx.TransportSettings2;
+            RdpAxHost.ClearGatewayCredentials(ts);
             if (!string.IsNullOrWhiteSpace(_host.RdpGateway))
             {
                 ts.GatewayHostname = _host.RdpGateway.Trim();

@@ -78,16 +78,22 @@ public partial class SftpPanel
     {
         if (IsTransferBusy) { ShowBusyHint(); return; }   // 파일을 다 고른 뒤에 말없이 무시되지 않게
         if (_cwd.Length == 0) return;   // 아직 목록을 못 열었음 — 파일을 다 고른 뒤 말없이 무시되지 않게 창을 띄우지 않는다
-        var dlg = new Microsoft.Win32.OpenFileDialog { Multiselect = true, Title = L.F("{0} 에 업로드할 파일", _cwd) };
+        var target = _cwd;
+        var capturedGen = Volatile.Read(ref _sessionGen);
+        var capturedRunAs = _runAs;
+        var dlg = new Microsoft.Win32.OpenFileDialog { Multiselect = true, Title = L.F("{0} 에 업로드할 파일", target) };
         if (dlg.ShowDialog(Window.GetWindow(this)) != true) return;
-        if (_closed) return;
+        if (!CanExecuteConfirmedAction(_closed, capturedGen, Volatile.Read(ref _sessionGen), capturedRunAs, _runAs) ||
+            !string.Equals(_cwd, target, StringComparison.Ordinal)) return;
         if (IsTransferBusy) { ShowBusyHint(); return; }   // 고르는 사이 다른 전송이 시작됨
-        await UploadAsync(dlg.FileNames, _cwd);
+        await UploadAsync(dlg.FileNames, target);
     }
 
     private async Task UploadAsync(string[] localPaths, string target)
     {
         if (IsTransferBusy || target.Length == 0) return;
+        var capturedGen = Volatile.Read(ref _sessionGen);
+        var capturedRunAs = _runAs;
         await RunTrackedTransferAsync(async () =>
         {
         // 준비(폴더 훑기·서버에 같은 이름이 있는지 확인)도 오래 걸릴 수 있어 처음부터 전송 중으로 표시한다 —
@@ -97,6 +103,11 @@ public partial class SftpPanel
         try
         {
             var c = await ClientAsync();
+            if (!CanExecuteConfirmedAction(_closed, capturedGen, Volatile.Read(ref _sessionGen), capturedRunAs, _runAs) || !ReferenceEquals(_client, c))
+            {
+                EndTransfer(_closed ? null : L.T("세션이나 권한이 바뀌어 업로드를 중단했습니다."), ToastKind.Warning);
+                return;
+            }
 
             // 전송 계획: (로컬 파일, 원격 경로, 크기) + 만들 폴더
             var (files, dirs, unreadable) = await Task.Run(() => PlanUpload(localPaths, target, ct), ct);
@@ -123,6 +134,11 @@ public partial class SftpPanel
                     L.T("덮어쓰기"), L.T("건너뛰기"), L.T("취소"), MessageBoxImage.Question,
                     string.Join("\n", existing.Take(15)) + (existing.Count > 15 ? "\n..." : ""));
                 if (choice is -1 or 2) { EndTransfer(null); return; }
+                if (!CanExecuteConfirmedAction(_closed, capturedGen, Volatile.Read(ref _sessionGen), capturedRunAs, _runAs) || !ReferenceEquals(_client, c))
+                {
+                    EndTransfer(L.T("세션이나 권한이 바뀌어 업로드를 중단했습니다."), ToastKind.Warning);
+                    return;
+                }
                 if (choice == 1) files = files.Where(f => !existing.Contains(f.Remote)).ToList();
             }
             if (files.Count == 0 && dirs.Count == 0) { EndTransfer(skipNote); return; }
@@ -314,10 +330,12 @@ public partial class SftpPanel
         var items = Selected();
         if (items.Count == 0) return;
         if (IsTransferBusy) { ShowBusyHint(); return; }
+        var capturedGen = Volatile.Read(ref _sessionGen);
+        var capturedRunAs = _runAs;
         var downloads = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
         var dlg = new Microsoft.Win32.OpenFolderDialog { Title = L.T("다운로드할 폴더 선택"), InitialDirectory = downloads };
         if (dlg.ShowDialog(Window.GetWindow(this)) != true) return;
-        if (_closed) return;
+        if (!CanExecuteConfirmedAction(_closed, capturedGen, Volatile.Read(ref _sessionGen), capturedRunAs, _runAs)) return;
         if (IsTransferBusy) { ShowBusyHint(); return; }
         await DownloadAsync(items, dlg.FolderName, openWhenDone: false);
     }
@@ -340,10 +358,12 @@ public partial class SftpPanel
     private async Task OpenFileAsync(SftpItem item)
     {
         if (IsTransferBusy) { ShowBusyHint(); return; }
+        var capturedGen = Volatile.Read(ref _sessionGen);
+        var capturedRunAs = _runAs;
         if (item.Size > 200L * 1024 * 1024 &&
             Dialog.Show(Window.GetWindow(this)!, L.F("{0} 파일입니다. 받아서 열까요?", HumanSize(item.Size)), L.T("열기"),
                 MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
-        if (_closed) return;
+        if (!CanExecuteConfirmedAction(_closed, capturedGen, Volatile.Read(ref _sessionGen), capturedRunAs, _runAs)) return;
         if (IsTransferBusy) { ShowBusyHint(); return; }
         string dir;
         try
@@ -389,6 +409,8 @@ public partial class SftpPanel
     private Task<List<string>?> DownloadCoreAsync(List<(SftpItem Item, string Local)> plan, string localDir, string destLabel)
     {
         if (IsTransferBusy) return Task.FromResult<List<string>?>(null);
+        var capturedGen = Volatile.Read(ref _sessionGen);
+        var capturedRunAs = _runAs;
         return RunTrackedTransferAsync<List<string>?>(async () =>
         {
         // 연결을 기다리기 전에 전송 중으로 표시 — 그 사이 다른 전송이 끼어들어 서로의 상태(_busy·_cts)를 지우지 않게
@@ -397,6 +419,11 @@ public partial class SftpPanel
         try
         {
             var c = await ClientAsync();
+            if (!CanExecuteConfirmedAction(_closed, capturedGen, Volatile.Read(ref _sessionGen), capturedRunAs, _runAs) || !ReferenceEquals(_client, c))
+            {
+                EndTransfer(_closed ? null : L.T("세션이나 권한이 바뀌어 다운로드를 중단했습니다."), ToastKind.Warning);
+                return null;
+            }
 
             var files = new List<(string Remote, string Local, long Size)>();
             var dirs = new List<string>();

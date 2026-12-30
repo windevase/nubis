@@ -1,0 +1,10 @@
+{
+  "세션이나 권한이 바뀌어 편집 열기를 중단했습니다.": "Session or privileges changed; stopped opening the file for editing.",
+  "편집을 시작한 뒤 서버의 파일(소유자·그룹·권한 포함)이 바뀌었습니다.\n\n{0}\n서버: {1:yyyy-MM-dd HH:mm:ss} · {2} · UID {3}/GID {4} · 권한 {5}\n\n내가 편집한 내용으로 덮어쓸까요? (아니요를 누르면 이번 저장은 올리지 않습니다)": "The file on the server (including owner, group, or permissions) changed after you started editing.\n\n{0}\nServer: {1:yyyy-MM-dd HH:mm:ss} · {2} · UID {3}/GID {4} · Mode {5}\n\nOverwrite it with your edited content? (Choose No to skip uploading this save.)",
+  "세션이나 권한이 바뀌어 업로드를 중단했습니다.": "Session or privileges changed; upload aborted.",
+  "확인하는 사이 서버에 파일이 새로 생겨 중단했습니다.": "Aborted because a file appeared on the server during confirmation.",
+  "확인하는 사이 서버의 파일(내용·소유자·권한)이 바뀌어 중단했습니다.": "Aborted because the file on the server (content, owner, or permissions) changed during confirmation.",
+  "세션이나 권한이 바뀌어 새 폴더 만들기를 중단했습니다.": "Session or privileges changed; stopped creating the folder.",
+  "세션이나 권한이 바뀌어 이름 변경을 중단했습니다.": "Session or privileges changed; stopped renaming.",
+  "세션이나 권한이 바뀌어 다운로드를 중단했습니다.": "Download aborted because the session or privilege changed."
+}

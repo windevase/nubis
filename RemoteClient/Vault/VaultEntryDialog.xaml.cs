@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Text;
 using System.Windows;
 using System.Windows.Input;
 
@@ -35,6 +36,13 @@ public partial class VaultEntryDialog : Window
             if (entry.PublicKey is { Length: > 0 } pub) KeyBox.Tag = L.F("저장된 키: {0}...", pub[..Math.Min(pub.Length, 52)]);
         }
         Loaded += (_, _) => NameBox.Focus();
+        Closed += (_, _) =>
+        {
+            PasswordBox.Clear();
+            PassphraseBox.Clear();
+            KeyBox.Clear();
+            _importedKey = null;
+        };
     }
 
     /// <summary>새 계정을 만들어 저장하면 그 항목, 취소하면 null</summary>
@@ -57,6 +65,36 @@ public partial class VaultEntryDialog : Window
         return dlg.ShowDialog() == true;
     }
 
+    internal const int MaxImportedKeyBytes = 64 * 1024;
+
+    internal static string ReadImportedKeyFile(string path)
+    {
+        if (SecureTempFile.HasReparsePoint(path))
+            throw new IOException("Refusing to read through a reparse point.");
+        var buf = new byte[MaxImportedKeyBytes + 1];
+        try
+        {
+            using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            var total = 0;
+            while (total < buf.Length)
+            {
+                var read = fs.Read(buf, total, buf.Length - total);
+                if (read == 0) break;
+                total += read;
+            }
+            if (total > MaxImportedKeyBytes)
+                throw new InvalidDataException("too-large");
+            var text = SafeFile.StrictUtf8.GetString(buf, 0, total).TrimStart('\uFEFF');
+            if (string.IsNullOrWhiteSpace(text))
+                throw new InvalidDataException("empty");
+            return text;
+        }
+        finally
+        {
+            System.Security.Cryptography.CryptographicOperations.ZeroMemory(buf);
+        }
+    }
+
     private void OnImportKey(object sender, RoutedEventArgs e)
     {
         var dlg = new Microsoft.Win32.OpenFileDialog
@@ -68,13 +106,7 @@ public partial class VaultEntryDialog : Window
         if (dlg.ShowDialog(this) != true) return;
         try
         {
-            if (new FileInfo(dlg.FileName).Length > 64 * 1024) { ShowError(L.T("개인키 파일로 보기에는 너무 큽니다 (64KB 초과).")); return; }
-            var text = File.ReadAllText(dlg.FileName);
-            if (string.IsNullOrWhiteSpace(text))
-            {
-                ShowError(L.F("개인키를 읽을 수 없습니다: {0}", Path.GetFileName(dlg.FileName)));
-                return;
-            }
+            var text = ReadImportedKeyFile(dlg.FileName);
             // 파일에서 읽은 개인키는 화면에 펼쳐 보이지 않는다 (화면 공유·녹화·어깨 너머로 새지 않게). 칸에 직접 붙여 넣으면 그 값이 우선
             KeyBox.Text = "";
             _importedKey = text;
@@ -84,7 +116,14 @@ public partial class VaultEntryDialog : Window
             if (NameBox.Text.Trim().Length == 0) NameBox.Text = Path.GetFileNameWithoutExtension(dlg.FileName);
             ErrorText.Visibility = Visibility.Collapsed;
         }
-        catch (Exception ex) { ShowError(ex.Message); }
+        catch (InvalidDataException ex) when (ex.Message == "too-large")
+        {
+            ShowError(L.T("개인키 파일로 보기에는 너무 큽니다 (64KB 초과)."));
+        }
+        catch (Exception ex) when (ex is InvalidDataException or DecoderFallbackException or IOException or UnauthorizedAccessException)
+        {
+            ShowError(L.F("개인키를 읽을 수 없습니다: {0}", Path.GetFileName(dlg.FileName)));
+        }
     }
 
     /// <summary>"파일에서 가져오기" 로 읽은 개인키 (KeyBox 에는 보이지 않음)</summary>
@@ -165,8 +204,8 @@ public partial class VaultEntryDialog : Window
         if (newPassword.Length > 0) _entry.Password = newPassword;
         else if (clearPassword) _entry.ProtectedPassword = null;
         if (keyText.Length > 0) { _entry.Key = keyText + "\n"; _entry.Passphrase = dropPass ? "" : newPass; }   // 새 키: 키 암호도 새로 (비우면 지움)
-        else if (newPass.Length > 0) _entry.Passphrase = dropPass ? "" : newPass;
-        if (clearKey) { _entry.ProtectedKey = null; _entry.ProtectedPassphrase = null; publicKey = null; }
+        else if (willHaveKey && newPass.Length > 0) _entry.Passphrase = dropPass ? "" : newPass;
+        if (!willHaveKey) { _entry.ProtectedKey = null; _entry.ProtectedPassphrase = null; publicKey = null; }
         _entry.PublicKey = willHaveKey ? publicKey : null;
 
         _entry.Name = name;

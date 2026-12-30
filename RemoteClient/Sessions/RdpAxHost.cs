@@ -129,6 +129,43 @@ public sealed class RdpAxHost : AxHost
         _cookie = null;
     }
 
+    /// <summary>IMsRdpClientTransportSettings2 의 게이트웨이 자격·쿠키·사전인증 필드를 지운다 (속성 미지원 구형 OS 대비 개별 가드)</summary>
+    internal static void ClearGatewayCredentials(dynamic ts)
+    {
+        try { ts.GatewayPassword = ""; } catch { }
+        try { ts.GatewayUsername = ""; } catch { }
+        try { ts.GatewayDomain = ""; } catch { }
+        try { ts.GatewayEncryptedOtpCookie = ""; } catch { }
+        try { ts.GatewayEncryptedOtpCookieSize = 0u; } catch { }
+        try { ts.GatewayEncryptedAuthCookie = ""; } catch { }
+        try { ts.GatewayEncryptedAuthCookieSize = 0u; } catch { }
+        try { ts.GatewayPreAuthRequirement = 0u; } catch { }
+        try { ts.GatewayPreAuthServerAddr = ""; } catch { }
+        try { ts.GatewayAuthCookieServerAddr = ""; } catch { }
+        try { ts.GatewayAuthLoginPage = ""; } catch { }
+    }
+
+    /// <summary>풀에 보관할 컨트롤의 RD 게이트웨이 자격·설정·대상 호스트·비밀번호를 초기화한다</summary>
+    internal void ScrubPooledState()
+    {
+        Exception? first = null;
+        var ocx = Ocx;
+        dynamic? ts = null;
+        try { ts = ocx.TransportSettings2; ClearGatewayCredentials(ts); } catch (Exception ex) { first ??= ex; }
+        if (ts != null)
+        {
+            try { ts.GatewayUsageMethod = 0u; } catch (Exception ex) { first ??= ex; }
+            try { ts.GatewayProfileUsageMethod = 1u; } catch (Exception ex) { first ??= ex; }
+            try { ts.GatewayHostname = ""; } catch (Exception ex) { first ??= ex; }
+        }
+        try { ocx.Server = ""; } catch (Exception ex) { first ??= ex; }
+        try { ocx.UserName = ""; } catch (Exception ex) { first ??= ex; }
+        try { ocx.Domain = ""; } catch (Exception ex) { first ??= ex; }
+        try { ocx.AdvancedSettings9.ClearTextPassword = ""; } catch (Exception ex) { first ??= ex; }
+        try { NonScriptable?.ResetPassword(); } catch (Exception ex) { first ??= ex; }
+        if (first != null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(first).Throw();
+    }
+
     /// <summary>이벤트 구독 해제 (풀에 반납할 때 이전 탭과의 연결을 끊는다)</summary>
     public void ClearHandlers()
     {
@@ -203,18 +240,26 @@ public sealed class RdpAxHost : AxHost
         try { if ((bool)ax.Ocx.FullScreen) ax.Ocx.FullScreen = false; } catch { }
         ax._releasedAt = DateTime.UtcNow;
         var ocxFailed = false;   // Ocx 접근 예외 — 상태를 알 수 없는 컨트롤은 풀에 넣지 않고 해제한다
+        var connected = 0;
         try
         {
-            if ((int)ax.Ocx.Connected != 0)
+            connected = (int)ax.Ocx.Connected;
+            if (connected != 0)
             {
                 ax.Ocx.Disconnect();
             }
         }
         catch { ocxFailed = true; }
-        // 풀에 보관하는 동안 이전 탭의 비밀번호가 컨트롤에 남지 않게 지운다 (다음 연결은 Connect 에서 항상 다시 설정)
-        // (연결이 막 끊기는 중이면 거부될 수 있다 — 치명으로 보지 않는다. 다음 Connect 가 항상 새로 설정하므로 풀에 넣어도 된다)
-        try { ax.Ocx.AdvancedSettings9.ClearTextPassword = ""; } catch { }
-        try { ax.NonScriptable?.ResetPassword(); } catch { }
+        // 풀에 보관하는 동안 이전 탭의 비밀번호·RD 게이트웨이 자격·쿠키·대상 정보가 컨트롤에 남지 않게 지운다
+        // (연결이 막 끊기는 중이면 일부 설정이 거부될 수 있어 best-effort 로 시도하고, 끊김 완료(OnDisconnected)에서 다시 지운다)
+        if (!ocxFailed && connected == 0)
+        {
+            try { ax.ScrubPooledState(); } catch { ocxFailed = true; }
+        }
+        else
+        {
+            try { ax.ScrubPooledState(); } catch { }
+        }
         if (ocxFailed || ax.IsDisposed || ax.Faulted) { ax.Shutdown(); return; }
         // 상한 검사 전에 풀의 죽은 항목을 먼저 비운다 — 안 그러면 죽은 항목이 자리를 막아 정상 컨트롤이 해제(핸들·스레드 누수)된다
         PruneDeadPooled();
@@ -272,7 +317,8 @@ public sealed class RdpAxHost : AxHost
             if (!_owner._sessionActive)
             {
                 _owner._staleDisconnectPending = false;   // 반납 때 끊은 이전 세션의 이벤트 — 이제 다시 내줘도 된다
-                try { _owner.NonScriptable?.ResetPassword(); } catch { }
+                try { _owner.ScrubPooledState(); }
+                catch { _owner.Faulted = true; }
                 return;
             }
             _owner._sessionActive = false;

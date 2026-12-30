@@ -736,6 +736,47 @@ public static class Kubectl
     private static readonly string[] CommandExts = { ".exe", ".cmd", ".bat", ".com", ".ps1" };
 
     /// <summary>
+    /// 절대 경로 명령과 (확장자가 없을 때) CommandExts ∪ PATHEXT 후보 모두가 안전한 로컬 경로인지 확인한다.
+    /// 심볼릭 링크/정션이 UNC·장치 경로 등으로 이어지거나 검사에 실패하면 false.
+    /// </summary>
+    internal static bool HasSafeCommandLinks(string fullCmd, out string? rawTarget)
+    {
+        if (!McpHelpers.TryResolveLocalLinks(fullCmd, out var resolvedCmd, out rawTarget) || rawTarget != null)
+            return false;
+        if (Path.HasExtension(fullCmd) && File.Exists(resolvedCmd))
+            return true;
+        var exts = new HashSet<string>(CommandExts, StringComparer.OrdinalIgnoreCase);
+        var pathExt = Environment.GetEnvironmentVariable("PATHEXT");
+        if (!string.IsNullOrWhiteSpace(pathExt))
+        {
+            foreach (var raw in pathExt.Split(';'))
+            {
+                var e = raw.Trim();
+                if (e.Length > 0 && e[0] != '.') e = "." + e;
+                if (e.Length > 1 && e.IndexOfAny(new[] { '\\', '/', ':' }) < 0)
+                    exts.Add(e);
+            }
+        }
+        foreach (var ext in exts)
+        {
+            string cand;
+            try { cand = Path.GetFullPath(fullCmd + ext); }
+            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+            {
+                rawTarget = null;
+                return false;
+            }
+            if (!McpHelpers.TryResolveLocalLinks(cand, out _, out var extRawTarget) || extRawTarget != null)
+            {
+                rawTarget = extRawTarget;
+                return false;
+            }
+        }
+        rawTarget = null;
+        return true;
+    }
+
+    /// <summary>
     /// PC 에 이 명령(exec 플러그인)이 있는지 — PATH 에서 .exe/.cmd/.bat/.com/.ps1 를 찾는다.
     /// 결과는 30초 동안 캐시한다 (설치 직후 반영은 최대 30초 늦다)
     /// </summary>

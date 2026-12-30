@@ -152,7 +152,7 @@ public partial class MainWindow
                 {
                     McpImportSource.Table => TableImport.Parse(text),
                     // Include 의 상대 경로는 이 파일이 있는 폴더 기준 (ParseFile 과 같음)
-                    McpImportSource.SshConfig => SshConfigImport.Parse(text, dir, includeGuard, readFollowed),
+                    McpImportSource.SshConfig => SshConfigImport.Parse(text, dir, includeGuard, readFollowed, sourcePath: full),
                     // 인벤토리 옆의 group_vars · host_vars 도 (화면의 파일 불러오기와 같음)
                     _ => AnsibleInventoryImport.Parse(text, dir, includeGuard, readFollowed),
                 };
@@ -179,7 +179,9 @@ public partial class MainWindow
         {
             using var fs = McpHelpers.OpenReadNoHardLinks(full);
             var final = McpHelpers.FinalPathOfHandle(fs.SafeFileHandle);
-            if (final != null && McpImport.BlockedPathReason(final, AppPaths.DataDir, AppPaths.RootDir, sshDir, allowSsh) is { } finalWhy)
+            if (final == null)
+                throw new McpToolException("실제 경로를 확인할 수 없습니다.");
+            if (McpImport.BlockedPathReason(final, AppPaths.DataDir, AppPaths.RootDir, sshDir, allowSsh) is { } finalWhy)
                 throw new McpToolException(finalWhy);
             if (fs.Length > maxBytes)
                 throw new McpToolException($"파일이 너무 큽니다 ({fs.Length:N0} 바이트, 최대 {maxBytes:N0}).");
@@ -223,26 +225,45 @@ public partial class MainWindow
         return (full, text);
     }
 
-    /// <summary>파서가 Include / group_vars 등으로 따라 읽는 파일을 안전하게 읽는다 (하드링크·최종 경로 재검증·크기 제한·개인키 차단)</summary>
+    /// <summary>파서가 Include / group_vars 등으로 따라 읽는 파일을 안전하게 읽는다 (하드링크·최종 경로 재검증·크기 제한·개인키 차단). 차단/오류 시 IOException 으로 변환해 전체 가져오기를 중단하지 않게 한다.</summary>
     private static string ReadFollowedImportFile(string path, Func<string, string?> includeGuard, long maxBytes)
     {
-        if (includeGuard(path) is { } why) throw new McpToolException(why);
-        var full = Path.GetFullPath(path.Trim());
-        using var fs = McpHelpers.OpenReadNoHardLinks(full);
-        var final = McpHelpers.FinalPathOfHandle(fs.SafeFileHandle);
-        if (final != null && includeGuard(final) is { } finalWhy) throw new McpToolException(finalWhy);
-        if (fs.Length > maxBytes) throw new McpToolException($"파일이 너무 큽니다 ({fs.Length:N0} 바이트, 최대 {maxBytes:N0}).");
-        using var ms = new MemoryStream((int)Math.Min(fs.Length, maxBytes));
-        var buf = new byte[16 * 1024];
-        int n;
-        while ((n = fs.Read(buf, 0, buf.Length)) > 0)
+        if (includeGuard(path) is { } why) throw new IOException(why);
+        string full;
+        try { full = Path.GetFullPath(path.Trim()); }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
         {
-            if (ms.Length + n > maxBytes) throw new McpToolException($"파일이 너무 큽니다 (최대 {maxBytes:N0} 바이트).");
-            ms.Write(buf, 0, n);
+            throw new IOException("잘못된 경로입니다.");
         }
-        var text = DecodeImportText(ms.ToArray());
-        if (McpImport.LooksLikePrivateKey(text)) throw new McpToolException("개인키가 들어 있는 파일은 읽을 수 없습니다.");
-        return text;
+        if (Directory.Exists(full)) throw new IOException("폴더는 읽을 수 없습니다.");
+        try
+        {
+            using var fs = McpHelpers.OpenReadNoHardLinks(full);
+            var final = McpHelpers.FinalPathOfHandle(fs.SafeFileHandle);
+            if (final == null)
+                throw new IOException("실제 경로를 확인할 수 없습니다.");
+            if (includeGuard(final) is { } finalWhy) throw new IOException(finalWhy);
+            if (fs.Length > maxBytes) throw new IOException($"파일이 너무 큽니다 (최대 {maxBytes:N0} 바이트).");
+            using var ms = new MemoryStream((int)Math.Min(fs.Length, maxBytes));
+            var buf = new byte[16 * 1024];
+            int n;
+            while ((n = fs.Read(buf, 0, buf.Length)) > 0)
+            {
+                if (ms.Length + n > maxBytes) throw new IOException($"파일이 너무 큽니다 (최대 {maxBytes:N0} 바이트).");
+                ms.Write(buf, 0, n);
+            }
+            var text = DecodeImportText(ms.ToArray());
+            if (McpImport.LooksLikePrivateKey(text)) throw new IOException("개인키가 들어 있는 파일은 읽을 수 없습니다.");
+            return text;
+        }
+        catch (McpHelpers.HardLinkedFileException)
+        {
+            throw new IOException("하드 링크가 여러 개인 파일은 읽을 수 없습니다.");
+        }
+        catch (InvalidOperationException)
+        {
+            throw new IOException("파일을 열 수 없습니다.");
+        }
     }
 
     /// <summary>
@@ -391,7 +412,8 @@ public partial class MainWindow
                           "\n" + L.F("출처: {0}", label) +
                           "\n" + L.F("새 호스트 {0}개 추가 · 기존 호스트 {1}개 갱신 (이름·그룹·사용자명)", adds, updates) +
                           // .rdp 의 RD 게이트웨이 · ssh_config 의 점프 서버 — 로그인이 그 서버를 지나간다 (add_host rdp_gateway 승인과 같은 안내)
-                          (McpImport.AnyRoutingHost(selected) ? L.T("\n점프 서버·RD 게이트웨이를 거쳐 접속하면 로그인이 그 서버를 지나갑니다. 믿을 수 있는 서버인지 확인하세요.") : "");
+                          (McpImport.AnyRoutingHost(selected) ? L.T("\n점프 서버·RD 게이트웨이를 거쳐 접속하면 로그인이 그 서버를 지나갑니다. 믿을 수 있는 서버인지 확인하세요.") : "") +
+                          (McpImport.AnyDisableNla(selected) ? L.T("\n⚠ NLA(네트워크 수준 인증)가 꺼진 RDP 호스트가 포함되어 있습니다. 접속 보안이 낮아질 수 있으니 확인하세요.") : "");
         if (!await AskApprovalAsync("import_hosts", L.F("Claude 가 호스트 {0}개 가져오기를 요청합니다", selected.Count),
                 description, McpImport.ApprovalTargets(selected), command))
         {
