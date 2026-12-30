@@ -37,7 +37,7 @@ public partial class MainWindow
 
         // 대상 해석 (UI 스레드의 호스트 목록 사용).
         // skipped = 실제로 빠진 대상(미일치·중지), notes = 안내(여러 호스트와 일치해 모두 포함) — 승인 창의 '제외 N건' 에 안내를 세지 않는다
-        var (targets, skipped, notes, accounts, auditAccounts) = await OnUi(() =>
+        var (targets, skipped, notes, accounts, auditAccounts, hostStamps) = await OnUi(() =>
         {
             var found = new List<HostEntry>();
             var skip = new List<string>();
@@ -57,11 +57,15 @@ public partial class MainWindow
             // 승인 창에 보일 서버별 계정 (사용자명 + 출처: Vault·호스트·프로필 기본값). 비밀번호는 넣지 않는다.
             // 감사 로그용은 번역하지 않은 한국어로 따로 만든다 (영어 화면에서도 감사 로그는 한국어 원문)
             CloudProfile? Prof(HostEntry s) => _profiles.FirstOrDefault(p => p.Id == s.CloudProfileId);
+            HostEntry? FindHost(Guid id) => _hosts.FirstOrDefault(x => x.Id == id);
+            CloudProfile? FindProf(Guid id) => _profiles.FirstOrDefault(p => p.Id == id);
             var acct = saved.Zip(run, (s, c) => (s.Id, Text: McpHelpers.AccountLabel(c.Username, s.CredentialSourceText(Prof(s)))))
                 .ToDictionary(x => x.Id, x => x.Text);
             var auditAcct = saved.Zip(run, (s, c) => (s.Id, Text: McpHelpers.AccountLabel(c.Username, McpHelpers.CredentialSourceForAudit(s, Prof(s)), translate: false)))
                 .ToDictionary(x => x.Id, x => x.Text);
-            return (run, skip, note, acct, auditAcct);
+            var stamps = saved.Zip(run, (s, c) => (s.Id, Stamp: McpHelpers.HostExecutionStamp(s, c, Prof(s), FindHost, FindProf)))
+                .ToDictionary(x => x.Id, x => x.Stamp);
+            return (run, skip, note, acct, auditAcct, stamps);
         });
 
         if (targets.Count == 0)
@@ -73,7 +77,22 @@ public partial class MainWindow
         var winLabel = useCmd ? "WinRM cmd" : "WinRM PowerShell";
         // 이 호스트의 SSH 탭이 열려 있으면 그 로그인된 연결로 실행한다 (OTP 서버도 다시 인증하지 않음).
         // 승인 창에 보여 준 것과 같은 연결을 쓰도록 승인 전에 정한다 — 승인을 기다리는 동안 새로 연 탭은 쓰지 않고, 그사이 끊긴 탭은 새 접속(아래 계정)으로
-        var shared = await OnUi(() => OpenSshConnections(linux));
+        var (shared, sharedSnaps) = await OnUi(() =>
+        {
+            var map = new Dictionary<Guid, (Renci.SshNet.SshClient Client, string User)>();
+            var snaps = new Dictionary<Guid, McpHelpers.SharedSessionSnapshot>();
+            var byId = linux.GroupBy(h => h.Id).ToDictionary(g => g.Key, g => g.First());
+            foreach (var tab in _tabs)
+                if (tab.Host is { } th && byId.TryGetValue(th.Id, out var target) && !map.ContainsKey(th.Id)
+                    && tab.View is SshSessionView v && v.SharedConnection is { } c
+                    && v.ConnectedEndpoint is var ep
+                    && McpHelpers.SessionMatchesHostTarget(ep.Address, ep.Port, ep.JumpHostId, target))
+                {
+                    map[th.Id] = c;
+                    snaps[th.Id] = new McpHelpers.SharedSessionSnapshot(c.Client, v.ConnectionGeneration, c.User);
+                }
+            return (map, snaps);
+        });
         // 시도할 주소 순서(사설 → 공인)와 계정을 승인 창에 그대로 보여준다. 이름의 보이지 않는 제어·양방향 문자는 드러낸다
         string Addrs(HostEntry h, string ports) => string.Join(" → ", SshExec.AddressOrder(h).Select(a => $"{a}:{ports}"));
         string Name(HostEntry h) => McpHelpers.VisibleControlChars(h.DisplayName);
@@ -118,6 +137,45 @@ public partial class MainWindow
             {
                 AuditLog.Write("run_command", auditLabels, command, "거부");
                 throw new McpToolException("사용자가 실행을 거부했습니다.");
+            }
+            var staleReason = await OnUi(() =>
+            {
+                HostEntry? FindHost(Guid id) => _hosts.FirstOrDefault(x => x.Id == id);
+                CloudProfile? FindProf(Guid id) => _profiles.FirstOrDefault(p => p.Id == id);
+                string? CurrentStamp(Guid id)
+                {
+                    var cur = FindHost(id);
+                    if (cur == null || cur.IsStopped || cur.Protocol is not (Protocol.Ssh or Protocol.Rdp))
+                        return null;
+                    try
+                    {
+                        var curProf = cur.CloudProfileId is { } pid ? FindProf(pid) : null;
+                        var curRun = WithProfileDefaults(cur);
+                        return McpHelpers.HostExecutionStamp(cur, curRun, curProf, FindHost, FindProf);
+                    }
+                    catch (VaultUnavailableException)
+                    {
+                        return null;
+                    }
+                }
+                McpHelpers.SharedSessionSnapshot? CurrentShared(Guid id)
+                {
+                    var curHost = FindHost(id);
+                    if (curHost == null) return null;
+                    foreach (var tab in _tabs)
+                        if (tab.Host is { } th && th.Id == id
+                            && tab.View is SshSessionView v && v.SharedConnection is { } c
+                            && v.ConnectedEndpoint is var ep
+                            && McpHelpers.SessionMatchesHostTarget(ep.Address, ep.Port, ep.JumpHostId, curHost))
+                            return new McpHelpers.SharedSessionSnapshot(c.Client, v.ConnectionGeneration, c.User);
+                    return null;
+                }
+                return McpHelpers.RunCommandStaleReason(hostStamps, CurrentStamp, sharedSnaps, CurrentShared);
+            });
+            if (staleReason != null)
+            {
+                AuditLog.Write("run_command", auditLabels, command, "승인 후 취소 (대기 중 호스트·계정 상태 바뀜)");
+                throw new McpToolException($"승인을 기다리는 사이 호스트나 계정 상태가 바뀌어 실행하지 않았습니다: {staleReason}");
             }
         }
         // 실행 전에 먼저 기록한다 — 앱이 실행 중에 끝나거나 멈춰도 '무엇을 어디에 실행했는지' 는 남게

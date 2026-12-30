@@ -503,8 +503,9 @@ public sealed class AzureProvider : ICloudProvider
     /// </summary>
     internal static List<string> KubeloginArgs(string? tenantId, string? serverAppId = null)
     {
-        var sid = !string.IsNullOrWhiteSpace(serverAppId) && Guid.TryParse(serverAppId.Trim(), out _)
-            ? serverAppId.Trim()
+        var sidTrimmed = serverAppId?.Trim();
+        var sid = !string.IsNullOrEmpty(sidTrimmed) && sidTrimmed.Length == 36 && Guid.TryParseExact(sidTrimmed, "D", out _)
+            ? sidTrimmed
             : AksAadServerId;
         var args = new List<string> { "get-token", "--login", "azurecli", "--server-id", sid };
         var t = tenantId?.Trim();
@@ -513,9 +514,20 @@ public sealed class AzureProvider : ICloudProvider
     }
 
     /// <summary>테넌트 ID(GUID) 또는 도메인(contoso.onmicrosoft.com) 형식인지</summary>
-    internal static bool IsTenantIdLike(string s) =>
-        Guid.TryParse(s, out _) ||
-        (s.Length <= 253 && s[0] != '-' && s.Contains('.') && s.All(ch => char.IsAsciiLetterOrDigit(ch) || ch is '.' or '-'));
+    internal static bool IsTenantIdLike(string? s)
+    {
+        if (string.IsNullOrEmpty(s)) return false;
+        if (s.Length == 36 && Guid.TryParseExact(s, "D", out _)) return true;
+        if (s.Length > 253 || !s.Contains('.')) return false;
+        foreach (var label in s.Split('.'))
+        {
+            if (label.Length is < 1 or > 63) return false;
+            if (!char.IsAsciiLetterOrDigit(label[0]) || !char.IsAsciiLetterOrDigit(label[^1])) return false;
+            for (var i = 1; i < label.Length - 1; i++)
+                if (!char.IsAsciiLetterOrDigit(label[i]) && label[i] != '-') return false;
+        }
+        return true;
+    }
 
     /// <summary>kubeconfig 의 첫 context(없으면 첫 cluster)가 가리키는 cluster 의 server · certificate-authority-data</summary>
     internal static (string? Server, string? CaData) ClusterOfKubeconfig(string yaml)

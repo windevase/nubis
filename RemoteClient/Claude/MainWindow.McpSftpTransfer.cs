@@ -29,15 +29,18 @@ public partial class MainWindow
             throw new McpToolException(badArgs);
         var conn = await SftpTargetAsync(a);
         var h = conn.Host;
-        var root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads", "Nubis", SftpPanel.SafeLocalName(h.DisplayName));
+        var downloadsDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
+        var nubisDir = Path.Combine(downloadsDir, "Nubis");
+        var root = Path.Combine(nubisDir, SftpPanel.SafeLocalName(h.DisplayName));
         var target = conn.Label;
+        var auditTarget = conn.AuditLabel;
         var multi = paths.Count > 1;
         var what = (multi ? $"받기 ({paths.Count}개):{McpSftpRules.ListText(paths, McpSftpRules.MaxMultiPaths)}" : $"받기: {paths[0]}") + $"\n저장 위치: {root}";
         var auditPath = multi ? $"{paths.Count}개: {string.Join(", ", paths)}" : paths[0];
         var ok = await OnUiAsync(() => AskApprovalAsync("sftp_download", L.T("Claude 가 파일 다운로드를 요청합니다"),
             L.T("서버의 파일을 이 PC 로 받습니다. 기존 파일은 덮어쓰지 않습니다(이름 뒤에 번호).") +
             (multi ? L.F("\n받을 항목: {0}개", paths.Count) : "") + conn.Note, new[] { target }, what));
-        AuditLog.Write("sftp_download", new[] { target }, what, ok ? "승인" : "거부");
+        AuditLog.Write("sftp_download", new[] { auditTarget }, what, ok ? "승인" : "거부");
         if (!ok) throw new McpToolException("사용자가 거부했습니다.");
 
         var count = 0;
@@ -54,44 +57,72 @@ public partial class MainWindow
         }
         catch (McpToolException ex)
         {
-            AuditLog.Write("sftp_download", new[] { target }, auditPath, $"실패 (파일 {count}개 받음): {ex.Message}");
+            AuditLog.Write("sftp_download", new[] { auditTarget }, auditPath, $"실패 (파일 {count}개 받음): {ex.Message}");
             throw;
         }
         catch (OperationCanceledException)
         {
             // 접속 전 취소(Task.Run 의 토큰, WithSftp 첫 ThrowIfCancellationRequested)는 McpToolException 으로 바뀌지 않는다 — 취소 기록을 남긴다
-            AuditLog.Write("sftp_download", new[] { target }, auditPath, $"요청 취소로 중단 (파일 {count}개 받음)");
+            AuditLog.Write("sftp_download", new[] { auditTarget }, auditPath, $"요청 취소로 중단 (파일 {count}개 받음)");
             throw new McpToolException($"요청이 취소되어 중단했습니다 (파일 {count}개 받음).");
         }
         catch (Exception ex)
         {
             // 접속·인증 실패 등도 '승인' 기록만 남지 않게 결과를 적는다
-            AuditLog.Write("sftp_download", new[] { target }, auditPath, $"실패 (파일 {count}개 받음): {ex.Message}");
+            AuditLog.Write("sftp_download", new[] { auditTarget }, auditPath, $"실패 (파일 {count}개 받음): {ex.Message}");
             throw;
         }
 
         string DownloadCore(Renci.SshNet.SftpClient c, CancellationToken ct)
         {
+            if (!McpHelpers.VerifyNoLinkSegments(downloadsDir, requireExistingLeaf: false))
+                throw new McpToolException("다운로드 저장 폴더 경로에 심볼릭 링크/정션이 있거나 접근할 수 없어 중단했습니다.");
+            Directory.CreateDirectory(downloadsDir);
+            if (!McpHelpers.TryOpenNonLinkPath(downloadsDir, requireDirectory: true, out var dlFinalRaw, out _) ||
+                string.IsNullOrEmpty(dlFinalRaw))
+                throw new McpToolException("다운로드 저장 폴더가 심볼릭 링크/정션이거나 접근할 수 없어 중단했습니다.");
+
+            if (!McpHelpers.VerifyNoLinkSegments(nubisDir, requireExistingLeaf: false))
+                throw new McpToolException("다운로드 저장 폴더(Nubis)가 심볼릭 링크/정션이거나 접근할 수 없어 중단했습니다.");
+            Directory.CreateDirectory(nubisDir);
+            string nubisFinal;
+            try { nubisFinal = SftpPanel.VerifyDownloadDirectoryContained(nubisDir, dlFinalRaw); }
+            catch (IOException ex) { throw new McpToolException(ex.Message); }
+
+            if (!McpHelpers.VerifyNoLinkSegments(root, requireExistingLeaf: false))
+                throw new McpToolException("다운로드 저장 폴더가 심볼릭 링크/정션이거나 접근할 수 없어 중단했습니다.");
             Directory.CreateDirectory(root);
+            string rootFinalRaw;
+            try { rootFinalRaw = SftpPanel.VerifyDownloadDirectoryContained(root, nubisFinal); }
+            catch (IOException ex) { throw new McpToolException(ex.Message); }
+            var rootFinal = Path.TrimEndingDirectorySeparator(McpHelpers.StripExtendedPrefix(rootFinalRaw)) + Path.DirectorySeparatorChar;
             var full = Path.GetFullPath(root).TrimEnd('\\') + "\\";
             var skipped = new List<string>();
             var renamed = new List<string>();
-            void Get(string remote, bool isDir, string local, long size)
+            string Get(string remote, bool isDir, string local, long size)
             {
                 if (!Path.GetFullPath(local).StartsWith(full, StringComparison.OrdinalIgnoreCase)) throw new McpToolException("허용되지 않는 파일 이름이 있어 중단했습니다.");
                 if (isDir)
                 {
                     Directory.CreateDirectory(local);
+                    try { SftpPanel.VerifyDownloadDirectoryContained(local, rootFinal); }
+                    catch (IOException ex) { throw new McpToolException(ex.Message); }
                     foreach (var f in c.ListDirectory(remote).Where(f => f.Name is not "." and not ".."))
                     {
                         // Windows 는 대소문자를 구분하지 않고 SafeLocalName 이 다른 이름을 같게 만들 수 있다 (A 와 a, a:b 와 a_b) —
                         // 먼저 받은 파일을 덮어쓰지 않게 이미 있으면 번호를 붙인다 (받는 최상위 폴더는 새로 만든 빈 폴더라 있는 것은 이번에 받은 것)
                         var wanted = Path.Combine(local, SftpPanel.SafeLocalName(f.Name));
                         var childLocal = SftpPanel.UniquePath(wanted, f.IsDirectory);
-                        if (childLocal != wanted) renamed.Add($"{f.FullName} → {Path.GetFileName(childLocal)}");
+                        var recordedRename = false;
+                        if (childLocal != wanted && f.IsDirectory) { renamed.Add($"{f.FullName} → {Path.GetFileName(childLocal)}"); recordedRename = true; }
                         // 장치·FIFO·소켓은 받지 않는다 (/dev/zero 류는 끝없이 이어지고, FIFO 는 멈춘다)
                         if (!f.IsSymbolicLink && !f.IsDirectory && !f.IsRegularFile) { skipped.Add($"{f.FullName} (일반 파일이 아님)"); continue; }
-                        if (!f.IsSymbolicLink) { Get(f.FullName, f.IsDirectory, childLocal, f.Length); continue; }
+                        if (!f.IsSymbolicLink)
+                        {
+                            var savedChild = Get(f.FullName, f.IsDirectory, childLocal, f.Length);
+                            if (!recordedRename && savedChild != wanted) renamed.Add($"{f.FullName} → {Path.GetFileName(savedChild)}");
+                            continue;
+                        }
                         // 심볼릭 링크: 대상을 stat 해서 일반 파일이면 내용을 받고, 폴더 링크는 따라가지 않는다
                         // (순환·받는 폴더 밖(/ 등)으로 이어져 끝없이 받는 일을 막음). 깨진 링크도 건너뛰고 결과에 적는다
                         ct.ThrowIfCancellationRequested();
@@ -102,9 +133,13 @@ public partial class MainWindow
                         if (linkTarget == null) skipped.Add($"{f.FullName} (깨진 링크 또는 대상 권한 없음)");
                         else if (linkTarget.IsDirectory) skipped.Add($"{f.FullName} (폴더 링크 — 따라가지 않음)");
                         else if (!linkTarget.IsRegularFile) skipped.Add($"{f.FullName} (일반 파일이 아닌 링크 대상)");
-                        else Get(f.FullName, false, childLocal, linkTarget.Size);
+                        else
+                        {
+                            var savedChild = Get(f.FullName, false, childLocal, linkTarget.Size);
+                            if (savedChild != wanted) renamed.Add($"{f.FullName} → {Path.GetFileName(savedChild)}");
+                        }
                     }
-                    return;
+                    return local;
                 }
                 if (count >= 5000) throw new McpToolException("파일이 5000개를 넘어 중단했습니다.");
                 // 전체 크기 상한과 디스크 여유 공간 (서버의 큰 폴더·로그를 통째로 받아 이 PC 디스크를 채우지 않게)
@@ -113,16 +148,33 @@ public partial class MainWindow
                 if (FreeSpace(root) is { } free && free < size + DownloadDiskReserve)
                     throw new McpToolException($"이 PC 디스크 여유 공간이 부족해 중단했습니다 (여유 {SftpPanel.HumanSize(free)}, 받을 파일 {SftpPanel.HumanSize(size)}).");
                 ct.ThrowIfCancellationRequested();
+                try { SftpPanel.VerifyDownloadDirectoryContained(Path.GetDirectoryName(local)!, rootFinal); }
+                catch (IOException ex) { throw new McpToolException(ex.Message); }
                 // 목록의 크기는 받는 동안 늘 수 있다 (자라는 로그) — 쓰는 동안에도 남은 한도·여유 공간을 넘으면 멈춘다
                 var allowed = MaxDownloadBytes - bytes;
                 if (FreeSpace(root) is { } freeNow) allowed = Math.Min(allowed, freeNow - DownloadDiskReserve);
-                using (var fs = File.Create(local))
+                var part = $"{local}.{Guid.NewGuid().ToString("N")[..8]}.part";
+                var partCreated = false;
+                string savedPath;
+                try
                 {
-                    c.DownloadFile(remote, new LimitedWriteStream(new CancellableStream(fs, ct), allowed, () =>
-                        $"받는 중 크기 한도(전체 {SftpPanel.HumanSize(MaxDownloadBytes)}) 또는 디스크 여유 공간(1GB 남김)을 넘어 중단했습니다: {remote}"));
-                    bytes += fs.Length;
+                    using (var fs = new FileStream(part, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                    {
+                        partCreated = true;
+                        c.DownloadFile(remote, new LimitedWriteStream(new CancellableStream(fs, ct), allowed, () =>
+                            $"받는 중 크기 한도(전체 {SftpPanel.HumanSize(MaxDownloadBytes)}) 또는 디스크 여유 공간(1GB 남김)을 넘어 중단했습니다: {remote}"));
+                        bytes += fs.Length;
+                    }
+                    savedPath = SftpPanel.MovePartToUniqueDestination(part, local);
+                    partCreated = false;
+                }
+                catch
+                {
+                    if (partCreated) try { File.Delete(part); } catch { }
+                    throw;
                 }
                 count++;   // 다 받은 파일만 센다 (실패 메시지의 진행 상황)
+                return savedPath;
             }
 
             // 항목마다: 없음·권한 없음·특수 파일은 그 항목만 빼고 나머지는 받는다 (결과에 따로 적음). 한도·취소·연결 오류는 전체를 멈춘다
@@ -136,20 +188,21 @@ public partial class MainWindow
                 if (!attr.IsDirectory && !attr.IsRegularFile) { failed.Add($"{path} (일반 파일이 아님 — 장치·FIFO·소켓 등)"); continue; }
                 var top = SftpPanel.UniquePath(Path.Combine(root, SftpPanel.SafeLocalName(McpHelpers.RemoteFileName(path))), attr.IsDirectory);
                 var before = count;
-                try { Get(path, attr.IsDirectory, top, attr.Size); }
+                string savedTop;
+                try { savedTop = Get(path, attr.IsDirectory, top, attr.Size); }
                 // 여러 항목이면 폴더 안의 권한 없는 파일 등으로 그 항목만 멈추고 다음 항목으로 (한도 · 취소 · 연결 오류는 전체를 멈춤)
                 catch (Exception ex) when (multi && ex is Renci.SshNet.Common.SftpPermissionDeniedException or Renci.SshNet.Common.SftpPathNotFoundException)
                 {
                     failed.Add($"{path} ({(ex is Renci.SshNet.Common.SftpPermissionDeniedException ? "안의 항목에 권한 없음" : "받는 중 없어진 항목")} — 그 전까지 파일 {count - before}개 받음, 일부는 {top} 에 남음)");
                     continue;
                 }
-                finished.Add($"{path} → {top}");
+                finished.Add($"{path} → {savedTop}");
             }
             if (finished.Count == 0)
                 throw new McpToolException(multi ? "받은 항목이 없습니다:" + McpSftpRules.ListText(failed, 50) : $"받지 못했습니다: {failed[0]}");
 
             var note = (skipped.Count == 0 ? "" : $", 심볼릭 링크 등 {skipped.Count}개 건너뜀") + (failed.Count == 0 ? "" : $", 받지 못한 항목 {failed.Count}개");
-            AuditLog.Write("sftp_download", new[] { target }, auditPath, $"완료 {count}개 {SftpPanel.HumanSize(bytes)}{note}" +
+            AuditLog.Write("sftp_download", new[] { auditTarget }, auditPath, $"완료 {count}개 {SftpPanel.HumanSize(bytes)}{note}" +
                 (failed.Count == 0 ? "" : " — 받지 못함: " + string.Join(", ", failed)));
             var head = multi
                 ? $"받았습니다: 항목 {finished.Count}/{paths.Count}개, 파일 {count}개 ({SftpPanel.HumanSize(bytes)}):{McpSftpRules.ListText(finished, McpSftpRules.MaxMultiPaths)}"
@@ -250,7 +303,7 @@ public partial class MainWindow
             var uncOk = await OnUiAsync(() => AskApprovalAsync("sftp_upload", L.T("Claude 가 네트워크 경로(UNC) 접근을 요청합니다"),
                 L.T("파일 정보를 확인하기 위해 아래 네트워크 경로에 접속합니다. 이 PC 의 Windows 자격 증명(NTLM)이 해당 서버로 전송됩니다. 믿을 수 있는 서버인지 확인하세요."),
                 new[] { conn.Label }, uncWhat));
-            AuditLog.Write("sftp_upload", new[] { conn.Label }, $"UNC 사전 확인: {string.Join(", ", uncLocals)}", uncOk ? "승인" : "거부");
+            AuditLog.Write("sftp_upload", new[] { conn.AuditLabel }, $"UNC 사전 확인: {string.Join(", ", uncLocals)}", uncOk ? "승인" : "거부");
             if (!uncOk) throw new McpToolException("사용자가 네트워크 경로(UNC) 접근을 거부했습니다.");
         }
 
@@ -260,6 +313,7 @@ public partial class MainWindow
         var total = tops.Sum(t => t.Files.Sum(f => f.Size));
 
         var target = conn.Label;
+        var auditTarget = conn.AuditLabel;
         var multi = tops.Count > 1;
         string TopText(UploadTop t) => $"{t.Local}{(t.IsDir ? $" (폴더, 파일 {t.Files.Count}개)" : "")}";
         var localSkipped = tops.Sum(t => t.Skipped);
@@ -284,7 +338,7 @@ public partial class MainWindow
         var ok = await OnUiAsync(() => AskApprovalAsync("sftp_upload", L.T("Claude 가 파일 업로드를 요청합니다"),
             L.T("이 PC 의 파일을 서버로 보냅니다. 보내도 되는 파일인지 확인하세요.") + modeNote +
             (localSkipped > 0 ? L.F("\n정션·심볼릭 링크 폴더·파일이나 열 수 없는 항목 {0}개는 건너뜁니다 (링크는 따라가지 않음).", localSkipped) : "") + conn.Note, new[] { target }, what));
-        AuditLog.Write("sftp_upload", new[] { target }, what, ok ? "승인" : "거부");
+        AuditLog.Write("sftp_upload", new[] { auditTarget }, what, ok ? "승인" : "거부");
         if (!ok) throw new McpToolException("사용자가 거부했습니다.");
 
         var done = 0;
@@ -300,17 +354,17 @@ public partial class MainWindow
         }
         catch (McpToolException ex)
         {
-            AuditLog.Write("sftp_upload", new[] { target }, auditLocal, $"실패 ({Done()}): {ex.Message}");
+            AuditLog.Write("sftp_upload", new[] { auditTarget }, auditLocal, $"실패 ({Done()}): {ex.Message}");
             throw;
         }
         catch (OperationCanceledException)
         {
-            AuditLog.Write("sftp_upload", new[] { target }, auditLocal, $"요청 취소로 중단 ({Done()})");
+            AuditLog.Write("sftp_upload", new[] { auditTarget }, auditLocal, $"요청 취소로 중단 ({Done()})");
             throw new McpToolException($"요청이 취소되어 중단했습니다 ({Done()}).");
         }
         catch (Exception ex)
         {
-            AuditLog.Write("sftp_upload", new[] { target }, auditLocal, $"실패 ({Done()}): {ex.Message}");
+            AuditLog.Write("sftp_upload", new[] { auditTarget }, auditLocal, $"실패 ({Done()}): {ex.Message}");
             throw;
         }
 
@@ -436,7 +490,7 @@ public partial class MainWindow
                 if (overwrite) overwritten++;
             }
             var skipCount = skipped.Count + skippedInside;
-            AuditLog.Write("sftp_upload", new[] { target }, auditLocal,
+            AuditLog.Write("sftp_upload", new[] { auditTarget }, auditLocal,
                 $"완료 {done}개 {SftpPanel.HumanSize(sent)} (on_conflict={mode}{(overwritten > 0 ? $", 덮어씀 {overwritten}개" : "")}{(skipCount > 0 ? $", 건너뜀 {skipCount}개" : "")}{(localSkipped > 0 ? $", 로컬 링크·열 수 없는 항목 {localSkipped}개 건너뜀" : "")})");
             return $"올렸습니다: {done}개 ({SftpPanel.HumanSize(sent)})" +
                    (multi ? ":" + McpSftpRules.ListText(roots, McpSftpRules.MaxMultiPaths) : $" → {roots[0][(tops[0].Local.Length + 3)..]}") +

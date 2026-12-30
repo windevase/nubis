@@ -200,6 +200,23 @@ public static partial class ReadOnlyCommands
         return false;
     }
 
+    private static readonly Dictionary<string, ReadSpec> ShStdinOnlySpecs = new(StringComparer.Ordinal)
+    {
+        ["wc"] = new() { LongValue = S("total"), LongPath = S("files0-from"), LongFlag = S("bytes chars lines max-line-length words") },
+        ["numfmt"] = new()
+        {
+            ShortValue = "d",
+            LongValue = S("delimiters field format from from-unit grouping header padding round suffix to to-unit invalid"),
+            LongFlag = S("debug zero-terminated"),
+        },
+        ["cksum"] = new()
+        {
+            ShortValue = "alo",
+            LongValue = S("algorithm length"),
+            LongFlag = S("tag untagged text binary base64 raw zero strict quiet status warn help version"),
+        },
+    };
+
     /// <summary>
     /// 파이프의 첫 구간(앞이 | 가 아닌 구간)에서 파일 인자가 없는 필터 명령은 표준 입력(터미널)을 기다리며 끝나지 않는다 (cat · grep x · wc -l · tail -n 5 …).
     /// awk 는 BEGIN 만 있으면 · jq 는 -n 이면 입력을 읽지 않는다. 파일 인자 '-' 는 표준 입력이다
@@ -215,24 +232,8 @@ public static partial class ReadOnlyCommands
             if (nullInput && (filter == null || !JqStdinBuiltinRx.IsMatch(filter))) return false;
             return jqFiles.Count == 0;
         }
-        var stdinOnlySpecs = new Dictionary<string, ReadSpec>(StringComparer.Ordinal)
-        {
-            ["wc"] = new() { LongValue = S("total"), LongPath = S("files0-from"), LongFlag = S("bytes chars lines max-line-length words") },
-            ["numfmt"] = new()
-            {
-                ShortValue = "d",
-                LongValue = S("delimiters field format from from-unit grouping header padding round suffix to to-unit invalid"),
-                LongFlag = S("debug zero-terminated"),
-            },
-            ["cksum"] = new()
-            {
-                ShortValue = "al",
-                LongValue = S("algorithm length"),
-                LongFlag = S("tag untagged text binary base64 raw zero strict quiet status warn help version"),
-            },
-        };
         List<string> operands;
-        if (ShReadSpecs.TryGetValue(cmd, out var sp) || stdinOnlySpecs.TryGetValue(cmd, out sp))
+        if (ShReadSpecs.TryGetValue(cmd, out var sp) || ShStdinOnlySpecs.TryGetValue(cmd, out sp))
         {
             if (ShReadOperands(sp, a, out _, out operands).Contains(AmbiguousOptionMarker)) return true;
         }

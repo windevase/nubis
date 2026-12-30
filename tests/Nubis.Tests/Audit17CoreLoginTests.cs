@@ -32,19 +32,12 @@ public class Audit17CoreLoginTests
         var path = Path.Combine(dir, "hosts.json");
         var bak = SafeFile.BackupPath(path);
         var bakBytes = new byte[] { 0x4E, 0x55, 0x42, 0x49, 0x53, 0x01, 0xFF, 0xEE, 0xDD };
-        var blockers = new List<string>();
         try
         {
             File.WriteAllBytes(bak, bakBytes);
 
-            // 초 경계에서도 KeepCorruptCopy(bak) 가 확실히 실패하도록 현재·직후 초 이름의 디렉터리를 만든다
-            var now = DateTime.Now;
-            for (var s = 0; s <= 2; s++)
-            {
-                var blocker = $"{bak}.corrupt-{now.AddSeconds(s):yyyyMMdd-HHmmss}";
-                Directory.CreateDirectory(blocker);
-                blockers.Add(blocker);
-            }
+            // KeepCorruptCopy 가 디렉터리 충돌을 건너뛰게 개선됐으므로, 복사 단계 I/O 실패를 결정론적으로 주입한다
+            SafeFile.CorruptCopyForTest.Value = (_, _) => throw new IOException("injected copy failure");
 
             var loaded = SafeFile.LoadProtected(path, s => JsonSerializer.Deserialize<List<string>>(s), () => new List<string>(), out var failed);
             Assert.True(failed);
@@ -54,8 +47,7 @@ public class Audit17CoreLoginTests
             Assert.False(SafeFile.EnsureOriginalPreserved(path));
 
             // 차단을 해제한 뒤에는 .bak.corrupt-* 가 생성되고, 연속 두 번 저장해도 원본 .bak 바이트가 사본에 보존된다
-            foreach (var b in blockers) Directory.Delete(b);
-            blockers.Clear();
+            SafeFile.CorruptCopyForTest.Value = null;
 
             Assert.True(SafeFile.EnsureOriginalPreserved(path));
             var bakCopies = Directory.GetFiles(dir, Path.GetFileName(bak) + ".corrupt-*");
@@ -68,7 +60,7 @@ public class Audit17CoreLoginTests
         }
         finally
         {
-            foreach (var b in blockers) { try { Directory.Delete(b, recursive: true); } catch { } }
+            SafeFile.CorruptCopyForTest.Value = null;
             SafeFile.ForgetLoadState(path);
             TryDelete(dir);
         }

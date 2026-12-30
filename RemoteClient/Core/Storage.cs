@@ -649,6 +649,24 @@ public static class SafeFile
         return true;
     }
 
+    internal static string UniqueCorruptCopyPath(string path, string stamp)
+    {
+        var dir = Path.GetDirectoryName(Path.GetFullPath(path));
+        if (string.IsNullOrEmpty(dir) || SecureTempFile.HasReparsePoint(dir))
+            throw new IOException("Refusing to write through a reparse point.");
+        var basePath = $"{path}.corrupt-{stamp}";
+        var kept = basePath;
+        for (var n = 2; File.Exists(kept) || Directory.Exists(kept) || SecureTempFile.HasReparsePoint(kept); n++)
+        {
+            if (n > 10_000 || SecureTempFile.HasReparsePoint(dir))
+                throw new IOException("Unable to allocate a non-reparse corrupt backup path.");
+            kept = $"{basePath}-{n}";
+        }
+        return kept;
+    }
+
+    internal static readonly System.Threading.AsyncLocal<Action<string, string>?> CorruptCopyForTest = new();
+
     /// <summary>
     /// 손상된 원본의 .corrupt 사본을 보관하고 그 경로를 돌려준다. 내용이 같은 사본이 이미 있으면 새로 만들지 않고(앱을 켤 때마다 사본이 쌓이지 않게)
     /// 그 경로를 돌려준다. 원본·기존 사본은 지우지 않는다 — 읽지 못한 사용자 데이터의 유일한 백업일 수 있다. 복사 실패는 예외.
@@ -660,12 +678,11 @@ public static class SafeFile
         var kept = FindIdenticalCorruptCopy(path);
         if (kept == null)
         {
-            var basePath = $"{path}.corrupt-{DateTime.Now:yyyyMMdd-HHmmss}";
-            kept = basePath;
-            for (var n = 2; File.Exists(kept); n++) kept = $"{basePath}-{n}";
+            kept = UniqueCorruptCopyPath(path, DateTime.Now.ToString("yyyyMMdd-HHmmss"));
             if (SecureTempFile.HasReparsePoint(kept))
                 throw new IOException("Refusing to write through a reparse point.");
-            File.Copy(path, kept, overwrite: false);
+            if (CorruptCopyForTest.Value is { } copy) copy(path, kept);
+            else File.Copy(path, kept, overwrite: false);
         }
         return kept;
     }

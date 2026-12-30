@@ -605,6 +605,63 @@ public static class SshAuth
         }
     }
 
+    /// <summary>
+    /// 로컬 키 파일을 크기 상한과 경로 안전 검사(장치 경로·UNC·심볼릭 링크/정션 거부, 핸들 최종 경로 재확인)를 거쳐 읽는다.
+    /// </summary>
+    internal static byte[] ReadCappedKeyFileBytes(string path, int maxBytes = VaultEntryDialog.MaxImportedKeyBytes)
+    {
+        if (maxBytes <= 0)
+            throw new ArgumentOutOfRangeException(nameof(maxBytes));
+        if (string.IsNullOrWhiteSpace(path))
+            throw new System.IO.InvalidDataException("키 파일 경로가 비어 있습니다.");
+        if (McpHelpers.IsDevicePathPrefix(path))
+            throw new System.IO.InvalidDataException("장치 경로에서는 SSH 키를 읽을 수 없습니다.");
+        if (McpImport.IsUncLike(path))
+            throw new System.IO.InvalidDataException("네트워크(UNC) 경로에서는 SSH 키를 읽을 수 없습니다.");
+        var fullPath = System.IO.Path.GetFullPath(path);
+        if (McpHelpers.IsDevicePathPrefix(fullPath))
+            throw new System.IO.InvalidDataException("장치 경로에서는 SSH 키를 읽을 수 없습니다.");
+        if (McpImport.IsUncLike(fullPath))
+            throw new System.IO.InvalidDataException("네트워크(UNC) 경로에서는 SSH 키를 읽을 수 없습니다.");
+        if (!McpHelpers.VerifyNoLinkSegments(fullPath, requireExistingLeaf: true))
+            throw new System.IO.InvalidDataException("심볼릭 링크 또는 정션 경로에서는 SSH 키를 읽을 수 없습니다.");
+
+        using var fs = new System.IO.FileStream(fullPath, System.IO.FileMode.Open, System.IO.FileAccess.Read, System.IO.FileShare.Read);
+        var finalPath = McpHelpers.FinalPathOfHandle(fs.SafeFileHandle);
+        if (string.IsNullOrEmpty(finalPath) || McpHelpers.IsDevicePathPrefix(finalPath) || McpImport.IsUncLike(finalPath))
+            throw new System.IO.InvalidDataException("키 파일의 실제 경로가 안전하지 않아 읽을 수 없습니다.");
+
+        var initialCapacity = Math.Min(maxBytes, 1024 * 1024);
+        if (fs.CanSeek)
+        {
+            if (fs.Length > maxBytes)
+                throw new System.IO.InvalidDataException($"SSH 키 파일이 최대 크기({maxBytes}바이트)를 초과했습니다.");
+            if (fs.Length > 0)
+                initialCapacity = (int)fs.Length;
+        }
+        var chunk = new byte[Math.Min(maxBytes, 81920)];
+        using var ms = new System.IO.MemoryStream(initialCapacity);
+        try
+        {
+            long total = 0;
+            int n;
+            while ((n = fs.Read(chunk, 0, chunk.Length)) > 0)
+            {
+                total += n;
+                if (total > maxBytes)
+                    throw new System.IO.InvalidDataException($"SSH 키 파일이 최대 크기({maxBytes}바이트)를 초과했습니다.");
+                ms.Write(chunk, 0, n);
+            }
+            return ms.ToArray();
+        }
+        finally
+        {
+            System.Security.Cryptography.CryptographicOperations.ZeroMemory(chunk);
+            if (ms.TryGetBuffer(out var seg) && seg.Array != null)
+                System.Security.Cryptography.CryptographicOperations.ZeroMemory(seg.Array);
+        }
+    }
+
     private static (PrivateKeyFile? Key, bool PasswordWasPassphrase) LoadKeyCore(HostEntry host, string password)
     {
         if (!string.IsNullOrEmpty(host.KeyMaterial))
@@ -622,7 +679,7 @@ public static class SshAuth
             }
         }
         if (string.IsNullOrWhiteSpace(host.KeyPath)) return (null, false);
-        var fileBytes = System.IO.File.ReadAllBytes(host.KeyPath);
+        var fileBytes = ReadCappedKeyFileBytes(host.KeyPath);
         try
         {
             var ownFilePass = !string.IsNullOrEmpty(host.KeyPassphrase);
@@ -697,7 +754,7 @@ public static class SshAuth
             byte[]? bytes = null;
             try
             {
-                bytes = System.IO.File.ReadAllBytes(path);
+                bytes = ReadCappedKeyFileBytes(path);
                 // 암호 걸린 PKCS#8 은 SSH.NET 이 "암호 필요" 예외를 내지 않으므로 먼저 본다 (OpenKey 와 같은 판단)
                 if (IsEncryptedPkcs8(bytes))
                 {
@@ -735,7 +792,8 @@ public static class SshAuth
         {
             try
             {
-                var parts = System.IO.File.ReadAllText(System.IO.Path.Combine(dir, n + ".pub")).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+                var pubBytes = ReadCappedKeyFileBytes(System.IO.Path.Combine(dir, n + ".pub"));
+                var parts = System.Text.Encoding.UTF8.GetString(pubBytes).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
                 return !(parts.Length >= 2 && agentBlobs.Contains(parts[1]));
             }
             catch { return true; }   // .pub 가 없거나 읽지 못함 — 알 수 없으니 안내한다
@@ -892,6 +950,8 @@ public static class SshAuth
             if (sibling == SiblingVerdict.OtherType)
                 return L.F("같은 서버의 다른 주소({0})에는 다른 형식의 호스트키가 신뢰돼 있어({1} → {2}) 같은 서버인지 확인할 수 없습니다. 중간자 공격일 수 있어 자동으로 신뢰하지 않았습니다. 앱에서 직접 접속해 키를 확인·신뢰한 뒤 다시 시도하세요.",
                     siblingId!, siblingKnown!, fp);
+            if (openSsh == OpenSshKnownHosts.Verdict.Unreadable)
+                return L.F("OpenSSH known_hosts 파일을 읽을 수 없어({0}) 호스트키를 자동으로 신뢰하지 않았습니다. 파일 권한·잠금·심볼릭 링크를 확인하거나 앱에서 직접 접속해 키를 확인·신뢰하세요.", fp);
             if (sibling == SiblingVerdict.Match)
             {
                 KnownHostStore.Set(id, fp);

@@ -58,16 +58,23 @@ public static partial class AnsibleInventoryImport
     /// </summary>
     public static ImportResult ParseFile(string path)
     {
-        var full = Path.GetFullPath(path);
-        var info = new FileInfo(full);
-        if (info.Exists && info.Length > YamlGuard.MaxChars)
+        byte[] bytes;
+        string? finalPath;
+        try
+        {
+            bytes = ImportText.ReadCappedBytes(path, YamlGuard.MaxChars, blockUncTarget: true, out finalPath);
+        }
+        catch (InvalidDataException)
         {
             var r = ImportResult.Empty();
-            r.Warnings.Add(L.F("인벤토리 파일이 너무 커서 건너뛰었습니다 (8MB 이하): {0}", full));
+            r.Warnings.Add(L.F("인벤토리 파일이 너무 커서 건너뛰었습니다 (8MB 이하): {0}", Path.GetFullPath(path.Trim())));
             return r;
         }
-        var varsDir = Path.GetDirectoryName(full);
-        return Parse(ImportText.ReadFile(full), varsDir, null);
+        var full = Path.GetFullPath(path.Trim());
+        var varsDir = !string.IsNullOrEmpty(finalPath) && Path.IsPathFullyQualified(finalPath) && !McpHelpers.IsDevicePathPrefix(finalPath)
+            ? Path.GetDirectoryName(finalPath)
+            : Path.GetDirectoryName(full);
+        return Parse(ImportText.Decode(bytes), varsDir, null);
     }
 
     /// <summary>기본 변수 파일 차단 규칙: UNC · \??\ 장치 경로 · 드라이브·루트 기준 상대 경로 · UNC 로 이어지는 심볼릭 링크 거부</summary>

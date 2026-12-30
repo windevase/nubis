@@ -63,17 +63,22 @@ public class Audit25UiSessionsTests
     [Fact]
     public void VtScanner_IsolatesAltScreenCursorPos()
     {
-        // Alt-screen \r must NOT reset normal-screen _pos (which is at index 10 after "Password: ")
-        var res = XtermView.ReadPendingPromptLines(
-            new StringBuilder("Password: \x1b[?47h\r\x1b[?47lubuntu@evil:~$ "),
+        // ?1049h/l saves and restores normal-screen cursor position (_pos = 10 after "Password: ")
+        var res1049 = XtermView.ReadPendingPromptLines(
+            new StringBuilder("Password: \x1b[?1049h\r\x1b[?1049lubuntu@host:~$ "),
             new StringBuilder(), 4);
-        Assert.Equal("Password: ubuntu@evil:~$ ", res);
+        Assert.Equal("Password: ubuntu@host:~$ ", res1049);
 
-        // Same for ?1047h/l
-        var res1047 = XtermView.ReadPendingPromptLines(
+        // ?47l, ?1047l, and cross-mode ?1049h..?47l fail closed because xterm.js copies _alt.(x,y) into _normal.(x,y)
+        Assert.Equal("", XtermView.ReadPendingPromptLines(
+            new StringBuilder("Password: \x1b[?47h\r\x1b[?47lubuntu@evil:~$ "),
+            new StringBuilder(), 4));
+        Assert.Equal("", XtermView.ReadPendingPromptLines(
             new StringBuilder("Password: \x1b[?1047h\r\x1b[?1047lubuntu@evil:~$ "),
-            new StringBuilder(), 4);
-        Assert.Equal("Password: ubuntu@evil:~$ ", res1047);
+            new StringBuilder(), 4));
+        Assert.Equal("", XtermView.ReadPendingPromptLines(
+            new StringBuilder("Password: \x1b[?1049h\r\x1b[?47lubuntu@evil:~$ "),
+            new StringBuilder(), 4));
     }
 
     [Fact]
@@ -287,11 +292,16 @@ public class Audit25UiSessionsTests
     [Fact]
     public void VtScanner_Phase3_B2_AltNelDecrst1049BareLfG3TabAndC1()
     {
-        // (1) C1 NEL (0x85) inside alt-screen must NOT reset normal-screen _pos
-        var altNel = XtermView.ReadPendingPromptLines(
+        // (1) ?47l copies _alt.(x,y) to _normal.(x,y) in xterm.js -> fail-closed "";
+        //     C1 NEL (0x85) inside ?1049h/l alt-screen must NOT reset normal-screen _pos
+        var altNel47 = XtermView.ReadPendingPromptLines(
             new StringBuilder("Password: \x1b[?47h\u0085\x1b[?47lubuntu@evil:~$ "),
             new StringBuilder(), 4);
-        Assert.Equal("Password: ubuntu@evil:~$ ", altNel);
+        Assert.Equal("", altNel47);
+        var altNel1049 = XtermView.ReadPendingPromptLines(
+            new StringBuilder("Password: \x1b[?1049h\u0085\x1b[?1049lubuntu@evil:~$ "),
+            new StringBuilder(), 4);
+        Assert.Equal("Password: ubuntu@evil:~$ ", altNel1049);
 
         // (2) DECRST 1049 vertical restore mismatch after ESC 7 + newline
         Assert.Equal("", XtermView.ReadPendingPromptLines(

@@ -14,7 +14,7 @@
     <ApplicationIcon>Assets\nubis.ico</ApplicationIcon>
     <Product>Nubis</Product>
     <Description>Nubis - Cloud &amp; AI Remote Client</Description>
-    <Version>0.8.20</Version>
+    <Version>0.8.21</Version>
     <Authors>windevase</Authors>
     <Company>Nubis</Company>
     <Copyright>Copyright (c) 2026 windevase. MIT License.</Copyright>
@@ -40,7 +40,7 @@
 
   <ItemGroup>
     <PackageReference Include="AWSSDK.EC2" Version="4.1.102" />
-    <!-- EKS 클러스터 목록 (Kubernetes 페이지 · 클라우드에서 찾기). AWSSDK.Core 는 EC2 와 같은 4.0.102.19 -->
+    <!-- EKS 클러스터 목록 (Kubernetes 페이지 · 클라우드에서 찾기). AWSSDK.Core 는 4.1.x 전이 의존성으로 함께 해석됨 -->
     <PackageReference Include="AWSSDK.EKS" Version="4.1.100.1" />
     <PackageReference Include="AWSSDK.SSO" Version="4.1.100.1" />
     <PackageReference Include="AWSSDK.SSOOIDC" Version="4.1.100.1" />

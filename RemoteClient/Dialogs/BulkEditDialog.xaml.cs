@@ -135,6 +135,11 @@ public partial class BulkEditDialog : Window
         }
         if (r.IsEmpty) { ShowError(L.T("바꿀 항목을 하나 이상 체크하세요.")); return; }
         if (r.ClearOwnCredentials && !ConfirmClearOwn(r)) return;
+        if (r.SetVault && r.VaultId != null && VaultStore.Get(r.VaultId) == null)
+        {
+            ShowError(L.T("지정할 Vault 계정을 고르세요."));
+            return;
+        }
         _result = r;
         DialogResult = true;
     }

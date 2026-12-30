@@ -205,8 +205,8 @@ public class McpCloudProfileTests
         Assert.DoesNotContain("default_password = new", src);
         Assert.DoesNotContain("DefaultPassword =", src);
         Assert.DoesNotContain("DefaultPassword}", src);
-        // 프로필 설정 창이 열려 있는 프로필은 바꾸지 않는다 (요청 때 · 승인 뒤 두 번 확인 — 창의 OK 가 MCP 변경을 덮어쓰지 않게)
-        Assert.Equal(2, src.Split("_editingProfile == p").Length - 1);
+        // 프로필 설정 창이 열려 있는 프로필은 바꾸거나 지우지 않는다 (cloud_update_profile · cloud_remove_profile 각 요청 때 · 승인 뒤 두 번 확인)
+        Assert.Equal(4, src.Split("_editingProfile == p").Length - 1);
         // 승인·감사 로그 공통 경로를 거친다
         foreach (var tool in new[] { "cloud_update_profile", "cloud_remove_profile" })
         {

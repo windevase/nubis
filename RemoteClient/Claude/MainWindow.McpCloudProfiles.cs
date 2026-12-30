@@ -296,6 +296,8 @@ public partial class MainWindow
     private async Task<string> RemoveCloudProfileFromClaude(JsonElement a)
     {
         var p = ResolveCloudProfile(Arg(a, "profile"));
+        if (_editingProfile == p)
+            throw new McpToolException("사용자가 이 프로필의 설정 창을 열어 두었습니다. 창을 닫은 뒤 다시 요청하세요.");
         var label = CloudProfileLabel(p);
         var count = _hosts.Count(h => h.CloudProfileId == p.Id);
         var dependents = CloudProfileEdit.JumpDependents(_hosts, p);
@@ -322,6 +324,11 @@ public partial class MainWindow
         {
             AuditLog.Write("cloud_remove_profile", new[] { label }, command, "승인 (대기 중 이미 제거됨)");
             return $"승인을 기다리는 동안 이미 제거된 프로필입니다: {label}";
+        }
+        if (_editingProfile == p)
+        {
+            AuditLog.Write("cloud_remove_profile", new[] { label }, command, "승인 후 취소 (프로필 설정 창이 열려 있음)");
+            throw new McpToolException("승인을 기다리는 동안 사용자가 이 프로필의 설정 창을 열어 제거하지 않았습니다. 창을 닫은 뒤 다시 요청하세요.");
         }
         // 승인을 기다리는 동안 동기화 · 호스트 편집으로 점프 호스트 관계가 바뀌었을 수 있어 결과 안내는 지금 기준으로 다시 센다
         dependents = CloudProfileEdit.JumpDependents(_hosts, p);

@@ -55,13 +55,14 @@ public sealed class SftpItem
     /// <summary>소켓·FIFO·장치 파일 (링크면 가리키는 대상 기준) — 열기·편집·다운로드하지 않는다 (/dev/zero 처럼 끝없이 읽히거나 멈춤)</summary>
     public bool IsSpecial { get; init; }
 
+    public string DisplayName => SftpPanel.FormatRemoteDisplay(Name);
     public string Glyph => IsDir ? "" : IsLink ? "" : "";
     public Brush GlyphBrush => IsDir ? DirBrush : IsLink ? LinkBrush : FileBrush;
     /// <summary>이름 글자색 — 숨김 파일(점으로 시작)은 흐리게</summary>
     public Brush NameBrush => SftpPanel.IsHiddenName(Name) ? HiddenNameBrush : NameDefaultBrush;
     public string SizeText => IsDir ? "" : SftpPanel.HumanSize(Size);
     public string ModifiedText => Modified == default ? "" : Modified.ToString("yyyy-MM-dd HH:mm");
-    public string ToolTipText => $"{FullName}\n{Perms}  {(IsDir ? L.T("폴더") : SftpPanel.HumanSize(Size))}";
+    public string ToolTipText => $"{SftpPanel.FormatRemoteDisplay(FullName)}\n{Perms}  {(IsDir ? L.T("폴더") : SftpPanel.HumanSize(Size))}";
 }
 
 /// <summary>

@@ -59,7 +59,7 @@ public partial class SftpPanel
         var capturedGen = Volatile.Read(ref _sessionGen);
         var capturedAuthUser = _getAuth()?.User;
         var capturedRunAs = _runAs;
-        var name = PromptDialog.Ask(Window.GetWindow(this), L.T("이름 변경"), item.FullName, item.Name);
+        var name = PromptDialog.Ask(Window.GetWindow(this), L.T("이름 변경"), FormatRemoteDisplay(item.FullName), item.Name);
         if (string.IsNullOrEmpty(name) || name == item.Name) return;
         if (!CanExecuteConfirmedAction(_closed, capturedGen, Volatile.Read(ref _sessionGen), capturedAuthUser, _getAuth()?.User, capturedRunAs, _runAs))
         {
@@ -214,7 +214,7 @@ public partial class SftpPanel
             if (_closed || _busy || targets.Count == 0) return;
             var dirs = targets.Count(t => t.IsPlainDir);   // 폴더를 가리키는 링크는 링크만 지운다 (안의 내용은 그대로)
             var msg = L.F("{0}개 항목을 서버에서 삭제할까요?", targets.Count) + (dirs > 0 ? L.F("\n(폴더 {0}개는 안의 내용까지 모두 삭제)", dirs) : "") +
-                      "\n\n" + string.Join("\n", targets.Take(10).Select(t => t.Item.FullName)) + (targets.Count > 10 ? "\n..." : "");
+                      "\n\n" + string.Join("\n", targets.Take(10).Select(t => FormatRemoteDisplay(t.Item.FullName))) + (targets.Count > 10 ? "\n..." : "");
             if (Dialog.Show(Window.GetWindow(this)!, msg, L.T("삭제 확인"), MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return;
             if (_closed) return;
             if (_busy) { ShowBusyHint(); return; }   // 확인 창을 띄운 사이 다른 전송이 시작됨

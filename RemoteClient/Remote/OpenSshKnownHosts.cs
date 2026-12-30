@@ -28,31 +28,92 @@ public static class OpenSshKnownHosts
         OtherType,
         /// <summary>@revoked 로 폐기된 키</summary>
         Revoked,
+        /// <summary>known_hosts 가 존재하거나 링크·잠금·크기 초과 등으로 읽을 수 없음 (자동 신뢰 금지)</summary>
+        Unreadable,
     }
+
+    internal const int MaxFileBytes = 16 * 1024 * 1024;
 
     /// <summary>known_hosts 위치 (null 이면 %USERPROFILE%\.ssh\known_hosts). 테스트가 바꾼다</summary>
     public static string? FilePath { get; set; }
 
+    /// <summary>
+    /// known_hosts 파일을 단일 핸들(FileShare.ReadWrite | FileShare.Delete)로 최대 MaxFileBytes 까지 읽는다.
+    /// 파일이 없으면 (true, null), 링크/잠금/권한/크기 초과 등으로 읽지 못하면 (false, null).
+    /// </summary>
+    private static bool TryReadKnownHostsLines(string path, out List<string>? lines)
+    {
+        lines = null;
+        try
+        {
+            if (string.IsNullOrWhiteSpace(path))
+                return false;
+            var trimmed = path.Trim();
+            if (McpHelpers.IsDevicePathPrefix(trimmed) || McpImport.IsUncLike(trimmed))
+                return false;
+            var fullPath = Path.GetFullPath(trimmed);
+            if (McpHelpers.IsDevicePathPrefix(fullPath) || McpImport.IsUncLike(fullPath))
+                return false;
+            if (!McpHelpers.VerifyNoLinkSegments(fullPath, requireExistingLeaf: false))
+                return false;
+            var extPath = McpHelpers.ToExtendedPathForWin32(fullPath);
+            if (!File.Exists(extPath))
+                return true;
+            using var fs = new FileStream(extPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            var finalPath = McpHelpers.FinalPathOfHandle(fs.SafeFileHandle);
+            if (string.IsNullOrEmpty(finalPath) || McpHelpers.IsDevicePathPrefix(finalPath) || McpImport.IsUncLike(finalPath))
+                return false;
+            using var ms = new MemoryStream();
+            var buf = new byte[16 * 1024];
+            long total = 0;
+            int n;
+            while ((n = fs.Read(buf, 0, buf.Length)) > 0)
+            {
+                total += n;
+                if (total > MaxFileBytes)
+                    return false;
+                ms.Write(buf, 0, n);
+            }
+            ms.Position = 0;
+            var result = new List<string>();
+            using var reader = new StreamReader(ms, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+            while (reader.ReadLine() is { } line)
+                result.Add(line);
+            lines = result;
+            return true;
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            try
+            {
+                var fullPath = Path.GetFullPath(path.Trim());
+                return McpHelpers.VerifyNoLinkSegments(fullPath, requireExistingLeaf: false);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     public static Verdict Check(string host, int port, byte[] keyBlob)
     {
         var path = FilePath ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".ssh", "known_hosts");
-        try
-        {
-            if (!File.Exists(path)) return Verdict.Unknown;
-            return Check(File.ReadLines(path), host, port, keyBlob);
-        }
-        catch { return Verdict.Unknown; }   // 읽을 수 없으면 참고하지 않는다
+        if (!TryReadKnownHostsLines(path, out var lines)) return Verdict.Unreadable;
+        if (lines == null) return Verdict.Unknown;
+        return Check(lines, host, port, keyBlob);
     }
 
     internal static Verdict Check(HostEntry h, byte[] keyBlob, IEnumerable<string?>? originalAddresses = null)
     {
         var path = FilePath ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".ssh", "known_hosts");
-        try
-        {
-            if (!File.Exists(path)) return Verdict.Unknown;
-            return Check(File.ReadAllLines(path), h, keyBlob, originalAddresses);
-        }
-        catch { return Verdict.Unknown; }   // 읽을 수 없으면 참고하지 않는다
+        if (!TryReadKnownHostsLines(path, out var lines)) return Verdict.Unreadable;
+        if (lines == null) return Verdict.Unknown;
+        return Check(lines, h, keyBlob, originalAddresses);
     }
 
     internal static Verdict Check(IReadOnlyCollection<string> lines, HostEntry h, byte[] keyBlob, IEnumerable<string?>? originalAddresses = null)
@@ -180,7 +241,7 @@ public static class OpenSshKnownHosts
             return string.Equals(CanonicalToken(pattern), canonToken, StringComparison.OrdinalIgnoreCase);
         var pat = NormalizeWildcardPattern(pattern);
         var rx = "^" + Regex.Escape(pat).Replace(@"\*", ".*").Replace(@"\?", ".") + "$";
-        try { return Regex.IsMatch(canonToken, rx, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100)); }
+        try { return Regex.IsMatch(canonToken, rx, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking, TimeSpan.FromMilliseconds(100)); }
         catch (RegexMatchTimeoutException) { return false; }
     }
 

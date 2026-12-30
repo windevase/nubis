@@ -209,7 +209,7 @@ public static class K8sPortForward
     {
         try
         {
-            var l = new TcpListener(IPAddress.Loopback, port) { ExclusiveAddressUse = true };
+            using var l = new TcpListener(IPAddress.Loopback, port) { ExclusiveAddressUse = true };
             l.Start();
             l.Stop();
             return true;

@@ -233,6 +233,8 @@ public sealed class XtermView : UserControl
     {
         var ex = await RunWebInitGuardAsync(async () =>
         {
+            if (SecureTempFile.HasReparsePoint(AppPaths.WebViewDir))
+                throw new IOException("Refusing to use a WebView2 data directory that is or traverses a reparse point.");
             _env ??= CoreWebView2Environment.CreateAsync(null, AppPaths.WebViewDir, new CoreWebView2EnvironmentOptions(
                 // 터미널 화면은 같은 로컬 페이지라 렌더러 하나를 공유하고, 브라우저 부가 기능(동기화·번역·SmartScreen 등)은 끈다
                 "--renderer-process-limit=1 --disable-background-networking --disable-component-update --disable-sync " +
@@ -653,9 +655,10 @@ public sealed class XtermView : UserControl
                 }
             }
             // 여러 줄은 줄마다 바로 실행될 수 있어 확인 (서버가 bracketed paste 를 켰으면 실행되지 않으므로 묻지 않음).
-            // 제어 문자가 들어 있던 텍스트는 의도적으로 만든 것일 수 있어 설정·bracketed paste 와 관계없이 항상 확인
-            var (ask, requireBracketed) = PastePolicy(text, stripped, bracketed, SettingsStore.Current.ConfirmMultilinePaste);
-            if (ask && !ConfirmPaste(text, stripped)) { FocusTerminal(); return; }
+            // 제어 문자(ESC 등)나 보이지 않는·양방향 문자가 들어 있던 텍스트는 의도적으로 만든 것일 수 있어 설정·bracketed paste 와 관계없이 항상 확인
+            var hasInvisible = HasPasteInvisibleChars(text);
+            var (ask, requireBracketed) = PastePolicy(text, stripped, bracketed, SettingsStore.Current.ConfirmMultilinePaste, hasInvisible);
+            if (ask && !ConfirmPaste(text, stripped, hasInvisible)) { FocusTerminal(); return; }
             if (requireBracketed)
             {
                 var id = ++_nextPasteId;
@@ -676,25 +679,49 @@ public sealed class XtermView : UserControl
         }
     }
 
+    /// <summary>붙여넣기 텍스트에 유효한 \r·\n·\t 외의 제어 문자·보이지 않는 문자·양방향 문자가 있는지 (이모지 시퀀스 안 ZWJ 제외)</summary>
+    internal static bool HasPasteInvisibleChars(string text)
+    {
+        for (var i = 0; i < text.Length; i++)
+        {
+            var c = text[i];
+            if (c is '\r' or '\n' or '\t' or >= ' ' and <= '~') continue;
+            if (c < 0x20 || c is >= '\x7f' and <= '\x9f' || McpHelpers.IsInvisibleFormatChar(text, i))
+                return true;
+        }
+        return false;
+    }
+
+    /// <summary>붙여넣기 미리보기 문자열: 12줄로 자르지 않고 maxChars 까지 모든 줄을 보여 주며, 제어·양방향·줄구분자 문자를 드러낸다</summary>
+    internal static string BuildPastePreview(string sanitizedCrText, int maxChars = 65536)
+    {
+        var trimmed = sanitizedCrText.TrimEnd('\r');
+        var escaped = ApprovalDialog.ShowSeparators(McpHelpers.VisibleControlChars(trimmed.Replace('\r', '\n'), showTabs: false));
+        if (escaped.Length <= maxChars) return escaped;
+        return escaped[..maxChars] + "\n" + L.F("... ({0}자 생략됨)", escaped.Length - maxChars);
+    }
+
     /// <summary>붙여넣기 확인 여부와 terminal.html 에 bracketed paste 재검사를 요구할지 결정</summary>
-    internal static (bool Ask, bool RequireBracketed) PastePolicy(string sanitizedCrText, bool stripped, bool bracketed, bool confirmMultiline)
+    internal static (bool Ask, bool RequireBracketed) PastePolicy(string sanitizedCrText, bool stripped, bool bracketed, bool confirmMultiline, bool hasInvisible = false)
     {
         var multi = sanitizedCrText.Contains('\r');
-        var ask = stripped || (!bracketed && confirmMultiline && multi);
-        var requireBracketed = confirmMultiline && multi && bracketed && !stripped;
+        var requireConfirm = stripped || hasInvisible || HasPasteInvisibleChars(sanitizedCrText);
+        var ask = requireConfirm || (!bracketed && confirmMultiline && multi);
+        var requireBracketed = confirmMultiline && multi && bracketed && !requireConfirm;
         return (ask, requireBracketed);
     }
 
     /// <summary>
-    /// 여러 줄(마지막 줄바꿈 포함) 붙여넣기 확인. strippedControl 이면(제어 문자를 뺀 텍스트) 한 줄이어도 묻는다.
+    /// 여러 줄(마지막 줄바꿈 포함) 붙여넣기 확인. strippedControl 이거나 보이지 않는·양방향 문자가 있으면 한 줄이어도 묻는다.
     /// 붙여넣어도 되면 true
     /// </summary>
-    private bool ConfirmPaste(string text, bool strippedControl = false)
+    private bool ConfirmPaste(string text, bool strippedControl = false, bool hasInvisible = false)
     {
         var lines = text.TrimEnd('\r').Split('\r');
         var multi = lines.Length > 1 || text.EndsWith('\r');
-        if (!multi && !strippedControl) return true;
-        var preview = string.Join("\n", lines.Take(12)) + (lines.Length > 12 ? "\n..." : "");
+        hasInvisible = hasInvisible || HasPasteInvisibleChars(text);
+        if (!multi && !strippedControl && !hasInvisible) return true;
+        var preview = BuildPastePreview(text);
         var message = multi ? L.F("{0}줄을 붙여넣을까요?\n줄마다 Enter 가 들어가 바로 실행될 수 있습니다.", lines.Length) : "";
         var title = L.T("여러 줄 붙여넣기");
         if (strippedControl)
@@ -702,6 +729,12 @@ public sealed class XtermView : UserControl
             message = L.T("붙여넣을 텍스트에 터미널 제어 문자(ESC 등)가 들어 있어 제거했습니다.\n제거한 내용으로 붙여넣을까요?")
                 + (multi ? "\n\n" + message : "");
             title = L.T("제어 문자가 포함된 붙여넣기");
+        }
+        if (hasInvisible)
+        {
+            var invMsg = L.T("붙여넣을 텍스트에 보이지 않는 문자·양방향 제어 문자·특수 줄 구분자가 포함되어 있습니다 (\\u{...} 로 표시됨).\n그대로 붙여넣을까요?");
+            message = message.Length > 0 ? invMsg + "\n\n" + message : invMsg;
+            if (!strippedControl) title = L.T("보이지 않는 문자가 포함된 붙여넣기");
         }
         return Dialog.Show(Window.GetWindow(this), message, title, MessageBoxButton.YesNo, MessageBoxImage.Warning, preview) == MessageBoxResult.Yes;
     }
@@ -1559,6 +1592,7 @@ public sealed class XtermView : UserControl
                     }
                     else if (val is 47 or 1047)
                     {
+                        if (InAlt) _untrustedPending = true;
                         InAlt = false;
                     }
                 }

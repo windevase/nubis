@@ -14,11 +14,14 @@ namespace Nubis;
 /// <summary>kubeconfig 에서 context 를 골라 클러스터로 가져오는 창</summary>
 public partial class KubeconfigImportDialog : Window
 {
+    internal static string OneLine(string v) =>
+        ApprovalDialog.ShowSeparators(McpHelpers.VisibleControlChars(v)).Replace("\n", "\\n").Replace("\t", "\\t");
+
     /// <summary>목록의 context 한 줄</summary>
     public sealed class Row : INotifyPropertyChanged
     {
         public required KubeContext Context { get; init; }
-        public string Name => Context.Name;
+        public string Name => OneLine(Context.Name);
         public required string Badge { get; init; }
         public required string Detail { get; init; }
         public string Note { get; init; } = "";
@@ -81,7 +84,8 @@ public partial class KubeconfigImportDialog : Window
             _pasteTimer.Stop();
             if (SrcPaste.IsChecked == true) StartLoad(PasteWork());
         };
-        Loaded += (_, _) => LoadDefault();
+        SourceInitialized += (_, _) => Dialog.ClampToWorkArea(this);
+        Loaded += (_, _) => { Dialog.ClampToWorkArea(this); LoadDefault(); };
         Closed += (_, _) => { _closed = true; _pasteTimer.Stop(); _loadGen++; };
     }
 
@@ -89,6 +93,7 @@ public partial class KubeconfigImportDialog : Window
     public static List<K8sCluster>? Ask(Window owner)
     {
         var dlg = new KubeconfigImportDialog { Owner = owner };
+        Dialog.ClampToWorkArea(dlg);
         return dlg.ShowDialog() == true ? dlg._result : null;
     }
 
@@ -183,17 +188,17 @@ public partial class KubeconfigImportDialog : Window
                 var blocked = i.AlreadyImported ? null : KubeconfigImport.BlockedFile(doc, c.Name, baseDir, pasted, allowedDirs);
                 var risks = Kubeconfig.ClusterTransportRisks(doc, c.Name);
                 var parts = new List<string>();
-                if (!string.IsNullOrEmpty(c.Server)) parts.Add(c.Server);
-                if (c.Namespace is { Length: > 0 } ns) parts.Add("ns " + ns);
-                if (!string.IsNullOrEmpty(c.User)) parts.Add(c.User);
-                if (risks.Count > 0) parts.Add("⚠ " + string.Join(", ", risks));
+                if (!string.IsNullOrEmpty(c.Server)) parts.Add(OneLine(c.Server));
+                if (c.Namespace is { Length: > 0 } ns) parts.Add("ns " + OneLine(ns));
+                if (!string.IsNullOrEmpty(c.User)) parts.Add(OneLine(c.User));
+                if (risks.Count > 0) parts.Add("⚠ " + string.Join(", ", risks.Select(OneLine)));
                 return new Row
                 {
                     Context = c,
                     Badge = AuthBadge(i),
                     Detail = string.Join("  ·  ", parts),
                     Note = i.AlreadyImported ? L.T("이미 있음") : blocked != null ? L.T("가져올 수 없음") : "",
-                    Reason = blocked ?? "",
+                    Reason = blocked != null ? OneLine(blocked) : "",
                     ExecCommand = i.ExecCommand,
                     AuthProvider = i.AuthProvider,
                     TransportRisks = risks,
@@ -210,7 +215,7 @@ public partial class KubeconfigImportDialog : Window
     private static string AuthBadge(KubeconfigImport.ContextInfo i)
     {
         var badge = new K8sCluster { AuthKind = i.Auth }.AuthBadge;
-        if (i.ExecCommand is { } cmd && !Kubectl.CommandExists(cmd)) badge += " · " + L.F("{0} 없음", Path.GetFileName(cmd));
+        if (i.ExecCommand is { } cmd && !Kubectl.CommandExists(cmd)) badge += " · " + L.F("{0} 없음", OneLine(Path.GetFileName(cmd)));
         return badge;
     }
 
@@ -238,9 +243,9 @@ public partial class KubeconfigImportDialog : Window
     private void Apply(LoadResult r)
     {
         // 같은 원본을 다시 읽은 것이면(붙여넣기 수정) 체크 선택을 이름으로 유지한다
-        if (_rows.Count > 0) _remembered = _rows.Where(x => x.Selected).Select(x => x.Name).ToHashSet(StringComparer.Ordinal);
+        if (_rows.Count > 0) _remembered = _rows.Where(x => x.Selected).Select(x => x.Context.Name).ToHashSet(StringComparer.Ordinal);
         if (_remembered != null)
-            foreach (var row in r.Rows) row.Selected = row.CanImport && _remembered.Contains(row.Name);
+            foreach (var row in r.Rows) row.Selected = row.CanImport && _remembered.Contains(row.Context.Name);
         _loaded = r;
         ShowList(r.Rows, r.Message);
     }
@@ -278,7 +283,7 @@ public partial class KubeconfigImportDialog : Window
         if (_loaded.Doc is not { } doc) return;
         // 읽기 직전에 인증 파일 참조를 다시 검사한다 (목록을 만든 뒤 달라졌거나 목록 검사를 건너뛴 경로가 없게)
         foreach (var r in picked)
-            if (KubeconfigImport.BlockedFile(doc, r.Context.Name, _loaded.BaseDir, _loaded.Pasted, _loaded.AllowedDirs) is { } why) { ShowError($"{r.Context.Name}: {why}"); return; }
+            if (KubeconfigImport.BlockedFile(doc, r.Context.Name, _loaded.BaseDir, _loaded.Pasted, _loaded.AllowedDirs) is { } why) { ShowError($"{OneLine(r.Context.Name)}: {OneLine(why)}"); return; }
         // 전송 보안/라우팅 위험 옵션 확인 (proxy-url · insecure-skip-tls-verify · tls-server-name)
         if (picked.Where(r => r.TransportRisks.Count > 0).ToList() is { Count: > 0 } risky && !ConfirmTransportRisks(risky)) return;
         // exec 인증 명령 · auth-provider: 이 클러스터에 kubectl 을 실행할 때 이 PC 에서 그 명령이 실행된다 — 명령·인자·환경 변수 이름(설정 키)을 보이고 확인받는다
@@ -298,7 +303,7 @@ public partial class KubeconfigImportDialog : Window
         {
             try { list.Add(KubeconfigImport.ToCluster(doc, r.Context, _loaded.BaseDir, group, _loaded.AllowedDirs)); }
             // FormatException 만이 아니라 경로 해석(ArgumentException·NotSupportedException·PathTooLongException) 등도 — 처리 안 된 예외로 앱이 죽지 않게
-            catch (Exception ex) { ShowError($"{r.Context.Name}: {ex.Message}"); return; }
+            catch (Exception ex) { ShowError($"{OneLine(r.Context.Name)}: {OneLine(ex.Message)}"); return; }
         }
         _result = list;
         DialogResult = true;
@@ -307,7 +312,7 @@ public partial class KubeconfigImportDialog : Window
     /// <summary>전송 보안·라우팅 위험 옵션 확인 (proxy-url · insecure-skip-tls-verify · tls-server-name). 계속하면 true</summary>
     private bool ConfirmTransportRisks(List<Row> risky)
     {
-        var lines = risky.Select(r => $"{McpHelpers.VisibleControlChars(r.Context.Name)}: {string.Join(", ", r.TransportRisks.Select(McpHelpers.VisibleControlChars))}");
+        var lines = risky.Select(r => $"{OneLine(r.Context.Name)}: {string.Join(", ", r.TransportRisks.Select(OneLine))}");
         return Dialog.Show(this,
             L.T("⚠ 전송 보안·라우팅 설정이 있는 클러스터가 포함되어 있습니다 (프록시·TLS 검증 생략·SNI 덮어쓰기):") +
             "\n\n" + L.T("이대로 가져올까요?"),

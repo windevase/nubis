@@ -341,9 +341,20 @@ public partial class MainWindow
         catch (Exception ex) { Dialog.Show(this, ex.Message, L.T("kubeconfig 내보내기"), MessageBoxButton.OK, MessageBoxImage.Error); }
     }
 
-    /// <summary>평문 kubeconfig 를 UTF-8(BOM 없음)로 쓰되 상속을 끊고 현재 사용자 FullControl ACL 만 남긴다</summary>
+    /// <summary>평문 kubeconfig 를 UTF-8(BOM 없음)로 쓰되 상속을 끊고 현재 사용자 FullControl ACL 만 남긴다 (링크·정션 거부 및 임시 파일 교체)</summary>
     internal static void WriteRestrictedKubeconfig(string path, string yaml)
     {
+        var fullPath = Path.GetFullPath(path);
+        var dir = Path.GetDirectoryName(fullPath);
+        if (string.IsNullOrEmpty(dir))
+            throw new IOException("Invalid kubeconfig destination path.");
+        if (!McpHelpers.VerifyNoLinkSegments(fullPath, requireExistingLeaf: false))
+            throw new IOException("Refusing to write kubeconfig through a link, reparse point, or inaccessible directory.");
+        if (!Directory.Exists(dir))
+            throw new IOException("Refusing to write kubeconfig into a missing directory.");
+        if (Directory.Exists(fullPath))
+            throw new IOException("Refusing to overwrite a directory with kubeconfig.");
+
         var security = new System.Security.AccessControl.FileSecurity();
         security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
         using var id = System.Security.Principal.WindowsIdentity.GetCurrent();
@@ -352,20 +363,33 @@ public partial class MainWindow
             user,
             System.Security.AccessControl.FileSystemRights.FullControl,
             System.Security.AccessControl.AccessControlType.Allow));
+
         var bytes = new System.Text.UTF8Encoding(false).GetBytes(yaml);
-        var info = new FileInfo(path);
-        if (info.Exists)
+        var tmp = Path.Combine(dir, $".{Path.GetFileName(fullPath)}.{Guid.NewGuid():N}.tmp");
+        try
         {
-            info.SetAccessControl(security);
-            using (var fs = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None))
+            using (var fs = new FileInfo(tmp).Create(FileMode.CreateNew, System.Security.AccessControl.FileSystemRights.FullControl,
+                FileShare.None, 4096, FileOptions.None, security))
+            {
                 fs.Write(bytes, 0, bytes.Length);
-            info.SetAccessControl(security);
+                fs.Flush(flushToDisk: true);
+            }
+            if (!McpHelpers.VerifyNoLinkSegments(fullPath, requireExistingLeaf: false))
+                throw new IOException("Refusing to move kubeconfig through a link, reparse point, or inaccessible directory.");
+            if (!Directory.Exists(dir))
+                throw new IOException("Refusing to move kubeconfig into a missing directory.");
+            if (Directory.Exists(fullPath))
+                throw new IOException("Refusing to overwrite a directory with kubeconfig.");
+            File.Move(tmp, fullPath, overwrite: true);
         }
-        else
+        catch
         {
-            using var fs = info.Create(FileMode.CreateNew, System.Security.AccessControl.FileSystemRights.FullControl,
-                FileShare.None, 4096, FileOptions.None, security);
-            fs.Write(bytes, 0, bytes.Length);
+            try
+            {
+                if (File.Exists(tmp) && !SecureTempFile.HasReparsePoint(tmp)) File.Delete(tmp);
+            }
+            catch { }
+            throw;
         }
     }
 

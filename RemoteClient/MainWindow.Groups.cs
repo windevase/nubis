@@ -154,6 +154,8 @@ public partial class MainWindow
     /// </summary>
     private int ApplyGroupVaultCore(HostGroup g, Protocol proto, Guid id, bool clearOwn, bool overrideHostVault)
     {
+        if (VaultStore.Get(id) is null) return 0;
+        if (g.Profile != null && !_profiles.Contains(g.Profile)) return 0;
         var targets = GroupMembers(g).Where(h => h.Protocol == proto).ToList();
         var keep = GroupVaultKeep(targets, id, g.IsCloud, overrideHostVault);
         var n = ApplyGroupVaultTo(targets, g.Profile, proto, id, g.IsCloud && clearOwn, keep);

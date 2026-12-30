@@ -57,13 +57,8 @@ public static class RdpFileImport
     public static ImportResult ParseFile(string path) => Parse(ReadText(path), NameFromPath(path));
 
     /// <summary>크기 검사 후 텍스트로 읽는다. 너무 크거나 텍스트가 아니면 InvalidDataException</summary>
-    public static string ReadText(string path)
-    {
-        var info = new FileInfo(path);
-        if (info.Length > MaxFileBytes)
-            throw new InvalidDataException(L.F("파일이 너무 큽니다 ({0:N0} 바이트). .rdp 파일이 맞는지 확인하세요.", info.Length));
-        return Decode(File.ReadAllBytes(path));
-    }
+    public static string ReadText(string path) =>
+        Decode(ImportText.ReadCappedBytes(path, MaxFileBytes, blockUncTarget: true, out _));
 
     /// <summary>파일 이름(확장자 제외)을 호스트 이름으로 (보이지 않는 문자 · 양방향 문자는 뺀다)</summary>
     public static string NameFromPath(string path) => CleanName(Path.GetFileNameWithoutExtension(path.Trim()));

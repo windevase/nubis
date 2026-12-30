@@ -383,7 +383,7 @@ public partial class MainWindow
                 try
                 {
                     var p = Path.Combine(cleanDir, n);
-                    if (File.Exists(p)) return p;
+                    if (Kubectl.IsSafeLocalExecutableFile(p)) return p;
                 }
                 catch { }
             }

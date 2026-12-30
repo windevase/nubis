@@ -146,7 +146,7 @@ public partial class SftpPanel
             {
                 choice = Dialog.Choose(Window.GetWindow(this), L.F("서버에 같은 이름의 파일이 {0}개 있습니다.", existing.Count), L.T("업로드"),
                     L.T("덮어쓰기"), L.T("건너뛰기"), L.T("취소"), MessageBoxImage.Question,
-                    string.Join("\n", existing.Take(15)) + (existing.Count > 15 ? "\n..." : ""));
+                    string.Join("\n", existing.Take(15).Select(FormatRemoteDisplay)) + (existing.Count > 15 ? "\n..." : ""));
                 if (choice is -1 or 2) { EndTransfer(null); return; }
                 if (!CanExecuteConfirmedAction(_closed, capturedGen, Volatile.Read(ref _sessionGen), capturedAuthUser, _getAuth()?.User, capturedRunAs, _runAs) ||
                     !ReferenceEquals(_client, c) || !ClientMatchesIdentity(c, capturedAuthUser, capturedRunAs))
@@ -464,9 +464,18 @@ public partial class SftpPanel
     private async Task DownloadAsync(List<SftpItem> items, string localDir, bool openWhenDone)
     {
         if (IsTransferBusy) return;
-        // 선택한 항목끼리(대소문자만 다른 이름·a:b 와 a_b) 또는 이미 있는 파일과 겹치면 "이름 (1)" — 조용히 덮어쓰지 않게
-        var targets = UniqueTargets(items.Select(i => (i.Name, i.IsDir)), localDir, p => File.Exists(p) || Directory.Exists(p));
-        var plan = items.Zip(targets, (i, t) => (i, t)).ToList();
+        List<(SftpItem, string)> plan;
+        try
+        {
+            // 선택한 항목끼리(대소문자만 다른 이름·a:b 와 a_b) 또는 이미 있는 파일과 겹치면 "이름 (1)" — 조용히 덮어쓰지 않게
+            var targets = UniqueTargets(items.Select(i => (i.Name, i.IsDir)), localDir, LocalEntryExists);
+            plan = items.Zip(targets, (i, t) => (i, t)).ToList();
+        }
+        catch (Exception ex)
+        {
+            ShowStatus(ex.Message, kind: ToastKind.Error);
+            return;
+        }
         var files = await DownloadCoreAsync(plan, localDir, localDir);
         // 받는 사이 탭이 닫혔으면 열지 않는다 (Close 가 임시 폴더를 지우는 중 — 닫은 탭의 파일이 뒤늦게 열리지 않게)
         if (files == null || _closed) return;
@@ -482,6 +491,43 @@ public partial class SftpPanel
                 Process.Start(new ProcessStartInfo("explorer.exe", $"\"{localDir}\"") { UseShellExecute = true });
         }
         catch (Exception ex) { ShowStatus(ex.Message, kind: ToastKind.Error); }
+    }
+
+    /// <summary>다운로드 대상 폴더가 링크/정션이 아니며 rootFinal 안에 포함되는지 확인한다</summary>
+    internal static string VerifyDownloadDirectoryContained(string dir, string rootFinal)
+    {
+        if (!McpHelpers.TryOpenNonLinkPath(dir, requireDirectory: true, out var dirFinalRaw, out _) ||
+            string.IsNullOrEmpty(dirFinalRaw))
+            throw new IOException(L.T("다운로드 대상 폴더가 심볼릭 링크/정션이거나 접근할 수 없어 중단했습니다."));
+        var rootTrimmed = Path.TrimEndingDirectorySeparator(McpHelpers.StripExtendedPrefix(rootFinal));
+        var rootPrefix = Path.EndsInDirectorySeparator(rootTrimmed)
+            ? rootTrimmed
+            : rootTrimmed + Path.DirectorySeparatorChar;
+        var dirFinal = Path.TrimEndingDirectorySeparator(McpHelpers.StripExtendedPrefix(dirFinalRaw));
+        if (!string.Equals(dirFinal, rootTrimmed, StringComparison.OrdinalIgnoreCase) &&
+            !dirFinal.StartsWith(rootPrefix, StringComparison.OrdinalIgnoreCase))
+            throw new IOException(L.T("다운로드 대상 폴더가 심볼릭 링크/정션으로 바뀌어 허용된 범위를 벗어났습니다."));
+        return dirFinal;
+    }
+
+    /// <summary>임시(.part) 파일을 기존 파일·링크를 덮어쓰지 않고 고유한 최종 경로로 이동하고 실제 저장된 경로를 돌려준다</summary>
+    internal static string MovePartToUniqueDestination(string part, string local)
+    {
+        const int maxAttempts = 1000;
+        for (var i = 0; i < maxAttempts; i++)
+        {
+            var dest = UniquePath(local, isDir: false);
+            try
+            {
+                File.Move(part, dest, overwrite: false);
+                return dest;
+            }
+            catch (IOException) when (LocalEntryExists(dest))
+            {
+                // 동시 생성·링크 충돌 — 새 번호로 다시 시도
+            }
+        }
+        throw new IOException(L.T("겹치지 않는 다운로드 파일 이름을 만들지 못했습니다."));
     }
 
     /// <summary>
@@ -510,6 +556,11 @@ public partial class SftpPanel
                 return null;
             }
 
+            if (!McpHelpers.TryOpenNonLinkPath(localDir, requireDirectory: true, out var rootFinalRaw, out _) ||
+                string.IsNullOrEmpty(rootFinalRaw))
+                throw new IOException(L.T("다운로드 대상 폴더가 심볼릭 링크/정션이거나 접근할 수 없어 중단했습니다."));
+            var rootFinal = Path.TrimEndingDirectorySeparator(McpHelpers.StripExtendedPrefix(rootFinalRaw)) + Path.DirectorySeparatorChar;
+
             var files = new List<(string Remote, string Local, long Size)>();
             var dirs = new List<string>();
             var skipped = new List<string>();
@@ -537,11 +588,13 @@ public partial class SftpPanel
                 {
                     ct.ThrowIfCancellationRequested();
                     Directory.CreateDirectory(d);
+                    VerifyDownloadDirectoryContained(d, rootFinal);
                 }
             }, ct);
 
             var total = files.Sum(f => f.Size);
             long done = 0;
+            var savedFiles = new List<string>(files.Count);
             var meter = new TransferMeter(total);
             for (var n = 0; n < files.Count; n++)
             {
@@ -558,27 +611,34 @@ public partial class SftpPanel
                 });
                 // 받는 중에는 .part 로 쓰고 다 받은 뒤 이름을 바꾼다 (취소·실패 때 반쯤 받은 파일이 남지 않게).
                 // .part 이름은 겹치지 않게 — 같은 폴더의 "x.part" 파일을 "x" 받는 중에 덮어쓰지 않게
+                VerifyDownloadDirectoryContained(Path.GetDirectoryName(local)!, rootFinal);
                 var part = $"{local}.{Guid.NewGuid().ToString("N")[..8]}.part";
+                var partCreated = false;
                 try
                 {
-                    await using (var fs = File.Create(part))
+                    await using (var fs = new FileStream(part, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                    {
+                        partCreated = true;
                         await c.DownloadFileAsync(remote, fs, progress, ct);
-                    File.Move(part, local, overwrite: true);
+                    }
+                    var dest = MovePartToUniqueDestination(part, local);
+                    partCreated = false;
                     // 다른 서버에서 받은 파일 — "인터넷에서 받음" 표시로 실행 파일은 SmartScreen, 문서는 보호된 보기가 적용되게 (탐색기로 끌어낸 파일 포함)
-                    MarkFromInternet(local);
+                    MarkFromInternet(dest);
+                    savedFiles.Add(dest);
                 }
                 catch
                 {
-                    try { File.Delete(part); } catch { }
+                    if (partCreated) try { File.Delete(part); } catch { }
                     throw;
                 }
                 done += size;
                 SetProgress(done, total);
             }
 
-            EndTransfer(L.F("다운로드 완료: {0}개 ({1}) → {2}", files.Count, HumanSize(total), destLabel) +
+            EndTransfer(L.F("다운로드 완료: {0}개 ({1}) → {2}", savedFiles.Count, HumanSize(total), destLabel) +
                         (skipped.Count > 0 ? " " + L.F("(폴더 링크·끊긴 링크·특수 파일 {0}개는 건너뜀)", skipped.Count) : ""), ToastKind.Success);
-            return files.Select(f => f.Local).ToList();
+            return savedFiles;
         }
         catch (OperationCanceledException) { EndTransfer(L.T("다운로드를 취소했습니다.")); }
         catch (Exception ex) { EndTransfer(L.F("다운로드 실패: {0}", ex.Message), ToastKind.Error); }

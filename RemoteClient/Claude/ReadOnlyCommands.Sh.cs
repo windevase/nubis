@@ -33,13 +33,13 @@ public static partial class ReadOnlyCommands
 
     /// <summary>
     /// 인자에 따옴표 밖 와일드카드(* ? [)를 써도 되는 명령. 어떤 옵션·인자가 와도 파일을 쓰거나 다른 명령을 실행하지 않는 것만
-    /// (ls·cat·grep·head·tail·wc·diff·du·stat·해시 등). find(-delete)·sort(-o)·date(-s)·uniq(두 번째 인자=출력 파일)·
-    /// 하위 명령 도구(systemctl 등)·특수 검사가 있는 명령은 빠져 있다.
+    /// (ls·cat·grep·head·tail·wc·diff·du·stat 등). find(-delete)·sort(-o)·date(-s)·uniq(두 번째 인자=출력 파일)·
+    /// 해시(cksum -h/-C, *sum -c)·하위 명령 도구(systemctl 등)·특수 검사가 있는 명령은 빠져 있다.
     /// </summary>
     private static readonly HashSet<string> ShGlobOk = new(StringComparer.Ordinal)
     {
         "ls", "ll", "cat", "tac", "head", "tail", "grep", "egrep", "fgrep", "zgrep", "zcat", "bzcat", "xzcat", "wc", "diff", "cmp",
-        "du", "stat", "md5sum", "sha1sum", "sha256sum", "sha512sum", "cksum", "basename", "dirname", "realpath", "readlink",
+        "du", "stat", "basename", "dirname", "realpath", "readlink",
         "echo", "test", "[", "cd",
     };
 
@@ -312,7 +312,7 @@ public static partial class ReadOnlyCommands
             case "netstat":
                 return !a.Any(x => ShortHas(x, "c") || LongPrefix(x, "continuous"));   // -c 는 1초마다 계속 출력
             case "lsof":
-                return !a.Any(x => ShortHas(x, "r") || (x.Length > 1 && x[0] == '+' && x[1] != '+' && x.Contains('r')) || LongPrefix(x, "repeat"));   // -r · +r 은 반복 (끝나지 않음)
+                return !a.Any(x => ShortHas(x, "rD") || (x.Length > 1 && x[0] == '+' && x[1] != '+' && x.Contains('r')) || LongPrefix(x, "repeat"));   // -r · +r 은 반복 (끝나지 않음), -D 는 장치 캐시 파일 읽기/쓰기
             case "jq":
                 return ShJqOk(a);
             case "ping":
@@ -423,9 +423,10 @@ public static partial class ReadOnlyCommands
             case "sha1sum":
             case "sha256sum":
             case "sha512sum":
-            case "cksum":
                 // -c/--check 는 입력 파일 내용을 읽어 목록의 다른 파일들까지 검증한다 (임의 파일 내용·존재 노출 가능)
-                return !a.Any(x => ShortHas(x, "c") || LongPrefix(x, "check"));
+                return !a.Any(x => ShortHas(x, "c") || LongPrefix(x, "check", "status", "quiet", "warn", "strict"));
+            case "cksum":
+                return ShCksumOk(a);   // BSD/GNU 옵션 충돌(-h 출력 파일 쓰기, -C 검증, -p/-q/-s/-x 등) 방지를 위한 허용 목록
             default:
                 return true;
         }
@@ -439,6 +440,78 @@ public static partial class ReadOnlyCommands
         if (name == "exclude") return false;
         return name.StartsWith("exclude-", StringComparison.Ordinal)
                || (name.Length >= 1 && "exclude-from".StartsWith(name, StringComparison.Ordinal));
+    }
+
+    /// <summary>cksum 옵션 허용 목록 (GNU/BSD 교차 안전): -a/--algorithm, -l/--length, -o(1|2|3), -r, -z/--zero, --tag, --untagged, --text, --binary, --base64, --raw, --help, --version. -c/-C/-h/-p/-q/-s/-x/-t/--check/--status/--quiet/--warn/--strict 및 미등록 옵션 거부. 인자 뒤 옵션 거부</summary>
+    private static bool ShCksumOk(List<string> a)
+    {
+        var seenPositional = false;
+        var endOpts = false;
+        static bool AllDigits(string s) => s.Length > 0 && s.All(char.IsAsciiDigit);
+        for (var i = 0; i < a.Count; i++)
+        {
+            var x = a[i];
+            if (!endOpts && x == "--")
+            {
+                if (seenPositional) return false;
+                endOpts = true;
+                continue;
+            }
+            if (!endOpts && x.Length >= 2 && x[0] == '-')
+            {
+                if (seenPositional) return false;
+                if (x[1] == '-')
+                {
+                    var eq = x.IndexOf('=');
+                    var name = eq < 0 ? x[2..] : x[2..eq];
+                    var val = eq < 0 ? null : x[(eq + 1)..];
+                    switch (name)
+                    {
+                        case "tag" or "untagged" or "text" or "binary" or "base64" or "raw" or "zero" or "help" or "version":
+                            if (val != null) return false;
+                            break;
+                        case "algorithm":
+                            if (val != null) { if (val.Length == 0) return false; }
+                            else { if (i + 1 >= a.Count || a[++i].Length == 0) return false; }
+                            break;
+                        case "length":
+                            if (val != null) { if (!AllDigits(val)) return false; }
+                            else { if (i + 1 >= a.Count || !AllDigits(a[++i])) return false; }
+                            break;
+                        default:
+                            return false;
+                    }
+                    continue;
+                }
+                for (var k = 1; k < x.Length; k++)
+                {
+                    var c = x[k];
+                    if (c is 'r' or 'z') continue;
+                    if (c == 'a')
+                    {
+                        if (k + 1 < x.Length) break;
+                        if (i + 1 >= a.Count || a[++i].Length == 0) return false;
+                        break;
+                    }
+                    if (c == 'l')
+                    {
+                        if (k + 1 < x.Length) { if (!AllDigits(x[(k + 1)..])) return false; }
+                        else { if (i + 1 >= a.Count || !AllDigits(a[++i])) return false; }
+                        break;
+                    }
+                    if (c == 'o')
+                    {
+                        var val = k + 1 < x.Length ? x[(k + 1)..] : (i + 1 < a.Count ? a[++i] : "");
+                        if (val is not ("1" or "2" or "3")) return false;
+                        break;
+                    }
+                    return false;
+                }
+                continue;
+            }
+            seenPositional = true;
+        }
+        return true;
     }
 
     /// <summary>base64 옵션 허용 목록: --decode, --ignore-garbage, --wrap(=숫자|숫자), -d/-D/-i, -w숫자/-w 숫자. 위치 인자는 1개 이하, 인자 뒤 옵션 거부</summary>

@@ -100,7 +100,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 | 패키지 | 라이선스 | 출처 |
 |---|---|---|
-| AWSSDK.Core / AWSSDK.EC2 / AWSSDK.SSO / AWSSDK.SSOOIDC | Apache-2.0 | https://github.com/aws/aws-sdk-net |
+| AWSSDK.Core / AWSSDK.EC2 / AWSSDK.Extensions.Numerics / AWSSDK.SSO / AWSSDK.SSOOIDC | Apache-2.0 | https://github.com/aws/aws-sdk-net |
 | AWSSDK.EKS 4.1.100.1 (EKS 클러스터 조회) | Apache-2.0 | https://github.com/aws/aws-sdk-net |
 | Azure.Identity, Azure.Core | MIT | https://github.com/Azure/azure-sdk-for-net |
 | System.ClientModel (Azure.Core 의존성) | MIT | https://github.com/Azure/azure-sdk-for-net |
@@ -126,7 +126,7 @@ OCI(Oracle Cloud) API 도 SDK 없이 공개된 HTTP Signature(rsa-sha256) 규격
 | 패키지 | 라이선스 | 출처 |
 |---|---|---|
 | BouncyCastle.Cryptography (SSH.NET 의존성) | MIT | https://www.bouncycastle.org — Copyright (c) Legion of the Bouncy Castle Inc. |
-| Microsoft.Extensions.* Abstractions · Options · Primitives, Microsoft.Bcl.AsyncInterfaces, System.Memory.Data, System.Management (SSH.NET · Azure · Google 라이브러리 의존성) | MIT | https://github.com/dotnet/runtime — Copyright (c) .NET Foundation and Contributors |
+| Microsoft.Extensions.* Abstractions · Options · Primitives, Microsoft.Bcl.AsyncInterfaces, System.IO.Hashing, System.Memory.Data, System.Management (SSH.NET · Azure · Google · AWS 라이브러리 의존성) | MIT | https://github.com/dotnet/runtime — Copyright (c) .NET Foundation and Contributors |
 | .NET 런타임 · WPF · Windows Forms (자체 포함 배포에 함께 들어감) | MIT | https://github.com/dotnet/runtime, https://github.com/dotnet/wpf, https://github.com/dotnet/winforms — Copyright (c) .NET Foundation and Contributors |
 
 ## 서버 OS 로고

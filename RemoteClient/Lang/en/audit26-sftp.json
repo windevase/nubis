@@ -1,0 +1,7 @@
+{
+  "OpenSSH known_hosts 파일을 읽을 수 없어({0}) 호스트키를 자동으로 신뢰하지 않았습니다. 파일 권한·잠금·심볼릭 링크를 확인하거나 앱에서 직접 접속해 키를 확인·신뢰하세요.": "Could not read the OpenSSH known_hosts file ({0}), so the host key was not trusted automatically. Check file permissions, locks, or symlinks, or connect directly in the app to verify and trust the key.",
+  "이름에 보이지 않는 제어 문자·양방향 문자는 쓸 수 없습니다.": "Names cannot contain invisible control or bidirectional characters.",
+  "다운로드 대상 폴더가 심볼릭 링크/정션이거나 접근할 수 없어 중단했습니다.": "Download aborted because the destination folder is a symlink/junction or could not be accessed.",
+  "다운로드 대상 폴더가 심볼릭 링크/정션으로 바뀌어 허용된 범위를 벗어났습니다.": "Download aborted because the destination folder changed to a symlink/junction outside the allowed directory.",
+  "겹치지 않는 다운로드 파일 이름을 만들지 못했습니다.": "Could not generate a non-conflicting download filename."
+}

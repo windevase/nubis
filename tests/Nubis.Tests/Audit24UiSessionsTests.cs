@@ -167,10 +167,10 @@ public class Audit24UiSessionsTests
         Assert.DoesNotContain("ubuntu@web01", dec1049);
         Assert.Equal(masked, dec1049);
 
-        // Separate savedHidden buffers for normal vs alt screen (?47h / ?47l)
+        // DECRST 47/1047 fails closed because xterm.js copies _alt cursor into _normal cursor on exit
         var altSavedIsolation = XtermView.ReadPendingPromptLines(new StringBuilder("\x1b[8m\u001b7\x1b[?47h\x1b[0m\u001b7\x1b[?47l\u001b8" + prompt), new StringBuilder(), 4);
         Assert.DoesNotContain("ubuntu@web01", altSavedIsolation);
-        Assert.Equal(masked, altSavedIsolation);
+        Assert.Equal("", altSavedIsolation);
 
         // 32-parameter cap on DECSET/DECRST ignores 33rd param 1049l
         var altParamCapPayload = "\x1b[?1049h\x1b[?" + string.Join(";", Enumerable.Repeat("1", 32)) + ";1049l" + prompt;

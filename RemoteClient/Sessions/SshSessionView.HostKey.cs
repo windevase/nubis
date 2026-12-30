@@ -100,7 +100,11 @@ public sealed partial class SshSessionView
         // 사용자가 전에 거부한 키는 "아직 신뢰 안 함" 으로 보고 다시 묻는다
         if (known != null && KnownHostStore.IsRejected(known)) known = null;
 
-        var (title, msg, detail, icon) = openSsh == OpenSshKnownHosts.Verdict.Mismatch
+        var (title, msg, detail, icon) = openSsh == OpenSshKnownHosts.Verdict.Unreadable
+            ? (L.T("OpenSSH known_hosts 를 읽을 수 없습니다"),
+               L.T("OpenSSH(known_hosts) 파일을 읽을 수 없어(잠금 또는 링크/리파스 포인트) 폐기(@revoked)된 키와 이전에 저장한 키를 확인할 수 없습니다.\n그래도 이 키를 신뢰하고 접속할까요?"),
+               $"{key}\n{fp}", MessageBoxImage.Warning)
+            : openSsh == OpenSshKnownHosts.Verdict.Mismatch
             ? (L.T("호스트키가 바뀌었습니다"),
                L.T("OpenSSH(known_hosts)에 저장된 이 서버의 키와 다릅니다. 서버를 다시 설치했거나 IP 가 다른 서버로 바뀐 경우가 아니라면 중간자 공격일 수 있습니다.\n그래도 이 키를 신뢰하고 접속할까요?"),
                $"{key}\n{fp}", MessageBoxImage.Warning)
@@ -114,7 +118,7 @@ public sealed partial class SshSessionView
                L.F("{0}\n다른 주소의 저장값: {1}\n현재 값:   {2}", key, sibling.Known, fp), MessageBoxImage.Warning)
             : known == null
             ? (L.T("처음 접속하는 서버입니다"),
-               L.F("{0} 서버의 호스트키를 신뢰하고 저장할까요?\n다음 접속부터는 묻지 않습니다.", h.DisplayName),
+               L.F("{0} 서버의 호스트키를 신뢰하고 저장할까요?\n다음 접속부터는 묻지 않습니다.", ApprovalDialog.ShowSeparators(McpHelpers.VisibleControlChars(h.DisplayName)).Replace("\n", "\\n")),
                $"{key}\n{fp}", MessageBoxImage.Question)
             : (L.T("호스트키가 바뀌었습니다"),
                L.T("저장된 값과 다릅니다. 서버를 다시 설치했거나 IP 가 다른 서버로 바뀐 경우가 아니라면 중간자 공격일 수 있습니다.\n그래도 새 키로 교체하고 접속할까요?"),

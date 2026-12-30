@@ -247,7 +247,14 @@ public partial class MainWindow
     private void ApplyToSelected(BulkEdit edit, IReadOnlyList<HostEntry>? hosts = null)
     {
         hosts ??= SelectedHosts();
-        var changed = edit.Apply(hosts);
+        if (edit.SetVault && edit.VaultId != null && VaultStore.Get(edit.VaultId) == null)
+        {
+            FlashHostStatus(L.T("지정할 Vault 계정을 고르세요."), ToastKind.Info);
+            return;
+        }
+        var liveHosts = hosts.Where(_hosts.Contains).ToList();
+        if (liveHosts.Count == 0) return;
+        var changed = edit.Apply(liveHosts);
         if (changed == 0) { FlashHostStatus(L.T("바뀐 호스트가 없습니다 (이미 같은 값)"), ToastKind.Info); return; }
         SaveHosts();
         RefreshHosts();

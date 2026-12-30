@@ -645,6 +645,7 @@ public class ReadOnlyBypassTests
     [InlineData("printf %s *")]
     [InlineData("rpm -qa *")]
     [InlineData("sudo find /tmp -name a*")]
+    [InlineData("md5sum *.tar.gz")]
     public void sh_쓰기_옵션_명령의_와일드카드는_거부(string cmd) => Assert.False(Sh(cmd));
 
     [Theory]
@@ -654,7 +655,6 @@ public class ReadOnlyBypassTests
     [InlineData("tail -n 50 /var/log/*.log")]
     [InlineData("wc -l *.txt")]
     [InlineData("du -sh /var/*")]
-    [InlineData("md5sum *.tar.gz")]
     [InlineData("[ -f /etc/os-release ]")]
     [InlineData("find /var/log -name '*.log'")]
     [InlineData("find /var/log -name \"*.log\" -mtime -1")]

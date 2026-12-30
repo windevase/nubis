@@ -157,26 +157,31 @@ public partial class MainWindow
     private void EditProfile(CloudProfile p)
     {
         var before = CloudProfileEdit.Snapshot(p);
-        // 설정 창이 열려 있는 동안 MCP cloud_update_profile 이 같은 프로필을 바꾸면 창의 OK 가 그 변경을 덮어쓰고
-        // 호스트 포트·주소 반영 기준(before)도 어긋나므로, 창이 열려 있는 프로필은 MCP 가 바꾸지 않는다 (_editingProfile 확인)
+        // 설정 창과 후속 확인 창이 열려 있는 동안 MCP cloud_update_profile · cloud_remove_profile 이 같은 프로필을 바꾸거나 지우면
+        // 창의 OK 가 그 변경을 덮어쓰고 호스트 포트·주소 반영 기준(before)도 어긋나므로, 전체 편집 트랜잭션 동안 _editingProfile 을 유지한다
         _editingProfile = p;
-        bool ok;
-        try { ok = ProfileDialog.Edit(this, p); }
-        finally { _editingProfile = null; }
-        if (!ok) return;
-        // 기본 접속 주소(사설/공인)를 바꾸면 기본값을 따르던 서버에 적용. 호스트별로 따로 고른 서버가 있으면 그것도 바꿀지 묻는다
-        var overrideCustom = true;
-        if (before.UsePublicIp != p.UsePublicIp)
+        try
         {
-            var custom = CloudProfileEdit.CustomAddressCount(_hosts, p, before.UsePublicIp);
-            overrideCustom = custom == 0 || Dialog.Show(this,
-                L.F("호스트별로 접속 주소를 따로 고른 서버가 {0}개 있습니다. 이 서버들도 새 기본값({1})으로 바꿀까요?\n(아니요: 기본값을 따르던 서버만 바꿉니다)",
-                    custom, p.UsePublicIp ? L.T("공인 IP") : L.T("사설 IP")),
-                L.T("프로필 설정"), MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes;
+            if (!ProfileDialog.Edit(this, p)) return;
+            // 기본 접속 주소(사설/공인)를 바꾸면 기본값을 따르던 서버에 적용. 호스트별로 따로 고른 서버가 있으면 그것도 바꿀지 묻는다
+            var overrideCustom = true;
+            if (before.UsePublicIp != p.UsePublicIp)
+            {
+                var custom = CloudProfileEdit.CustomAddressCount(_hosts, p, before.UsePublicIp);
+                overrideCustom = custom == 0 || Dialog.Show(this,
+                    L.F("호스트별로 접속 주소를 따로 고른 서버가 {0}개 있습니다. 이 서버들도 새 기본값({1})으로 바꿀까요?\n(아니요: 기본값을 따르던 서버만 바꿉니다)",
+                        custom, p.UsePublicIp ? L.T("공인 IP") : L.T("사설 IP")),
+                    L.T("프로필 설정"), MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes;
+            }
+            if (!_profiles.Contains(p)) return;
+            // 기본 주소·포트 변경을 호스트에 반영 (MCP cloud_update_profile 과 공용)
+            CloudProfileEdit.ApplyCascade(_hosts, p, before, overrideCustom);
+            FinishProfileEdit(p, before);
         }
-        // 기본 주소·포트 변경을 호스트에 반영 (MCP cloud_update_profile 과 공용)
-        CloudProfileEdit.ApplyCascade(_hosts, p, before, overrideCustom);
-        FinishProfileEdit(p, before);
+        finally
+        {
+            _editingProfile = null;
+        }
     }
 
     /// <summary>

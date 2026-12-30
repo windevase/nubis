@@ -46,6 +46,8 @@ public partial class App : Application
         {
             if (SecureTempFile.HasReparsePoint(AppPaths.RootDir))
                 throw new IOException("Refusing to use a data directory that is or traverses a reparse point.");
+            if (SecureTempFile.HasReparsePoint(AppPaths.WebViewDir))
+                throw new IOException("Refusing to use a WebView2 data directory that is or traverses a reparse point.");
 
             // 같은 데이터 폴더에는 한 인스턴스만 — 두 개가 각자 들고 있는 목록으로 저장하면 서로의 변경을 덮어쓴다.
             // 이미 실행 중이면 명령줄(--connect · --claude)을 그쪽에 넘기고(창을 앞으로) 종료

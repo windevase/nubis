@@ -51,13 +51,13 @@ public partial class SftpPanel
         var hasLStat = SftpRaw.LStatSupported && remote.StartsWith('/');
         var old = knownMissing ? null : await Task.Run(() => refuseLink && hasLStat ? TryLStatAttributes(c, remote) : TryGetAttributes(c, remote), ct);
         if (refuseLink && old is { IsSymbolicLink: true })
-            throw rawReplace ? new McpToolException(McpSftpRules.LinkChangedMessage(remote)) : new IOException(L.F("업로드 대상이 심볼릭 링크로 바뀌어 중단했습니다: {0}", remote));
+            throw rawReplace ? new McpToolException(McpSftpRules.LinkChangedMessage(remote)) : new IOException(L.F("업로드 대상이 심볼릭 링크로 바뀌어 중단했습니다: {0}", FormatRemoteDisplay(remote)));
         ThrowIfNonUploadableTarget(old, remote, rawReplace);
         if (!refuseLink && old == null && hasLStat)
         {
             var lstat = await Task.Run(() => TryLStatAttributes(c, remote), ct);
             if (lstat is { IsSymbolicLink: true })
-                throw new IOException(L.F("업로드 대상이 끊긴 심볼릭 링크라 중단했습니다: {0}", remote));
+                throw new IOException(L.F("업로드 대상이 끊긴 심볼릭 링크라 중단했습니다: {0}", FormatRemoteDisplay(remote)));
         }
         if (old == null)
         {
@@ -148,10 +148,10 @@ public partial class SftpPanel
                 // 일반 파일이면 아래의 원자적 임시 파일 교체 경로로 내려간다
                 old = await Task.Run(() => SftpRaw.LStatSupported && remote.StartsWith('/') ? TryLStatAttributes(c, remote) : TryGetAttributes(c, remote), ct);
                 if (old is { IsSymbolicLink: true })
-                    throw new IOException(L.F("업로드 대상이 심볼릭 링크로 바뀌어 중단했습니다: {0}", remote));
+                    throw new IOException(L.F("업로드 대상이 심볼릭 링크로 바뀌어 중단했습니다: {0}", FormatRemoteDisplay(remote)));
                 ThrowIfNonUploadableTarget(old, remote, rawReplace);
                 if (old == null)
-                    throw (Exception?)existsEx ?? new IOException(remote);
+                    throw (Exception?)existsEx ?? new IOException(FormatRemoteDisplay(remote));
             }
             else
             {
@@ -161,7 +161,7 @@ public partial class SftpPanel
         // GetAttributes 는 경로를 REALPATH 로 풀어 링크 대상의 속성을 돌려주므로, 여기서 링크로 보이는 것은 대상이 없는(끊긴) 링크뿐이다.
         // 살아 있는 링크는 아래 바꿔치기에서 RenameFile 도 경로를 풀어 대상 파일을 교체하므로 링크는 그대로 남는다
         if (old.IsSymbolicLink)
-            throw new IOException(L.F("업로드 대상이 끊긴 심볼릭 링크라 중단했습니다: {0}", remote));
+            throw new IOException(L.F("업로드 대상이 끊긴 심볼릭 링크라 중단했습니다: {0}", FormatRemoteDisplay(remote)));
         // 이 연결의 서버가 바꿔치기(posix-rename)를 못 한다고 이미 확인됐으면 임시 파일에 올렸다가 다시 올리는 2배 전송을 하지 않고 바로 덮어쓴다
         if (IsSwapReplaceUnsupported(c))
         {
@@ -381,8 +381,8 @@ public partial class SftpPanel
         if (!IsNonUploadableTarget(attr)) return;
         if (rawReplace) throw new McpToolException(McpSftpRules.LinkChangedMessage(remote));
         throw new IOException(attr!.IsDirectory
-            ? L.F("업로드 대상이 폴더여서 중단했습니다: {0}", remote)
-            : L.F("장치·FIFO·소켓 같은 특수 파일은 열 수 없습니다: {0}", remote));
+            ? L.F("업로드 대상이 폴더여서 중단했습니다: {0}", FormatRemoteDisplay(remote))
+            : L.F("장치·FIFO·소켓 같은 특수 파일은 열 수 없습니다: {0}", FormatRemoteDisplay(remote)));
     }
 
     internal static bool IsBrokenSymlinkOnFollow(bool refuseLink, SftpFileAttributes? statAttr) =>
@@ -393,15 +393,15 @@ public partial class SftpPanel
         ct.ThrowIfCancellationRequested();
         var now = await Task.Run(() => refuseLink && SftpRaw.LStatSupported && remote.StartsWith('/') ? TryLStatAttributes(c, remote) : TryGetAttributes(c, remote), ct);
         if (refuseLink && now is { IsSymbolicLink: true })
-            throw rawReplace ? new McpToolException(McpSftpRules.LinkChangedMessage(remote)) : new IOException(L.F("업로드 대상이 심볼릭 링크로 바뀌어 중단했습니다: {0}", remote));
+            throw rawReplace ? new McpToolException(McpSftpRules.LinkChangedMessage(remote)) : new IOException(L.F("업로드 대상이 심볼릭 링크로 바뀌어 중단했습니다: {0}", FormatRemoteDisplay(remote)));
         if (!refuseLink && now == null && SftpRaw.LStatSupported && remote.StartsWith('/'))
         {
             var lstat = await Task.Run(() => TryLStatAttributes(c, remote), ct);
             if (lstat is { IsSymbolicLink: true })
-                throw new IOException(L.F("업로드 대상이 끊긴 심볼릭 링크라 중단했습니다: {0}", remote));
+                throw new IOException(L.F("업로드 대상이 끊긴 심볼릭 링크라 중단했습니다: {0}", FormatRemoteDisplay(remote)));
         }
         if (IsBrokenSymlinkOnFollow(refuseLink, now))
-            throw new IOException(L.F("업로드 대상이 끊긴 심볼릭 링크라 중단했습니다: {0}", remote));
+            throw new IOException(L.F("업로드 대상이 끊긴 심볼릭 링크라 중단했습니다: {0}", FormatRemoteDisplay(remote)));
         ThrowIfNonUploadableTarget(now, remote, rawReplace);
     }
 

@@ -123,8 +123,15 @@ public static partial class AnsibleInventoryImport
             }
             else
             {
-                if (new FileInfo(file).Length > MaxVarsFileBytes) { inv.Warn(L.F("변수 파일이 너무 커서 건너뛰었습니다: {0}", name)); return false; }
-                text = ImportText.ReadFile(file);
+                try
+                {
+                    text = ImportText.Decode(ImportText.ReadCappedBytes(file, MaxVarsFileBytes, blockUncTarget: true, out _));
+                }
+                catch (InvalidDataException)
+                {
+                    inv.Warn(L.F("변수 파일이 너무 커서 건너뛰었습니다: {0}", name));
+                    return false;
+                }
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)

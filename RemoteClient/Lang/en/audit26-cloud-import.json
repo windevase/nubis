@@ -1,0 +1,4 @@
+{
+  "파일이 너무 큽니다 ({0:N0} 바이트). 최대 {1:N0} 바이트 이하만 읽을 수 있습니다.": "File is too large ({0:N0} bytes). Maximum allowed size is {1:N0} bytes.",
+  "파일이 너무 큽니다 (최대 {0:N0} 바이트 이하만 읽을 수 있습니다).": "File is too large (maximum allowed size is {0:N0} bytes)."
+}

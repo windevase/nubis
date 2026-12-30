@@ -161,6 +161,10 @@ public partial class SftpPanel
         return "/" + string.Join("/", parts);
     }
 
+    /// <summary>원격 파일 이름·경로를 화면·확인 창에 안전하게 표시 (제어 문자·양방향 문자·줄 구분자 이스케이프)</summary>
+    internal static string FormatRemoteDisplay(string s) =>
+        ApprovalDialog.ShowSeparators(McpHelpers.VisibleControlChars(s, showTabs: true)).Replace("\n", "\\n");
+
     /// <summary>새 폴더·이름 바꾸기에 쓸 수 있는 이름인가 — 안 되면 사용자에게 보일 사유, 되면 null</summary>
     public static string? ValidateRemoteName(string name)
     {
@@ -168,6 +172,7 @@ public partial class SftpPanel
         if (name is "." or "..") return L.T("'.' 과 '..' 은 이름으로 쓸 수 없습니다.");
         // "/" 는 다른 폴더로 옮기는 경로가 되고, 제어 문자(줄바꿈 등)는 거의 항상 잘못 붙여 넣은 것이다
         if (name.Any(ch => ch == '/' || ch < 32 || ch == 127)) return L.T("이름에 '/' 나 제어 문자는 쓸 수 없습니다.");
+        if (McpHelpers.HasInvisibleChars(name)) return L.T("이름에 보이지 않는 제어 문자·양방향 문자는 쓸 수 없습니다.");
         return null;
     }
 

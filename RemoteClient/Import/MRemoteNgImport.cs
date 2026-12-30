@@ -32,13 +32,23 @@ public static class MRemoteNgImport
         return Load(() => XmlReader.Create(reader, SecureSettings()));
     }
 
+    /// <summary>mRemoteNG 연결 파일 최대 크기 (바이트)</summary>
+    public const long MaxFileBytes = 32L * 1024 * 1024;
+
     /// <summary>파일을 읽는다 (XML 선언의 인코딩을 따르도록 스트림으로 연다). 읽기 실패면 빈 결과 + 경고</summary>
     public static ImportResult ParseFile(string path)
     {
         try
         {
-            using var stream = File.OpenRead(path);
-            return ParseStream(stream);
+            var bytes = ImportText.ReadCappedBytes(path, MaxFileBytes, blockUncTarget: true, out _);
+            using var ms = new MemoryStream(bytes, writable: false);
+            return ParseStream(ms);
+        }
+        catch (InvalidDataException ex)
+        {
+            var r = ImportResult.Empty();
+            r.Warnings.Add(L.F("파일을 읽을 수 없습니다: {0}", ex.Message));
+            return r;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
         {

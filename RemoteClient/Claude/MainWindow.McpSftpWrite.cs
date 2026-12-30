@@ -158,6 +158,7 @@ public partial class MainWindow
         RequireRawSftp();
         var ct = McpRequest.Token;
         var targets = new[] { t.Label };
+        var auditTargets = new[] { t.AuditLabel };
         var c = await Task.Run(() => { ct.ThrowIfCancellationRequested(); return OpenSftpClient(t); }, ct);
         try
         {
@@ -166,28 +167,34 @@ public partial class MainWindow
             // sudo 탭은 승인 전에 root 전용 경로의 있음·종류·수정 시각을 알려 주지 않는다 — 실패 사유를 하나로 뭉치고 정확한 사유는 감사 로그에만
             catch (Exception ex) when (t.Elevated && !ct.IsCancellationRequested)
             {
-                AuditLog.Write(tool, targets, "승인 전 확인 실패 (sudo 탭)", ex.Message);
+                AuditLog.Write(tool, auditTargets, "승인 전 확인 실패 (sudo 탭)", ex.Message);
                 throw new McpToolException(McpSftpRules.PreApprovalFailure(true, ex.Message));
             }
             var (info, what, note) = inspected;
             var ok = await OnUiAsync(() => AskApprovalAsync(tool, title, description + note + t.Note, targets, what));
-            AuditLog.Write(tool, targets, what, ok ? "승인" : "거부");
+            AuditLog.Write(tool, auditTargets, what, ok ? "승인" : "거부");
             if (!ok) throw new McpToolException("사용자가 거부했습니다.");
+            try { t.VerifyUnchanged(); }
+            catch (Exception ex)
+            {
+                AuditLog.Write(tool, auditTargets, what, "승인 후 취소 (대기 중 호스트·계정 상태 바뀜)");
+                throw new McpToolException(ex.Message);
+            }
             try
             {
                 // 승인 뒤에는 시작 자체는 취소로 막지 않는다 — act 안에서 항목마다 취소를 보고 멈춘다 (실패·취소도 아래에서 기록)
                 var (result, audit) = await Task.Run(() => MapSftpErrors(() => act(c, ct, info), ct, progress), CancellationToken.None);
-                AuditLog.Write(tool, targets, what, $"완료: {audit}");
+                AuditLog.Write(tool, auditTargets, what, $"완료: {audit}");
                 return result;
             }
             catch (McpToolException ex)
             {
-                AuditLog.Write(tool, targets, what, $"실패: {ex.Message}");
+                AuditLog.Write(tool, auditTargets, what, $"실패: {ex.Message}");
                 throw;
             }
             catch (Exception ex)
             {
-                AuditLog.Write(tool, targets, what, $"실패: {ex.Message}");
+                AuditLog.Write(tool, auditTargets, what, $"실패: {ex.Message}");
                 throw new McpToolException($"실패: {ex.Message}" + (progress?.Invoke() is { Length: > 0 } p ? $" ({p})" : ""));
             }
         }

@@ -150,7 +150,7 @@ public static partial class ReadOnlyCommands
         ["head"] = new() { ShortValue = "nc", LongValue = S("lines bytes"), LongFlag = S("quiet silent verbose zero-terminated") },
         ["tail"] = new()
         {
-            ShortValue = "ncs", LongValue = S("lines bytes sleep-interval pid max-unchanged-stats"),
+            ShortValue = "ncsb", LongValue = S("lines bytes sleep-interval pid max-unchanged-stats"),
             LongFlag = S("follow retry quiet silent verbose zero-terminated"),
         },
         ["zcat"] = new() { ShortRecursive = "r", LongRecursive = S("recursive"), ShortValue = "S", LongValue = S("suffix"), LongFlag = S("force quiet verbose decompress stdout") },
@@ -323,9 +323,8 @@ public static partial class ReadOnlyCommands
                     case LongKind.Flag: break;
                     case LongKind.Ambiguous: paths.Add(AmbiguousOptionMarker); break;
                     default:
-                        if (val != null) paths.Add(val);
-                        else if (sp.FirstIsPattern) paths.Add(AmbiguousOptionMarker);
-                        break;   // 모르는 옵션의 값은 경로일 수 있다 (FirstIsPattern 명령은 공백 구분 모르는 긴 옵션도 거부)
+                        paths.Add(AmbiguousOptionMarker);
+                        break;   // 모르는 옵션은 값을 소비하는지·부작용이 있는지 알 수 없다 (fail-closed)
                 }
                 continue;
             }

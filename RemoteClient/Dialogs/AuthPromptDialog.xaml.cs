@@ -19,15 +19,16 @@ public partial class AuthPromptDialog : Window
         Loaded += (_, _) => Dialog.ClampToWorkArea(this);
         TitleText.Text = ApprovalDialog.ShowSeparators(McpHelpers.VisibleControlChars(req.Title)).Replace("\n", "\\n");
         TargetText.Text = ApprovalDialog.ShowSeparators(McpHelpers.VisibleControlChars(target)).Replace("\n", "\\n");
-        InstructionText.Text = req.Instruction;
+        InstructionText.Text = ApprovalDialog.ShowSeparators(McpHelpers.VisibleControlChars(req.Instruction));
         InstructionScroll.Visibility = string.IsNullOrWhiteSpace(req.Instruction) ? Visibility.Collapsed : Visibility.Visible;
 
         foreach (var f in req.Fields)
         {
-            FieldsPanel.Children.Add(new TextBlock { Text = f.Label, Style = (Style)FindResource("FieldLabel"), TextWrapping = TextWrapping.Wrap });
+            var label = ApprovalDialog.ShowSeparators(McpHelpers.VisibleControlChars(f.Label)).Replace("\n", "\\n");
+            FieldsPanel.Children.Add(new TextBlock { Text = label, Style = (Style)FindResource("FieldLabel"), TextWrapping = TextWrapping.Wrap });
             Control input = f.Secret ? new PasswordBox() : new TextBox();
             // 화면 낭독기가 칸마다 서버의 질문 문구를 읽게 (위 TextBlock 은 칸과 연결되어 있지 않다)
-            System.Windows.Automation.AutomationProperties.SetName(input, f.Label);
+            System.Windows.Automation.AutomationProperties.SetName(input, label);
             _inputs.Add(input);
             FieldsPanel.Children.Add(input);
 

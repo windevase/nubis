@@ -89,6 +89,9 @@ public static partial class ReadOnlyCommands
                 { reason = $"따옴표 밖 와일드카드 (펼쳐진 파일명이 옵션이 될 수 있음): {seg}"; return false; }
                 if (!ShArgsOk(cmd, args)) { reason = $"쓰기 가능한 옵션/하위 명령: {seg}"; return false; }
                 if (cmd is "zgrep" or "zegrep" or "zfgrep" && !ShZgrepArgsOk(args)) { reason = $"zgrep 에서 공백으로 분리된 미지원 옵션: {seg}"; return false; }
+                // 표준 입력 전용 필터(wc · numfmt · cksum)의 모르는/모호한 옵션은 파이프 뒤에서도 거부 (fail-closed)
+                if (ShStdinOnlySpecs.TryGetValue(cmd, out var stdinSpec) && ShReadOperands(stdinSpec, args, out _).Contains(AmbiguousOptionMarker))
+                { reason = $"허용되지 않는 옵션: {seg}"; return false; }
                 // 파이프의 첫 구간에서 파일 인자 없는 필터 명령(cat · grep x · wc -l …)은 표준 입력을 기다리며 끝나지 않는다
                 if (sep != "|" && ShWaitsStdin(cmd, args)) { reason = $"표준 입력을 기다림 (파일 인자 없음): {seg}"; return false; }
                 if (sep != "&&") chainCwd = null;

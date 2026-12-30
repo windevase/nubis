@@ -1,0 +1,7 @@
+{
+  "OpenSSH known_hosts 를 읽을 수 없습니다": "Cannot read OpenSSH known_hosts",
+  "OpenSSH(known_hosts) 파일을 읽을 수 없어(잠금 또는 링크/리파스 포인트) 폐기(@revoked)된 키와 이전에 저장한 키를 확인할 수 없습니다.\n그래도 이 키를 신뢰하고 접속할까요?": "Could not read the OpenSSH (known_hosts) file (locked or a link/reparse point), so revoked (@revoked) and previously saved keys could not be verified.\nTrust this key and connect anyway?",
+  "... ({0}자 생략됨)": "... ({0} chars omitted)",
+  "붙여넣을 텍스트에 보이지 않는 문자·양방향 제어 문자·특수 줄 구분자가 포함되어 있습니다 (\\u{...} 로 표시됨).\n그대로 붙여넣을까요?": "The text to paste contains invisible characters, bidirectional control characters, or special line separators (shown as \\u{...}).\nPaste it anyway?",
+  "보이지 않는 문자가 포함된 붙여넣기": "Paste contains invisible characters"
+}

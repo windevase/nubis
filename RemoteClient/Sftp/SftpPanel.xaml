@@ -232,7 +232,7 @@
                             </Grid.ColumnDefinitions>
                             <TextBlock Text="{Binding Glyph, Mode=OneTime}" FontFamily="{StaticResource IconFont}" FontSize="14"
                                        Foreground="{Binding GlyphBrush, Mode=OneTime}" VerticalAlignment="Center"/>
-                            <TextBlock Grid.Column="1" Text="{Binding Name, Mode=OneTime}" Foreground="{Binding NameBrush, Mode=OneTime}"
+                            <TextBlock Grid.Column="1" Text="{Binding DisplayName, Mode=OneTime}" Foreground="{Binding NameBrush, Mode=OneTime}"
                                        TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Margin="2,0,0,0"/>
                             <TextBlock Grid.Column="2" Text="{Binding SizeText, Mode=OneTime}" Foreground="{StaticResource TextSecondary}" FontSize="12"
                                        HorizontalAlignment="Right" VerticalAlignment="Center"/>

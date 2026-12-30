@@ -609,6 +609,182 @@ public static class McpHelpers
     }
 
     /// <summary>
+    /// 로컬 호스트 이름 비교: NetBIOS 이름(최대 15자)과 DNS 호스트 이름(16자 이상 가능) 모두에 대해
+    /// 대소문자 무시 정확 일치 또는 "이름." 접두 일치를 확인한다.
+    /// </summary>
+    internal static bool IsLocalHostName(string host, string? netbiosName, string? dnsHostName)
+    {
+        if (string.IsNullOrWhiteSpace(host)) return false;
+        var cand = host.Trim().TrimEnd('.').ToLowerInvariant();
+        if (cand.Length == 0) return false;
+        static bool Matches(string candidate, string? localName)
+        {
+            if (string.IsNullOrWhiteSpace(localName)) return false;
+            var name = localName.Trim().TrimEnd('.').ToLowerInvariant();
+            return name.Length > 0 && (candidate == name || candidate.StartsWith(name + ".", StringComparison.Ordinal));
+        }
+        return Matches(cand, netbiosName) || Matches(cand, dnsHostName);
+    }
+
+    private static string? TryGetDnsHostName()
+    {
+        try { return System.Net.Dns.GetHostName(); }
+        catch { return null; }
+    }
+
+    /// <summary>
+    /// 승인 창에 표시한 실행 대상·인증 설정을 SHA-256 스냅샷으로 고정한다.
+    /// 승인 대기 중 호스트 삭제·중지·주소/포트/점프/Vault/자격 증명 변경을 감지하며, 평문 비밀값은 보관하지 않는다.
+    /// </summary>
+    internal static string HostExecutionStamp(
+        HostEntry saved,
+        HostEntry resolved,
+        CloudProfile? profile,
+        Func<Guid, HostEntry?>? findHost = null,
+        Func<Guid, CloudProfile?>? findProfile = null)
+    {
+        var visited = new System.Collections.Generic.HashSet<Guid>();
+        using var hasher = System.Security.Cryptography.IncrementalHash.CreateHash(System.Security.Cryptography.HashAlgorithmName.SHA256);
+        WriteHostExecutionStamp(hasher, saved, resolved, profile, findHost, findProfile, visited);
+        return Convert.ToHexString(hasher.GetHashAndReset());
+    }
+
+    private static void AppendStampField(System.Security.Cryptography.IncrementalHash hasher, string? value)
+    {
+        if (value == null)
+        {
+            Span<byte> sentinel = stackalloc byte[4];
+            System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(sentinel, -1);
+            hasher.AppendData(sentinel);
+            return;
+        }
+        var bytes = System.Text.Encoding.UTF8.GetBytes(value);
+        Span<byte> len = stackalloc byte[4];
+        System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(len, bytes.Length);
+        hasher.AppendData(len);
+        hasher.AppendData(bytes);
+    }
+
+    private static void AppendStampSecretHash(System.Security.Cryptography.IncrementalHash hasher, string? value)
+    {
+        if (string.IsNullOrEmpty(value))
+        {
+            AppendStampField(hasher, value == null ? null : "");
+            return;
+        }
+        var digest = System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(value));
+        AppendStampField(hasher, Convert.ToHexString(digest));
+    }
+
+    private static void WriteHostExecutionStamp(
+        System.Security.Cryptography.IncrementalHash hasher,
+        HostEntry saved,
+        HostEntry resolved,
+        CloudProfile? profile,
+        Func<Guid, HostEntry?>? findHost,
+        Func<Guid, CloudProfile?>? findProfile,
+        System.Collections.Generic.HashSet<Guid> visited)
+    {
+        if (!visited.Add(saved.Id))
+        {
+            AppendStampField(hasher, "CYCLE");
+            AppendStampField(hasher, saved.Id.ToString("N"));
+            return;
+        }
+
+        AppendStampField(hasher, saved.Id.ToString("N"));
+        AppendStampField(hasher, saved.Protocol.ToString());
+        AppendStampField(hasher, saved.IsStopped ? "1" : "0");
+        AppendStampField(hasher, saved.CloudState);
+        AppendStampField(hasher, saved.Address);
+        AppendStampField(hasher, saved.PrivateIp);
+        AppendStampField(hasher, saved.PublicIp);
+        AppendStampField(hasher, saved.UsePublicIp ? "1" : "0");
+        AppendStampField(hasher, resolved.Address);
+        AppendStampField(hasher, resolved.PrivateIp);
+        AppendStampField(hasher, resolved.PublicIp);
+        AppendStampField(hasher, resolved.UsePublicIp ? "1" : "0");
+        AppendStampField(hasher, resolved.OriginalAddress);
+        AppendStampField(hasher, string.Join("\0", SshExec.AddressOrder(resolved)));
+        AppendStampField(hasher, resolved.Port.ToString(CultureInfo.InvariantCulture));
+        AppendStampField(hasher, saved.JumpHostId?.ToString("N"));
+        AppendStampField(hasher, saved.IsMissingJump || resolved.IsMissingJump ? "1" : "0");
+        AppendStampField(hasher, saved.CloudProfileId?.ToString("N"));
+
+        var (vaultId, vaultSource) = saved.ResolveVault(profile);
+        AppendStampField(hasher, vaultId?.ToString("N"));
+        AppendStampField(hasher, vaultSource);
+
+        AppendStampField(hasher, resolved.Username);
+        AppendStampSecretHash(hasher, resolved.ProtectedPassword);
+        AppendStampField(hasher, resolved.KeyPath);
+        AppendStampSecretHash(hasher, resolved.KeyMaterial);
+        AppendStampSecretHash(hasher, resolved.KeyPassphrase);
+        AppendStampField(hasher, resolved.RdpGateway);
+        AppendStampField(hasher, resolved.RdpDisableNla ? "1" : "0");
+        AppendStampField(hasher, resolved.SshBannerOs);
+        AppendStampField(hasher, resolved.Os);
+
+        if (saved.JumpHostId is { } jumpId)
+        {
+            var jumpSaved = findHost?.Invoke(jumpId);
+            if (jumpSaved != null)
+            {
+                var jumpProfile = jumpSaved.CloudProfileId is { } jpid ? findProfile?.Invoke(jpid) : null;
+                HostEntry jumpResolved;
+                try { jumpResolved = jumpSaved.ForConnection(jumpProfile); }
+                catch { jumpResolved = jumpSaved; }
+                AppendStampField(hasher, "JUMP_SAVED");
+                WriteHostExecutionStamp(hasher, jumpSaved, jumpResolved, jumpProfile, findHost, findProfile, visited);
+            }
+            else if (resolved.Jump != null)
+            {
+                AppendStampField(hasher, "JUMP_RESOLVED");
+                WriteHostExecutionStamp(hasher, resolved.Jump, resolved.Jump, null, null, null, visited);
+            }
+            else
+            {
+                AppendStampField(hasher, "JUMP_MISSING");
+            }
+        }
+        else
+        {
+            AppendStampField(hasher, "NO_JUMP");
+        }
+    }
+
+    internal sealed record SharedSessionSnapshot(object Client, long Generation, string User);
+
+    /// <summary>
+    /// run_command 승인 대기 뒤 호스트·계정·공유 세션 상태가 바뀌었는지 확인한다. 바뀌었으면 사유 문자열, 같으면 null.
+    /// </summary>
+    internal static string? RunCommandStaleReason(
+        System.Collections.Generic.IReadOnlyDictionary<Guid, string> expectedHostStamps,
+        Func<Guid, string?> currentHostStamp,
+        System.Collections.Generic.IReadOnlyDictionary<Guid, SharedSessionSnapshot> expectedShared,
+        Func<Guid, SharedSessionSnapshot?> currentShared)
+    {
+        foreach (var (id, expectedStamp) in expectedHostStamps)
+        {
+            var curStamp = currentHostStamp(id);
+            if (curStamp == null)
+                return "호스트가 삭제되었거나 중지되었습니다.";
+            if (!string.Equals(expectedStamp, curStamp, StringComparison.Ordinal))
+                return "호스트 주소·포트·점프 호스트·계정 또는 Vault 설정이 바뀌었습니다.";
+        }
+        foreach (var (id, exp) in expectedShared)
+        {
+            var cur = currentShared(id);
+            if (cur == null) continue; // 끊긴 탭은 SshExec.RunShared 가 같은 계정일 때만 검증된 스탬프의 새 접속으로 대체
+            if (!ReferenceEquals(exp.Client, cur.Client)
+                || exp.Generation != cur.Generation
+                || !string.Equals(exp.User, cur.User, StringComparison.Ordinal))
+                return "열린 터미널 탭의 연결이나 로그인 계정이 바뀌었습니다.";
+        }
+        return null;
+    }
+
+    /// <summary>
     /// UNC 경로(\\host\share\...)가 이 PC 를 가리키거나(localhost·127.x·::1·이 PC 이름·이 PC 의 IP) 관리 공유(c$, admin$ 등 '$' 로 끝남)인가.
     /// 이런 경로는 로컬 파일을 다른 이름으로 가리켜 데이터 폴더·~/.ssh 차단을 돌아갈 수 있다. UNC 가 아니면 false
     /// </summary>
@@ -637,8 +813,7 @@ public static class McpHelpers
             ipCandidate = lit.Replace('-', ':');
         }
         if (host is "localhost" or "." or "?" or "::1" or "0.0.0.0" || host.StartsWith("127.") || host.EndsWith(".localhost")) return true;
-        var machine = Environment.MachineName.ToLowerInvariant();
-        if (host == machine || host.StartsWith(machine + ".")) return true;
+        if (IsLocalHostName(host, Environment.MachineName, TryGetDnsHostName())) return true;
         try
         {
             // 이 PC 의 IP 로 가리키는 경우 (DNS 조회 없이 로컬 인터페이스 주소만 비교)
@@ -833,13 +1008,16 @@ public static class McpHelpers
 
                 string? target;
                 bool isRelative;
-                using (var h = CreateFileW(cur, 0, FILE_SHARE_ALL, IntPtr.Zero, OPEN_EXISTING,
+                var extCur = ToExtendedPathForWin32(cur);
+                using (var h = CreateFileW(extCur, 0, FILE_SHARE_ALL, IntPtr.Zero, OPEN_EXISTING,
                     FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, IntPtr.Zero))
                 {
                     if (h.IsInvalid)
                     {
                         var err = System.Runtime.InteropServices.Marshal.GetLastWin32Error();
-                        if (err is 2 /* ERROR_FILE_NOT_FOUND */ or 3 /* ERROR_PATH_NOT_FOUND */) break;
+                        if (err is 2 /* ERROR_FILE_NOT_FOUND */ or 3 /* ERROR_PATH_NOT_FOUND */
+                            && !File.Exists(extCur) && !Directory.Exists(extCur))
+                            break;
                         return false;
                     }
                     var buf = new byte[MAXIMUM_REPARSE_DATA_BUFFER_SIZE];
@@ -1016,7 +1194,8 @@ public static class McpHelpers
     {
         try
         {
-            using var h = CreateFileW(fullPath, 0, 7 /* 읽기·쓰기·삭제 공유 */, IntPtr.Zero, 3 /* OPEN_EXISTING */,
+            var win32Path = ToExtendedPathForWin32(IsDevicePathPrefix(fullPath) ? fullPath : Path.GetFullPath(fullPath));
+            using var h = CreateFileW(win32Path, 0, 7 /* 읽기·쓰기·삭제 공유 */, IntPtr.Zero, 3 /* OPEN_EXISTING */,
                 0x02000000 /* FILE_FLAG_BACKUP_SEMANTICS (폴더도 열기) */, IntPtr.Zero);
             if (h.IsInvalid) return fullPath;
             return FinalPathOfHandle(h) ?? fullPath;
@@ -1093,6 +1272,71 @@ public static class McpHelpers
     }
 
     /// <summary>
+    /// fullPath 의 드라이브 루트 아래 모든 상위 디렉터리부터 리프까지 각 세그먼트를 열어
+    /// 심볼릭 링크·정션·마운트 포인트가 있는지 검사한다. OneDrive(IO_REPARSE_TAG_CLOUD) 등
+    /// 비링크 리파스 태그는 허용한다.
+    /// 반환값: true = 안전한 일반 경로(또는 requireExistingLeaf==false 이며 존재하지 않는 리프/상위),
+    ///         false = 링크/정션/마운트 포인트이거나 접근 실패(fail-closed).
+    /// </summary>
+    internal static bool VerifyNoLinkSegments(string fullPath, bool requireExistingLeaf)
+    {
+        if (string.IsNullOrWhiteSpace(fullPath) || IsDevicePathPrefix(fullPath) || McpImport.IsUncLike(fullPath))
+            return false;
+        string norm;
+        try { norm = Path.GetFullPath(fullPath); }
+        catch { return false; }
+        string? root;
+        try { root = Path.GetPathRoot(norm); }
+        catch { return false; }
+        if (string.IsNullOrEmpty(root)) return false;
+
+        var rootTrimmed = Path.TrimEndingDirectorySeparator(root);
+        var cur = Path.TrimEndingDirectorySeparator(norm);
+        if (string.Equals(cur, rootTrimmed, StringComparison.OrdinalIgnoreCase))
+            return true;
+
+        var segments = new System.Collections.Generic.List<string>();
+        while (cur.Length > rootTrimmed.Length)
+        {
+            segments.Add(cur);
+            var parent = Path.GetDirectoryName(cur);
+            if (string.IsNullOrEmpty(parent)) break;
+            parent = Path.TrimEndingDirectorySeparator(parent);
+            if (string.Equals(parent, cur, StringComparison.OrdinalIgnoreCase)) break;
+            cur = parent;
+        }
+        segments.Reverse();
+
+        for (var i = 0; i < segments.Count; i++)
+        {
+            var seg = segments[i];
+            var isLeaf = i == segments.Count - 1;
+            var ext = ToExtendedPathForWin32(seg);
+            try
+            {
+                using var h = CreateFileW(ext, 0, FILE_SHARE_ALL, IntPtr.Zero, OPEN_EXISTING,
+                    FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, IntPtr.Zero);
+                if (h.IsInvalid)
+                {
+                    var err = System.Runtime.InteropServices.Marshal.GetLastWin32Error();
+                    if (err is 2 /* ERROR_FILE_NOT_FOUND */ or 3 /* ERROR_PATH_NOT_FOUND */)
+                        return !requireExistingLeaf;
+                    return false;
+                }
+                if (IsLinkHandle(h, out var isDir))
+                    return false;
+                if (!isLeaf && !isDir)
+                    return false;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /// <summary>
     /// 경로를 FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT 로 열어 링크(심볼릭 링크·정션·마운트 포인트)가 아님을 확인하고 최종 경로를 돌려준다.
     /// </summary>
     internal static bool TryOpenNonLinkPath(string fullPath, bool requireDirectory, out string? finalPath, out bool isLink)
@@ -1145,7 +1389,8 @@ public static class McpHelpers
     public static FileStream OpenUploadFile(string path, string dataDir, string? rootDir)
     {
         if (BlockedUploadReason(path, dataDir, rootDir) is { } pre) throw new InvalidOperationException(pre);
-        var h = CreateFileW(path, 0x80000000 /* GENERIC_READ */, 1 /* FILE_SHARE_READ */, IntPtr.Zero, 3 /* OPEN_EXISTING */,
+        var full = IsDevicePathPrefix(path) ? path : Path.GetFullPath(path);
+        var h = CreateFileW(ToExtendedPathForWin32(full), 0x80000000 /* GENERIC_READ */, 1 /* FILE_SHARE_READ */, IntPtr.Zero, 3 /* OPEN_EXISTING */,
             0x08000000 /* FILE_FLAG_SEQUENTIAL_SCAN */, IntPtr.Zero);
         if (h.IsInvalid)
         {
@@ -1180,7 +1425,8 @@ public static class McpHelpers
     /// </summary>
     internal static FileStream OpenReadNoHardLinks(string path)
     {
-        var h = CreateFileW(path, 0x80000000 /* GENERIC_READ */, 1 /* FILE_SHARE_READ */, IntPtr.Zero, 3 /* OPEN_EXISTING */,
+        var full = IsDevicePathPrefix(path) ? path : Path.GetFullPath(path);
+        var h = CreateFileW(ToExtendedPathForWin32(full), 0x80000000 /* GENERIC_READ */, 1 /* FILE_SHARE_READ */, IntPtr.Zero, 3 /* OPEN_EXISTING */,
             0x08000000 /* FILE_FLAG_SEQUENTIAL_SCAN */, IntPtr.Zero);
         if (h.IsInvalid)
         {

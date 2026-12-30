@@ -85,35 +85,60 @@ public static class SshConfigImport
     /// <summary>설정 파일을 읽는다. Include 의 상대 경로는 이 파일이 있는 폴더(보통 ~/.ssh) 기준</summary>
     public static ImportResult ParseFile(string path)
     {
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            var r = ImportResult.Empty();
+            r.Warnings.Add(L.F("파일을 찾을 수 없습니다: {0}", path));
+            return r;
+        }
+        var trimmed = path.Trim();
+        if (McpHelpers.IsDevicePathPrefix(trimmed))
+        {
+            var r = ImportResult.Empty();
+            r.Warnings.Add(L.F("파일을 읽을 수 없습니다: {0} ({1})", trimmed, L.T("네트워크·장치 경로는 따라 읽지 않습니다.")));
+            return r;
+        }
         string full;
-        try { full = Path.GetFullPath(path); }
+        try { full = Path.GetFullPath(trimmed); }
         catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
         {
             var r = ImportResult.Empty();
             r.Warnings.Add(L.F("파일을 찾을 수 없습니다: {0}", path));
             return r;
         }
+        if (McpHelpers.IsDevicePathPrefix(full))
+        {
+            var r = ImportResult.Empty();
+            r.Warnings.Add(L.F("파일을 읽을 수 없습니다: {0} ({1})", full, L.T("네트워크·장치 경로는 따라 읽지 않습니다.")));
+            return r;
+        }
 
         var baseDir = Path.GetDirectoryName(full) ?? SshDir;
         var st = new State(baseDir) { BlockPath = WithNetworkBlock(null, baseDir) };
-        if (!File.Exists(full))
+        string text;
+        try
+        {
+            text = ImportText.Decode(ImportText.ReadCappedBytes(full, MaxConfigFileBytes, blockUncTarget: true, out _));
+        }
+        catch (InvalidDataException)
+        {
+            st.Warnings.Add(L.F("설정 파일이 너무 커서 건너뛰었습니다 (2MB 이하): {0}", full));
+            return Build(st);
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
         {
             st.Warnings.Add(L.F("파일을 찾을 수 없습니다: {0}", full));
             return Build(st);
         }
-        string text;
-        try
-        {
-            if (new FileInfo(full).Length > MaxConfigFileBytes)
-            {
-                st.Warnings.Add(L.F("설정 파일이 너무 커서 건너뛰었습니다 (2MB 이하): {0}", full));
-                return Build(st);
-            }
-            text = File.ReadAllText(full);
-        }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             st.Warnings.Add(L.F("파일을 읽을 수 없습니다: {0} ({1})", full, ex.Message));
+            return Build(st);
+        }
+        if (text.Length > MaxTotalChars)
+        {
+            st.TotalCharLimitWarned = true;
+            st.Warnings.Add(L.F("설정 전체 크기가 한도({0}자)를 넘어 나머지는 건너뛰었습니다.", MaxTotalChars));
             return Build(st);
         }
         st.TotalChars = text.Length;
@@ -421,12 +446,15 @@ public static class SshConfigImport
                 }
                 else
                 {
-                    if (new FileInfo(file).Length > MaxConfigFileBytes)
+                    try
+                    {
+                        text = ImportText.Decode(ImportText.ReadCappedBytes(file, MaxConfigFileBytes, blockUncTarget: true, out _));
+                    }
+                    catch (InvalidDataException)
                     {
                         st.Warnings.Add(L.F("Include 파일이 너무 커서 건너뛰었습니다 (2MB 이하): {0}", file));
                         continue;
                     }
-                    text = File.ReadAllText(file);
                 }
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)

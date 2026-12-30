@@ -169,10 +169,11 @@ public partial class MainWindow
     }
 
     /// <summary>
-    /// SFTP 대상: 호스트 + 여는 방법. Label 은 승인 창·감사 로그의 대상 줄(번역할 말 없음), Note 는 승인 창 설명에 붙일 안내(번역됨),
+    /// SFTP 대상: 호스트 + 여는 방법. Label 은 승인 창의 대상 줄, AuditLabel 은 감사 로그용 한국어 대상 줄(번역 없음),
+    /// Note 는 승인 창 설명에 붙일 안내(번역됨), VerifyUnchanged 는 승인 대기 중 호스트·계정·세션 상태가 바뀌지 않았는지 재확인,
     /// Open 은 백그라운드 스레드에서 연결을 연다 (새 접속 또는 열린 SSH 탭의 연결 — OperationTimeout 은 Connect 전에 정해짐)
     /// </summary>
-    private sealed record SftpTarget(HostEntry Host, string Label, string Note, bool Elevated, Func<Renci.SshNet.SftpClient> Open);
+    private sealed record SftpTarget(HostEntry Host, string Label, string AuditLabel, string Note, bool Elevated, Action VerifyUnchanged, Func<Renci.SshNet.SftpClient> Open);
 
     /// <summary>
     /// SFTP 대상 (SSH 만, 중지 서버 제외). session_id 가 있으면 그 SSH 탭의 로그인된 연결 위에 SFTP 채널을 연다
@@ -191,8 +192,41 @@ public partial class MainWindow
                 if (spec.Trim().Length == 0) throw new McpToolException("host 또는 session_id 가 필요합니다.");
                 var h = ResolveOneHost(spec);
                 CheckSftpHost(h);
+                CloudProfile? FindProf(Guid? pid) => pid is { } id ? _profiles.FirstOrDefault(p => p.Id == id) : null;
+                HostEntry? FindHost(Guid id) => _hosts.FirstOrDefault(x => x.Id == id);
+                var prof = FindProf(h.CloudProfileId);
                 var conn = WithProfileDefaults(h);
-                return new SftpTarget(h, $"[SFTP]  {McpHelpers.VisibleControlChars(h.DisplayName)}  ({Addrs(h)})", "", false, () => SshExec.OpenSftp(conn));
+                var acct = McpHelpers.AccountLabel(conn.Username, h.CredentialSourceText(prof));
+                var auditAcct = McpHelpers.AccountLabel(conn.Username, McpHelpers.CredentialSourceForAudit(h, prof), translate: false);
+                var stampBefore = McpHelpers.HostExecutionStamp(h, conn, prof, FindHost, id => FindProf(id));
+                var targetLabel = $"[SFTP]  {McpHelpers.VisibleControlChars(h.DisplayName)}  ({Addrs(h)})  {acct}";
+                var auditTargetLabel = $"[SFTP]  {McpHelpers.VisibleControlChars(h.DisplayName)}  ({Addrs(h)})  {auditAcct}";
+                void VerifyUnchanged()
+                {
+                    var ok = Dispatcher.Invoke(() =>
+                    {
+                        var cur = FindHost(h.Id);
+                        if (cur == null || cur.IsStopped || cur.Protocol != Protocol.Ssh) return false;
+                        try
+                        {
+                            var curProf = FindProf(cur.CloudProfileId);
+                            var curConn = WithProfileDefaults(cur);
+                            var curStamp = McpHelpers.HostExecutionStamp(cur, curConn, curProf, FindHost, id => FindProf(id));
+                            return string.Equals(stampBefore, curStamp, StringComparison.Ordinal);
+                        }
+                        catch (VaultUnavailableException)
+                        {
+                            return false;
+                        }
+                    });
+                    if (!ok)
+                        throw new InvalidOperationException("승인을 기다리는 사이 호스트나 접속 계정 설정이 바뀌어 실행하지 않았습니다.");
+                }
+                return new SftpTarget(h, targetLabel, auditTargetLabel, "", false, VerifyUnchanged, () =>
+                {
+                    VerifyUnchanged();
+                    return SshExec.OpenSftp(conn);
+                });
             }
             var tab = _tabs.FirstOrDefault(t => t.Id == sid) ?? throw new McpToolException($"session {sid} 탭이 없습니다. list_sessions 로 확인하세요.");
             if (tab.View is not SshSessionView v || tab.Host is not { } th) throw new McpToolException($"session {sid} 는 SSH 탭이 아닙니다.");
@@ -211,12 +245,38 @@ public partial class MainWindow
                 : v.SnapshotHost();
             if (host.Protocol != Protocol.Ssh) throw new McpToolException($"session {sid} 는 SSH 탭이 아닙니다.");
             var access = v.McpSftpAccess() ?? throw new McpToolException($"session {sid} 탭이 연결된 상태가 아닙니다 (연결 중이거나 끊김).");
+            var capturedGen = v.ConnectionGeneration;
+            var capturedClient = v.SharedConnection?.Client;
+            var capturedUser = access.User;
+            var capturedRunAs = access.RunAs;
             var user = McpHelpers.VisibleControlChars(access.User);
             var runAs = access.RunAs is { } r ? McpHelpers.VisibleControlChars(r) : null;
             var label = $"[SFTP]  {McpHelpers.VisibleControlChars(host.DisplayName)}  ({ep.Address}:{ep.Port}, session {sid}: {user}{(runAs != null ? $" → sudo {runAs}" : "")})";
             var note = L.F("\n열린 터미널 탭(session {0})의 로그인된 연결을 씁니다 (다시 인증하지 않음, 계정 {1}).", sid, user) +
                        (runAs != null ? L.F("\n⚠ 이 탭의 SFTP 가 sudo 로 {0} 권한으로 열려 있어, 이 작업도 {0} 권한으로 실행됩니다.", runAs) : "");
-            return new SftpTarget(host, label, note, runAs != null, access.Open);
+            void VerifySessionUnchanged()
+            {
+                var ok = Dispatcher.Invoke(() =>
+                {
+                    if (!_tabs.Contains(tab) || !ReferenceEquals(tab.View, v) || tab.Status != SessionStatus.Connected)
+                        return false;
+                    var curConn = v.SharedConnection;
+                    var curRunAs = FindSftpPanels(v).FirstOrDefault()?.RunAs;
+                    return SshSessionView.CanOpenMcpSftp(
+                               closed: false,
+                               (int)capturedGen,
+                               (int)v.ConnectionGeneration,
+                               curConn != null && ReferenceEquals(curConn.Value.Client, capturedClient),
+                               capturedUser,
+                               curConn?.User,
+                               capturedRunAs,
+                               curRunAs)
+                           && MatchesCapturedSession(capturedGen, v.ConnectionGeneration, ep, v.ConnectedEndpoint);
+                });
+                if (!ok)
+                    throw new InvalidOperationException("승인을 기다리는 사이 탭의 연결이나 권한(sudo) 상태가 바뀌어 실행하지 않았습니다.");
+            }
+            return new SftpTarget(host, label, label, note, runAs != null, VerifySessionUnchanged, access.Open);
         });
     }
 
@@ -234,13 +294,14 @@ public partial class MainWindow
     private async Task<bool> ApproveRemoteRead(string tool, SftpTarget t, string what, bool sensitive = false)
     {
         var target = t.Label;
-        if (SettingsStore.Current.AutoApproveReadOnly && !sensitive && !t.Elevated) { AuditLog.Write(tool, new[] { target }, what, "자동 승인(읽기 전용)"); return false; }
+        var auditTarget = t.AuditLabel;
+        if (SettingsStore.Current.AutoApproveReadOnly && !sensitive && !t.Elevated) { AuditLog.Write(tool, new[] { auditTarget }, what, "자동 승인(읽기 전용)"); return false; }
         var ok = await OnUiAsync(() => AskApprovalAsync(tool, L.T("Claude 가 원격 파일 읽기를 요청합니다"),
             L.T("승인하면 서버에 SFTP 로 접속해 아래 내용을 읽어 Claude 에게 돌려줍니다 (서버는 바꾸지 않음).") +
             (sensitive ? L.T("\n⚠ 개인키·비밀번호 해시·환경 변수 파일처럼 비밀 정보가 들어 있을 수 있는 경로입니다. 읽은 내용은 Claude 에게 전달됩니다.") : "") +
             t.Note,
             new[] { target }, what));
-        AuditLog.Write(tool, new[] { target }, what, ok ? "승인" : "거부");
+        AuditLog.Write(tool, new[] { auditTarget }, what, ok ? "승인" : "거부");
         if (!ok) throw new McpToolException("사용자가 거부했습니다.");
         return true;
     }
@@ -349,7 +410,7 @@ public partial class MainWindow
         catch
         {
             if (!preApproved)
-                AuditLog.Write("sftp_list", new[] { t.Label }, what, "자동 승인(읽기 전용)·실패");
+                AuditLog.Write("sftp_list", new[] { t.AuditLabel }, what, "자동 승인(읽기 전용)·실패");
             throw;
         }
         var (dir, real, output) = result;
@@ -357,7 +418,7 @@ public partial class MainWindow
         if (output != null)
         {
             if (!preApproved)
-                AuditLog.Write("sftp_list", new[] { t.Label }, what, "자동 승인(읽기 전용)");
+                AuditLog.Write("sftp_list", new[] { t.AuditLabel }, what, "자동 승인(읽기 전용)");
             return output;
         }
 
@@ -448,7 +509,7 @@ public partial class MainWindow
         catch
         {
             if (!preApproved)
-                AuditLog.Write("sftp_read", new[] { t.Label }, what, "자동 승인(읽기 전용)·실패");
+                AuditLog.Write("sftp_read", new[] { t.AuditLabel }, what, "자동 승인(읽기 전용)·실패");
             throw;
         }
         var (real, output) = result;
@@ -456,7 +517,7 @@ public partial class MainWindow
         if (output != null)
         {
             if (!preApproved)
-                AuditLog.Write("sftp_read", new[] { t.Label }, what, "자동 승인(읽기 전용)");
+                AuditLog.Write("sftp_read", new[] { t.AuditLabel }, what, "자동 승인(읽기 전용)");
             return output;
         }
 

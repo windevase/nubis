@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
@@ -370,6 +371,7 @@ public partial class SftpPanel
     /// </summary>
     public static List<string> UniqueTargets(IEnumerable<(string Name, bool IsDir)> items, string dir, Func<string, bool>? exists = null)
     {
+        const int maxAttempts = 10_000;
         var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var result = new List<string>();
         foreach (var (name, isDir) in items)
@@ -378,8 +380,13 @@ public partial class SftpPanel
             var stem = isDir ? safe : Path.GetFileNameWithoutExtension(safe);
             var ext = isDir ? "" : Path.GetExtension(safe);
             var candidate = safe;
-            for (var i = 1; used.Contains(candidate) || (exists != null && exists(Path.Combine(dir, candidate))); i++)
+            var i = 0;
+            while (used.Contains(candidate) || (exists != null && exists(Path.Combine(dir, candidate))))
+            {
+                if (++i > maxAttempts)
+                    throw new IOException(L.T("겹치지 않는 다운로드 파일 이름을 만들지 못했습니다."));
                 candidate = $"{stem} ({i}){ext}";
+            }
             used.Add(candidate);
             result.Add(Path.Combine(dir, candidate));
         }
@@ -389,11 +396,19 @@ public partial class SftpPanel
     /// <summary>
     /// 원격 이름을 Windows 파일 이름으로: 경로 구분자·예약 문자(\ / : * ? " &lt; &gt; |)·제어 문자를 _ 로,
     /// "." / ".." 와 끝의 점·공백 제거, 예약 장치 이름(CON, NUL 등) 회피. 콜론은 NTFS 대체 스트림이 되는 것을 막기 위해 치환.
+    /// 보이지 않는 서식·양방향 제어 문자(RLO 등)도 _ 로 바꾼다 (이모지 시퀀스 안의 ZWJ 는 유지).
     /// </summary>
     public static string SafeLocalName(string name)
     {
         const int maxLen = 230;
-        var chars = name.Select(ch => ch < 32 || "\\/:*?\"<>|".Contains(ch) ? '_' : ch).ToArray();
+        var chars = new char[name.Length];
+        for (var i = 0; i < name.Length; i++)
+        {
+            var ch = name[i];
+            chars[i] = ch < 32 || ch is >= '\x7f' and <= '\x9f' || "\\/:*?\"<>|".Contains(ch) || McpHelpers.IsInvisibleFormatChar(name, i)
+                ? '_'
+                : ch;
+        }
         var s = new string(chars).TrimEnd('.', ' ');
         if (s.Length > maxLen)
         {
@@ -413,17 +428,44 @@ public partial class SftpPanel
         return s;
     }
 
+    private const uint InvalidFileAttributes = 0xFFFFFFFF;
+    private const int ErrorFileNotFound = 2;
+    private const int ErrorPathNotFound = 3;
+    private const int ErrorInvalidName = 123;
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern uint GetFileAttributesW(string lpFileName);
+
+    /// <summary>로컬 경로에 파일·폴더 또는 끊긴 심볼릭 링크/정션이 이미 있는지 (없음이 확실할 때만 false)</summary>
+    internal static bool LocalEntryExists(string path)
+    {
+        try
+        {
+            var win32 = McpHelpers.ToExtendedPathForWin32(Path.GetFullPath(path));
+            if (GetFileAttributesW(win32) != InvalidFileAttributes)
+                return true;
+            var err = Marshal.GetLastWin32Error();
+            return err is not (ErrorFileNotFound or ErrorPathNotFound or ErrorInvalidName);
+        }
+        catch
+        {
+            return true;
+        }
+    }
+
     /// <summary>같은 이름이 이미 있으면 "이름 (1).확장자" 형태로 (기존 로컬 파일 덮어쓰기 방지)</summary>
     public static string UniquePath(string path, bool isDir)
     {
-        if (!File.Exists(path) && !Directory.Exists(path)) return path;
+        const int maxAttempts = 10_000;
+        if (!LocalEntryExists(path)) return path;
         var dir = Path.GetDirectoryName(path)!;
         var stem = isDir ? Path.GetFileName(path) : Path.GetFileNameWithoutExtension(path);
         var ext = isDir ? "" : Path.GetExtension(path);
-        for (var i = 1; ; i++)
+        for (var i = 1; i <= maxAttempts; i++)
         {
             var candidate = Path.Combine(dir, $"{stem} ({i}){ext}");
-            if (!File.Exists(candidate) && !Directory.Exists(candidate)) return candidate;
+            if (!LocalEntryExists(candidate)) return candidate;
         }
+        throw new IOException(L.T("겹치지 않는 다운로드 파일 이름을 만들지 못했습니다."));
     }
 }

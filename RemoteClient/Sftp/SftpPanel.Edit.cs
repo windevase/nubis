@@ -561,7 +561,7 @@ public partial class SftpPanel
                 var openedId = FormatEditIdentity(s.OpenedAuthUser, s.OpenedRunAs);
                 var currentId = FormatEditIdentity(capturedAuthUser, capturedRunAs);
                 var msg = L.F("편집을 열었을 때({0})와 현재 SFTP 권한({1})이 달라졌습니다.\n\n{2}\n\n현재 권한({1})으로 서버에 올릴까요? (아니요를 누르면 로컬 편집본은 그대로 두고 올리지 않습니다)",
-                    openedId, currentId, s.Remote);
+                    openedId, currentId, FormatRemoteDisplay(s.Remote));
                 var answer = Dialog.Show(Window.GetWindow(this)!, msg, L.T("편집 권한 변경"), MessageBoxButton.YesNo, MessageBoxImage.Warning);
                 if (s.Disposed || _closed) return;
                 if (!CanExecuteConfirmedAction(_closed, capturedGen, Volatile.Read(ref _sessionGen), capturedAuthUser, _getAuth()?.User, capturedRunAs, _runAs))
@@ -571,15 +571,15 @@ public partial class SftpPanel
                 }
                 if (answer != MessageBoxResult.Yes)
                 {
-                    ShowStatus(L.F("올리지 않음: {0} (권한이 바뀌어 로컬 편집본을 그대로 둠)", name), keepIfBusy: true, kind: ToastKind.Warning);
+                    ShowStatus(L.F("올리지 않음: {0} (권한이 바뀌어 로컬 편집본을 그대로 둠)", FormatRemoteDisplay(name)), keepIfBusy: true, kind: ToastKind.Warning);
                     return;
                 }
             }
             if (conflict == EditConflictKind.RemoteMissing)
             {
                 var msg = s.OpenedAsLink
-                    ? L.F("편집을 시작한 뒤 서버의 심볼릭 링크 대상이 사라졌습니다.\n\n{0}\n\n새로 올릴까요? (아니요를 누르면 이번 저장은 올리지 않습니다)", s.Remote)
-                    : L.F("편집을 시작한 뒤 서버의 파일이 사라졌습니다.\n\n{0}\n\n다시 올릴까요? (아니요를 누르면 이번 저장은 올리지 않습니다)", s.Remote);
+                    ? L.F("편집을 시작한 뒤 서버의 심볼릭 링크 대상이 사라졌습니다.\n\n{0}\n\n새로 올릴까요? (아니요를 누르면 이번 저장은 올리지 않습니다)", FormatRemoteDisplay(s.Remote))
+                    : L.F("편집을 시작한 뒤 서버의 파일이 사라졌습니다.\n\n{0}\n\n다시 올릴까요? (아니요를 누르면 이번 저장은 올리지 않습니다)", FormatRemoteDisplay(s.Remote));
                 var answer = Dialog.Show(Window.GetWindow(this)!, msg, L.T("편집 충돌"), MessageBoxButton.YesNo, MessageBoxImage.Warning);
                 if (s.Disposed || _closed) return;
                 if (!CanExecuteConfirmedAction(_closed, capturedGen, Volatile.Read(ref _sessionGen), capturedAuthUser, _getAuth()?.User, capturedRunAs, _runAs))
@@ -590,7 +590,7 @@ public partial class SftpPanel
                 if (answer != MessageBoxResult.Yes)
                 {
                     s.Hash = hash;   // 같은 내용으로 다시 묻지 않음
-                    ShowStatus(L.F("올리지 않음: {0} (서버 파일이 사라짐)", name), keepIfBusy: true, kind: ToastKind.Warning);
+                    ShowStatus(L.F("올리지 않음: {0} (서버 파일이 사라짐)", FormatRemoteDisplay(name)), keepIfBusy: true, kind: ToastKind.Warning);
                     return;
                 }
             }
@@ -599,9 +599,9 @@ public partial class SftpPanel
                 var curMode = SftpRaw.ModeOf(attr!) & ModeAllMask;
                 var msg = ownerOrModeChanged
                     ? L.F("편집을 시작한 뒤 서버의 파일(소유자·그룹·권한 포함)이 바뀌었습니다.\n\n{0}\n서버: {1:yyyy-MM-dd HH:mm:ss} · {2} · UID {3}/GID {4} · 권한 {5}\n\n내가 편집한 내용으로 덮어쓸까요? (아니요를 누르면 이번 저장은 올리지 않습니다)",
-                        s.Remote, attr!.LastWriteTime, HumanSize(attr.Size), attr.UserId, attr.GroupId, Convert.ToString(curMode, 8).PadLeft(4, '0'))
+                        FormatRemoteDisplay(s.Remote), attr!.LastWriteTime, HumanSize(attr.Size), attr.UserId, attr.GroupId, Convert.ToString(curMode, 8).PadLeft(4, '0'))
                     : L.F("편집을 시작한 뒤 서버의 파일이 바뀌었습니다.\n\n{0}\n서버: {1:yyyy-MM-dd HH:mm:ss} · {2}\n\n내가 편집한 내용으로 덮어쓸까요? (아니요를 누르면 이번 저장은 올리지 않습니다)",
-                        s.Remote, attr!.LastWriteTime, HumanSize(attr.Size));
+                        FormatRemoteDisplay(s.Remote), attr!.LastWriteTime, HumanSize(attr.Size));
                 var answer = Dialog.Show(Window.GetWindow(this)!, msg, L.T("편집 충돌"), MessageBoxButton.YesNo, MessageBoxImage.Warning);
                 if (s.Disposed || _closed) return;
                 if (!CanExecuteConfirmedAction(_closed, capturedGen, Volatile.Read(ref _sessionGen), capturedAuthUser, _getAuth()?.User, capturedRunAs, _runAs))
@@ -612,7 +612,7 @@ public partial class SftpPanel
                 if (answer != MessageBoxResult.Yes)
                 {
                     s.Hash = hash;   // 같은 내용으로 다시 묻지 않음
-                    ShowStatus(L.F("올리지 않음: {0} (서버 파일이 바뀌어 있음)", name), keepIfBusy: true, kind: ToastKind.Warning);
+                    ShowStatus(L.F("올리지 않음: {0} (서버 파일이 바뀌어 있음)", FormatRemoteDisplay(name)), keepIfBusy: true, kind: ToastKind.Warning);
                     return;
                 }
             }
