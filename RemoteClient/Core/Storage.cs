@@ -20,8 +20,28 @@ public static class AppPaths
     internal static readonly string[] MigratedSecretFiles = { "hosts.json", "cloud_profiles.json", "known_hosts.json", "vault.json", "login.json" };
 
     /// <summary>NUBIS_DATA_DIR 환경변수로 데이터 폴더를 바꿀 수 있다 (포터블 실행·테스트용)</summary>
-    private static readonly string? OverrideDir = Environment.GetEnvironmentVariable("NUBIS_DATA_DIR") is { Length: > 0 } d
-        ? Path.GetFullPath(Environment.ExpandEnvironmentVariables(d)) : null;
+    internal static string? ParseOverrideDir(string? raw)
+    {
+        var cleaned = raw?.Trim().Trim('"').Trim();
+        if (string.IsNullOrEmpty(cleaned) || cleaned.Contains('\0')) return null;
+        try
+        {
+            var expanded = Environment.ExpandEnvironmentVariables(cleaned).Trim().Trim('"').Trim();
+            if (string.IsNullOrEmpty(expanded) || McpHelpers.IsDevicePathPrefix(expanded)) return null;
+            if (expanded.Any(c => char.IsControl(c) || c is '<' or '>' or '|' or '"' or '?' or '*')) return null;
+            var full = Path.GetFullPath(expanded);
+            if (McpHelpers.IsDevicePathPrefix(full)) return null;
+            var colonStart = full.Length >= 2 && char.IsAsciiLetter(full[0]) && full[1] == ':' ? 2 : 0;
+            if (full.IndexOf(':', colonStart) >= 0) return null;
+            return full;
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return null;
+        }
+    }
+
+    private static readonly string? OverrideDir = ParseOverrideDir(Environment.GetEnvironmentVariable("NUBIS_DATA_DIR"));
 
     /// <summary>공통 데이터 폴더 (%APPDATA%\Nubis): 언어·로그인 설정(settings.json), 마지막 로그인 기록, 계정별 프로필(users\)</summary>
     public static string RootDir { get; } = Ensure(OverrideDir ?? Migrate(Environment.SpecialFolder.ApplicationData));
@@ -219,7 +239,8 @@ public static class SafeFile
     internal static void WriteDurable(string path, byte[] bytes, bool keepBackup)
     {
         var tmp = path + ".tmp";
-        if (SecureTempFile.HasReparsePoint(path) || SecureTempFile.HasReparsePoint(tmp) || (keepBackup && SecureTempFile.HasReparsePoint(BackupPath(path))))
+        var bak = BackupPath(path);
+        if (SecureTempFile.HasReparsePoint(path) || SecureTempFile.HasReparsePoint(tmp) || (keepBackup && SecureTempFile.HasReparsePoint(bak)))
             throw new IOException("Refusing to write through a reparse point.");
         TryClearReadOnly(tmp);
         using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough))
@@ -233,14 +254,16 @@ public static class SafeFile
             const int retryDelayMs = 60;
             for (var attempt = 1; ; attempt++)
             {
+                if (SecureTempFile.HasReparsePoint(path) || SecureTempFile.HasReparsePoint(tmp) || (keepBackup && SecureTempFile.HasReparsePoint(bak)))
+                    throw new IOException("Refusing to write through a reparse point.");
                 try
                 {
                     if (keepBackup && File.Exists(path))
                     {
                         try
                         {
-                            TryClearReadOnly(BackupPath(path));
-                            File.Replace(tmp, path, BackupPath(path), ignoreMetadataErrors: true);
+                            TryClearReadOnly(bak);
+                            File.Replace(tmp, path, bak, ignoreMetadataErrors: true);
                             return;
                         }
                         catch (IOException) { /* 아래 Move 로 (Replace 가 실패해도 tmp 는 남아 있다) */ }
@@ -252,13 +275,15 @@ public static class SafeFile
                 }
                 catch (Exception ex) when (attempt < attempts && (ex is IOException or UnauthorizedAccessException))
                 {
+                    if (SecureTempFile.HasReparsePoint(path) || SecureTempFile.HasReparsePoint(tmp) || (keepBackup && SecureTempFile.HasReparsePoint(bak)))
+                        throw new IOException("Refusing to write through a reparse point.", ex);
                     System.Threading.Thread.Sleep(retryDelayMs);
                 }
             }
         }
         catch
         {
-            try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+            try { if (!SecureTempFile.HasReparsePoint(tmp) && File.Exists(tmp)) File.Delete(tmp); } catch { }
             throw;
         }
     }
@@ -1217,7 +1242,7 @@ public static class KnownHostStore
 {
     private static readonly object Gate = new();
     // 읽기 실패를 한 번만 처리 (Get 마다 .corrupt 사본과 경고가 새로 생기던 문제). 같은 파일(경로·수정 시각·크기)이면 다시 읽지 않는다
-    private static (string path, DateTime stamp, long length)? _failedFile;
+    private static (string path, DateTime stamp, long length, bool bakExists, DateTime bakStamp, long bakLength)? _failedFile;
     // 파일을 읽지 못하는 동안 대화형 확인 창에서 신뢰한 키 (이번 실행에서만)
     private static readonly Dictionary<string, string> SessionTrust = new();
     // 거부 표시(REJECTED)를 파일에 쓰지 못했을 때 이번 실행 동안 유지한다 (대화형 거부·비대화형 accept-new 차단 유지)
@@ -1229,26 +1254,45 @@ public static class KnownHostStore
     /// <summary>LoadFailed 동안 Get 이 돌려주는 값 — 어떤 지문과도 같지 않다 (호출하는 쪽이 "저장된 값과 다름" 으로 처리)</summary>
     public static string UnavailableMark => L.T("(known_hosts.json 을 읽지 못해 저장된 호스트키를 확인할 수 없음)");
 
-    // 마지막으로 읽은 목록과 그 파일(경로·수정 시각·크기). 파일이 그대로면 다시 읽지 않는다 —
+    // 마지막으로 읽은 목록과 그 파일(경로·수정 시각·크기 및 .bak 상태). 파일이나 .bak 이 그대로면 다시 읽지 않는다 —
     // 접속(호스트키 확인)·일괄 실행 때마다 파일 전체를 DPAPI 로 풀고 JSON 을 다시 읽던 것을 줄인다. 손으로 고치면 시각·크기가 바뀌어 다시 읽는다
     private static Dictionary<string, string>? _cache;
-    private static (string path, DateTime stamp, long length)? _cacheFile;
+    private static (string path, DateTime stamp, long length, bool bakExists, DateTime bakStamp, long bakLength)? _cacheFile;
 
-    private static (string path, DateTime stamp, long length) Stamp(string path)
+    private static (string path, DateTime stamp, long length, bool bakExists, DateTime bakStamp, long bakLength) Stamp(string path)
     {
         var info = new FileInfo(path);
-        return (path, info.LastWriteTimeUtc, info.Length);
+        var exists = info.Exists;
+        var bak = SafeFile.BackupPath(path);
+        var bakInfo = new FileInfo(bak);
+        var bakExists = bakInfo.Exists;
+        return (
+            path,
+            exists ? info.LastWriteTimeUtc : DateTime.MinValue,
+            exists ? info.Length : -1L,
+            bakExists,
+            bakExists ? bakInfo.LastWriteTimeUtc : DateTime.MinValue,
+            bakExists ? bakInfo.Length : -1L);
     }
 
     /// <summary>읽은 목록. 읽지 못했으면 null (LoadFailed). Gate 안에서 부른다 (돌려준 사전은 캐시 — Set/Remove 만 고친다)</summary>
     private static Dictionary<string, string>? TryLoad()
     {
         var path = AppPaths.KnownHostsFile;
+        var bak = SafeFile.BackupPath(path);
+        if (SecureTempFile.HasReparsePoint(path) || SecureTempFile.HasReparsePoint(bak))
+        {
+            LoadFailed = true;
+            _cache = null;
+            _cacheFile = null;
+            return null;
+        }
         var exists = File.Exists(path);
+        var bakExists = File.Exists(bak);
         // 원본이 없어도 직전 저장본(.bak)이 있으면 LoadProtected 가 그것으로 복구한다 (빈 목록이면 모든 서버가 "처음 보는 서버" 가 된다)
-        if (!exists && !File.Exists(SafeFile.BackupPath(path)) && !SecureTempFile.HasReparsePoint(path) && !SecureTempFile.HasReparsePoint(SafeFile.BackupPath(path))) { LoadFailed = false; _failedFile = null; _cache = null; _cacheFile = null; return new Dictionary<string, string>(); }
+        if (!exists && !bakExists) { LoadFailed = false; _failedFile = null; _cache = null; _cacheFile = null; return new Dictionary<string, string>(); }
         if (SafeFile.IsLockedUnread(path)) { LoadFailed = true; _cache = null; _cacheFile = null; return null; }
-        var stamp = exists ? Stamp(path) : (path, DateTime.MinValue, -1L);
+        var stamp = Stamp(path);
         if (_failedFile is { } f && f == stamp) { LoadFailed = true; return null; }
         if (_cache != null && _cacheFile is { } c && c == stamp) { LoadFailed = false; return _cache; }
         _cache = null;
@@ -1268,7 +1312,7 @@ public static class KnownHostStore
         _failedFile = null;
         SessionTrust.Clear();
         // 평문 파일을 읽으며 암호화해 다시 썼을 수 있다 — 지금 파일 기준으로 기억
-        try { if (File.Exists(path)) { _cache = all; _cacheFile = Stamp(path); } } catch { }
+        try { if (!SecureTempFile.HasReparsePoint(path) && !SecureTempFile.HasReparsePoint(bak) && File.Exists(path)) { _cache = all; _cacheFile = Stamp(path); } } catch { }
         return all;
     }
 

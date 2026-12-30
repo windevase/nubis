@@ -35,17 +35,28 @@ public sealed class SecureTempFile : IDisposable
         security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
         security.AddAccessRule(new FileSystemAccessRule(CurrentUser, FileSystemRights.FullControl, AccessControlType.Allow));
         var bytes = new UTF8Encoding(false).GetBytes(content);
-        using (var fs = new FileInfo(path).Create(FileMode.CreateNew, FileSystemRights.FullControl, FileShare.None, 4096, FileOptions.None, security))
-            fs.Write(bytes, 0, bytes.Length);
+        try
+        {
+            using (var fs = new FileInfo(path).Create(FileMode.CreateNew, FileSystemRights.FullControl, FileShare.None, 4096, FileOptions.None, security))
+                fs.Write(bytes, 0, bytes.Length);
+        }
+        finally
+        {
+            System.Security.Cryptography.CryptographicOperations.ZeroMemory(bytes);
+        }
+        FileStream? hold = null;
         try
         {
             // 읽기만 공유 — 다른 프로세스(kubectl)는 읽을 수 있고, 지우기는 이 핸들이 닫힐 때까지 실패한다
-            var hold = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            hold = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            if (HasReparsePoint(path) || McpHelpers.IsLinkHandle(hold.SafeFileHandle, out var isDir) || isDir)
+                throw new IOException("Temp file became a link or directory.");
             return new SecureTempFile(path, hold);
         }
         catch
         {
-            TryDelete(path);
+            hold?.Dispose();
+            if (!HasReparsePoint(path)) TryDelete(path);
             throw;
         }
     }

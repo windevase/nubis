@@ -40,7 +40,8 @@ public partial class LoginWindow : Window
         CancelButton.Content = test ? L.T("취소") : L.T("종료");
         // 아이콘만 있는 복사 버튼 — 화면 낭독기가 읽을 이름 (툴팁과 같은 문구)
         System.Windows.Automation.AutomationProperties.SetName(CopyCodeButton, L.T("코드 복사"));
-        Loaded += (_, _) => LoginButton.Focus();   // Tab 시작점 · Enter = 로그인
+        SourceInitialized += (_, _) => Dialog.ClampToWorkArea(this);
+        Loaded += (_, _) => { Dialog.ClampToWorkArea(this); LoginButton.Focus(); };   // Tab 시작점 · Enter = 로그인
         Closed += (_, _) =>
         {
             CancelLogin();
@@ -95,6 +96,7 @@ public partial class LoginWindow : Window
     {
         ErrorText.Text = text ?? "";
         ErrorText.Visibility = string.IsNullOrEmpty(text) ? Visibility.Collapsed : Visibility.Visible;
+        Dialog.ClampToWorkArea(this);
     }
 
     private async void OnLogin(object sender, RoutedEventArgs e)
@@ -114,6 +116,7 @@ public partial class LoginWindow : Window
             UrlText.Text = _code.VerificationUri;
             CodePanel.Visibility = Visibility.Visible;
             LoginButton.Visibility = Visibility.Collapsed;
+            Dialog.ClampToWorkArea(this);
             CancelButton.Content = L.T("취소");
             // 로그인 버튼이 꺼지고 사라지면 키보드 포커스가 갈 곳이 없다 — 코드 복사 버튼으로 (취소 버튼에 있으면 그대로)
             if (!CancelButton.IsKeyboardFocused) CopyCodeButton.Focus();
@@ -174,6 +177,7 @@ public partial class LoginWindow : Window
             {
                 OfflineButton.Content = L.F("오프라인으로 들어가기 (마지막 로그인 {0:MM-dd HH:mm}, {1})", _state.LastSuccessUtc.ToLocalTime(), _state.Account);
                 OfflineButton.Visibility = Visibility.Visible;
+                Dialog.ClampToWorkArea(this);
             }
             else ShowError(message + "\n" + L.T("오프라인 허용은 허용 계정 목록에 있거나, 이전 온라인 로그인에서 같은 Organization 멤버로 확인된 계정, 또는 소유자만 쓸 수 있습니다."));
         }
@@ -184,6 +188,7 @@ public partial class LoginWindow : Window
         CodePanel.Visibility = Visibility.Collapsed;
         LoginButton.Visibility = Visibility.Visible;
         LoginButton.IsEnabled = true;
+        Dialog.ClampToWorkArea(this);
         // 코드 칸(복사 버튼 등)에 있던 포커스가 접히며 사라지지 않게 로그인 버튼으로 (취소 버튼에 있으면 그대로)
         if (!CancelButton.IsKeyboardFocused) LoginButton.Focus();
         CancelButton.Content = _test ? L.T("취소") : L.T("종료");

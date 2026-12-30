@@ -24,11 +24,12 @@ public class Audit11ClaudeMcpTests
     [InlineData("grep --context error /home/u/.ssh/id_rsa")]
     [InlineData("grep -r --context foo /etc")]
     [InlineData("grep --context 2 error /var/log/syslog")]
+    [InlineData("grep -C 2 error /var/log/syslog")]
     public void Grep_Context_DoesNotSwallowTarget(string cmd) => Assert.False(Sh(cmd));
 
     [Theory]
     [InlineData("grep --context=2 error /var/log/syslog")]
-    [InlineData("grep -C 2 error /var/log/syslog")]
+    [InlineData("grep -C2 error /var/log/syslog")]
     public void Grep_Context_AllowedOnLogFile(string cmd) => Assert.True(Sh(cmd));
 
     // ---------------------------------------------------------------- ReadOnlyCommands: checksum -c / --check

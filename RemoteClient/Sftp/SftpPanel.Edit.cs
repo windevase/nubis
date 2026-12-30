@@ -192,6 +192,7 @@ public partial class SftpPanel
         public int RemoteGroupId { get; set; }
         public uint RemoteMode { get; set; }
         public string Hash { get; set; } = "";
+        public string? DeclinedHash { get; set; }
         public bool Uploading { get; set; }
         /// <summary>읽기(IOException) 연속 실패 횟수 — MaxReadRetries 부터는 느린 간격으로 재시도, 감시 이벤트가 오면 0 으로</summary>
         public int ReadFailures { get; set; }
@@ -281,15 +282,68 @@ public partial class SftpPanel
     /// <summary>편집 중인 파일 수</summary>
     public int EditingCount => _edits.Count;
 
+    internal static bool ShouldReopenCachedEdit(
+        bool fileExists,
+        bool uploading,
+        string localHash,
+        string syncedHash,
+        DateTime itemModifiedUtc,
+        long itemSize,
+        bool itemIsLink,
+        DateTime sessionMtimeUtc,
+        long sessionSize,
+        bool sessionOpenedAsLink)
+    {
+        if (!fileExists) return false;
+        if (uploading || !string.Equals(localHash, syncedHash, StringComparison.Ordinal))
+            return true;
+        return itemModifiedUtc == sessionMtimeUtc &&
+               itemSize == sessionSize &&
+               itemIsLink == sessionOpenedAsLink;
+    }
+
     private async Task EditFileAsync(SftpItem item)
     {
         if (_edits.TryGetValue(item.FullName, out var existing))
         {
-            // 이미 편집 중이면 받은 파일을 그대로 다시 연다 (편집기에서 고친 내용을 덮어쓰지 않게)
-            if (File.Exists(existing.Local)) { OpenInEditor(existing.Local); return; }
-            // 임시 파일이 지워짐 → 옛 감시·디바운스를 정리하고 새로 받는다 (감시가 새지 않게)
+            if (!existing.Disposed)
+            {
+                bool exists, locked;
+                string? localHash;
+                if (existing.Uploading)
+                {
+                    exists = true;
+                    locked = true;
+                    localHash = existing.Hash;
+                }
+                else
+                {
+                    (exists, locked, localHash) = await Task.Run(() => TryHashEditFile(existing.Local));
+                    if (_closed) return;
+                }
+                if (exists && !existing.Disposed)
+                {
+                    if (locked || ShouldReopenCachedEdit(
+                        fileExists: true,
+                        uploading: existing.Uploading,
+                        localHash: localHash ?? "",
+                        syncedHash: existing.Hash,
+                        itemModifiedUtc: item.Modified.ToUniversalTime(),
+                        itemSize: item.Size,
+                        itemIsLink: item.IsLink,
+                        sessionMtimeUtc: existing.RemoteMtime,
+                        sessionSize: existing.RemoteSize,
+                        sessionOpenedAsLink: existing.OpenedAsLink))
+                    {
+                        OpenInEditor(existing.Local);
+                        return;
+                    }
+                }
+            }
+            // 임시 파일이 지워졌거나 서버 메타데이터가 바뀌어 깨끗한 캐시 사본이 오래됨 → 정리하고 새로 받는다
             existing.Dispose();
-            _edits.Remove(item.FullName);
+            if (_edits.TryGetValue(item.FullName, out var cur) && ReferenceEquals(cur, existing))
+                _edits.Remove(item.FullName);
         }
         if (item.IsSpecial) { ShowStatus(L.F("장치·FIFO·소켓 같은 특수 파일은 열 수 없습니다: {0}", item.Name)); return; }
         if (IsTransferBusy) { ShowBusyHint(); return; }
@@ -353,7 +407,7 @@ public partial class SftpPanel
                     throw new IOException(L.T("세션이나 권한이 바뀌어 편집 열기를 중단했습니다."));
                 openedAsLink = await Task.Run(() => SftpRaw.LStatSupported && item.FullName.StartsWith('/') ? TryLStatAttributes(c, item.FullName)?.IsSymbolicLink == true : item.IsLink, ct);
                 if (openedAsLink != initialOpenedAsLink)
-                    throw new IOException(L.F("편집 대상의 링크 상태가 바뀌어 중단했습니다: {0}", item.FullName));
+                    throw new IOException(L.F("편집 대상의 링크 상태가 바뀌어 중단했습니다: {0}", FormatRemoteDisplay(item.FullName)));
                 attr = await Task.Run(() => c.GetAttributes(item.FullName), ct);
                 if (attr.IsDirectory || IsSpecialFile(attr.IsSocket, attr.IsNamedPipe, attr.IsCharacterDevice, attr.IsBlockDevice))
                     throw new InvalidOperationException(L.F("장치·FIFO·소켓 같은 특수 파일은 열 수 없습니다: {0}", item.Name));
@@ -465,14 +519,14 @@ public partial class SftpPanel
             Dispatcher.BeginInvoke(() =>
             {
                 if (s.Disposed || _closed) return;
-                ShowStatus(L.F("편집 중인 파일 감시가 중단되어 저장해도 서버에 올라가지 않을 수 있습니다 ({0}): {1}\n파일을 다시 열어 편집하세요.", reason, RemoteName(s.Remote)),
+                ShowStatus(L.F("편집 중인 파일 감시가 중단되어 저장해도 서버에 올라가지 않을 수 있습니다 ({0}): {1}\n파일을 다시 열어 편집하세요.", reason, FormatRemoteDisplay(RemoteName(s.Remote))),
                     keepIfBusy: true, kind: ToastKind.Error);
             });
         };
         w.EnableRaisingEvents = true;
     }
 
-    private async Task SyncEditAsync(EditSession s)
+    private async Task SyncEditAsync(EditSession s, bool manual = false)
     {
         if (s.Disposed || !_edits.ContainsValue(s)) return;
         if (s.Uploading) { s.Debounce?.Start(); return; }
@@ -490,7 +544,7 @@ public partial class SftpPanel
                 // (편집기가 잠금만 풀고 변경 이벤트를 주지 않는 경우도 결국 올라가게. 파일이 바뀌면 감시 이벤트가 빠른 간격으로 되돌린다)
                 if (s.Disposed) return;
                 if (++s.ReadFailures == MaxReadRetries)
-                    ShowStatus(L.F("파일을 읽지 못해 자동 업로드가 늦어지고 있습니다: {0} (30초마다 다시 시도)", name), keepIfBusy: true, kind: ToastKind.Warning);
+                    ShowStatus(L.F("파일을 읽지 못해 자동 업로드가 늦어지고 있습니다: {0} (30초마다 다시 시도)", FormatRemoteDisplay(name)), keepIfBusy: true, kind: ToastKind.Warning);
                 if (s.Debounce is { } d)
                 {
                     d.Interval = s.ReadFailures >= MaxReadRetries ? EditSlowRetry : EditDebounce;
@@ -501,7 +555,9 @@ public partial class SftpPanel
             s.ReadFailures = 0;
             if (read is not { } r || s.Disposed) return;   // 파일이 지워졌거나 읽는 사이 탭이 닫힘 (Close 가 마지막으로 올린다)
             var (data, hash) = r;
-            if (hash == s.Hash) return;   // 내용이 같으면(저장만 누름) 올리지 않음
+            if (hash == s.Hash) { s.DeclinedHash = null; return; }   // 내용이 같으면(저장만 누름) 올리지 않음
+            if (!manual && hash == s.DeclinedHash) return;   // 충돌에서 아니요를 누른 같은 내용으로 반복 프롬프트하지 않음
+            if (hash != s.DeclinedHash) s.DeclinedHash = null;
 
             // 1) 충돌 확인 — 연결 잠금은 서버에 묻는 동안만 잡는다 (확인 창을 띄운 채로 잡고 있지 않게)
             var capturedGen = 0;
@@ -536,8 +592,8 @@ public partial class SftpPanel
             });
             if (IsNonUploadableTarget(attr))
                 throw new IOException(attr!.IsDirectory
-                    ? L.F("업로드 대상이 폴더여서 중단했습니다: {0}", s.Remote)
-                    : L.F("장치·FIFO·소켓 같은 특수 파일은 열 수 없습니다: {0}", s.Remote));
+                    ? L.F("업로드 대상이 폴더여서 중단했습니다: {0}", FormatRemoteDisplay(s.Remote))
+                    : L.F("장치·FIFO·소켓 같은 특수 파일은 열 수 없습니다: {0}", FormatRemoteDisplay(s.Remote)));
             var ownerOrModeChanged = attr != null && (
                 attr.UserId != s.RemoteUserId ||
                 attr.GroupId != s.RemoteGroupId ||
@@ -550,11 +606,11 @@ public partial class SftpPanel
                     s.RemoteMtime, s.RemoteSize, s.RemoteUserId, s.RemoteGroupId, s.RemoteMode,
                     attr.LastWriteTimeUtc, attr.Size, attr.UserId, attr.GroupId, SftpRaw.ModeOf(attr) & ModeAllMask));
             if (conflict == EditConflictKind.TurnedIntoSymlink)
-                throw new IOException(L.F("업로드 대상이 심볼릭 링크로 바뀌어 중단했습니다: {0}", s.Remote));
+                throw new IOException(L.F("업로드 대상이 심볼릭 링크로 바뀌어 중단했습니다: {0}", FormatRemoteDisplay(s.Remote)));
             if (ClassifyEditCanonicalState(s.ExpectedCanon, actualCanon, s.ExpectedParentCanon, actualParentCanon, remoteMissing: attr == null) == EditConflictKind.TargetPathChanged)
-                throw new IOException(L.F("편집 대상의 실제 경로가 바뀌어 중단했습니다: {0}", s.Remote));
+                throw new IOException(L.F("편집 대상의 실제 경로가 바뀌어 중단했습니다: {0}", FormatRemoteDisplay(s.Remote)));
             if (conflict == EditConflictKind.BrokenSymlink)
-                throw new IOException(L.F("업로드 대상이 끊긴 심볼릭 링크라 중단했습니다: {0}", s.Remote));
+                throw new IOException(L.F("업로드 대상이 끊긴 심볼릭 링크라 중단했습니다: {0}", FormatRemoteDisplay(s.Remote)));
             var privilegeChanged = HasEditPrivilegeChanged(s.OpenedAuthUser, s.OpenedRunAs, capturedAuthUser, capturedRunAs);
             if (privilegeChanged)
             {
@@ -589,7 +645,7 @@ public partial class SftpPanel
                 }
                 if (answer != MessageBoxResult.Yes)
                 {
-                    s.Hash = hash;   // 같은 내용으로 다시 묻지 않음
+                    s.DeclinedHash = hash;   // 같은 내용으로 다시 묻지 않음 (수동 저장·닫기 경고를 위해 s.Hash 는 유지)
                     ShowStatus(L.F("올리지 않음: {0} (서버 파일이 사라짐)", FormatRemoteDisplay(name)), keepIfBusy: true, kind: ToastKind.Warning);
                     return;
                 }
@@ -611,7 +667,7 @@ public partial class SftpPanel
                 }
                 if (answer != MessageBoxResult.Yes)
                 {
-                    s.Hash = hash;   // 같은 내용으로 다시 묻지 않음
+                    s.DeclinedHash = hash;   // 같은 내용으로 다시 묻지 않음 (수동 저장·닫기 경고를 위해 s.Hash 는 유지)
                     ShowStatus(L.F("올리지 않음: {0} (서버 파일이 바뀌어 있음)", FormatRemoteDisplay(name)), keepIfBusy: true, kind: ToastKind.Warning);
                     return;
                 }
@@ -658,7 +714,7 @@ public partial class SftpPanel
                     return (curIsLink, curAttr, curCanon, curParentCanon);
                 }, timeout.Token);
                 if (!nowIsLink && recheckIsLink)
-                    throw new IOException(L.F("업로드 대상이 심볼릭 링크로 바뀌어 중단했습니다: {0}", s.Remote));
+                    throw new IOException(L.F("업로드 대상이 심볼릭 링크로 바뀌어 중단했습니다: {0}", FormatRemoteDisplay(s.Remote)));
                 if (isRemoteMissing && (recheckAttr != null || recheckIsLink))
                     throw new IOException(L.T("확인하는 사이 서버에 파일이 새로 생겨 중단했습니다."));
                 if (!isRemoteMissing && (recheckAttr == null || attr == null || HasEditMetadataChanged(
@@ -666,7 +722,7 @@ public partial class SftpPanel
                     recheckAttr.LastWriteTimeUtc, recheckAttr.Size, recheckAttr.UserId, recheckAttr.GroupId, SftpRaw.ModeOf(recheckAttr) & ModeAllMask)))
                     throw new IOException(L.T("확인하는 사이 서버의 파일(내용·소유자·권한)이 바뀌어 중단했습니다."));
                 if (ShouldAbortCanonicalRecheck(nowIsLink, isRemoteMissing && recheckCanon == null, s.ExpectedCanon, recheckCanon, s.ExpectedParentCanon, recheckParentCanon))
-                    throw new IOException(L.F("편집 대상의 실제 경로가 바뀌어 중단했습니다: {0}", s.Remote));
+                    throw new IOException(L.F("편집 대상의 실제 경로가 바뀌어 중단했습니다: {0}", FormatRemoteDisplay(s.Remote)));
                 if (nowIsLink && s.ExpectedCanon is { Length: > 0 } targetCanon)
                 {
                     uploadPath = targetCanon;
@@ -698,6 +754,7 @@ public partial class SftpPanel
                 if (updatedCanon != null) s.ExpectedCanon = updatedCanon;
                 if (updatedParentCanon != null) s.ExpectedParentCanon = updatedParentCanon;
                 s.Hash = hash;
+                s.DeclinedHash = null;
                 return true;
             });
             if (!uploaded)
@@ -706,15 +763,15 @@ public partial class SftpPanel
                     ShowStatus(L.T("세션이나 권한이 바뀌어 업로드를 중단했습니다."), keepIfBusy: true, kind: ToastKind.Warning);
                 return;
             }
-            ShowStatus(L.F("저장됨 → 서버에 올림: {0}  ({1:HH:mm:ss}, {2})", name, DateTime.Now, HumanSize(data.Length)), kind: ToastKind.Success);
+            ShowStatus(L.F("저장됨 → 서버에 올림: {0}  ({1:HH:mm:ss}, {2})", FormatRemoteDisplay(name), DateTime.Now, HumanSize(data.Length)), kind: ToastKind.Success);
             if (lostSpecial != 0)
-                ShowStatus(L.F("{0}: 원래 파일의 특수 권한({1})을 새 파일에 걸지 못했습니다. 필요하면 서버에서 chmod 로 다시 설정하세요.", name, SpecialBitsText(lostSpecial)), keepIfBusy: true, kind: ToastKind.Warning);
+                ShowStatus(L.F("{0}: 원래 파일의 특수 권한({1})을 새 파일에 걸지 못했습니다. 필요하면 서버에서 chmod 로 다시 설정하세요.", FormatRemoteDisplay(name), SpecialBitsText(lostSpecial)), keepIfBusy: true, kind: ToastKind.Warning);
             if (ParentPath(s.Remote) == _cwd && !_busy) await NavigateAsync(_cwd);   // 목록의 크기·시각 갱신
         }
         // 실패는 전송 중이어도 버리지 않는다 — 전송이 끝날 때 결과 문구에 붙여 보인다 (저장이 서버에 안 갔는데 모르는 일이 없게)
-        catch (OperationCanceledException) when (!_closed) { ShowStatus(L.F("자동 업로드 시간 초과: {0} (다시 저장하면 재시도)", name), keepIfBusy: true, kind: ToastKind.Warning); }
+        catch (OperationCanceledException) when (!_closed) { ShowStatus(L.F("자동 업로드 시간 초과: {0} (다시 저장하면 재시도)", FormatRemoteDisplay(name)), keepIfBusy: true, kind: ToastKind.Warning); }
         catch (Exception) when (_closed) { /* 탭이 닫힘 — Close 가 마지막으로 올리고 실패하면 알린다 */ }
-        catch (Exception ex) { ShowStatus(L.F("자동 업로드 실패: {0} — {1} (다시 저장하면 재시도)", name, ex.Message), keepIfBusy: true, kind: ToastKind.Error); }
+        catch (Exception ex) { ShowStatus(L.F("자동 업로드 실패: {0} — {1} (다시 저장하면 재시도)", FormatRemoteDisplay(name), ex.Message), keepIfBusy: true, kind: ToastKind.Error); }
         finally { s.Uploading = false; }
     }
 
@@ -726,18 +783,19 @@ public partial class SftpPanel
     /// <param name="ct">닫기 전체 시간 제한 (CloseBudget) — 지나면 남은 것은 올리지 않고 알린다</param>
     private static async Task<string?> FlushEditOnCloseAsync(SftpClient? c, EditSession s, bool locked, CancellationToken ct, string? effectiveAuthUser, string? effectiveRunAs)
     {
+        var displayRemote = FormatRemoteDisplay(s.Remote);
         try
         {
             if (ReadEditFile(s.Local) is not { } read) return null;
             var (data, hash) = read;
             if (hash == s.Hash) return null;   // 이미 올렸거나 바뀐 것 없음
             if (!locked || ct.IsCancellationRequested)
-                return L.F("{0}\n→ 시간 안에 올리지 못했습니다. ({1})", s.Remote, s.Local);
+                return L.F("{0}\n→ 시간 안에 올리지 못했습니다. ({1})", displayRemote, s.Local);
             if (HasEditPrivilegeChanged(s.OpenedAuthUser, s.OpenedRunAs, effectiveAuthUser, effectiveRunAs))
                 return L.F("{0}\n→ 편집을 열었을 때({1})와 현재 SFTP 권한({2})이 달라 닫을 때 올리지 않았습니다. 로컬 파일은 그대로 남아 있습니다. ({3})",
-                    s.Remote, FormatEditIdentity(s.OpenedAuthUser, s.OpenedRunAs), FormatEditIdentity(effectiveAuthUser, effectiveRunAs), s.Local);
+                    displayRemote, FormatEditIdentity(s.OpenedAuthUser, s.OpenedRunAs), FormatEditIdentity(effectiveAuthUser, effectiveRunAs), s.Local);
             if (c is not { IsConnected: true })
-                return L.F("{0}\n→ 연결이 끊겨 올리지 못했습니다. ({1})", s.Remote, s.Local);
+                return L.F("{0}\n→ 연결이 끊겨 올리지 못했습니다. ({1})", displayRemote, s.Local);
             // GetAttributes 는 취소를 모른다(응답 대기 최대 60초) — 기다리기만 멈추고, 연결은 Close 가 곧 닫는다
             var (nowIsLink, attr, actualCanon, actualParentCanon) = await Task.Run(() =>
             {
@@ -759,9 +817,9 @@ public partial class SftpPanel
                 return (isLink, target, targetCanon, parentCanon);
             }).WaitAsync(ct);
             if (IsNonUploadableTarget(attr))
-                return $"{s.Remote}\n→ {(attr!.IsDirectory
-                    ? L.F("업로드 대상이 폴더여서 중단했습니다: {0}", s.Remote)
-                    : L.F("장치·FIFO·소켓 같은 특수 파일은 열 수 없습니다: {0}", s.Remote))} ({s.Local})";
+                return $"{displayRemote}\n→ {(attr!.IsDirectory
+                    ? L.F("업로드 대상이 폴더여서 중단했습니다: {0}", displayRemote)
+                    : L.F("장치·FIFO·소켓 같은 특수 파일은 열 수 없습니다: {0}", displayRemote))} ({s.Local})";
             var conflict = ClassifyEditRemoteState(
                 s.OpenedAsLink,
                 nowIsLink,
@@ -770,15 +828,15 @@ public partial class SftpPanel
                     s.RemoteMtime, s.RemoteSize, s.RemoteUserId, s.RemoteGroupId, s.RemoteMode,
                     attr.LastWriteTimeUtc, attr.Size, attr.UserId, attr.GroupId, SftpRaw.ModeOf(attr) & ModeAllMask));
             if (conflict == EditConflictKind.TurnedIntoSymlink)
-                return L.F("{0}\n→ 편집 대상이 심볼릭 링크로 바뀌어 올리지 않았습니다. ({1})", s.Remote, s.Local);
+                return L.F("{0}\n→ 편집 대상이 심볼릭 링크로 바뀌어 올리지 않았습니다. ({1})", displayRemote, s.Local);
             if (ClassifyEditCanonicalState(s.ExpectedCanon, actualCanon, s.ExpectedParentCanon, actualParentCanon, remoteMissing: attr == null) == EditConflictKind.TargetPathChanged)
-                return L.F("{0}\n→ 편집 대상의 실제 경로가 바뀌어 올리지 않았습니다. ({1})", s.Remote, s.Local);
+                return L.F("{0}\n→ 편집 대상의 실제 경로가 바뀌어 올리지 않았습니다. ({1})", displayRemote, s.Local);
             if (conflict == EditConflictKind.BrokenSymlink)
-                return L.F("{0}\n→ 편집을 시작한 뒤 서버 파일이 사라져 올리지 않았습니다. ({1})", s.Remote, s.Local);
+                return L.F("{0}\n→ 편집을 시작한 뒤 서버 파일이 사라져 올리지 않았습니다. ({1})", displayRemote, s.Local);
             if (conflict == EditConflictKind.RemoteMissing)
-                return L.F("{0}\n→ 편집을 시작한 뒤 서버 파일이 사라져 올리지 않았습니다. ({1})", s.Remote, s.Local);
+                return L.F("{0}\n→ 편집을 시작한 뒤 서버 파일이 사라져 올리지 않았습니다. ({1})", displayRemote, s.Local);
             if (conflict == EditConflictKind.ChangedOnServer)
-                return L.F("{0}\n→ 편집을 시작한 뒤 서버 파일이 바뀌어 올리지 않았습니다. ({1})", s.Remote, s.Local);
+                return L.F("{0}\n→ 편집을 시작한 뒤 서버 파일이 바뀌어 올리지 않았습니다. ({1})", displayRemote, s.Local);
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
             timeout.CancelAfter(EditUploadTimeout(data.Length));
             var uploadPath = s.Remote;
@@ -795,9 +853,9 @@ public partial class SftpPanel
                 return (curIsLink, curCanon, curParentCanon);
             }).WaitAsync(timeout.Token);
             if (!nowIsLink && recheckIsLink)
-                return L.F("{0}\n→ 편집 대상이 심볼릭 링크로 바뀌어 올리지 않았습니다. ({1})", s.Remote, s.Local);
+                return L.F("{0}\n→ 편집 대상이 심볼릭 링크로 바뀌어 올리지 않았습니다. ({1})", displayRemote, s.Local);
             if (ShouldAbortCanonicalRecheck(nowIsLink, remoteMissing: false, s.ExpectedCanon, recheckCanon, s.ExpectedParentCanon, recheckParentCanon))
-                return L.F("{0}\n→ 편집 대상의 실제 경로가 바뀌어 올리지 않았습니다. ({1})", s.Remote, s.Local);
+                return L.F("{0}\n→ 편집 대상의 실제 경로가 바뀌어 올리지 않았습니다. ({1})", displayRemote, s.Local);
             if (nowIsLink && s.ExpectedCanon is { Length: > 0 } targetCanon)
             {
                 uploadPath = targetCanon;
@@ -809,8 +867,8 @@ public partial class SftpPanel
             s.Hash = hash;
             return null;
         }
-        catch (OperationCanceledException) { return L.F("{0}\n→ 시간 안에 올리지 못했습니다. ({1})", s.Remote, s.Local); }
-        catch (Exception ex) { return $"{s.Remote}\n→ {ex.Message} ({s.Local})"; }
+        catch (OperationCanceledException) { return L.F("{0}\n→ 시간 안에 올리지 못했습니다. ({1})", displayRemote, s.Local); }
+        catch (Exception ex) { return $"{displayRemote}\n→ {ex.Message} ({s.Local})"; }
     }
 
     /// <summary>속성 읽기 — 없으면 null. Exists + GetAttributes 를 따로 부르면 서버 왕복이 두 배라 한 번에</summary>
@@ -867,6 +925,24 @@ public partial class SftpPanel
     {
         using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
         return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(fs));
+    }
+
+    /// <summary>
+    /// 편집 임시 파일의 존재/잠금 여부와 스트리밍 SHA-256 해시를 반환한다 (전체 내용을 메모리에 올리지 않음).
+    /// 파일이 없으면 (false, false, null), 잠겨 있거나 접근할 수 없으면 (true, true, null).
+    /// </summary>
+    internal static (bool Exists, bool Locked, string? Hash) TryHashEditFile(string path)
+    {
+        try
+        {
+            using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 4096, FileOptions.SequentialScan);
+            var hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(fs));
+            return (true, false, hash);
+        }
+        catch (FileNotFoundException) { return (false, false, null); }
+        catch (DirectoryNotFoundException) { return (false, false, null); }
+        catch (IOException) { return (true, true, null); }
+        catch (UnauthorizedAccessException) { return (true, true, null); }
     }
 
     /// <summary>
@@ -1245,7 +1321,7 @@ public partial class SftpPanel
                     if (IsStaleOpenCopy(d, OpenTempRoot, dirTime > latest ? dirTime : latest, now, OpenCopyMaxAge))
                         ForceDeleteDir(d);   // 읽기 전용 사본이 들어 있다
                 }
-                try { if (!Directory.EnumerateFileSystemEntries(hostDir).Any()) Directory.Delete(hostDir); } catch { }
+                try { if (Directory.GetLastWriteTimeUtc(hostDir) < now - OpenCopyMaxAge && !Directory.EnumerateFileSystemEntries(hostDir).Any()) Directory.Delete(hostDir); } catch { }
             }
         }
         catch { }
@@ -1270,7 +1346,12 @@ public partial class SftpPanel
     /// 앱 시작 때 한 번 백그라운드로 편집 임시 폴더를 정리한다 (편집을 안 하고 오래 두면 다음 편집까지 7일 지난 폴더가 쌓여 있음).
     /// 시작을 막지 않게 바로 돌아오고, 끝나는 Task 를 돌려준다 (실패는 삼킴). App 시작 코드에서 부른다
     /// </summary>
-    public static Task CleanupTempOnStartup() => Task.Run(CleanupEditTemp);
+    public static Task CleanupTempOnStartup() => Task.Run(() =>
+    {
+        CleanupEditTemp();
+        CleanupOpenTemp();
+        CleanupDragTemp();
+    });
 
     /// <summary>편집 임시 폴더를 남기는 기간 — 탭을 닫을 때 서버에 올리지 못한 편집본이 유일한 사본일 수 있어 넉넉히 둔다</summary>
     internal static readonly TimeSpan EditTempMaxAge = TimeSpan.FromDays(7);

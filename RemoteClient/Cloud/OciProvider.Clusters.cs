@@ -156,6 +156,7 @@ public sealed partial class OciProvider
                     Encoding.UTF8.GetBytes(KubeconfigRequestBody(endpointType)), ct);
                 var (server, ca) = ReadOkeServer(yaml);
                 var endpoint = host.Length > 0 ? WithHttps(host) : server;
+                if (!K8sSync.SameEndpoint(endpoint, server)) endpoint = server;
                 return new OkeFound(ocid, name, s.Region, endpoint, c.Str("kubernetesVersion"), c.Str("lifecycleState"), server, ca);
             }
             catch (Exception ex) when (!(ex is OperationCanceledException && ct.IsCancellationRequested))
@@ -219,21 +220,26 @@ public sealed partial class OciProvider
             try { text = JsonSerializer.Deserialize<string>(text) ?? ""; }
             catch (JsonException) { }
         }
-        YamlGuard.Check(text);
-        var stream = new YamlStream();
-        try { stream.Load(new StringReader(text)); }
-        catch (Exception ex) when (ex is YamlException or InvalidOperationException or ArgumentException)   // InvalidOperationException: YamlDotNet 자체 깊이 한도 · ArgumentException: 잘못된 전역 태그
-        { throw new FormatException(L.F("kubeconfig 를 읽지 못했습니다: {0}", ex.Message)); }
-        if (stream.Documents.Count == 0 || stream.Documents[0].RootNode is not YamlMappingNode root)
-            throw new FormatException(L.T("kubeconfig 형식이 아닙니다."));
-        var cluster = (root.Children.TryGetValue(new YamlScalarNode("clusters"), out var cs) && cs is YamlSequenceNode seq
-                ? seq.Children.OfType<YamlMappingNode>() : Enumerable.Empty<YamlMappingNode>())
-            .Select(c => c.Children.TryGetValue(new YamlScalarNode("cluster"), out var m) ? m as YamlMappingNode : null)
-            .FirstOrDefault(m => m != null);
+        var doc = Kubeconfig.Load(text);
+        var root = doc.Root;
+        var clusters = (Kubeconfig.Get(root, "clusters") is YamlSequenceNode seq
+            ? seq.Children.OfType<YamlMappingNode>() : Enumerable.Empty<YamlMappingNode>()).ToList();
+        var ctxItem = (Kubeconfig.Get(root, "contexts") is YamlSequenceNode cseq
+            ? cseq.Children.OfType<YamlMappingNode>() : Enumerable.Empty<YamlMappingNode>())
+            .FirstOrDefault(c => Kubeconfig.Get(c, "context") is YamlMappingNode);
+        var ctxMap = ctxItem != null ? Kubeconfig.Get(ctxItem, "context") as YamlMappingNode : null;
+        var clusterName = ctxMap != null && Kubeconfig.Get(ctxMap, "cluster") is YamlScalarNode cns && !Kubeconfig.IsPlainYamlNull(cns) ? cns.Value : null;
+        var clusterItem = clusters.FirstOrDefault(c => clusterName != null && Kubeconfig.Get(c, "name") is YamlScalarNode nm && nm.Value == clusterName)
+            ?? clusters.FirstOrDefault();
+        var cluster = clusterItem != null && Kubeconfig.Get(clusterItem, "cluster") is YamlMappingNode cm ? cm : null;
         string? Scalar(string key) =>
-            cluster != null && cluster.Children.TryGetValue(new YamlScalarNode(key), out var v) && v is YamlScalarNode sv &&
+            cluster != null && Kubeconfig.Get(cluster, key) is YamlScalarNode sv && !Kubeconfig.IsPlainYamlNull(sv) &&
             !string.IsNullOrWhiteSpace(sv.Value) ? sv.Value!.Trim() : null;
+        if (cluster != null && Kubeconfig.ClusterMapTransportRisks(cluster).Count > 0)
+            throw new FormatException(L.T("OKE kubeconfig 에 허용되지 않는 전송 옵션(proxy-url · insecure-skip-tls-verify · tls-server-name)이 포함되어 있습니다."));
         var server = Scalar("server") ?? throw new FormatException(L.T("kubeconfig 에 API 서버 주소(server)가 없습니다."));
+        if (!Kubeconfig.IsHttpsServerUrl(server))
+            throw new FormatException(L.T("OKE kubeconfig 의 API 서버 주소는 https:// 여야 합니다."));
         return (server, Scalar("certificate-authority-data"));
     }
 

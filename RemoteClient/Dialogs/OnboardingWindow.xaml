@@ -11,9 +11,10 @@
             MouseLeftButtonDown="OnDrag">
         <Grid>
             <Grid.RowDefinitions>
-                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="*"/>
                 <RowDefinition Height="Auto"/>
             </Grid.RowDefinitions>
+            <ScrollViewer Grid.Row="0" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
             <StackPanel Margin="28,26,28,18">
                 <Grid>
                     <Grid.ColumnDefinitions>
@@ -44,6 +45,7 @@
                     </Grid>
                 </Border>
             </StackPanel>
+            </ScrollViewer>
 
             <Border Grid.Row="1" Background="{StaticResource Layer2Bg}" BorderBrush="{StaticResource StrokeSubtle}" BorderThickness="0,1,0,0"
                     CornerRadius="0,0,11,11" Padding="28,14,24,14">

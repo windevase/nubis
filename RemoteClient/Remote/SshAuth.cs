@@ -961,6 +961,8 @@ public static class SshAuth
                 return L.F("호스트키가 OpenSSH known_hosts 에 저장된 값과 다릅니다 ({0}). 앱에서 직접 접속해 키를 확인·신뢰한 뒤 다시 시도하세요.", fp);
             if (openSsh == OpenSshKnownHosts.Verdict.OtherType)
                 return L.F("OpenSSH known_hosts 에 이미 다른 형식의 호스트키가 등록돼 있어({0}) 같은 서버인지 확인할 수 없습니다. 중간자 공격일 수 있어 자동으로 신뢰하지 않았습니다. 앱에서 직접 접속해 키를 확인·신뢰한 뒤 다시 시도하세요.", fp);
+            if (openSsh != OpenSshKnownHosts.Verdict.Match && SettingsStore.Current.SshHostKeyPrompt)
+                return L.F("호스트키 확인 설정이 켜져 있어 처음 보는 서버의 키({0})를 자동으로 신뢰하지 않았습니다. 앱에서 직접 접속해 키를 확인·신뢰한 뒤 다시 시도하세요.", fp);
             KnownHostStore.Set(id, fp);
             return null;
         }

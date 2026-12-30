@@ -1,0 +1,7 @@
+{
+  "TKE kubeconfig 의 API 서버 주소는 https:// 여야 합니다.": "TKE kubeconfig API server URL must use https://.",
+  "TKE kubeconfig 에 허용되지 않는 전송 옵션(proxy-url · insecure-skip-tls-verify · tls-server-name)이 포함되어 있습니다.": "TKE kubeconfig contains disallowed transport options (proxy-url, insecure-skip-tls-verify, or tls-server-name).",
+  "OKE kubeconfig 의 API 서버 주소는 https:// 여야 합니다.": "OKE kubeconfig API server URL must use https://.",
+  "OKE kubeconfig 에 허용되지 않는 전송 옵션(proxy-url · insecure-skip-tls-verify · tls-server-name)이 포함되어 있습니다.": "OKE kubeconfig contains disallowed transport options (proxy-url, insecure-skip-tls-verify, or tls-server-name).",
+  "mRemoteNG 노드 수가 {0}개를 넘어 나머지는 건너뛰었습니다.": "mRemoteNG node count exceeded {0}; remaining nodes were skipped."
+}

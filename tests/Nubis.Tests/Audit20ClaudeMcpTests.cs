@@ -61,6 +61,7 @@ public class Audit20ClaudeMcpTests
     [InlineData("grep -X grep /var/log/syslog")]
     [InlineData("zgrep -X grep /var/log/syslog")]
     [InlineData("zgrep -m1x foo /var/log/syslog")]
+    [InlineData("grep -X read error /var/log/syslog")]
     public void ShZgrepAndGrepX_Audit20Bypasses_Rejected(string cmd) =>
         Assert.False(Sh(cmd), cmd);
 
@@ -68,7 +69,6 @@ public class Audit20ClaudeMcpTests
     [InlineData("zgrep -e --include /var/log/syslog.1.gz")]
     [InlineData("zgrep -m1 foo /var/log/syslog")]
     [InlineData("zgrep --label=syslog -e error /var/log/syslog.1.gz")]
-    [InlineData("grep -X read error /var/log/syslog")]
     public void ShZgrepAndGrepX_Audit20Legitimate_Allowed(string cmd) =>
         Assert.True(Sh(cmd), cmd);
 

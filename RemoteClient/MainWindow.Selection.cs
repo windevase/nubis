@@ -277,8 +277,9 @@ public partial class MainWindow
         if (Dialog.Show(this, msg, L.T("삭제 확인"), MessageBoxButton.YesNo, MessageBoxImage.Question,
                 string.Join("\n", hosts.Take(15).Select(h => h.DisplayName)) + (hosts.Count > 15 ? "\n..." : "")) != MessageBoxResult.Yes) return;
         ClearSelection();
-        RemoveHosts(hosts);
-        FlashHostStatus(L.F("호스트 {0}개를 삭제했습니다", hosts.Count));
+        var removed = RemoveHosts(hosts);
+        if (removed > 0)
+            FlashHostStatus(L.F("호스트 {0}개를 삭제했습니다", removed));
     }
 
     /// <summary>

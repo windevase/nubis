@@ -432,12 +432,15 @@ public sealed class HostEntry : INotifyPropertyChanged
     {
         var (id, source) = ResolveVault(p);
         if (id != null && VaultStore.Get(id) is { } v)
+        {
+            var safeName = KubeconfigImportDialog.OneLine(v.Name);
             return source switch
             {
-                "host" => L.F("Vault 계정 '{0}'", v.Name),
-                "profile" => L.F("클라우드 프로필 기본 Vault 계정 '{0}'", v.Name),
-                _ => L.F("기본 Vault 계정 '{0}'", v.Name),
+                "host" => L.F("Vault 계정 '{0}'", safeName),
+                "profile" => L.F("클라우드 프로필 기본 Vault 계정 '{0}'", safeName),
+                _ => L.F("기본 Vault 계정 '{0}'", safeName),
             };
+        }
         if (!string.IsNullOrEmpty(ProtectedPassword) || (Protocol == Protocol.Ssh && !string.IsNullOrWhiteSpace(KeyPath))) return L.T("이 호스트에 저장된 계정");
         if (p != null && (!string.IsNullOrEmpty(p.DefaultUsername) || !string.IsNullOrEmpty(p.ProtectedDefaultPassword))) return L.T("클라우드 프로필 기본 계정");
         return null;

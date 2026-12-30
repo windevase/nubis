@@ -15,10 +15,10 @@ public partial class K8sProfilePickDialog : Window
     {
         public required CloudProfile Profile { get; init; }
         public string Provider => Profile.ProviderText;
-        public string Name => Profile.GroupName;
+        public string Name => KubeconfigImportDialog.OneLine(Profile.GroupName);
         public required string Detail { get; init; }
         /// <summary>화면 읽기·UI 자동화용 이름</summary>
-        public string Label => $"[{Provider}] {Name}";
+        public string Label => $"[{KubeconfigImportDialog.OneLine(Provider)}] {Name}";
         public override string ToString() => Label;
         private bool _selected;
         public bool Selected
@@ -46,7 +46,7 @@ public partial class K8sProfilePickDialog : Window
             {
                 var n = counts.GetValueOrDefault(p.Id);
                 var parts = new List<string>();
-                if (!string.Equals(p.Name, p.GroupName, StringComparison.Ordinal)) parts.Add(p.Name);
+                if (!string.Equals(p.Name, p.GroupName, StringComparison.Ordinal)) parts.Add(KubeconfigImportDialog.OneLine(p.Name));
                 parts.Add(p.SyncClusters ? L.T("클러스터 동기화 켜짐") : L.T("클러스터 동기화 꺼짐"));
                 parts.Add(L.F("클러스터 {0}개", n));
                 return new Row { Profile = p, Detail = string.Join("  ·  ", parts), Selected = initial.Contains(p.Id) };
@@ -54,6 +54,8 @@ public partial class K8sProfilePickDialog : Window
         foreach (var r in _rows) r.PropertyChanged += OnRowChanged;
         ProfileList.ItemsSource = _rows;
         UpdateCount();
+        SourceInitialized += (_, _) => Dialog.ClampToWorkArea(this);
+        Loaded += (_, _) => Dialog.ClampToWorkArea(this);
         // 줄 이벤트는 창이 닫히면 끊는다 (프로필 객체는 오래 살지만 줄은 이 창의 것 — 서로 붙잡지 않게)
         Closed += OnClosedCleanup;
     }
@@ -62,6 +64,8 @@ public partial class K8sProfilePickDialog : Window
     public static Choice? Ask(Window owner, IReadOnlyList<CloudProfile> profiles, IReadOnlyList<K8sCluster> clusters)
     {
         var dlg = new K8sProfilePickDialog(profiles, clusters) { Owner = owner };
+        Dialog.RestoreIfMinimized(owner);
+        Dialog.ClampToWorkArea(dlg);
         return dlg.ShowDialog() == true ? dlg._result : null;
     }
 
@@ -85,6 +89,7 @@ public partial class K8sProfilePickDialog : Window
         {
             ErrorText.Text = L.T("클러스터를 찾을 프로필을 하나 이상 고르세요.");
             ErrorText.Visibility = Visibility.Visible;
+            Dialog.ClampToWorkArea(this);
             return;
         }
         _result = new Choice(selected, remove);

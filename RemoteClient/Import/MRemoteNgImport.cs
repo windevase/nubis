@@ -34,6 +34,11 @@ public static class MRemoteNgImport
 
     /// <summary>mRemoteNG 연결 파일 최대 크기 (바이트)</summary>
     public const long MaxFileBytes = 32L * 1024 * 1024;
+    /// <summary>방문하는 최대 Node 요소 수</summary>
+    public const int MaxNodes = 100_000;
+    private const int MaxSkippedBuckets = 1000;
+    private const int MaxSkippedKindsInWarning = 10;
+    private const int MaxProtocolKeyLength = 64;
 
     /// <summary>파일을 읽는다 (XML 선언의 인코딩을 따르도록 스트림으로 연다). 읽기 실패면 빈 결과 + 경고</summary>
     public static ImportResult ParseFile(string path)
@@ -156,12 +161,19 @@ public static class MRemoteNgImport
 
         if (state.HostLimitHit)
             result.Warnings.Add(L.F("호스트가 {0}개를 넘어 나머지는 가져오지 않았습니다.", MaxHosts));
-        if (state.Skipped.Count > 0)
+        if (state.NodeLimitHit)
+            result.Warnings.Add(L.F("mRemoteNG 노드 수가 {0}개를 넘어 나머지는 건너뛰었습니다.", MaxNodes));
+        if (state.Skipped.Count > 0 || state.SkippedOtherCount > 0)
         {
-            var total = state.Skipped.Values.Sum();
-            var detail = string.Join(", ", state.Skipped
+            var total = state.Skipped.Values.Sum() + state.SkippedOtherCount;
+            var ordered = state.Skipped
                 .OrderByDescending(kv => kv.Value).ThenBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            var detail = string.Join(", ", ordered
+                .Take(MaxSkippedKindsInWarning)
                 .Select(kv => kv.Key + " " + kv.Value.ToString(CultureInfo.InvariantCulture)));
+            if (ordered.Count > MaxSkippedKindsInWarning || state.SkippedOtherCount > 0)
+                detail += " …";
             result.Warnings.Add(L.F("지원하지 않는 프로토콜(SSH·RDP 외) 연결 {0}개를 건너뛰었습니다: {1}", total, detail));
         }
         if (state.NoAddress > 0)
@@ -180,9 +192,22 @@ public static class MRemoteNgImport
     private sealed class WalkState
     {
         public readonly Dictionary<string, int> Skipped = new(StringComparer.OrdinalIgnoreCase);
+        public int SkippedOtherCount;
+        public int VisitedNodes;
         public int NoAddress;
         public bool PasswordSeen;
         public bool HostLimitHit;
+        public bool NodeLimitHit;
+    }
+
+    private static string SanitizeProtocolKey(string raw)
+    {
+        var cleaned = KubeconfigImportDialog.OneLine(raw.Trim());
+        if (cleaned.Length == 0) return "?";
+        if (cleaned.Length <= MaxProtocolKeyLength) return cleaned;
+        var cut = MaxProtocolKeyLength;
+        if (char.IsHighSurrogate(cleaned[cut - 1])) cut--;
+        return cleaned[..cut] + "…";
     }
 
     /// <summary>
@@ -198,6 +223,12 @@ public static class MRemoteNgImport
             var (nodes, ctx) = stack.Peek();
             if (!nodes.MoveNext()) { nodes.Dispose(); stack.Pop(); continue; }
             var node = nodes.Current;
+            if (++state.VisitedNodes > MaxNodes)
+            {
+                state.NodeLimitHit = true;
+                while (stack.Count > 0) stack.Pop().Nodes.Dispose();
+                return;
+            }
             if (!string.IsNullOrEmpty(Attr(node, "Password"))) state.PasswordSeen = true;
 
             var username = Resolve(node, "Username", ctx.Username, ctx.IsRoot);
@@ -222,8 +253,10 @@ public static class MRemoteNgImport
             var mapped = MapProtocol(protocol, out var skip);
             if (skip)
             {
-                var key = protocol!.Trim();
-                state.Skipped[key] = state.Skipped.TryGetValue(key, out var n) ? n + 1 : 1;
+                var key = SanitizeProtocolKey(protocol!);
+                if (state.Skipped.TryGetValue(key, out var n)) state.Skipped[key] = n + 1;
+                else if (state.Skipped.Count < MaxSkippedBuckets) state.Skipped[key] = 1;
+                else state.SkippedOtherCount++;
                 continue;
             }
             if (hostname.Length == 0) { state.NoAddress++; continue; }

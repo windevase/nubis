@@ -44,6 +44,8 @@ public static class YamlGuard
         if (text.Length > MaxChars) throw TooBig();
 
         var stack = new List<byte>();   // 열린 컬렉션 (시퀀스 / 매핑: 키 차례 · 값 차례)
+        var anchorStack = new List<string?>();   // stack 과 1:1 — 현재 열린 컬렉션의 앵커 이름
+        var openAnchors = new HashSet<string>(StringComparer.Ordinal);   // 현재 열려 있는 컬렉션 앵커 (순환 별칭 탐지)
         var anchors = new HashSet<string>(StringComparer.Ordinal);   // 현재 문서에서 정의한 앵커 이름
         int aliases = 0, events = 0;
         try
@@ -52,34 +54,50 @@ public static class YamlGuard
             while (parser.MoveNext())
             {
                 if (++events > MaxEvents) throw TooBig();
+                string? currentAnchor = null;
                 if (parser.Current is Scalar or MappingStart or SequenceStart)
                 {
                     var anchor = ((NodeEvent)parser.Current).Anchor;
-                    if (!anchor.IsEmpty && !anchors.Add(anchor.Value)) throw DuplicateAnchor(anchor.Value);
+                    if (!anchor.IsEmpty)
+                    {
+                        currentAnchor = anchor.Value;
+                        if (!anchors.Add(currentAnchor)) throw DuplicateAnchor(currentAnchor);
+                    }
                 }
                 switch (parser.Current)
                 {
                     case Scalar:
                         Child(stack, scalar: true);
                         break;
-                    case AnchorAlias:
+                    case AnchorAlias aliasEvent:
                         if (++aliases > MaxAliases) throw ComplexKey();
+                        if (!aliasEvent.Value.IsEmpty && openAnchors.Contains(aliasEvent.Value.Value))
+                            throw CyclicAlias(aliasEvent.Value.Value);
                         Child(stack, scalar: false);
                         break;
                     case MappingStart:
                         Child(stack, scalar: false);
                         Enter(stack, ExpectKey);
+                        anchorStack.Add(currentAnchor);
+                        if (currentAnchor != null) openAnchors.Add(currentAnchor);
                         break;
                     case SequenceStart:
                         Child(stack, scalar: false);
                         Enter(stack, InSequence);
+                        anchorStack.Add(currentAnchor);
+                        if (currentAnchor != null) openAnchors.Add(currentAnchor);
                         break;
                     case MappingEnd or SequenceEnd:
                         if (stack.Count == 0) break;
                         stack.RemoveAt(stack.Count - 1);
+                        var closedAnchor = anchorStack[^1];
+                        anchorStack.RemoveAt(anchorStack.Count - 1);
+                        if (closedAnchor != null) openAnchors.Remove(closedAnchor);
                         break;
-                    case DocumentStart:
+                    case DocumentStart or DocumentEnd:
                         stack.Clear();
+                        anchorStack.Clear();
+                        openAnchors.Clear();
                         anchors.Clear();   // 앵커 이름은 문서마다 따로
                         break;
                 }
@@ -119,6 +137,8 @@ public static class YamlGuard
     private static FormatException TooDeep() => new(L.T("YAML 중첩이 너무 깊습니다"));
 
     private static FormatException DuplicateAnchor(string name) => new(L.F("YAML 에서 같은 앵커 이름({0})을 두 번 정의할 수 없습니다", name));
+
+    private static FormatException CyclicAlias(string name) => new(L.F("YAML 에서 순환 별칭(*{0})은 지원하지 않습니다", name));
 
     private static FormatException TooBig() => new(L.T("YAML 이 너무 큽니다"));
 }

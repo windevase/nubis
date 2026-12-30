@@ -75,6 +75,8 @@ internal static class McpK8sRules
         if (current == null) return "대기 중 클러스터가 삭제됨";
         if (current.Endpoint != approved.Endpoint || current.ContextName != approved.ContextName)
             return "대기 중 클러스터 주소·컨텍스트가 변경됨";
+        if (current.AuthKind != approved.AuthKind || current.ProtectedKubeconfig != approved.ProtectedKubeconfig)
+            return "대기 중 클러스터 인증 방식·kubeconfig 가 변경됨";
         if (checkDefaultNamespace && current.NamespaceOrDefault != approved.NamespaceOrDefault)
             return "대기 중 클러스터 기본 네임스페이스가 변경됨";
         return null;

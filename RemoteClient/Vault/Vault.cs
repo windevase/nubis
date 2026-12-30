@@ -104,17 +104,22 @@ public sealed class VaultEntry : System.ComponentModel.INotifyPropertyChanged
         (true, false) => L.T("비밀번호"),
         _ => L.T("인증 정보 없음"),
     };
+    [JsonIgnore] public string DisplayName => KubeconfigImportDialog.OneLine(Name);
     [JsonIgnore]
     public string Detail
     {
         get
         {
-            var parts = new List<string> { string.IsNullOrWhiteSpace(Username) ? L.T("사용자명 없음") : L.F("사용자 {0}", Username) };
+            var parts = new List<string> { string.IsNullOrWhiteSpace(Username) ? L.T("사용자명 없음") : L.F("사용자 {0}", KubeconfigImportDialog.OneLine(Username)) };
             if (HasPassword) parts.Add(L.T("비밀번호"));
-            if (HasKey) parts.Add(string.IsNullOrEmpty(ProtectedPassphrase)
-                ? L.F("{0} 키", KeyType.Length > 0 ? KeyType : "SSH")
-                : L.F("{0} 키 (키 암호 저장)", KeyType.Length > 0 ? KeyType : "SSH"));
-            if (!string.IsNullOrWhiteSpace(Note)) parts.Add(Note);
+            if (HasKey)
+            {
+                var kt = KeyType.Length > 0 ? KubeconfigImportDialog.OneLine(KeyType) : "SSH";
+                parts.Add(string.IsNullOrEmpty(ProtectedPassphrase)
+                    ? L.F("{0} 키", kt)
+                    : L.F("{0} 키 (키 암호 저장)", kt));
+            }
+            if (!string.IsNullOrWhiteSpace(Note)) parts.Add(KubeconfigImportDialog.OneLine(Note));
             return string.Join(" · ", parts);
         }
     }

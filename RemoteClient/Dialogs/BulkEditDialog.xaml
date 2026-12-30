@@ -17,9 +17,10 @@
             MouseLeftButtonDown="OnDrag">
         <Grid>
         <Grid.RowDefinitions>
-            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
+        <ScrollViewer Grid.Row="0" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
         <StackPanel Margin="{StaticResource PadDialog}">
             <!-- 제목 줄: 편집 타일 + 제목 · 고른 호스트 구성 -->
             <Grid Margin="0,0,0,18">
@@ -134,6 +135,7 @@
             </Border>
             <TextBlock x:Name="ErrorText" Foreground="{StaticResource DangerHover}" Margin="0,12,0,0" TextWrapping="Wrap" Visibility="Collapsed"/>
         </StackPanel>
+        </ScrollViewer>
 
         <Border Grid.Row="1" Background="{StaticResource Layer2Bg}" BorderBrush="{StaticResource StrokeSubtle}" BorderThickness="0,1,0,0"
                 CornerRadius="0,0,11,11" Padding="24,14,24,14">

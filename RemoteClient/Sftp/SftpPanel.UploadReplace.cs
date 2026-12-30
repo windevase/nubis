@@ -181,10 +181,10 @@ public partial class SftpPanel
                 try { resolved = await Task.Run(() => c.Get(remote), ct); }
                 catch (SftpPathNotFoundException ex)
                 {
-                    throw new IOException(L.F("업로드 대상이 끊긴 심볼릭 링크라 중단했습니다: {0}", remote), ex);
+                    throw new IOException(L.F("업로드 대상이 끊긴 심볼릭 링크라 중단했습니다: {0}", FormatRemoteDisplay(remote)), ex);
                 }
                 if (resolved.IsSymbolicLink)
-                    throw new IOException(L.F("업로드 대상이 끊긴 심볼릭 링크라 중단했습니다: {0}", remote));
+                    throw new IOException(L.F("업로드 대상이 끊긴 심볼릭 링크라 중단했습니다: {0}", FormatRemoteDisplay(remote)));
                 ThrowIfNonUploadableTarget(resolved.Attributes, remote, rawReplace);
                 old = resolved.Attributes;
                 if (!string.IsNullOrEmpty(resolved.FullName))
@@ -269,6 +269,12 @@ public partial class SftpPanel
             return;
         }
 
+        if (ct.IsCancellationRequested)
+        {
+            await Task.Run(() => RemoveQuietly(c, temp));
+            ct.ThrowIfCancellationRequested();
+        }
+
         var replaced = await Task.Run(() =>
         {
             // 원래 파일의 권한(rwx + setuid/setgid/sticky)을 임시 파일에 먼저 맞춘다 — 이름을 바꾸기 전이라 교체되는 순간부터 권한이 원본과 같다.
@@ -285,6 +291,11 @@ public partial class SftpPanel
                 {
                     if (ApplyOriginalMode(c, temp, old, out lostSpecial) == ModeResult.Mismatch) return false;
                 }
+                catch (Exception ex) when (IsFatalSwapException(ex))
+                {
+                    if (ex is not SshConnectionException) RemoveQuietly(c, temp);
+                    throw;
+                }
                 catch (Exception) { return false; }
             }
             // 교체 직전 임시 파일이 여전히 링크/폴더/특수 파일이 아니고 소유자·그룹이 원본과 같은 일반 파일인지 LSTAT 으로 재확인한다
@@ -295,7 +306,21 @@ public partial class SftpPanel
                     var nowTemp = TryLStatAttributes(c, temp);
                     if (!CanSwapPreRename(old.UserId, old.GroupId, nowTemp)) return false;
                 }
+                catch (Exception ex) when (IsFatalSwapException(ex))
+                {
+                    if (ex is not SshConnectionException) RemoveQuietly(c, temp);
+                    throw;
+                }
                 catch (Exception) { return false; }
+            }
+            try
+            {
+                ct.ThrowIfCancellationRequested();
+            }
+            catch (OperationCanceledException)
+            {
+                RemoveQuietly(c, temp);
+                throw;
             }
             try
             {
@@ -304,6 +329,10 @@ public partial class SftpPanel
                 else c.RenameFile(temp, targetPath, true);
                 RecordSwapSuccess(c);
                 return true;
+            }
+            catch (Exception ex) when (IsFatalSwapException(ex))
+            {
+                throw;
             }
             catch (Exception ex)
             {
@@ -354,6 +383,9 @@ public partial class SftpPanel
     /// 교체(posix-rename) 실패가 "이 서버는 이 방식을 못 한다"는 뜻인가 — SSH.NET 은 확장이 광고되지 않으면 NotSupportedException,
     /// 서버가 SSH_FX_OP_UNSUPPORTED 로 답하면 메시지에 unsupported 가 든 SshException 을 던진다. 권한 없음·경로 없음·연결 끊김 등은 아니다
     /// </summary>
+    internal static bool IsFatalSwapException(Exception ex) =>
+        ex is OperationCanceledException or SshConnectionException or SshOperationTimeoutException;
+
     internal static bool IsSwapUnsupportedError(Exception ex) => ex switch
     {
         NotSupportedException => true,

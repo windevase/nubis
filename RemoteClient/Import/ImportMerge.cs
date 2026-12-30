@@ -96,10 +96,27 @@ public sealed class ImportRow : INotifyPropertyChanged
         _ => "",
     };
     public string GroupText => Host?.Group ?? ImportMerge.CleanText(Source.Group);
-    /// <summary>로그인 사용자 — Vault 를 지정했으면 그 계정 이름</summary>
-    public string UserText => Host?.VaultId is { } vid
-        ? (VaultStore.Get(vid) is { } v ? "Vault · " + v.Name : "Vault")
-        : (Host?.Username is { Length: > 0 } u ? u : ImportMerge.CleanText(Source.Username));
+    /// <summary>로그인 사용자 — Vault 를 지정했으면 그 계정 이름 (기존 호스트는 UpdateExisting 실제 반영 결과와 일치)</summary>
+    public string UserText
+    {
+        get
+        {
+            if (Status == ImportStatus.Existing && Existing is { } ex)
+            {
+                if (ex.VaultId is { } evid)
+                    return VaultStore.Get(evid) is { } ev ? "Vault · " + ev.Name : "Vault";
+                if (ex.IsCloud)
+                    return ImportMerge.CleanText(ex.Username);
+                var imported = ImportMerge.CleanText(Source.Username).Trim();
+                if (ImportMerge.CanUpdateUsername(ex, imported, Host?.VaultId != null))
+                    return imported;
+                return ImportMerge.CleanText(ex.Username);
+            }
+            return Host?.VaultId is { } vid
+                ? (VaultStore.Get(vid) is { } v ? "Vault · " + v.Name : "Vault")
+                : (Host?.Username is { Length: > 0 } u ? u : ImportMerge.CleanText(Source.Username));
+        }
+    }
     public string StatusText => Status switch
     {
         ImportStatus.New => L.T("새 호스트"),
@@ -466,7 +483,17 @@ public static partial class ImportMerge
         };
     }
 
-    /// <summary>기존 호스트 갱신: 이름·그룹·사용자명만 (가져온 값이 있을 때만). 바뀌었으면 true</summary>
+    internal static bool CanUpdateUsername(HostEntry target, string user, bool defaultsHasVault)
+    {
+        if (user.Length == 0 || defaultsHasVault || target.VaultId != null) return false;
+        if ((!string.IsNullOrEmpty(target.ProtectedPassword) || !string.IsNullOrEmpty(target.KeyPath))
+            && !string.IsNullOrWhiteSpace(target.Username)
+            && !string.Equals(target.Username, user, StringComparison.Ordinal))
+            return false;
+        return true;
+    }
+
+    /// <summary>기존 호스트 갱신: 이름·그룹·사용자명만 (가져온 값이 있을 때만, Vault 지정·인라인 자격 증명 보호 규칙 적용). 바뀌었으면 true</summary>
     private static bool UpdateExisting(HostEntry target, ImportRow row, ImportDefaults d)
     {
         var before = (target.Label, target.Group, target.Username);
@@ -477,7 +504,9 @@ public static partial class ImportMerge
         // ("모두 이 그룹으로" 를 고른 경우만 그 값으로)
         if (d.GroupOverride != null) target.Group = CleanText(d.GroupOverride).Trim();
         else if (!string.IsNullOrWhiteSpace(CleanText(row.Source.Group))) target.Group = ResolveGroup(CleanText(row.Source.Group), d);
-        if (CleanText(row.Source.Username).Trim() is { Length: > 0 } user) target.Username = user;
+        var vault = target.Protocol == Protocol.Rdp ? d.RdpVaultId : d.SshVaultId;
+        var user = CleanText(row.Source.Username).Trim();
+        if (CanUpdateUsername(target, user, vault != null)) target.Username = user;
         return before != (target.Label, target.Group, target.Username);
     }
 

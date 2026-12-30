@@ -470,7 +470,9 @@ public sealed class AzureProvider : ICloudProvider
             var (server, ca) = ClusterOfKubeconfig(kubeconfig);
             if (string.IsNullOrEmpty(server)) server = endpoint;
             if (string.IsNullOrEmpty(server)) throw new InvalidOperationException("kubeconfig has no server");
-            if (endpoint.Length == 0) endpoint = server;
+            if (!Kubeconfig.IsHttpsServerUrl(server))
+                throw new FormatException("AKS kubeconfig server must be an https:// URL");
+            if (endpoint.Length == 0 || !K8sSync.SameEndpoint(endpoint, server)) endpoint = server;
             context = a.Name;
             yaml = Kubeconfig.BuildExec(context, server, ca, "kubelogin", KubeloginArgs(tenantId, a.ServerAppId));
             auth = K8sAuthKind.Azure;
@@ -482,12 +484,17 @@ public sealed class AzureProvider : ICloudProvider
             var contexts = Kubeconfig.ReadContexts(doc);
             if (contexts.Count == 0) throw new InvalidOperationException("kubeconfig has no context");
             context = contexts[0].Name;
-            if (endpoint.Length == 0) endpoint = contexts[0].Server ?? "";
+            var server = contexts[0].Server?.Trim() ?? "";
+            if (!Kubeconfig.IsHttpsServerUrl(server))
+                throw new FormatException("AKS kubeconfig server must be an https:// URL");
+            if (Kubeconfig.ClusterTransportRisks(doc, context).Count > 0)
+                throw new FormatException("AKS kubeconfig contains disallowed cluster transport options");
             // 원격 AKS kubeconfig(로컬 계정)는 로컬 파일 참조 · exec · auth-provider 를 허용하지 않는다
             if (Kubeconfig.FileReferences(doc, context, null).Count > 0)
                 throw new FormatException("AKS kubeconfig contains disallowed file references");
             if (Kubeconfig.ContextAuth(doc, context, null).Command != null || Kubeconfig.AuthProviderOf(doc, context) != null)
                 throw new FormatException("AKS kubeconfig contains disallowed exec or auth-provider authentication");
+            if (endpoint.Length == 0 || !K8sSync.SameEndpoint(endpoint, server)) endpoint = server;
             // context 수와 관계없이 Extract 를 거친다 (파일 참조 · 경로 검사가 같은 규칙으로 — 하나뿐이라고 원문을 그대로 저장하지 않는다)
             yaml = Kubeconfig.Extract(doc, context, null);
             auth = Kubeconfig.DetectAuth(yaml);
@@ -532,22 +539,22 @@ public sealed class AzureProvider : ICloudProvider
     /// <summary>kubeconfig 의 첫 context(없으면 첫 cluster)가 가리키는 cluster 의 server · certificate-authority-data</summary>
     internal static (string? Server, string? CaData) ClusterOfKubeconfig(string yaml)
     {
-        YamlGuard.Check(yaml);
-        var stream = new YamlStream();
-        try { stream.Load(new StringReader(yaml)); }
-        catch (Exception ex) when (ex is YamlException or InvalidOperationException or ArgumentException) { throw new InvalidOperationException("invalid kubeconfig: " + ex.Message); }
-        if (stream.Documents.Count == 0 || stream.Documents[0].RootNode is not YamlMappingNode root) return (null, null);
+        var doc = Kubeconfig.Load(yaml);
+        var root = doc.Root;
 
-        static YamlNode? Get(YamlMappingNode m, string key) => m.Children.TryGetValue(new YamlScalarNode(key), out var n) ? n : null;
-        static string? Str(YamlMappingNode m, string key) => Get(m, key) is YamlScalarNode s ? s.Value : null;
+        static YamlNode? Get(YamlMappingNode m, string key) => Kubeconfig.Get(m, key);
+        static string? Str(YamlMappingNode m, string key) => Get(m, key) is YamlScalarNode s && !Kubeconfig.IsPlainYamlNull(s) ? s.Value : null;
         static IEnumerable<YamlMappingNode> Items(YamlMappingNode m, string key) =>
             Get(m, key) is YamlSequenceNode seq ? seq.Children.OfType<YamlMappingNode>() : Enumerable.Empty<YamlMappingNode>();
 
         var clusters = Items(root, "clusters").ToList();
-        var ctx = Items(root, "contexts").Select(c => Get(c, "context") as YamlMappingNode).FirstOrDefault(c => c != null);
+        var ctxItem = Items(root, "contexts").FirstOrDefault(c => Get(c, "context") is YamlMappingNode);
+        var ctx = ctxItem != null ? Get(ctxItem, "context") as YamlMappingNode : null;
         var clusterName = ctx != null ? Str(ctx, "cluster") : null;
         var item = clusters.FirstOrDefault(c => clusterName != null && Str(c, "name") == clusterName) ?? clusters.FirstOrDefault();
         if (item == null || Get(item, "cluster") is not YamlMappingNode cm) return (null, null);
+        if (Kubeconfig.ClusterMapTransportRisks(cm).Count > 0)
+            throw new FormatException("AKS kubeconfig contains disallowed cluster transport options");
         return (Str(cm, "server")?.Trim(), Str(cm, "certificate-authority-data")?.Trim());
     }
 

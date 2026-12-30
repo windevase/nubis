@@ -93,12 +93,13 @@ public class Audit22ClaudeMcpTests
     [InlineData("grep --inclu foo /var/log/syslog")]
     [InlineData("awk --unknown-opt '{print}' /var/log/syslog")]
     [InlineData("jq --unknown-opt '.' /var/log/syslog")]
+    [InlineData("grep -C 2 error /var/log/syslog")]
     public void Fix2_BsdGrepAndUnknownLongOptions_Rejected(string cmd) =>
         Assert.False(Sh(cmd), cmd);
 
     [Theory]
     [InlineData("grep --context=2 error /var/log/syslog")]
-    [InlineData("grep -C 2 error /var/log/syslog")]
+    [InlineData("grep -C2 error /var/log/syslog")]
     [InlineData("grep --include '*.log' error /var/log/syslog")]
     [InlineData("grep --include=*.log error /var/log/syslog")]
     [InlineData("grep --include-dir=logs error /var/log/syslog")]

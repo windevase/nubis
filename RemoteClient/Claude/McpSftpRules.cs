@@ -260,7 +260,7 @@ public static class McpSftpRules
             {
                 if (i == j) continue;
                 var b = Norm(fullPaths[j]);
-                if (b.StartsWith(a + "\\", StringComparison.OrdinalIgnoreCase))
+                if (b.Equals(a, StringComparison.OrdinalIgnoreCase) || b.StartsWith(a + "\\", StringComparison.OrdinalIgnoreCase))
                     return $"목록의 경로가 서로 겹칩니다: {fullPaths[i]} 안에 {fullPaths[j]} — 바깥 경로만 주세요.";
             }
         }

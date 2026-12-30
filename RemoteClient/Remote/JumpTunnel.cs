@@ -36,14 +36,25 @@ public sealed class JumpTunnel : IDisposable
     /// <exception cref="JumpTunnelException">점프 서버 계정 없음·호스트키 거부·인증 실패·연결 실패 (대상 서버의 실패와 구분)</exception>
     /// <exception cref="AuthPromptCancelledException">점프 서버의 인증 질문(OTP 등) 입력을 사용자가 취소함</exception>
     /// <param name="info">점프 서버 인증 구성 정보를 돌려받을 상자 (저장된 비밀번호를 키 암호로 썼는지 등). null 이면 받지 않음</param>
-    public static JumpTunnel Open(HostEntry jump, string targetHost, int targetPort, AuthPrompter? prompter, Func<HostEntry, HostKeyEventArgs, string?> verifyHostKey,
-        AuthBuildInfo? info = null)
+    internal static void ValidateJumpConfig(HostEntry jump, string targetHost, int targetPort)
     {
         // 점프 서버로 지정한 호스트가 지워졌다 — 점프 없이 직접 연결하지 않는다
         if (jump.IsMissingJump)
             throw new JumpTunnelException(L.T("점프 서버로 지정한 호스트가 목록에 없습니다 (삭제됨). 호스트 편집에서 점프 서버를 다시 고르세요."), JumpFailure.Config);
+        if (jump.JumpHostId != null || jump.Jump != null)
+            throw new JumpTunnelException(L.F("점프 서버 '{0}' 에 또 다른 점프 서버가 지정되어 있습니다. 다중 점프는 지원하지 않습니다.", jump.DisplayName), JumpFailure.Config);
         if (string.IsNullOrWhiteSpace(jump.Username))
             throw new JumpTunnelException(L.F("점프 서버 '{0}' 에 저장된 사용자명이 없습니다 (호스트·Vault 에 계정을 저장하세요).", jump.DisplayName), JumpFailure.Config);
+        if (PortForwards.CheckTargetHost(targetHost) is { } hostErr)
+            throw new JumpTunnelException(L.F("대상 호스트 주소가 올바르지 않습니다 — {0}", hostErr), JumpFailure.Config);
+        if (PortForwards.CheckPort(targetPort, local: false) is { } portErr)
+            throw new JumpTunnelException(L.F("대상 포트가 올바르지 않습니다 — {0}", portErr), JumpFailure.Config);
+    }
+
+    public static JumpTunnel Open(HostEntry jump, string targetHost, int targetPort, AuthPrompter? prompter, Func<HostEntry, HostKeyEventArgs, string?> verifyHostKey,
+        AuthBuildInfo? info = null)
+    {
+        ValidateJumpConfig(jump, targetHost, targetPort);
         var candidates = SshExec.AddressOrder(jump);
         if (candidates.Count == 0)
             candidates = [jump.Address];
@@ -57,7 +68,7 @@ public sealed class JumpTunnel : IDisposable
 
             ConnectionInfo connInfo;
             try { connInfo = SshAuth.Build(attempt, attempt.Username, attempt.Password, prompter: prompter, info: info); }
-            catch (Exception ex) when (ex is SshKeyLoadException or InvalidOperationException)
+            catch (Exception ex) when (ex is SshKeyLoadException or InvalidOperationException or ArgumentException)
             {
                 // 점프 서버의 키를 읽지 못함 (키 암호 틀림 등) 또는 비대화형 인증 정보 없음 — 설정 문제라 다시 시도하지 않는다
                 throw new JumpTunnelException(L.F("점프 서버 '{0}' — {1}", attempt.DisplayName, ex.Message), JumpFailure.Config, ex);
@@ -115,9 +126,10 @@ public sealed class JumpTunnel : IDisposable
             }
             prompter?.Detach(client);
 
+            ForwardedPortLocal? forward = null;
             try
             {
-                var forward = new ForwardedPortLocal("127.0.0.1", 0, PortForwards.NormalizeHost(targetHost), (uint)targetPort);
+                forward = new ForwardedPortLocal("127.0.0.1", 0, PortForwards.NormalizeHost(targetHost), (uint)targetPort);
                 // 터널마다 연결은 하나(대상 서버로 가는 SSH 연결)뿐 — 첫 연결을 받으면 바로 리스너를 닫는다.
                 // 열어 두면 세션 내내 다른 로컬 프로세스도 이 포트로 점프 서버를 거쳐 대상 서버에 붙을 수 있다
                 forward.RequestReceived += (_, _) => CloseListener(forward);
@@ -125,10 +137,15 @@ public sealed class JumpTunnel : IDisposable
                 forward.Start();
                 return new JumpTunnel(client, forward, attempt.DisplayName);
             }
-            catch
+            catch (Exception ex)
             {
+                if (forward != null)
+                {
+                    try { forward.Dispose(); } catch { }
+                }
                 SshAuth.DisposeClient(client);
-                throw;
+                if (ex is JumpTunnelException) throw;
+                throw new JumpTunnelException(L.F("점프 서버 '{0}' 터널 시작 실패 — {1}", attempt.DisplayName, ex.Message), JumpFailure.Network, ex);
             }
         }
         throw lastNetEx!;

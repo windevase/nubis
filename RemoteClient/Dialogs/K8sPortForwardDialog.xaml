@@ -11,9 +11,10 @@
             MouseLeftButtonDown="OnDrag">
         <Grid>
             <Grid.RowDefinitions>
-                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="*"/>
                 <RowDefinition Height="Auto"/>
             </Grid.RowDefinitions>
+            <ScrollViewer Grid.Row="0" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
             <StackPanel Margin="{StaticResource PadDialog}">
                 <TextBlock Text="{l:Tr '포트 포워딩'}" Style="{StaticResource TextSubtitle}"/>
                 <TextBlock x:Name="TargetText" FontFamily="{StaticResource MonoFont}" Foreground="{StaticResource TextSecondary}" Margin="0,6,0,0"
@@ -45,6 +46,7 @@
                            Style="{StaticResource TextCaption}" Foreground="{StaticResource TextTertiary}" TextWrapping="Wrap" Margin="0,10,0,0"/>
                 <TextBlock x:Name="ErrorText" Foreground="{StaticResource Danger}" TextWrapping="Wrap" Margin="0,8,0,0" Visibility="Collapsed"/>
             </StackPanel>
+            </ScrollViewer>
             <Border Grid.Row="1" Background="{StaticResource Layer2Bg}" BorderBrush="{StaticResource StrokeSubtle}" BorderThickness="0,1,0,0"
                     CornerRadius="0,0,11,11" Padding="24,14,24,14">
                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">

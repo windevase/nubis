@@ -9,7 +9,13 @@
     <Border Background="{StaticResource OverlayBg}" BorderBrush="{StaticResource StrokeStrong}" BorderThickness="1"
             CornerRadius="{StaticResource RadiusXl}" Margin="16" Effect="{StaticResource Shadow16}"
             MouseLeftButtonDown="OnDrag">
-        <StackPanel Margin="{StaticResource PadDialog}">
+        <Grid>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="*"/>
+                <RowDefinition Height="Auto"/>
+            </Grid.RowDefinitions>
+            <ScrollViewer Grid.Row="0" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
+                <StackPanel Margin="{StaticResource PadDialog}">
             <!-- 머리글: 공급자 배지 + 그룹 이름, 아래에 프로필(구독·프로젝트) 이름 -->
             <Grid>
                 <Grid.ColumnDefinitions>
@@ -61,12 +67,17 @@
 
             <CheckBox x:Name="StoppedBox" Content="{l:Tr '중지된 서버도 목록에 포함'}" Margin="0,16,0,0"/>
             <CheckBox x:Name="UnhideBox" Margin="0,10,0,0" Visibility="Collapsed"/>
+                </StackPanel>
+            </ScrollViewer>
 
             <!-- 바닥: 오른쪽 정렬 (보조 → 주 동작) -->
-            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,24,0,0">
-                <Button Content="{l:Tr '취소'}" Style="{StaticResource GhostButton}" Margin="0,0,8,0" IsCancel="True" MinWidth="80"/>
-                <Button Content="{l:Tr '저장'}" Style="{StaticResource PrimaryButton}" IsDefault="True" Click="OnOk" MinWidth="80"/>
-            </StackPanel>
-        </StackPanel>
+            <Border Grid.Row="1" Background="{StaticResource Layer2Bg}" BorderBrush="{StaticResource StrokeSubtle}" BorderThickness="0,1,0,0"
+                    CornerRadius="0,0,11,11" Padding="24,14,24,14">
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                    <Button Content="{l:Tr '취소'}" Style="{StaticResource GhostButton}" Margin="0,0,8,0" IsCancel="True" MinWidth="80"/>
+                    <Button Content="{l:Tr '저장'}" Style="{StaticResource PrimaryButton}" IsDefault="True" Click="OnOk" MinWidth="80"/>
+                </StackPanel>
+            </Border>
+        </Grid>
     </Border>
 </Window>

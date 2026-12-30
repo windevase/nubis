@@ -55,13 +55,16 @@ public partial class BulkEditDialog : Window
         NoteText.Text = string.Join("\n", notes);
         NoteText.Visibility = notes.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
 
-        Loaded += (_, _) => _loading = false;
+        SourceInitialized += (_, _) => Dialog.ClampToWorkArea(this);
+        Loaded += (_, _) => { Dialog.ClampToWorkArea(this); _loading = false; };
     }
 
     /// <summary>바꿀 값, 취소하면 null</summary>
     public static BulkEdit? Ask(Window owner, IReadOnlyList<HostEntry> hosts, IReadOnlyList<string> groups)
     {
         var dlg = new BulkEditDialog(hosts, groups) { Owner = owner };
+        Dialog.RestoreIfMinimized(owner);
+        Dialog.ClampToWorkArea(dlg);
         return dlg.ShowDialog() == true ? dlg._result : null;
     }
 
@@ -156,13 +159,14 @@ public partial class BulkEditDialog : Window
         var noVault = own.Count(h => (r.SetVault ? r.VaultId : h.VaultId) == null);
         if (noVault > 0) msg += "\n" + L.F("이 중 {0}개는 Vault 계정을 직접 고르지 않아, 기본 계정이 없으면 접속할 때 계정을 묻습니다.", noVault);
         return Dialog.Show(this, msg, L.T("일괄 편집"), MessageBoxButton.YesNo, MessageBoxImage.Warning,
-            string.Join("\n", own.Take(15).Select(h => h.DisplayName)) + (own.Count > 15 ? "\n..." : "")) == MessageBoxResult.Yes;
+            string.Join("\n", own.Take(15).Select(h => KubeconfigImportDialog.OneLine(h.DisplayName))) + (own.Count > 15 ? "\n..." : "")) == MessageBoxResult.Yes;
     }
 
     private void ShowError(string msg)
     {
         ErrorText.Text = msg;
         ErrorText.Visibility = Visibility.Visible;
+        Dialog.ClampToWorkArea(this);
     }
 
     private void OnDrag(object sender, MouseButtonEventArgs e)

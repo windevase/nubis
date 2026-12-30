@@ -41,9 +41,11 @@ public partial class VaultPickerDialog : Window
     public static System.Windows.Controls.TextBlock ButtonContent(Guid? id, string empty)
     {
         var text = VaultStore.Get(id) is { } v
-            ? (string.IsNullOrWhiteSpace(v.Username) ? v.Name : $"{v.Name}  ({v.Username})")
+            ? (string.IsNullOrWhiteSpace(v.Username)
+                ? KubeconfigImportDialog.OneLine(v.Name)
+                : $"{KubeconfigImportDialog.OneLine(v.Name)}  ({KubeconfigImportDialog.OneLine(v.Username)})")
             : empty;
-        var tb = new System.Windows.Controls.TextBlock { Text = text, TextTrimming = TextTrimming.CharacterEllipsis, ToolTip = text };
+        var tb = new System.Windows.Controls.TextBlock { Text = text, TextWrapping = TextWrapping.NoWrap, TextTrimming = TextTrimming.CharacterEllipsis, ToolTip = text };
         tb.ToolTipOpening += OnButtonContentToolTipOpening;
         return tb;
     }

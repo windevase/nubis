@@ -113,28 +113,39 @@ public static class SshConfigImport
             return r;
         }
 
-        var baseDir = Path.GetDirectoryName(full) ?? SshDir;
-        var st = new State(baseDir) { BlockPath = WithNetworkBlock(null, baseDir) };
-        string text;
+        byte[] bytes;
+        string? finalPath;
         try
         {
-            text = ImportText.Decode(ImportText.ReadCappedBytes(full, MaxConfigFileBytes, blockUncTarget: true, out _));
+            bytes = ImportText.ReadCappedBytes(full, MaxConfigFileBytes, blockUncTarget: true, out finalPath);
         }
         catch (InvalidDataException)
         {
-            st.Warnings.Add(L.F("설정 파일이 너무 커서 건너뛰었습니다 (2MB 이하): {0}", full));
-            return Build(st);
+            var r = ImportResult.Empty();
+            r.Warnings.Add(L.F("설정 파일이 너무 커서 건너뛰었습니다 (2MB 이하): {0}", full));
+            return r;
         }
         catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
         {
-            st.Warnings.Add(L.F("파일을 찾을 수 없습니다: {0}", full));
-            return Build(st);
+            var r = ImportResult.Empty();
+            r.Warnings.Add(L.F("파일을 찾을 수 없습니다: {0}", full));
+            return r;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            st.Warnings.Add(L.F("파일을 읽을 수 없습니다: {0} ({1})", full, ex.Message));
-            return Build(st);
+            var r = ImportResult.Empty();
+            r.Warnings.Add(L.F("파일을 읽을 수 없습니다: {0} ({1})", full, ex.Message));
+            return r;
         }
+        if (string.IsNullOrEmpty(finalPath) || !Path.IsPathFullyQualified(finalPath) || McpHelpers.IsDevicePathPrefix(finalPath))
+        {
+            var r = ImportResult.Empty();
+            r.Warnings.Add(L.F("파일을 읽을 수 없습니다: {0} ({1})", full, L.T("네트워크·장치 경로는 따라 읽지 않습니다.")));
+            return r;
+        }
+        var baseDir = Path.GetDirectoryName(finalPath) ?? SshDir;
+        var st = new State(baseDir) { BlockPath = WithNetworkBlock(null, baseDir) };
+        var text = ImportText.Decode(bytes);
         if (text.Length > MaxTotalChars)
         {
             st.TotalCharLimitWarned = true;
@@ -142,8 +153,8 @@ public static class SshConfigImport
             return Build(st);
         }
         st.TotalChars = text.Length;
-        st.Reading.Add(CanonicalKey(full));
-        ParseText(text, Path.GetFileName(full), 0, st);
+        st.Reading.Add(finalPath);
+        ParseText(text, Path.GetFileName(finalPath), 0, st);
         return Build(st);
     }
 
@@ -416,26 +427,27 @@ public static class SshConfigImport
                 st.Warnings.Add(L.F("Include 파일을 건너뛰었습니다: {0} ({1})", file, why));
                 continue;
             }
-            var key = CanonicalKey(file, st);
-            if (st.Reading.Contains(key))
-            {
-                if (st.CycleWarned.Add(key)) st.Warnings.Add(L.F("Include 가 자기 자신을 다시 포함해 건너뛰었습니다: {0}", file));
-                continue;
-            }
-            // 순환이 아니어도 서로 glob 으로 포함하는 파일이 많으면 경로 수가 폭증한다 — 전체 읽기 횟수로 끊는다
-            if (++st.IncludeReads > MaxIncludeReads)
-            {
-                if (!st.IncludeLimitWarned)
-                {
-                    st.IncludeLimitWarned = true;
-                    st.Warnings.Add(L.F("Include 로 읽을 파일이 {0}개를 넘어 나머지는 건너뛰었습니다.", MaxIncludeReads));
-                }
-                return;
-            }
+            string key;
             string text;
-            try
+            if (st.ReadFile != null)
             {
-                if (st.ReadFile != null)
+                key = CanonicalKey(file, st);
+                if (st.Reading.Contains(key))
+                {
+                    if (st.CycleWarned.Add(key)) st.Warnings.Add(L.F("Include 가 자기 자신을 다시 포함해 건너뛰었습니다: {0}", file));
+                    continue;
+                }
+                // 순환이 아니어도 서로 glob 으로 포함하는 파일이 많으면 경로 수가 폭증한다 — 전체 읽기 횟수로 끊는다
+                if (++st.IncludeReads > MaxIncludeReads)
+                {
+                    if (!st.IncludeLimitWarned)
+                    {
+                        st.IncludeLimitWarned = true;
+                        st.Warnings.Add(L.F("Include 로 읽을 파일이 {0}개를 넘어 나머지는 건너뛰었습니다.", MaxIncludeReads));
+                    }
+                    return;
+                }
+                try
                 {
                     text = st.ReadFile(file);
                     if (text.Length > MaxConfigFileBytes)
@@ -444,11 +456,35 @@ public static class SshConfigImport
                         continue;
                     }
                 }
-                else
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
+                {
+                    st.Warnings.Add(L.F("파일을 읽을 수 없습니다: {0} ({1})", file, ex.Message));
+                    continue;
+                }
+            }
+            else
+            {
+                var preKey = CanonicalKey(file, st);
+                if (st.Reading.Contains(preKey))
+                {
+                    if (st.CycleWarned.Add(preKey)) st.Warnings.Add(L.F("Include 가 자기 자신을 다시 포함해 건너뛰었습니다: {0}", file));
+                    continue;
+                }
+                if (++st.IncludeReads > MaxIncludeReads)
+                {
+                    if (!st.IncludeLimitWarned)
+                    {
+                        st.IncludeLimitWarned = true;
+                        st.Warnings.Add(L.F("Include 로 읽을 파일이 {0}개를 넘어 나머지는 건너뛰었습니다.", MaxIncludeReads));
+                    }
+                    return;
+                }
+                string? incFinalPath;
+                try
                 {
                     try
                     {
-                        text = ImportText.Decode(ImportText.ReadCappedBytes(file, MaxConfigFileBytes, blockUncTarget: true, out _));
+                        text = ImportText.Decode(ImportText.ReadCappedBytes(file, MaxConfigFileBytes, blockUncTarget: true, out incFinalPath));
                     }
                     catch (InvalidDataException)
                     {
@@ -456,11 +492,27 @@ public static class SshConfigImport
                         continue;
                     }
                 }
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
-            {
-                st.Warnings.Add(L.F("파일을 읽을 수 없습니다: {0} ({1})", file, ex.Message));
-                continue;
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
+                {
+                    st.Warnings.Add(L.F("파일을 읽을 수 없습니다: {0} ({1})", file, ex.Message));
+                    continue;
+                }
+                if (string.IsNullOrEmpty(incFinalPath) || !Path.IsPathFullyQualified(incFinalPath) || McpHelpers.IsDevicePathPrefix(incFinalPath))
+                {
+                    st.Warnings.Add(L.F("Include 파일을 건너뛰었습니다: {0} ({1})", file, L.T("네트워크·장치 경로는 따라 읽지 않습니다.")));
+                    continue;
+                }
+                if (!string.Equals(incFinalPath, file, StringComparison.OrdinalIgnoreCase) && st.CheckPath(incFinalPath) is { } finalWhy)
+                {
+                    st.Warnings.Add(L.F("Include 파일을 건너뛰었습니다: {0} ({1})", file, finalWhy));
+                    continue;
+                }
+                key = incFinalPath;
+                if (st.Reading.Contains(key))
+                {
+                    if (st.CycleWarned.Add(key)) st.Warnings.Add(L.F("Include 가 자기 자신을 다시 포함해 건너뛰었습니다: {0}", file));
+                    continue;
+                }
             }
             if (st.TotalChars + text.Length > MaxTotalChars)
             {

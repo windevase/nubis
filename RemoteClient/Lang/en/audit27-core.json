@@ -1,0 +1,4 @@
+{
+  "이름·사용자명·메모에 보이지 않는 문자나 제어 문자를 넣을 수 없습니다.": "Name, username, and note cannot contain invisible or control characters.",
+  "YAML 에서 순환 별칭(*{0})은 지원하지 않습니다": "Cyclic alias (*{0}) is not supported in YAML"
+}

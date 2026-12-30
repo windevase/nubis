@@ -263,14 +263,21 @@ public static partial class Kubeconfig
         value.Trim().ToLowerInvariant() is "true" or "yes" or "y" or "on";
 
     /// <summary>
-    /// context 의 클러스터 항목에 전송 보안/라우팅 위험 옵션(proxy-url · insecure-skip-tls-verify: true · tls-server-name)이 있는지 돌려준다.
+    /// 원격 클라우드 kubeconfig 의 server 가 절대 https:// URI 인지 확인한다.
     /// </summary>
-    public static List<string> ClusterTransportRisks(KubeconfigDoc doc, string context)
+    internal static bool IsHttpsServerUrl(string? server) =>
+        !string.IsNullOrWhiteSpace(server)
+        && Uri.TryCreate(server.Trim(), UriKind.Absolute, out var uri)
+        && uri.Scheme.Equals(Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)
+        && uri.Host.Length > 0
+        && string.IsNullOrEmpty(uri.UserInfo);
+
+    /// <summary>
+    /// cluster 본문 맵에 전송 보안/라우팅 위험 옵션(proxy-url · insecure-skip-tls-verify: true · tls-server-name)이 있는지 돌려준다.
+    /// </summary>
+    internal static List<string> ClusterMapTransportRisks(YamlMappingNode cm)
     {
         var risks = new List<string>();
-        var root = doc.Root;
-        var clusterName = Named(root, "contexts", context) is { } ci && Map(ci, "context") is { } ctx ? Str(ctx, "cluster") ?? "" : "";
-        if (Named(root, "clusters", clusterName) is not { } cl || Map(cl, "cluster") is not { } cm) return risks;
         if (Str(cm, "proxy-url") is { Length: > 0 } proxy)
             risks.Add($"proxy-url={proxy}");
         if (Str(cm, "insecure-skip-tls-verify") is { } insec && IsYamlTruthy(insec))
@@ -278,6 +285,17 @@ public static partial class Kubeconfig
         if (Str(cm, "tls-server-name") is { Length: > 0 } sni)
             risks.Add($"tls-server-name={sni}");
         return risks;
+    }
+
+    /// <summary>
+    /// context 의 클러스터 항목에 전송 보안/라우팅 위험 옵션(proxy-url · insecure-skip-tls-verify: true · tls-server-name)이 있는지 돌려준다.
+    /// </summary>
+    public static List<string> ClusterTransportRisks(KubeconfigDoc doc, string context)
+    {
+        var root = doc.Root;
+        var clusterName = Named(root, "contexts", context) is { } ci && Map(ci, "context") is { } ctx ? Str(ctx, "cluster") ?? "" : "";
+        if (Named(root, "clusters", clusterName) is not { } cl || Map(cl, "cluster") is not { } cm) return new List<string>();
+        return ClusterMapTransportRisks(cm);
     }
 
     /// <summary>context 의 namespace 값만 가볍게 읽는다 (없으면 null)</summary>
@@ -785,18 +803,28 @@ public static class KubeconfigImport
         try
         {
             var full = Path.GetFullPath(path.Trim());
-            if (McpHelpers.IsDevicePathPrefix(full))
+            if (!Path.IsPathFullyQualified(full) || McpHelpers.IsDevicePathPrefix(full))
             {
                 err = L.T("잘못된 경로입니다.");
                 return null;
             }
+            if (!McpImport.IsUncLike(full)
+                && (!McpHelpers.TryResolveLocalLinks(full, out _, out var rawTarget) || rawTarget != null))
+            {
+                err = L.T("네트워크·장치 경로는 따라 읽지 않습니다.");
+                return null;
+            }
             using var fs = new FileStream(full, FileMode.Open, FileAccess.Read, FileShare.Read);
-            if (!McpK8sRules.TryReadCappedStream(fs, out text, out err)) return null;
             var final = McpHelpers.FinalPathOfHandle(fs.SafeFileHandle);
-            var baseDir = !string.IsNullOrEmpty(final) && !McpImport.IsUncLike(final) && !McpHelpers.IsDevicePathPrefix(final)
-                ? Path.GetDirectoryName(final)
-                : Path.GetDirectoryName(full);
-            return baseDir ?? "";
+            if (string.IsNullOrEmpty(final) || !Path.IsPathFullyQualified(final) || McpHelpers.IsDevicePathPrefix(final)
+                || (!McpImport.IsUncLike(full) && McpImport.IsUncLike(final)))
+            {
+                err = L.T("네트워크·장치 경로는 따라 읽지 않습니다.");
+                return null;
+            }
+            if (!McpK8sRules.TryReadCappedStream(fs, out text, out err)) return null;
+            var baseDir = !McpImport.IsUncLike(final) ? (Path.GetDirectoryName(final) ?? "") : "";
+            return baseDir;
         }
         catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
         {

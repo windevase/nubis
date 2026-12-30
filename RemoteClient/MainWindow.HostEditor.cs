@@ -399,6 +399,11 @@ public partial class MainWindow
                     L.T("호스트 편집"), MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return null;
             readd = true;
         }
+        if (_edVaultId != null && VaultStore.Get(_edVaultId) == null)
+        {
+            EditorError.Text = L.T("삭제된 Vault 계정입니다. 다시 선택하세요.");
+            return null;
+        }
         if (ssh && _edJumpId is { } jid)
         {
             var probe = new HostEntry { Id = editing?.Id ?? Guid.Empty, Protocol = Protocol.Ssh, JumpHostId = readd ? null : editing?.JumpHostId };

@@ -30,6 +30,7 @@ public class Audit8ReadOnlyTests
     [InlineData("echo %HOMEPATH%")]
     [InlineData("echo %USERNAME%")]
     [InlineData("echo \"%USERNAME%\"")]
+    [InlineData("dir \"%PROGRAMFILES(X86)%\"")]
     public void cmd_허용_목록_밖_변수는_거부(string cmd) => Assert.False(Cmd(cmd));
 
     [Theory]
@@ -39,7 +40,6 @@ public class Audit8ReadOnlyTests
     [InlineData("echo %SystemRoot%")]
     [InlineData("dir %WINDIR%")]
     [InlineData("echo %PROCESSOR_ARCHITECTURE%")]
-    [InlineData("dir \"%PROGRAMFILES(X86)%\"")]
     public void cmd_허용_목록_변수는_허용(string cmd) => Assert.True(Cmd(cmd));
 
     // ---------------------------------------------------------------- 2. uniq -

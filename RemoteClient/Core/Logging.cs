@@ -54,13 +54,26 @@ public static class LogFiles
                 }
             }
             var stamp = DateTime.UtcNow.ToString("yyyyMMddHHmmss");
-            var baseBak = $"{path}.{stamp}";
-            var bak = $"{baseBak}.bak";
-            for (var n = 2; File.Exists(bak) || Directory.Exists(bak) || SecureTempFile.HasReparsePoint(bak); n++)
-                bak = $"{baseBak}-{n}.bak";
+            var bak = UniqueBackupPath(path, stamp);
             File.Move(path, bak, overwrite: false);
         }
         catch { }
+    }
+
+    internal static string UniqueBackupPath(string path, string stamp)
+    {
+        var parent = Path.GetDirectoryName(Path.GetFullPath(path));
+        if (string.IsNullOrEmpty(parent) || SecureTempFile.HasReparsePoint(parent))
+            throw new IOException("Refusing to write through a reparse point.");
+        var baseBak = $"{path}.{stamp}";
+        var bak = $"{baseBak}.bak";
+        for (var n = 2; File.Exists(bak) || Directory.Exists(bak) || SecureTempFile.HasReparsePoint(bak); n++)
+        {
+            if (n > 10_000 || SecureTempFile.HasReparsePoint(parent))
+                throw new IOException("Unable to allocate a non-reparse log backup path.");
+            bak = $"{baseBak}-{n}.bak";
+        }
+        return bak;
     }
 }
 

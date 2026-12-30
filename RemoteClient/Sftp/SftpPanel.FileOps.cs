@@ -90,7 +90,11 @@ public partial class SftpPanel
                 if (!_closed) ShowStatus(L.T("세션이나 권한이 바뀌어 이름 변경을 중단했습니다."), kind: ToastKind.Warning);
                 return;
             }
-            if (!_closed) await NavigateAsync(cwd, select: newPath);   // 정렬 위치가 바뀐 항목을 골라 보이게
+            if (!_closed)
+            {
+                InvalidateCleanEdits(item.FullName, item.IsDir);
+                await NavigateAsync(cwd, select: newPath);   // 정렬 위치가 바뀐 항목을 골라 보이게
+            }
         }
         catch (Exception ex) { if (!_closed) Dialog.Show(Window.GetWindow(this)!, ex.Message, L.T("이름 변경")); }
     }
@@ -249,6 +253,7 @@ public partial class SftpPanel
                     foreach (var (i, isPlainDir, isLink, expCanon, expParentCanon) in targets)
                         SftpRaw.DeleteTree(c, i.FullName, isPlainDir, isLink, ct, expectedCanon: expCanon, expectedParentCanon: expParentCanon);
                 }, ct);
+                foreach (var t in targets) InvalidateCleanEdits(t.Item.FullName, t.IsPlainDir);
                 result = L.F("삭제 완료: {0}개", targets.Count);
                 kind = ToastKind.Success;
             }
@@ -258,6 +263,23 @@ public partial class SftpPanel
             finally { EndTransfer(result, kind); }
         });
         if (!_closed) await NavigateAsync(_cwd);
+    }
+
+    internal void InvalidateCleanEdits(string path, bool isDir)
+    {
+        var prefix = path == "/" ? "/" : path + "/";
+        foreach (var remote in _edits.Keys.Where(k => k == path || (isDir && k.StartsWith(prefix, StringComparison.Ordinal))).ToList())
+        {
+            if (_edits.TryGetValue(remote, out var edit) && !edit.Uploading && !edit.Disposed)
+            {
+                var (exists, locked, hash) = TryHashEditFile(edit.Local);
+                if (!exists || (!locked && hash == edit.Hash))
+                {
+                    edit.Dispose();
+                    _edits.Remove(remote);
+                }
+            }
+        }
     }
 
     private void OnCopyPath(object sender, RoutedEventArgs e)

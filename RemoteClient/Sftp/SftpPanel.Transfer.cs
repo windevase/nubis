@@ -43,7 +43,7 @@ public partial class SftpPanel
         e.Effects = ok ? DragDropEffects.Copy : DragDropEffects.None;
         if (ok)
         {
-            DropHintText.Text = L.F("{0} 에 업로드", DropTarget(e));
+            DropHintText.Text = L.F("{0} 에 업로드", FormatRemoteDisplay(DropTarget(e)));
             DropHint.Visibility = Visibility.Visible;
         }
         else if (IsTransferBusy && e.Data.GetDataPresent(DataFormats.FileDrop))
@@ -174,7 +174,7 @@ public partial class SftpPanel
                         if (now != null)
                         {
                             if (now.IsDirectory && !now.IsSymbolicLink) continue;
-                            throw new IOException(L.F("업로드 대상 폴더 경로가 심볼릭 링크이거나 폴더가 아닙니다: {0}", d));
+                            throw new IOException(L.F("업로드 대상 폴더 경로가 심볼릭 링크이거나 폴더가 아닙니다: {0}", FormatRemoteDisplay(d)));
                         }
                     }
                     else if (names?.Exists(d) ?? c.Exists(d))
@@ -208,13 +208,14 @@ public partial class SftpPanel
                     knownMissing: knownMissing,
                     noFollowSymlink: true,
                     allowFallbackOverwrite: allowFallbackOverwrite,
-                    onSpecialBitsLost: bits => { lock (modeNotes) modeNotes.Add(L.F("{0}: 원래 파일의 특수 권한({1})을 새 파일에 걸지 못했습니다. 필요하면 서버에서 chmod 로 다시 설정하세요.", Path.GetFileName(remote), SpecialBitsText(bits))); });
+                    onSpecialBitsLost: bits => { lock (modeNotes) modeNotes.Add(L.F("{0}: 원래 파일의 특수 권한({1})을 새 파일에 걸지 못했습니다. 필요하면 서버에서 chmod 로 다시 설정하세요.", FormatRemoteDisplay(Path.GetFileName(remote)), SpecialBitsText(bits))); });
+                InvalidateCleanEdits(remote, isDir: false);
                 done += size;
                 SetProgress(done, total);
             }
             string? modeNote;
             lock (modeNotes) modeNote = modeNotes.Count == 0 ? null : string.Join(" ", modeNotes.Take(3)) + (modeNotes.Count > 3 ? " ..." : "");
-            EndTransfer(L.F("업로드 완료: {0}개 ({1}) → {2}", files.Count, HumanSize(total), target) + (skipNote != null ? " " + skipNote : "") + (modeNote != null ? " " + modeNote : ""),
+            EndTransfer(L.F("업로드 완료: {0}개 ({1}) → {2}", files.Count, HumanSize(total), FormatRemoteDisplay(target)) + (skipNote != null ? " " + skipNote : "") + (modeNote != null ? " " + modeNote : ""),
                 modeNote != null ? ToastKind.Warning : ToastKind.Success);
         }
         catch (OperationCanceledException) { EndTransfer(L.T("업로드를 취소했습니다.")); }
@@ -238,6 +239,12 @@ public partial class SftpPanel
     {
         var files = new List<(string Local, string Remote, long Size, string Root)>();
         var dirs = new List<string>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        void AddUniqueRemote(string remote)
+        {
+            if (!seen.Add(remote))
+                throw new InvalidOperationException(L.F("업로드 대상 경로가 중복되어 중단했습니다: {0}", FormatRemoteDisplay(remote)));
+        }
         var skipped = 0;
         foreach (var p in localPaths)
         {
@@ -257,13 +264,29 @@ public partial class SftpPanel
             if (Directory.Exists(full))
             {
                 var root = Combine(target, name);
+                AddUniqueRemote(root);
                 dirs.Add(root);
                 var scan = ScanLocalFolder(full, ct);
-                dirs.AddRange(scan.Dirs.Select(d => Combine(root, d)));
-                files.AddRange(scan.Files.Select(f => (f.Local, Combine(root, f.Rel), f.Size, full)));
+                foreach (var d in scan.Dirs)
+                {
+                    var remoteDir = Combine(root, d);
+                    AddUniqueRemote(remoteDir);
+                    dirs.Add(remoteDir);
+                }
+                foreach (var f in scan.Files)
+                {
+                    var remoteFile = Combine(root, f.Rel);
+                    AddUniqueRemote(remoteFile);
+                    files.Add((f.Local, remoteFile, f.Size, full));
+                }
                 skipped += scan.Skipped;
             }
-            else if (File.Exists(full)) files.Add((full, Combine(target, name), new FileInfo(full).Length, full));
+            else if (File.Exists(full))
+            {
+                var remoteFile = Combine(target, name);
+                AddUniqueRemote(remoteFile);
+                files.Add((full, remoteFile, new FileInfo(full).Length, full));
+            }
         }
         return (files, dirs, skipped);
     }
@@ -450,7 +473,7 @@ public partial class SftpPanel
         string dir;
         try
         {
-            _ = Task.Run(CleanupOpenTemp);   // 이전에 연 사본 폴더 정리 (새 폴더는 아래에서 만들므로 겹치지 않는다)
+            await Task.Run(CleanupOpenTemp);   // 이전에 연 사본 폴더 정리 (새 폴더를 만들기 전에 끝내 경쟁을 막는다)
             // 주소는 경로에 그대로 쓰지 않는다 (IPv6 의 ':' 등)
             var host = SafeLocalName(_getAuth()?.Host.Address ?? "sftp");
             dir = Path.Combine(OpenTempRoot, host, Guid.NewGuid().ToString("N")[..8]);

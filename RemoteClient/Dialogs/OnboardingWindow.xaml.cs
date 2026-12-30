@@ -41,12 +41,16 @@ public partial class OnboardingWindow : Window
         // 설치됨 = 초록 확인 표시, 없음 = 노랑 경고 표시
         ClaudeStatusIcon.Text = claudeInstalled ? "" : "";
         ClaudeStatusIcon.Foreground = (Brush)FindResource(claudeInstalled ? "Success" : "Warning");
+        SourceInitialized += (_, _) => Dialog.ClampToWorkArea(this);
+        Loaded += (_, _) => Dialog.ClampToWorkArea(this);
     }
 
     /// <summary>메인 창 위에 띄우고 고른 동작을 돌려준다</summary>
     public static (OnboardingTopic Topic, bool AskClaude)? Show(Window owner, bool claudeInstalled)
     {
         var w = new OnboardingWindow(claudeInstalled) { Owner = owner };
+        Dialog.RestoreIfMinimized(owner);
+        Dialog.ClampToWorkArea(w);
         w.ShowDialog();
         return w.Result;
     }

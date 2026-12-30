@@ -13,12 +13,13 @@ public partial class ProfileDialog : Window
         _p = p;
         Badge.Background = p.ProviderBrush;
         BadgeText.Text = p.ProviderText;
-        TitleText.Text = p.GroupName;
+        TitleText.Text = KubeconfigImportDialog.OneLine(p.GroupName);
+        var safeName = KubeconfigImportDialog.OneLine(p.Name);
         SubText.Text = p.Provider switch
         {
-            CloudProvider.Azure => L.F("구독 {0}", p.Name),
-            CloudProvider.Gcp => L.F("프로젝트 {0}", p.Name),
-            _ => L.F("프로필 {0}", p.Name),
+            CloudProvider.Azure => L.F("구독 {0}", safeName),
+            CloudProvider.Gcp => L.F("프로젝트 {0}", safeName),
+            _ => L.F("프로필 {0}", safeName),
         };
         NameBox.Text = p.GroupName;
         UserBox.Text = p.DefaultUsername;
@@ -35,11 +36,18 @@ public partial class ProfileDialog : Window
             UnhideBox.Content = L.F("목록에서 지운 서버 {0}개 다시 표시 (다음 동기화부터)", p.HiddenInstances.Count);
             UnhideBox.Visibility = Visibility.Visible;
         }
-        Loaded += (_, _) => UserBox.Focus();
+        SourceInitialized += (_, _) => Dialog.ClampToWorkArea(this);
+        Loaded += (_, _) => { Dialog.ClampToWorkArea(this); UserBox.Focus(); };
     }
 
     /// <summary>저장하면 true. 포트/주소 방식이 바뀌면 다음 동기화부터 새 호스트에 적용된다.</summary>
-    public static bool Edit(Window owner, CloudProfile p) => new ProfileDialog(p) { Owner = owner }.ShowDialog() == true;
+    public static bool Edit(Window owner, CloudProfile p)
+    {
+        var dlg = new ProfileDialog(p) { Owner = owner };
+        Dialog.RestoreIfMinimized(owner);
+        Dialog.ClampToWorkArea(dlg);
+        return dlg.ShowDialog() == true;
+    }
 
     private void OnOk(object sender, RoutedEventArgs e)
     {
@@ -59,6 +67,7 @@ public partial class ProfileDialog : Window
     {
         ErrorText.Text = L.T("포트는 1~65535 사이 숫자로 입력하세요.");
         ErrorText.Visibility = Visibility.Visible;
+        Dialog.ClampToWorkArea(this);
         box.Focus();
         box.SelectAll();
     }

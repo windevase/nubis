@@ -25,7 +25,7 @@ public sealed partial class SftpPanel
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            ShowStatus(L.F("경로를 확인하지 못했습니다: {0}\n{1}", path, ex.Message), kind: ToastKind.Warning);
+            ShowStatus(L.F("경로를 확인하지 못했습니다: {0}\n{1}", FormatRemoteDisplay(path), ex.Message), kind: ToastKind.Warning);
             return;
         }
         catch (OperationCanceledException) { return; }
@@ -35,7 +35,7 @@ public sealed partial class SftpPanel
         {
             case true: await NavigateAsync(path); break;
             case false: await NavigateAsync(ParentPath(path), select: path); break;
-            default: ShowStatus(L.F("경로가 없습니다: {0}", path), kind: ToastKind.Warning); break;
+            default: ShowStatus(L.F("경로가 없습니다: {0}", FormatRemoteDisplay(path)), kind: ToastKind.Warning); break;
         }
     }
 }

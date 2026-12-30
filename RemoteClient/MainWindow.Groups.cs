@@ -231,6 +231,7 @@ public partial class MainWindow
     /// <summary>그룹 Vault 해제의 실제 반영 (우클릭 메뉴 · MCP 공통, 묻는 창 없음). 지정이 있던 호스트 수</summary>
     private int ClearGroupVaultCore(HostGroup g, Protocol proto)
     {
+        if (g.Profile != null && !_profiles.Contains(g.Profile)) return 0;
         var n = ClearGroupVaultOn(GroupMembers(g), g.Profile, proto);
         if (g.Profile != null) SaveProfiles();
         SaveHosts();

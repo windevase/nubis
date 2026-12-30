@@ -142,6 +142,9 @@ public partial class SftpPanel
         catch { }
     }
 
+    internal static bool IsPrimaryMouseButtonPressed(System.Windows.Forms.MouseButtons buttons, bool swapped) =>
+        (buttons & (swapped ? System.Windows.Forms.MouseButtons.Right : System.Windows.Forms.MouseButtons.Left)) != 0;
+
     /// <summary>
     /// 지연 렌더링 데이터 개체. 끄는 동안(마우스 버튼이 눌린 동안)은 받을 예정 경로만 돌려주고
     /// (탐색기가 같은 드라이브인지 판단할 때 경로만 본다), 버튼을 놓은 뒤 요청이 오면 그때 실제로 받는다.
@@ -186,7 +189,7 @@ public partial class SftpPanel
         {
             if (_done || _panel is not { } panel) return _result;
             if (_downloading) return null;
-            if ((System.Windows.Forms.Control.MouseButtons & System.Windows.Forms.MouseButtons.Left) != 0) return _targets.ToArray();
+            if (IsPrimaryMouseButtonPressed(System.Windows.Forms.Control.MouseButtons, System.Windows.SystemParameters.SwapButtons)) return _targets.ToArray();
             _downloading = true;
             try
             {

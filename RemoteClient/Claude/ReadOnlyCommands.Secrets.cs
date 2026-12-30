@@ -489,6 +489,8 @@ public static partial class ReadOnlyCommands
                 var c = x[k];
                 if (c is 'r' or 'R') { recursive = true; continue; }
                 if (isDiff || "ABCDXdefm".IndexOf(c) < 0) continue;
+                if (c == 'X') return false;
+                if (c == 'C' && (k + 1 >= x.Length || !x[(k + 1)..].All(char.IsAsciiDigit))) return false;
                 if (c is 'e' or 'f') patternByOption = true;
                 var val = k + 1 < x.Length ? x[(k + 1)..] : (i + 1 < a.Count ? a[++i] : "");
                 if (c == 'd' && IsGrepDirectoryRecurse(val)) recursive = true;

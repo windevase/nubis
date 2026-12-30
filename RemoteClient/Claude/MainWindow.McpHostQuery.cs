@@ -125,7 +125,14 @@ public partial class MainWindow
         // 접속에 쓰일 계정 출처 (빠른 연결은 프로필이 없으므로 설정의 기본 Vault 계정만 해당)
         var credUi = host.CredentialSourceText(null);
         var credAudit = McpHelpers.CredentialSourceForAudit(host, null);
-        var credBefore = host.ResolveVault(null);   // 승인 뒤 재확인용 (이름이 아니라 계정 id·출처로 비교)
+        string? QuickStamp()
+        {
+            HostEntry resolved;
+            try { resolved = host.WithDefaults(null); }
+            catch { return null; }
+            return McpHelpers.HostExecutionStamp(host, resolved, null);
+        }
+        var stampBefore = QuickStamp();   // 승인 뒤 재확인용 (계정·비밀번호·키·경로 전체 스냅샷)
         var target = McpHostParity.QuickTargetLabel(host);
         var command = "(빠른 연결 탭 열기 — 등록하지 않음)" + (credAudit != null ? $" · {credAudit}" : "");
         var registered = _hosts.Where(h => h.Protocol == proto &&
@@ -149,11 +156,11 @@ public partial class MainWindow
             return await UnderRdpInputSectionAsync(() =>
             {
                 entered = true;
-                // 승인 창이 큐에서 기다리는 사이 설정의 기본 Vault 계정이 바뀌었으면 사용자가 본 것과 다른 계정이 이 주소로 간다 — 실행하지 않는다
-                if (host.ResolveVault(null) != credBefore)
+                // 승인 창이 큐에서 기다리는 사이 설정의 기본 Vault 계정·비밀번호·키·경로가 바뀌었으면 사용자가 본 것과 다른 계정이 이 주소로 간다 — 실행하지 않는다
+                if (QuickStamp() != stampBefore)
                 {
-                    AuditLog.Write("open_session", new[] { target }, command, "승인 후 취소(대기 중 접속 계정이 바뀜)");
-                    throw new McpToolException("승인을 기다리는 동안 접속에 쓰일 기본 계정이 바뀌어 접속하지 않았습니다. 다시 요청하세요.");
+                    AuditLog.Write("open_session", new[] { target }, command, "승인 후 취소(대기 중 접속 대상·계정이 바뀜)");
+                    throw new McpToolException("승인을 기다리는 동안 접속에 쓰일 기본 계정·자격 증명이 바뀌어 접속하지 않았습니다. 다시 요청하세요.");
                 }
                 SessionTab tab;
                 try { tab = ConnectCore(host); }

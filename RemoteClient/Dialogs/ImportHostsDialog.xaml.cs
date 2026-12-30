@@ -479,14 +479,28 @@ public partial class ImportHostsDialog : Window
 
     // ===================== 등록 · 공통 =====================
 
+    private bool ValidateVaultSelections()
+    {
+        var stale = false;
+        if (_sshVault != null && VaultStore.Get(_sshVault) == null) { _sshVault = null; stale = true; }
+        if (_rdpVault != null && VaultStore.Get(_rdpVault) == null) { _rdpVault = null; stale = true; }
+        if (!stale) return true;
+        UpdateVaultButtons();
+        Replan();
+        ShowStatus(L.T("선택한 Vault 계정이 삭제되어 지정을 해제했습니다. 다시 확인 후 가져오세요."), true);
+        return false;
+    }
+
     private void OnImport(object sender, RoutedEventArgs e)
     {
         if (_plan == null) return;
         // 입력 중이던 그룹 이름이 아직 반영되지 않았으면 지금 반영
         if (_replanTimer.IsEnabled) { _replanTimer.Stop(); Replan(); }
+        if (!ValidateVaultSelections()) return;
         var selected = _plan.Rows.Where(r => r.IsSelected).ToList();
         if (selected.Count == 0) return;
         if (!ConfirmRdpRisks(selected)) return;
+        if (!ValidateVaultSelections()) return;
         _final = new ImportPlanResult(_plan, selected, ExistingUpdate.IsChecked == true);
         DialogResult = true;
     }

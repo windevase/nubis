@@ -1,0 +1,8 @@
+{
+  "호스트키 확인 설정이 켜져 있어 처음 보는 서버의 키({0})를 자동으로 신뢰하지 않았습니다. 앱에서 직접 접속해 키를 확인·신뢰한 뒤 다시 시도하세요.": "Host key prompt is enabled, so the unseen server key ({0}) was not trusted automatically. Connect directly in the app to verify and trust the key first.",
+  "점프 서버 '{0}' 에 또 다른 점프 서버가 지정되어 있습니다. 다중 점프는 지원하지 않습니다.": "Jump host '{0}' has another jump host configured. Chained jumps are not supported.",
+  "대상 호스트 주소가 올바르지 않습니다 — {0}": "Invalid target host address — {0}",
+  "대상 포트가 올바르지 않습니다 — {0}": "Invalid target port — {0}",
+  "점프 서버 '{0}' 터널 시작 실패 — {1}": "Failed to start tunnel through jump host '{0}' — {1}",
+  "업로드 대상 경로가 중복되어 중단했습니다: {0}": "Upload aborted because the destination path is duplicated: {0}"
+}

@@ -57,11 +57,23 @@ public static class OpenSshKnownHosts
             if (!McpHelpers.VerifyNoLinkSegments(fullPath, requireExistingLeaf: false))
                 return false;
             var extPath = McpHelpers.ToExtendedPathForWin32(fullPath);
-            if (!File.Exists(extPath))
-                return true;
             using var fs = new FileStream(extPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            if ((File.GetAttributes(fs.SafeFileHandle) & FileAttributes.Directory) != 0)
+                return false;
             var finalPath = McpHelpers.FinalPathOfHandle(fs.SafeFileHandle);
             if (string.IsNullOrEmpty(finalPath) || McpHelpers.IsDevicePathPrefix(finalPath) || McpImport.IsUncLike(finalPath))
+                return false;
+            if (!McpHelpers.VerifyNoLinkSegments(fullPath, requireExistingLeaf: true))
+                return false;
+            var normFinal = Path.TrimEndingDirectorySeparator(McpHelpers.StripExtendedPrefix(finalPath));
+            var normFull = Path.TrimEndingDirectorySeparator(McpHelpers.StripExtendedPrefix(fullPath));
+            var parent = Path.GetDirectoryName(normFull);
+            var leaf = Path.GetFileName(normFull);
+            if (string.IsNullOrEmpty(parent) || string.IsNullOrEmpty(leaf))
+                return false;
+            var resolvedParent = Path.TrimEndingDirectorySeparator(McpHelpers.StripExtendedPrefix(McpHelpers.FinalPath(parent)));
+            var expectedFinal = Path.Combine(resolvedParent, leaf);
+            if (!string.Equals(normFinal, expectedFinal, StringComparison.OrdinalIgnoreCase))
                 return false;
             using var ms = new MemoryStream();
             var buf = new byte[16 * 1024];

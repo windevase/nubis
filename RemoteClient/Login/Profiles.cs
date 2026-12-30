@@ -290,10 +290,17 @@ public static class Profiles
 
     internal static string UniqueAsidePath(string dir, string stamp)
     {
+        var parent = Path.GetDirectoryName(Path.GetFullPath(dir));
+        if (string.IsNullOrEmpty(parent) || SecureTempFile.HasReparsePoint(parent))
+            throw new IOException("Refusing to write through a reparse point.");
         var basePath = dir + ".empty-" + stamp;
         var candidate = basePath;
         for (var n = 2; File.Exists(candidate) || Directory.Exists(candidate) || SecureTempFile.HasReparsePoint(candidate); n++)
+        {
+            if (n > 10_000 || SecureTempFile.HasReparsePoint(parent))
+                throw new IOException("Unable to allocate a non-reparse backup path.");
             candidate = $"{basePath}-{n}";
+        }
         return candidate;
     }
 

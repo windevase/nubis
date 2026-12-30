@@ -130,7 +130,7 @@ public class Audit22RemoteSftpTests
         var source = File.ReadAllText(FindRepoFile("RemoteClient", "Sftp", "SftpPanel.Edit.cs"));
 
         // Extract SyncEditAsync's second WithClientLockAsync block (right before UploadOneAsync)
-        var syncStart = source.IndexOf("private async Task SyncEditAsync(EditSession s)", StringComparison.Ordinal);
+        var syncStart = source.IndexOf("private async Task SyncEditAsync(EditSession s", StringComparison.Ordinal);
         var flushStart = source.IndexOf("private static async Task<string?> FlushEditOnCloseAsync(", StringComparison.Ordinal);
         var tryGetStart = source.IndexOf("private static SftpFileAttributes? TryGetAttributes(", StringComparison.Ordinal);
         Assert.True(syncStart >= 0 && flushStart > syncStart && tryGetStart > flushStart);

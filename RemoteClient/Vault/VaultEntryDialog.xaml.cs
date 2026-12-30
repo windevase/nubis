@@ -35,7 +35,8 @@ public partial class VaultEntryDialog : Window
             ClearKeyBox.Visibility = Visibility.Visible;
             if (entry.PublicKey is { Length: > 0 } pub) KeyBox.Tag = L.F("저장된 키: {0}...", pub[..Math.Min(pub.Length, 52)]);
         }
-        Loaded += (_, _) => NameBox.Focus();
+        SourceInitialized += (_, _) => Dialog.ClampToWorkArea(this);
+        Loaded += (_, _) => { Dialog.ClampToWorkArea(this); NameBox.Focus(); };
         Closed += (_, _) =>
         {
             PasswordBox.Clear();
@@ -69,12 +70,30 @@ public partial class VaultEntryDialog : Window
 
     internal static string ReadImportedKeyFile(string path)
     {
-        if (SecureTempFile.HasReparsePoint(path))
-            throw new IOException("Refusing to read through a reparse point.");
+        if (string.IsNullOrWhiteSpace(path))
+            throw new IOException("Refusing to read an empty key path.");
+        var trimmed = path.Trim();
+        if (McpHelpers.IsDevicePathPrefix(trimmed) || McpImport.IsUncLike(trimmed))
+            throw new IOException("Refusing to read a key from a device or network path.");
+        string fullPath;
+        try { fullPath = Path.GetFullPath(trimmed); }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            throw new IOException("Invalid key file path.", ex);
+        }
+        if (McpHelpers.IsDevicePathPrefix(fullPath) || McpImport.IsUncLike(fullPath))
+            throw new IOException("Refusing to read a key from a device or network path.");
+        if (!McpHelpers.VerifyNoLinkSegments(fullPath, requireExistingLeaf: true))
+            throw new IOException("Refusing to read through a link or reparse point.");
+        if ((File.GetAttributes(fullPath) & FileAttributes.Directory) != 0)
+            throw new IOException("Refusing to read a directory.");
         var buf = new byte[MaxImportedKeyBytes + 1];
         try
         {
-            using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            using var fs = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+            var final = McpHelpers.FinalPathOfHandle(fs.SafeFileHandle);
+            if (string.IsNullOrWhiteSpace(final) || McpHelpers.IsDevicePathPrefix(final) || McpImport.IsUncLike(final))
+                throw new IOException("Refusing to read through an unsafe resolved path.");
             var total = 0;
             while (total < buf.Length)
             {
@@ -95,6 +114,30 @@ public partial class VaultEntryDialog : Window
         }
     }
 
+    internal static bool HasUnsafeDisplayChars(string text)
+    {
+        if (string.IsNullOrEmpty(text)) return false;
+        if (McpHelpers.HasInvisibleChars(text)) return true;
+        foreach (var ch in text)
+            if (char.IsControl(ch)) return true;
+        return false;
+    }
+
+    internal static string StripUnsafeChars(string text)
+    {
+        if (string.IsNullOrEmpty(text)) return "";
+        var sb = new StringBuilder(text.Length);
+        for (var i = 0; i < text.Length; i++)
+        {
+            var len = char.IsSurrogatePair(text, i) ? 2 : 1;
+            var slice = text.Substring(i, len);
+            if (!char.IsControl(text[i]) && !McpHelpers.HasInvisibleChars(slice))
+                sb.Append(slice);
+            if (len == 2) i++;
+        }
+        return sb.ToString();
+    }
+
     private void OnImportKey(object sender, RoutedEventArgs e)
     {
         var dlg = new Microsoft.Win32.OpenFileDialog
@@ -113,8 +156,13 @@ public partial class VaultEntryDialog : Window
             _keyTagBeforeImport ??= KeyBox.Tag;
             KeyBox.Tag = L.F("파일에서 가져옴: {0} (내용은 표시하지 않음)", Path.GetFileName(dlg.FileName));
             ClearKeyBox.IsChecked = false;
-            if (NameBox.Text.Trim().Length == 0) NameBox.Text = Path.GetFileNameWithoutExtension(dlg.FileName);
+            if (NameBox.Text.Trim().Length == 0)
+            {
+                var suggested = StripUnsafeChars(Path.GetFileNameWithoutExtension(dlg.FileName)).Trim();
+                if (suggested.Length > 0) NameBox.Text = suggested;
+            }
             ErrorText.Visibility = Visibility.Collapsed;
+            Dialog.ClampToWorkArea(this);
         }
         catch (InvalidDataException ex) when (ex.Message == "too-large")
         {
@@ -144,13 +192,19 @@ public partial class VaultEntryDialog : Window
     {
         ErrorText.Text = text;
         ErrorText.Visibility = Visibility.Visible;
+        Dialog.ClampToWorkArea(this);
     }
 
     private void OnOk(object sender, RoutedEventArgs e)
     {
         var name = NameBox.Text.Trim();
+        var username = UserBox.Text.Trim();
+        var note = NoteBox.Text.Trim();
         // 이름이 비었으면 이유를 보여 준다 (포커스만 옮기면 저장이 왜 안 되는지 알 수 없다)
         if (name.Length == 0) { NameBox.Focus(); ShowError(L.T("이름을 입력하세요.")); return; }
+        if (HasUnsafeDisplayChars(name)) { NameBox.Focus(); ShowError(L.T("이름·사용자명·메모에 보이지 않는 문자나 제어 문자를 넣을 수 없습니다.")); return; }
+        if (HasUnsafeDisplayChars(username)) { UserBox.Focus(); ShowError(L.T("이름·사용자명·메모에 보이지 않는 문자나 제어 문자를 넣을 수 없습니다.")); return; }
+        if (HasUnsafeDisplayChars(note)) { NoteBox.Focus(); ShowError(L.T("이름·사용자명·메모에 보이지 않는 문자나 제어 문자를 넣을 수 없습니다.")); return; }
         // 같은 이름의 계정이 둘이면 고르는 창·호스트 카드에서 구분할 수 없다 (예전부터 같은 이름이던 계정은 이름을 바꿀 때만 검사)
         if ((_isNew || !string.Equals(name, _entry.Name.Trim(), StringComparison.CurrentCultureIgnoreCase)) && VaultStore.NameTaken(name, _entry.Id))
         {
@@ -209,8 +263,8 @@ public partial class VaultEntryDialog : Window
         _entry.PublicKey = willHaveKey ? publicKey : null;
 
         _entry.Name = name;
-        _entry.Username = UserBox.Text.Trim();
-        _entry.Note = NoteBox.Text.Trim();
+        _entry.Username = username;
+        _entry.Note = note;
         PasswordBox.Clear();
         PassphraseBox.Clear();
         KeyBox.Clear();

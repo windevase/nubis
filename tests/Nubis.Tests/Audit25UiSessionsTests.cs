@@ -366,8 +366,8 @@ public class Audit25UiSessionsTests
         Assert.Equal("", XtermView.ReadPendingPromptLines(
             new StringBuilder("                    \n\nSecret token: \ralice@prod:~$ "), new StringBuilder(), 4));
 
-        // (6) Double bare-LF with no backward motion remains readable
-        Assert.Equal("                    \n\nubuntu@host:~$ ", XtermView.ReadPendingPromptLines(
+        // (6) Double bare-LF with subsequent printable writes fails closed (column desync vs xterm.js)
+        Assert.Equal("", XtermView.ReadPendingPromptLines(
             new StringBuilder("                    \n\nubuntu@host:~$ "), new StringBuilder(), 4));
 
         // (7) EL 2 after soft-wrap fails closed

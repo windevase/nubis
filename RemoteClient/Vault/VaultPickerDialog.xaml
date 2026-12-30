@@ -96,9 +96,9 @@
                                                Foreground="{StaticResource AccentText}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                                 </Border>
                                 <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                                    <TextBlock Text="{Binding Name, Mode=OneTime}" Style="{StaticResource TextBodyStrong}" TextTrimming="CharacterEllipsis"/>
+                                    <TextBlock Text="{Binding DisplayName, Mode=OneTime}" Style="{StaticResource TextBodyStrong}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"/>
                                     <TextBlock Text="{Binding Detail, Mode=OneTime}" Foreground="{StaticResource TextSecondary}" FontSize="12"
-                                               Margin="0,2,0,0" TextTrimming="CharacterEllipsis"/>
+                                               Margin="0,2,0,0" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"/>
                                 </StackPanel>
                             </Grid>
                         </DataTemplate>

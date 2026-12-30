@@ -145,7 +145,7 @@ public class ImportMergeTests
         Assert.Single(hosts);
         Assert.Equal("renamed", old.Label);
         Assert.Equal("g1", old.Group);
-        Assert.Equal("admin", old.Username);
+        Assert.Equal("keep", old.Username);
         Assert.Equal(vault, old.VaultId);
         Assert.Equal(@"C:\keys\id", old.KeyPath);
         Assert.Equal(22, old.Port);

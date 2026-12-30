@@ -80,6 +80,8 @@ public static partial class ReadOnlyCommands
                 }
                 if (!ShRedirectTokensOk(seg)) { reason = "파일로 출력(>)"; return false; }
                 var args = StripRedirectWords(t.Skip(1).ToList());
+                // FreeBSD --libxo 는 encoder= 로 임의 공유 라이브러리(dlopen)를 불러올 수 있다
+                if (args.Any(x => x.StartsWith("--libxo", StringComparison.Ordinal))) { reason = $"허용되지 않는 옵션(--libxo): {seg}"; return false; }
                 // 끝나지 않는 입력 (/dev/zero · /dev/urandom · /dev/random · 커널 로그 스트림 …) 은 어떤 명령이 읽어도 멈추지 않는다
                 if (args.Any(x => EndlessSourceRx.IsMatch(x))) { reason = $"끝나지 않는 입력 장치: {seg}"; return false; }
                 if (!ShSimple.Contains(cmd) && !ShSubcommands.Contains(cmd)) { reason = $"허용 목록에 없는 명령: {cmd}"; return false; }

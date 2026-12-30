@@ -162,7 +162,7 @@ public class Audit21UiSessionsTests
     [Fact]
     public void XtermView_ReadPendingPromptLines_StripsMultilineOscAndDcsAndColonSgr()
     {
-        var raw = "line1\n\x1b]0;lineA\nlineB\x07\x1bPfoo\nbar\x1b\\\x1b[38:2:1:2:3mubuntu@web01:~$ \x1b[0m";
+        var raw = "line1\r\n\x1b]0;lineA\nlineB\x07\x1bPfoo\nbar\x1b\\\x1b[38:2:1:2:3mubuntu@web01:~$ \x1b[0m";
         var result = XtermView.ReadPendingPromptLines(new StringBuilder(raw), new StringBuilder(), 4);
         Assert.Equal("line1\nubuntu@web01:~$ ", result);
     }

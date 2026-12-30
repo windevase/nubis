@@ -17,7 +17,15 @@ public partial class K8sPortForwardDialog : Window
     private bool _localEdited, _settingLocal;
     private Choice? _result;
 
-    private K8sPortForwardDialog() => InitializeComponent();
+    internal static string SafePortText(K8sKind kind, K8sPort p) =>
+        KubeconfigImportDialog.OneLine(K8sPortForward.PortText(kind, p));
+
+    private K8sPortForwardDialog()
+    {
+        InitializeComponent();
+        SourceInitialized += (_, _) => Dialog.ClampToWorkArea(this);
+        Loaded += (_, _) => Dialog.ClampToWorkArea(this);
+    }
 
     public static Choice? Ask(Window? owner, K8sItem item)
     {
@@ -28,11 +36,16 @@ public partial class K8sPortForwardDialog : Window
             dlg.WindowStartupLocation = WindowStartupLocation.CenterScreen;
             dlg.ShowInTaskbar = true;
         }
-        dlg.TargetText.Text = $"{K8sPortForward.TargetRef(item.Kind, item.Name)}  ·  {item.Namespace}";
+        dlg.TargetText.Text = KubeconfigImportDialog.OneLine($"{K8sPortForward.TargetRef(item.Kind, item.Name)}  ·  {item.Namespace}");
         dlg.TargetText.ToolTip = dlg.TargetText.Text;
         var ports = K8sPortForward.TcpPorts(item.Ports);
         foreach (var p in ports)
-            dlg.PortList.Items.Add(new ListBoxItem { Content = K8sPortForward.PortText(item.Kind, p), Tag = p, Foreground = (System.Windows.Media.Brush)dlg.FindResource("Text") });
+        {
+            var text = SafePortText(item.Kind, p);
+            var lbi = new ListBoxItem { Content = text, Tag = p, Foreground = (System.Windows.Media.Brush)dlg.FindResource("Text") };
+            System.Windows.Automation.AutomationProperties.SetName(lbi, text);
+            dlg.PortList.Items.Add(lbi);
+        }
         if (ports.Count == 0) dlg.PortsSection.Visibility = Visibility.Collapsed;
         dlg.Loaded += (_, _) =>
         {
@@ -44,6 +57,7 @@ public partial class K8sPortForwardDialog : Window
             else dlg.RemoteBox.Focus();
         };
         Dialog.RestoreIfMinimized(dlg.Owner);
+        Dialog.ClampToWorkArea(dlg);
         return dlg.ShowDialog() == true ? dlg._result : null;
     }
 
@@ -74,6 +88,7 @@ public partial class K8sPortForwardDialog : Window
     {
         ErrorText.Text = text;
         ErrorText.Visibility = Visibility.Visible;
+        Dialog.ClampToWorkArea(this);
         focus.Focus();
         focus.SelectAll();
     }

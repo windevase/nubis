@@ -203,18 +203,28 @@ public partial class MainWindow
     private void OnProfileRemove(object sender, RoutedEventArgs e)
     {
         if ((sender as FrameworkElement)?.DataContext is not CloudProfile p) return;
-        var count = _hosts.Count(h => h.CloudProfileId == p.Id);
-        var message = L.F("[{0}] {1} 프로필과 동기화된 호스트 {2}개를 제거할까요?\n(클라우드의 서버에는 아무 영향이 없습니다)", p.ProviderText, p.GroupName, count);
-        // 다른 그룹 호스트가 이 프로필의 서버를 점프 호스트로 쓰고 있으면, 제거 후 그 호스트들이 "삭제된 점프 서버" 로 접속하지 못하므로 미리 알린다
-        var dependents = CloudProfileEdit.JumpDependents(_hosts, p);
-        if (dependents.Count > 0)
-            message += "\n\n" + L.F("주의: 이 프로필의 서버를 점프 호스트로 쓰는 다른 호스트 {0}개가 있습니다 — 제거하면 점프 호스트를 다시 지정해야 접속할 수 있습니다: {1}",
-                dependents.Count, NameList(dependents.Select(h => h.DisplayName)));
-        var k8sCount = K8sStore.All().Count(c => c.CloudProfileId == p.Id);
-        if (k8sCount > 0) message += "\n" + L.F("이 프로필에서 가져온 쿠버네티스 클러스터 {0}개도 목록에서 제거합니다.", k8sCount);
-        if (Dialog.Show(this, message, L.T("프로필 제거"), MessageBoxButton.YesNo,
-                dependents.Count > 0 ? MessageBoxImage.Warning : MessageBoxImage.Question) != MessageBoxResult.Yes) return;
-        RemoveProfile(p);
+        if (_editingProfile != null) return;
+        _editingProfile = p;
+        try
+        {
+            var count = _hosts.Count(h => h.CloudProfileId == p.Id);
+            var message = L.F("[{0}] {1} 프로필과 동기화된 호스트 {2}개를 제거할까요?\n(클라우드의 서버에는 아무 영향이 없습니다)", p.ProviderText, p.GroupName, count);
+            // 다른 그룹 호스트가 이 프로필의 서버를 점프 호스트로 쓰고 있으면, 제거 후 그 호스트들이 "삭제된 점프 서버" 로 접속하지 못하므로 미리 알린다
+            var dependents = CloudProfileEdit.JumpDependents(_hosts, p);
+            if (dependents.Count > 0)
+                message += "\n\n" + L.F("주의: 이 프로필의 서버를 점프 호스트로 쓰는 다른 호스트 {0}개가 있습니다 — 제거하면 점프 호스트를 다시 지정해야 접속할 수 있습니다: {1}",
+                    dependents.Count, NameList(dependents.Select(h => h.DisplayName)));
+            var k8sCount = K8sStore.All().Count(c => c.CloudProfileId == p.Id);
+            if (k8sCount > 0) message += "\n" + L.F("이 프로필에서 가져온 쿠버네티스 클러스터 {0}개도 목록에서 제거합니다.", k8sCount);
+            if (Dialog.Show(this, message, L.T("프로필 제거"), MessageBoxButton.YesNo,
+                    dependents.Count > 0 ? MessageBoxImage.Warning : MessageBoxImage.Question) != MessageBoxResult.Yes) return;
+            if (!_profiles.Contains(p)) return;
+            RemoveProfile(p);
+        }
+        finally
+        {
+            _editingProfile = null;
+        }
     }
 
     /// <summary>

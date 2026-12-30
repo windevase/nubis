@@ -336,6 +336,12 @@ public static partial class ReadOnlyCommands
                 var kind = sp.ShortPattern.IndexOf(c) >= 0 ? 'e' : sp.ShortPathPattern.IndexOf(c) >= 0 ? 'F' : sp.ShortPath.IndexOf(c) >= 0 ? 'f'
                     : sp.ShortValue.IndexOf(c) >= 0 ? 'v' : '-';
                 if (kind == '-') continue;
+                if (sp.DirRecurse && c == 'X') { paths.Add(AmbiguousOptionMarker); break; }
+                if (sp.DirRecurse && c == 'C' && (k + 1 >= x.Length || !x[(k + 1)..].All(char.IsAsciiDigit)))
+                {
+                    paths.Add(AmbiguousOptionMarker);
+                    break;
+                }
                 var val = k + 1 < x.Length ? x[(k + 1)..] : (i + 1 < rest.Count ? rest[++i] : null);
                 if (kind == 'e') patternByOpt = true;
                 else if (kind == 'F') { patternByOpt = true; if (val != null) paths.Add(val); }

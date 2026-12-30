@@ -260,6 +260,9 @@ public partial class MainWindow
 
         var command = string.Join("\n", lines);
         var labels = changing.Select(HostTarget).ToList();
+        var snapshots = changing.ToDictionary(h => h.Id, h => (
+            h.Address, h.Port, h.Protocol, h.PublicIp, h.UsePublicIp,
+            h.JumpHostId, h.RdpGateway, h.RdpDisableNla));
         var desc = L.F("호스트 {0}개의 설정을 아래와 같이 바꿉니다.", changing.Count) + string.Concat(notesUi.Select(n => "\n" + n));
         if (!await AskApprovalAsync("bulk_update_hosts",
                 edit.ClearOwnCredentials ? L.F("Claude 가 호스트 {0}개 일괄 편집을 요청합니다 (되돌릴 수 없는 항목 포함)", changing.Count)
@@ -269,13 +272,30 @@ public partial class MainWindow
             AuditLog.Write("bulk_update_hosts", labels, command, "거부");
             throw new McpToolException("사용자가 일괄 편집을 거부했습니다.");
         }
-        // 승인 창을 기다리는 동안 지워진 호스트 · Vault 계정은 반영하지 않는다
+        // 승인 창을 기다리는 동안 지워진 호스트 · Vault 계정 · 대상/경로가 바뀐 호스트는 반영하지 않는다
         if (vault != null && VaultStore.Get(vault.Id) == null)
         {
             AuditLog.Write("bulk_update_hosts", labels, command, "승인 후 취소 (대기 중 Vault 계정이 지워짐)");
             throw new McpToolException("승인을 기다리는 동안 Vault 계정이 지워져 바꾸지 않았습니다.");
         }
-        var present = changing.Where(_hosts.Contains).ToList();
+        static bool BulkTargetChanged(HostEntry h, (string Address, int Port, Protocol Protocol, string? PublicIp, bool UsePublicIp, Guid? JumpHostId, string? RdpGateway, bool RdpDisableNla) snap) =>
+            !string.Equals(h.Address, snap.Address, StringComparison.OrdinalIgnoreCase)
+            || h.Port != snap.Port
+            || h.Protocol != snap.Protocol
+            || !string.Equals(h.PublicIp, snap.PublicIp, StringComparison.OrdinalIgnoreCase)
+            || h.UsePublicIp != snap.UsePublicIp
+            || h.JumpHostId != snap.JumpHostId
+            || !string.Equals(h.RdpGateway, snap.RdpGateway, StringComparison.OrdinalIgnoreCase)
+            || h.RdpDisableNla != snap.RdpDisableNla;
+        var gone = new List<HostEntry>();
+        var stale = new List<HostEntry>();
+        var present = new List<HostEntry>();
+        foreach (var h in changing)
+        {
+            if (!_hosts.Contains(h)) gone.Add(h);
+            else if (BulkTargetChanged(h, snapshots[h.Id])) stale.Add(h);
+            else present.Add(h);
+        }
         var changed = edit.Apply(present);
         if (changed > 0)
         {
@@ -283,10 +303,13 @@ public partial class MainWindow
             RefreshHosts();
             if (VaultPage.Visibility == Visibility.Visible) RefreshVault();
         }
-        var gone = changing.Count - present.Count;
-        AuditLog.Write("bulk_update_hosts", labels, command, gone == 0 ? $"승인·변경 {changed}개" : $"승인·변경 {changed}개 (대기 중 지워짐 {gone}개)");
+        var auditParts = new List<string> { $"승인·변경 {changed}개" };
+        if (gone.Count > 0) auditParts.Add($"대기 중 지워짐 {gone.Count}개");
+        if (stale.Count > 0) auditParts.Add($"대기 중 대상·경로 변경 {stale.Count}개");
+        AuditLog.Write("bulk_update_hosts", labels, command, auditParts.Count == 1 ? auditParts[0] : $"{auditParts[0]} ({string.Join(", ", auditParts.Skip(1))})");
         return $"호스트 {changed}개를 바꿨습니다:\n{command}" + string.Concat(notesKo.Select(n => "\n" + n)) +
-               (gone > 0 ? $"\n승인을 기다리는 동안 목록에서 지워진 {gone}개는 건너뛰었습니다." : "") +
+               (gone.Count > 0 ? $"\n승인을 기다리는 동안 목록에서 지워진 {gone.Count}개는 건너뛰었습니다." : "") +
+               (stale.Count > 0 ? $"\n승인을 기다리는 동안 대상·경로 설정이 바뀐 {stale.Count}개는 건너뛰었습니다." : "") +
                "\n대상:\n" + string.Join("\n", present.Take(50).Select(HostTarget)) + (present.Count > 50 ? $"\n... 외 {present.Count - 50}개" : "");
     }
 
@@ -399,7 +422,18 @@ public partial class MainWindow
             throw new McpToolException($"한 번에 {McpHostRules.MaxConnectPerCall}개까지만 접속할 수 있습니다 (요청 {targets.Count}개). 나눠서 요청하세요.");
         var labels = targets.Select(HostTarget).ToList();
         var cmd = "(탭 열기" + (usePublic != null ? $", {mode} 주소" : "") + ")";
+        HostEntry? LookupHost(Guid id) => _hosts.FirstOrDefault(x => x.Id == id);
+        CloudProfile? LookupProfile(Guid id) => _profiles.FirstOrDefault(x => x.Id == id);
+        string StampOf(HostEntry h)
+        {
+            var prof = h.CloudProfileId is { } pid ? LookupProfile(pid) : null;
+            HostEntry resolved;
+            try { resolved = h.ForConnection(prof); }
+            catch { resolved = h; }
+            return McpHelpers.HostExecutionStamp(h, resolved, prof, LookupHost, LookupProfile);
+        }
         var approved = targets.Count > ConnectApprovalThreshold;
+        var stamps = approved ? targets.ToDictionary(h => h.Id, StampOf) : null;
         if (approved && !await AskApprovalAsync("connect_hosts", L.F("Claude 가 호스트 {0}개에 접속을 요청합니다", targets.Count),
                 L.T("호스트마다 세션 탭을 열고 저장된 계정으로 로그인합니다."), labels, L.T("(탭 열기)")))
         {
@@ -421,6 +455,11 @@ public partial class MainWindow
                     // 승인을 기다리는 동안 동기화로 중지됐거나 공인 IP 가 없어졌으면 건너뛴다 (사용자가 본 대상과 달라지지 않게)
                     if (h.IsStopped) return $"{h.DisplayName}: 대기 중 중지된 서버가 되어 건너뜀";
                     if (usePublic == true && !h.HasPublicIp) return $"{h.DisplayName}: 대기 중 공인 IP 가 없어져 건너뜀";
+                    if (stamps != null && stamps.TryGetValue(h.Id, out var beforeStamp) && StampOf(h) != beforeStamp)
+                    {
+                        AuditLog.Write("connect_hosts", new[] { label }, cmd, "승인 후 취소 (대기 중 대상·계정·경로 변경)");
+                        return $"{h.DisplayName}: 대기 중 대상·계정·경로 설정이 바뀌어 건너뜀";
+                    }
                     try
                     {
                         var tab = ConnectCore(h, usePublic);

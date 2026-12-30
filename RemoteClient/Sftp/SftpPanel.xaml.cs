@@ -746,11 +746,8 @@ public partial class SftpPanel : UserControl
                     catch (OperationCanceledException) { }
                     catch { }
                 }
-                if (uploading || sessions.Count > 0)
-                {
-                    try { locked = await _clientLock.WaitAsync(Timeout.InfiniteTimeSpan, budget.Token); }
-                    catch (OperationCanceledException) { }
-                }
+                try { locked = await _clientLock.WaitAsync(Timeout.InfiniteTimeSpan, budget.Token); }
+                catch (OperationCanceledException) { }
                 if (locked)
                 {
                     // 잠금 획득 뒤 최신 연결·전환 상태를 다시 읽는다 (Close 동기 시점과 잠금 획득 사이에 바뀐 경우)
@@ -937,5 +934,5 @@ public partial class SftpPanel : UserControl
     public string? CloseConfirmMessage() =>
         _closed || _edits.Count == 0 ? null
         : L.F("SFTP 패널에서 편집 중인 파일이 {0}개 있습니다.\n탭을 닫으면 저장해 둔 내용은 서버에 올리지만, 그 뒤 편집기에서 저장하는 내용은 더 이상 올라가지 않습니다.\n\n탭을 닫을까요?", _edits.Count)
-          + "\n\n" + string.Join("\n", _edits.Keys.Take(10)) + (_edits.Count > 10 ? "\n..." : "");
+          + "\n\n" + string.Join("\n", _edits.Keys.Take(10).Select(FormatRemoteDisplay)) + (_edits.Count > 10 ? "\n..." : "");
 }

@@ -293,6 +293,11 @@ public sealed class TencentProvider : ICloudProvider
         if (contexts.Count == 0) throw new FormatException(L.T("kubeconfig 에 context 가 없습니다."));
         var current = Kubeconfig.CurrentContext(doc);
         var ctx = contexts.FirstOrDefault(c => c.Name == current) ?? contexts[0];
+        var server = ctx.Server?.Trim() ?? "";
+        if (!Kubeconfig.IsHttpsServerUrl(server))
+            throw new FormatException(L.T("TKE kubeconfig 의 API 서버 주소는 https:// 여야 합니다."));
+        if (Kubeconfig.ClusterTransportRisks(doc, ctx.Name).Count > 0)
+            throw new FormatException(L.T("TKE kubeconfig 에 허용되지 않는 전송 옵션(proxy-url · insecure-skip-tls-verify · tls-server-name)이 포함되어 있습니다."));
         // 원격 TKE kubeconfig 는 로컬 파일 참조 · exec · auth-provider 를 허용하지 않는다
         if (Kubeconfig.FileReferences(doc, ctx.Name, null).Count > 0)
             throw new FormatException(L.T("TKE kubeconfig 에 허용되지 않는 파일 참조가 포함되어 있습니다."));
@@ -302,7 +307,7 @@ public sealed class TencentProvider : ICloudProvider
         var single = Kubeconfig.Extract(doc, ctx.Name, null);
         var id = cluster.Str("ClusterId");
         var name = cluster.Str("ClusterName");
-        return new CloudCluster("tke:" + id, name.Length > 0 ? name : id, region, ctx.Server ?? "", cluster.Str("ClusterVersion"),
+        return new CloudCluster("tke:" + id, name.Length > 0 ? name : id, region, server, cluster.Str("ClusterVersion"),
             CloudCluster.NormalizeState(cluster.Str("ClusterStatus")), Kubeconfig.DetectAuth(single), single, ctx.Name);
     }
 

@@ -19,7 +19,7 @@ public static partial class ReadOnlyCommands
     private static readonly HashSet<string> CmdSafeVars = new(StringComparer.OrdinalIgnoreCase)
     {
         "COMPUTERNAME", "USERDOMAIN", "OS", "PROCESSOR_ARCHITECTURE", "NUMBER_OF_PROCESSORS", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR",
-        "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMDATA", "PATHEXT", "HOMEDRIVE",
+        "PROGRAMDATA", "HOMEDRIVE",
         "ERRORLEVEL", "RANDOM",
     };
 
@@ -241,7 +241,7 @@ public static partial class ReadOnlyCommands
             case "ping": return PingOk(a);
             case "tracert": return TracertOk(a);
             case "nslookup": return NslookupOk(a);
-            case "netstat": return !a.Any(x => x.All(char.IsAsciiDigit));   // 숫자 인자는 반복 간격 (netstat 5 → 끝나지 않음)
+            case "netstat": return !a.Any(x => x.Contains('%') || x.All(char.IsAsciiDigit));   // 숫자 인자는 반복 간격 (netstat 5 → 끝나지 않음), % 는 변수 확장 우회 방지
             // sc \\server query 는 UNC 검사(HasUncPath)에서 이미 거부된다
             case "sc": return A(0) is "query" or "queryex" or "qc" or "qdescription" or "qfailure" or "qtriggerinfo" or "qprivs" or "qsidtype" or "enumdepend" or "getdisplayname" or "getkeyname";
             case "reg": return false;   // 레지스트리는 하위 키 값에 비밀(Winlogon DefaultPassword · VNC · PuTTY · SNMP community)이 흔해 조회도 자동 승인하지 않는다

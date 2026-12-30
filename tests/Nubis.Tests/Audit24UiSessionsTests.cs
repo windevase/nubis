@@ -180,7 +180,7 @@ public class Audit24UiSessionsTests
 
         // SGR 8 before 256-char prefix slice boundary still masks prompt lines
         var prefixState = XtermView.ReadPendingPromptLines(
-            new StringBuilder("\x1b[8m" + new string('x', 300) + "\n\n\n\n\n" + prompt),
+            new StringBuilder("\x1b[8m" + new string('x', 300) + "\r\n\n\n\n\n" + prompt),
             new StringBuilder(), 4);
         Assert.DoesNotContain("ubuntu@web01", prefixState);
         Assert.Equal("\n\n\n" + masked, prefixState);
@@ -227,7 +227,7 @@ public class Audit24UiSessionsTests
 
         // Long CSI parameter (>256 chars) is NOT dropped
         Assert.Equal("\n\n\n" + masked, XtermView.ReadPendingPromptLines(
-            new StringBuilder("\x1b[8;" + new string('1', 260) + "m" + new string('x', 300) + "\n\n\n\n\n" + prompt),
+            new StringBuilder("\x1b[8;" + new string('1', 260) + "m" + new string('x', 300) + "\r\n\n\n\n\n" + prompt),
             new StringBuilder(), 4));
 
         // C1 CSI inside OSC transitions out of OSC immediately
@@ -235,7 +235,7 @@ public class Audit24UiSessionsTests
 
         // ESC followed by non-ASCII (>= 0xA0) consumes the codepoint without reprocessing
         Assert.Equal("\n\n\n" + masked, XtermView.ReadPendingPromptLines(
-            new StringBuilder("\x1b[8m\u001b가" + new string('가', 300) + "[0m\n\n\n\n\n" + prompt),
+            new StringBuilder("\x1b[8m\u001b가" + new string('가', 300) + "[0m\r\n\n\n\n\n" + prompt),
             new StringBuilder(), 4));
 
         // OSC payload newlines/prompts are ignored until terminator; CAN aborts OSC
@@ -246,7 +246,7 @@ public class Audit24UiSessionsTests
         Assert.DoesNotContain("ubuntu@evil", oscFakePrompt);
 
         Assert.Equal("\n\n\n" + prompt, XtermView.ReadPendingPromptLines(
-            new StringBuilder("\x1b]0;title\x18" + new string('x', 300) + "\n\n\n\n\n" + prompt),
+            new StringBuilder("\x1b]0;title\x18" + new string('x', 300) + "\r\n\n\n\n\n" + prompt),
             new StringBuilder(), 4));
 
         // Alternate screen via C1 CSI inside OSC, embedded BEL, RIS reset, and DECRST
@@ -271,8 +271,8 @@ public class Audit24UiSessionsTests
         Assert.EndsWith("\n", vtLine);
         Assert.False(TerminalCwd.CursorLineHasText(vtLine));
 
-        // ESC intermediate (%G), trailing BEL after SGR, and CSI space intermediate (CsiIgnore)
-        Assert.Equal(prompt, XtermView.ReadPendingPromptLines(new StringBuilder("\x1b%G" + prompt), new StringBuilder(), 4));
+        // ESC intermediate (%G fails closed per Audit27), trailing BEL after SGR, and CSI space intermediate (CsiIgnore)
+        Assert.Equal("", XtermView.ReadPendingPromptLines(new StringBuilder("\x1b%G" + prompt), new StringBuilder(), 4));
         Assert.Equal(prompt, XtermView.ReadPendingPromptLines(new StringBuilder("\x1b[32m\x07" + prompt + "\x1b[0m"), new StringBuilder(), 4));
         Assert.Equal(prompt, XtermView.ReadPendingPromptLines(new StringBuilder("\x1b[ 0m" + prompt), new StringBuilder(), 4));
     }
@@ -305,7 +305,7 @@ public class Audit24UiSessionsTests
         Assert.Equal("", XtermView.ReadPendingPromptLines(new StringBuilder(bomAlt), new StringBuilder(), 4));
 
         // SosPmApc exit on >= 0xA0
-        var sosExit = XtermView.ReadPendingPromptLines(new StringBuilder(prompt + "\x1b_가\nrunning...\n"), new StringBuilder(), 4);
+        var sosExit = XtermView.ReadPendingPromptLines(new StringBuilder(prompt + "\x1b_가\r\nrunning...\r\n"), new StringBuilder(), 4);
         Assert.Equal(prompt + "\nrunning...\n", sosExit);
         Assert.EndsWith("running...\n", sosExit);
 
@@ -329,7 +329,7 @@ public class Audit24UiSessionsTests
 
         // Truncated line returns U+FFFD sentinel
         var truncated = XtermView.ReadPendingPromptLines(
-            new StringBuilder("[ubuntu@web01 app]$ cd dev\n" + new string('x', 65537) + "\n[ubuntu@web01 dev]$ "),
+            new StringBuilder("[ubuntu@web01 app]$ cd dev\r\n" + new string('x', 65537) + "\r\n[ubuntu@web01 dev]$ "),
             new StringBuilder(), 4);
         Assert.Equal("[ubuntu@web01 app]$ cd dev\n\ufffd\n[ubuntu@web01 dev]$ ", truncated);
 

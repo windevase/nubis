@@ -28,9 +28,10 @@ public partial class MainWindow
                 MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
-        var choice = K8sProfilePickDialog.Ask(this, _profiles.ToList(), K8sStore.All());
+        var shownProfiles = _profiles.ToList();
+        var choice = K8sProfilePickDialog.Ask(this, shownProfiles, K8sStore.All());
         if (choice == null) return;
-        var plan = K8sProfilePick.Make(_profiles.ToList(), choice.Selected, K8sStore.All(), choice.RemoveUnselected);
+        var plan = K8sProfilePick.Make(shownProfiles.Where(_profiles.Contains).ToList(), choice.Selected, K8sStore.All(), choice.RemoveUnselected);
         if (plan.Remove.Count > 0 &&
             Dialog.Show(this, L.F("선택 해제한 프로필의 클러스터 {0}개를 목록에서 지울까요? 저장한 인증도 함께 지워집니다. 클러스터 자체에는 영향이 없습니다.", plan.Remove.Count),
                 "Kubernetes", MessageBoxButton.YesNo, MessageBoxImage.Warning, string.Join("\n", plan.Remove.Select(c => c.Name))) != MessageBoxResult.Yes)

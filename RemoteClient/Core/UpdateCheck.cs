@@ -108,7 +108,7 @@ public static class UpdateCheck
     {
         if (!Uri.TryCreate(url?.Trim(), UriKind.Absolute, out var u)) return false;
         if (u.Scheme != Uri.UriSchemeHttps || !u.IsDefaultPort) return false;
-        if (!string.IsNullOrEmpty(u.UserInfo) || !string.IsNullOrEmpty(u.Query)) return false;
+        if (!string.IsNullOrEmpty(u.UserInfo) || !string.IsNullOrEmpty(u.Query) || !string.IsNullOrEmpty(u.Fragment)) return false;
         if (!u.Host.Equals("github.com", StringComparison.OrdinalIgnoreCase)) return false;
         var rawPath = u.AbsolutePath;
         string unescaped;
@@ -149,6 +149,8 @@ public static class UpdateCheck
             req.Headers.Accept.ParseAdd("application/vnd.github+json");
             using var res = await Http.SendAsync(req, ct).ConfigureAwait(false);
             if (!res.IsSuccessStatusCode) return null;
+            if (res.RequestMessage?.RequestUri is { } finalUri && !string.Equals(finalUri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+                return null;
             var body = await res.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
             return Parse(body);
         }

@@ -450,10 +450,12 @@ public partial class MainWindow
     }
 
     /// <summary>확인 없이 삭제 (확인은 호출하는 쪽에서). 클라우드 호스트는 다음 동기화에서도 다시 나타나지 않게 숨긴다</summary>
-    private void RemoveHosts(IEnumerable<HostEntry> hosts)
+    private int RemoveHosts(IEnumerable<HostEntry> hosts)
     {
+        var live = hosts.Where(_hosts.Contains).Distinct().ToList();
+        if (live.Count == 0) return 0;
         var profilesChanged = false;
-        foreach (var h in hosts.ToList())
+        foreach (var h in live)
         {
             var profile = h.IsCloud ? _profiles.FirstOrDefault(p => p.Id == h.CloudProfileId) : null;
             if (profile != null && h.CloudInstanceId != null && !profile.HiddenInstances.Contains(h.CloudInstanceId))
@@ -467,6 +469,7 @@ public partial class MainWindow
         SaveHosts();
         UpdateProfileCounts();
         RefreshHosts();
+        return live.Count;
     }
 
     private void OnNewHost(object sender, RoutedEventArgs e) => OpenEditor(null);
@@ -492,9 +495,26 @@ public partial class MainWindow
         Dispatcher.BeginInvoke(new Action(() => ImportHosts(files)));
     }
 
+    internal static int ClearDanglingVaultIds(IReadOnlyList<ImportRow> selected, Func<Guid?, bool> exists)
+    {
+        var cleared = 0;
+        foreach (var row in selected)
+        {
+            if (row.Host?.VaultId is { } vid && !exists(vid))
+            {
+                row.Host.VaultId = null;
+                cleared++;
+            }
+        }
+        return cleared;
+    }
+
     private void ImportHosts(IReadOnlyList<string>? rdpFiles)
     {
         if (ImportHostsDialog.Ask(this, _hosts, rdpFiles) is not { } r) return;
+        var cleared = ClearDanglingVaultIds(r.Selected, id => VaultStore.Get(id) != null);
+        if (cleared > 0)
+            FlashHostStatus(L.F("삭제된 Vault 계정을 가리키는 {0}개 호스트의 Vault 지정을 해제했습니다.", cleared), ToastKind.Info);
         var applied = r.ApplyTo(_hosts);
         SaveHosts();
         RefreshHosts();

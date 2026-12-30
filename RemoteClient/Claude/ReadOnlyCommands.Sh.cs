@@ -192,12 +192,33 @@ public static partial class ReadOnlyCommands
                 if (a.Any(x => x.Contains("%(") || x.Contains("lua:") || x.Contains("://") || RpmMacroRx.IsMatch(x))) return false;
                 bool IsQueryOpt(string x) => (IsShortOpt(x) && x[1] == 'q' && x.Skip(2).All(c => "ailcdfRsv".IndexOf(c) >= 0))
                                              || x == "--query";
-                if (!a.Any(IsQueryOpt)) return false;   // -q 없이 -i 는 설치
-                return a.All(x => !x.StartsWith('-') || IsQueryOpt(x) || x is "-a" or "-i" or "-l" or "-c" or "-d" or "-f" or "-R"
-                    or "--qf" or "--queryformat" or "--last" or "--changelog" or "--provides" or "--requires" or "--scripts" or "--whatprovides" or "--whatrequires"
-                    or "--info" or "--list" or "--all"
-                    || x.StartsWith("--qf=", StringComparison.Ordinal)
-                    || x.StartsWith("--queryformat=", StringComparison.Ordinal));
+                var hasQueryOpt = false;
+                for (var ri = 0; ri < a.Count; ri++)
+                {
+                    var x = a[ri];
+                    if (x is "--qf" or "--queryformat")
+                    {
+                        if (ri + 1 >= a.Count) return false;   // 값이 없는 옵션 거부
+                        ri++;                                  // 다음 토큰은 값으로만 소비 (hasQueryOpt 판정에서 제외)
+                        continue;
+                    }
+                    if (x is "--whatprovides" or "--whatrequires")
+                    {
+                        // POPT_ARG_NONE 이므로 다음 토큰을 건너뛰면 --pipe=... 등을 놓친다 — 옵션으로 시작하지 않는 인자만 요구하고 그대로 검사한다
+                        if (ri + 1 >= a.Count || a[ri + 1].StartsWith('-')) return false;
+                        continue;
+                    }
+                    if (x.StartsWith("--qf=", StringComparison.Ordinal) || x.StartsWith("--queryformat=", StringComparison.Ordinal))
+                        continue;
+                    if (!x.StartsWith('-')) continue;
+                    if (IsQueryOpt(x)) { hasQueryOpt = true; continue; }
+                    if (x is "-a" or "-i" or "-l" or "-c" or "-d" or "-f" or "-R"
+                        or "--last" or "--changelog" or "--provides" or "--requires" or "--scripts"
+                        or "--info" or "--list" or "--all")
+                        continue;
+                    return false;
+                }
+                return hasQueryOpt;   // -q 없이 -i 는 설치
             }
             case "dpkg":
                 return a.Count > 0 && a[0] is "-l" or "-s" or "-L" or "-S" or "--list" or "--status" or "--listfiles" or "--search" or "-p" or "--print-avail"
@@ -234,10 +255,10 @@ public static partial class ReadOnlyCommands
             case "pip":
             case "pip3":
             {
-                if (a.Any(x => LongPrefix(x, "log", "log-file"))) return false;   // --log 파일 쓰기
+                if (a.Any(x => LongPrefix(x, "log", "log-file", "local-log", "python", "cache-dir", "root-user-action", "config-settings"))) return false;   // --log/--local-log 파일 쓰기 · --python 인터프리터 지정 · --cache-dir 쓰기
                 // 저장소 주소·프록시·인증서 지정은 임의 서버로 접속한다 (list -o · --outdated 가 색인을 조회한다)
                 // -r/--requirement · -c/--constraint 는 지정한 파일을 읽는다 (freeze -r 파일 — 내용이 출력에 섞인다)
-                if (a.Any(x => LongPrefix(x, "index-url", "extra-index-url", "find-links", "proxy", "trusted-host", "cert", "client-cert", "requirement", "constraint") || ShortHas(x, "ifrc"))) return false;
+                if (a.Any(x => LongPrefix(x, "index-url", "extra-index-url", "pypi-url", "find-links", "proxy", "trusted-host", "cert", "client-cert", "requirement", "constraint") || ShortHas(x, "ifrcC"))) return false;
                 if (!SubStart(a, out var i, Array.Empty<string>())) return false;
                 return At(a, i) is "list" or "show" or "freeze" && NoMutating(a, i + 1);
             }
@@ -344,8 +365,28 @@ public static partial class ReadOnlyCommands
                 return !a.Any(x => x is "-delete" or "-exec" or "-execdir" or "-ok" or "-okdir" or "-fprint" or "-fprint0" or "-fprintf" or "-fls"
                                    || x.StartsWith("-files0", StringComparison.Ordinal));
             case "sort":
-                return !a.Any(x => ShortHas(x, "o") || LongPrefix(x, "output", "compress-program")
-                                   || x.StartsWith("--fi", StringComparison.Ordinal));   // --files0-from 및 getopt_long 접두어 차단
+            {
+                if (a.Any(x => ShortHas(x, "o") || LongPrefix(x, "output", "compress-program")
+                               || x.StartsWith("--fi", StringComparison.Ordinal))) return false;   // --files0-from 및 getopt_long 접두어 차단
+                var sortEnd = false;
+                foreach (var x in a)
+                {
+                    if (sortEnd) break;
+                    if (x == "--") { sortEnd = true; continue; }
+                    if (!IsShortOpt(x)) continue;
+                    if (ShortHas(x, "R")) return false;   // BSD/GNU 해석이 갈릴 수 있는 -R 차단
+                    for (var k = 1; k < x.Length; k++)
+                    {
+                        if ("ktTy".IndexOf(x[k]) >= 0) break;   // 앞선 값 옵션이 뒤 글자를 값으로 소비
+                        if (x[k] == 'S')
+                        {
+                            if (k + 1 >= x.Length) return false;   // 분리된 -S 는 BSD/GNU 해석이 갈릴 수 있음 (-S100M 사용)
+                            break;
+                        }
+                    }
+                }
+                return true;
+            }
             case "wc":
                 return !a.Any(x => x.StartsWith("--f", StringComparison.Ordinal));   // --files0-from 및 접두어 차단
             case "du":

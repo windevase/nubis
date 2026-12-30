@@ -12,9 +12,10 @@
             MouseLeftButtonDown="OnDrag">
         <Grid>
             <Grid.RowDefinitions>
-                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="*"/>
                 <RowDefinition Height="Auto"/>
             </Grid.RowDefinitions>
+            <ScrollViewer Grid.Row="0" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
             <StackPanel Margin="32,30,32,24">
                 <Image Source="/Assets/nubis-256.png" Width="52" Height="52" HorizontalAlignment="Center" RenderOptions.BitmapScalingMode="HighQuality"/>
                 <TextBlock Text="Nubis" Style="{StaticResource TextTitle}" HorizontalAlignment="Center" Margin="0,10,0,0"/>
@@ -74,6 +75,7 @@
                     </Grid>
                 </Border>
             </StackPanel>
+            </ScrollViewer>
 
             <!-- 버튼 띠: (해당될 때만) 오프라인 진입 한 줄, 그 아래 오른쪽 종료/취소 · 로그인 -->
             <Border Grid.Row="1" Background="{StaticResource Layer2Bg}" BorderBrush="{StaticResource StrokeSubtle}" BorderThickness="0,1,0,0"
