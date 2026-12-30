@@ -200,13 +200,36 @@ public static class SshExec
     /// </summary>
     public static List<string> AddressOrder(HostEntry h)
     {
-        var list = h.AddressCandidates();
-        if (h.UsePublicIp && h.HasPublicIp && list.Count > 1 &&
-            list.FindIndex(a => string.Equals(a, h.PublicIp, StringComparison.OrdinalIgnoreCase)) is > 0 and var idx)
+        var list = new List<string>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        static string Key(string? a)
         {
-            var pub = list[idx];
-            list.RemoveAt(idx);
-            list.Insert(0, pub);
+            var s = a ?? "";
+            var c = SshAuth.CanonicalHost(s);
+            return c.Length > 0 ? c : s.Trim().ToLowerInvariant();
+        }
+        void Add(string? a)
+        {
+            if (string.IsNullOrWhiteSpace(a)) return;
+            if (seen.Add(Key(a))) list.Add(a);
+        }
+        var preferPublic = h.HasPublicIp &&
+            (!string.IsNullOrWhiteSpace(h.OriginalAddress)
+                ? string.Equals(Key(h.Address), Key(h.PublicIp!), StringComparison.Ordinal)
+                : h.UsePublicIp);
+        if (preferPublic)
+        {
+            Add(h.PublicIp);
+            Add(h.PrivateIp);
+            Add(h.OriginalAddress);
+            Add(h.Address);
+        }
+        else
+        {
+            Add(h.PrivateIp);
+            Add(h.Address);
+            Add(h.OriginalAddress);
+            Add(h.PublicIp);
         }
         return list;
     }

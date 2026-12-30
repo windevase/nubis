@@ -92,7 +92,12 @@ public static partial class ReadOnlyCommands
             var isPiped = i + 1 < segs.Count && segs[i + 1].Sep == "|";
             if (isPiped) continue;
             if (!UnwrapShSegment(segs[i].Text, out var cmd, out var args)) continue;
-            if (cmd is not ("journalctl" or "systemctl" or "timedatectl" or "localectl" or "loginctl")) continue;
+            if (cmd is not ("journalctl" or "systemctl" or "timedatectl" or "localectl" or "loginctl" or "dmesg")) continue;
+            if (cmd == "dmesg")
+            {
+                if (DmesgUsesPager(args) && !DmesgHasNoPager(args)) return true;
+                continue;
+            }
             if (cmd == "journalctl")
             {
                 if (JournalHasNoPager(args)) continue;
@@ -106,6 +111,64 @@ public static partial class ReadOnlyCommands
             return true;
         }
         return false;
+    }
+
+    private static bool DmesgUsesPager(List<string> args)
+    {
+        foreach (var x in args)
+        {
+            if (x == "--") return false;
+            if (ShortHas(x, "H") || LongPrefix(x, "human")) return true;
+        }
+        return false;
+    }
+
+    private static readonly HashSet<string> DmesgLongFlags = new(StringComparer.Ordinal)
+    {
+        "ctime", "show-delta", "reltime", "notime", "decode", "human", "kernel", "userspace",
+        "raw", "syslog", "force-prefix", "help", "version", "json", "nopager",
+    };
+
+    private static readonly HashSet<string> DmesgLongValue = new(StringComparer.Ordinal)
+    {
+        "file", "facility", "level", "buffer-size", "since", "until", "time-format",
+    };
+
+    private static bool DmesgHasNoPager(List<string> args)
+    {
+        const string shortFlags = "CcdDeEhHJkLPprStTuVWwx";
+        const string shortValue = "FflsMN";
+        var noPager = false;
+        for (var i = 0; i < args.Count; i++)
+        {
+            var x = args[i];
+            if (x == "--") break;
+            if (x.Length < 2 || x[0] != '-') continue;
+            if (x[1] == '-')
+            {
+                var eq = x.IndexOf('=');
+                var hasValue = eq >= 0;
+                var name = hasValue ? x[2..eq] : x[2..];
+                if (name == "nopager") { if (hasValue) return false; noPager = true; continue; }
+                if (name == "color") continue;
+                if (DmesgLongFlags.Contains(name)) { if (hasValue) return false; continue; }
+                if (DmesgLongValue.Contains(name)) { if (!hasValue) { if (i + 1 >= args.Count) return false; i++; } continue; }
+                return false;
+            }
+            for (var k = 1; k < x.Length; k++)
+            {
+                var c = x[k];
+                if (c == 'P') { noPager = true; continue; }
+                if (shortFlags.IndexOf(c) >= 0) continue;
+                if (shortValue.IndexOf(c) >= 0)
+                {
+                    if (k == x.Length - 1) { if (i + 1 >= args.Count) return false; i++; }
+                    break;
+                }
+                return false;
+            }
+        }
+        return noPager;
     }
 
     private static bool JournalHasNoPager(List<string> args)

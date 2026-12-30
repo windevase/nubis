@@ -33,7 +33,11 @@ public partial class SftpPanel
             {
                 if (!CanExecuteConfirmedAction(_closed, capturedGen, Volatile.Read(ref _sessionGen), capturedRunAs, _runAs))
                     return false;
-                await Task.Run(() => c.CreateDirectory(path));
+                await Task.Run(() =>
+                {
+                    if (SftpRaw.MkDirSupported && path.StartsWith('/')) SftpRaw.CreateDirectory(c, path);
+                    else c.CreateDirectory(path);
+                });
                 return true;
             });
             if (!created)

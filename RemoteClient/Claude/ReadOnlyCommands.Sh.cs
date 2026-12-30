@@ -404,7 +404,7 @@ public static partial class ReadOnlyCommands
             case "printf":
                 return !a.Any(x => x.StartsWith("-v", StringComparison.Ordinal));   // -v 변수 대입 (PATH 등)
             case "ulimit":
-                return a.All(x => x.StartsWith('-'));   // 값을 주면 한도 변경
+                return a.All(x => x.Length >= 2 && Regex.IsMatch(x, @"^-[SH]*[abcdefiklmnpqrstuvwxPT]?\z", RegexOptions.CultureInvariant));   // 값을 주거나 붙여서 쓰면(-f0, -t1, -n4, -csoft) 한도 변경
             case "lastlog":
                 return !a.Any(x => ShortHas(x, "CS") || LongPrefix(x, "clear", "set"));
             case "blkid":

@@ -34,11 +34,9 @@ public sealed class DeviceFlow
     {
         get
         {
-            var raw = _cfg.Tenant.Trim();
-            var t = raw.Length > 0 ? raw : "organizations";
+            var t = LoginConfig.CanonicalMicrosoftTenant(_cfg.Tenant);
             if (LoginConfig.HasInvalidSegment(t))
                 throw new LoginException(L.T("Microsoft 테넌트를 넣으세요 (회사 계정이면 organizations)."));
-            if (Guid.TryParse(t, out var tg)) t = tg.ToString("D");
             return Uri.EscapeDataString(t);
         }
     }
@@ -183,7 +181,7 @@ public sealed class DeviceFlow
                 if (!string.Equals(aud, _cfg.ClientId.Trim(), StringComparison.OrdinalIgnoreCase))
                     throw new LoginException(L.T("로그인 정보 형식이 올바르지 않습니다."));
                 if (!claims.TryGetProperty("exp", out var expEl) || expEl.ValueKind != JsonValueKind.Number || !expEl.TryGetInt64(out var exp) ||
-                    DateTimeOffset.FromUnixTimeSeconds(exp) <= DateTimeOffset.UtcNow.AddMinutes(-5))
+                    exp <= DateTimeOffset.UtcNow.AddMinutes(-5).ToUnixTimeSeconds())
                     throw new LoginException(L.T("로그인 정보 형식이 올바르지 않습니다."));
                 var tid = Str(claims, "tid");
                 var cfgTenant = _cfg.Tenant.Trim();

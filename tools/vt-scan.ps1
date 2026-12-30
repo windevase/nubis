@@ -67,6 +67,7 @@ function Send-File([string]$File, [int]$RetriesLeft = 3) {
             return Send-File $File ($RetriesLeft - 1)
         }
         if ($code -ne "200") { throw "업로드 실패: HTTP $code $($body.error.message)" }
+        if (-not $body.data.id) { throw "업로드 응답에 분석 ID 가 없습니다." }
         $body.data.id
     } finally { Remove-Item $hdr, $resp -ErrorAction SilentlyContinue }
 }
@@ -96,7 +97,8 @@ foreach ($file in $Path) {
     } elseif ($f.Code -eq 200 -and $Rescan) {
         Write-Host "  VT 에 있음 — 다시 분석 요청"
         $r = Invoke-Vt POST "$api/files/$sha/analyse"
-        if ($r.Code -eq 200) { Wait-Analysis $r.Body.data.id }
+        if ($r.Code -ne 200 -or -not $r.Body.data.id) { throw "재분석 요청 실패: HTTP $($r.Code) $($r.Body.error.message)" }
+        Wait-Analysis $r.Body.data.id
     } elseif ($f.Code -ne 200) {
         throw "조회 실패: HTTP $($f.Code) $($f.Body.error.message)"
     } else {

@@ -26,12 +26,17 @@ public partial class MainWindow
     private bool CanReopenClosedTab => _closedTabs.HasAny(HostExists, ClusterExists);
 
     /// <summary>마지막으로 닫은 탭을 같은 호스트·같은 주소(공인/사설)로 다시 연다 (Ctrl+Shift+R). 그 사이 지운 호스트는 건너뛴다</summary>
-    private void ReopenClosedTab()
+    private void ReopenClosedTab() => ReopenClosedTab(interactiveUi: true);
+
+    private void ReopenClosedTab(bool interactiveUi)
     {
         if (_closedTabs.Pop(HostExists, ClusterExists) is not { } e) return;
-        if (e.K8sClusterId is { } cid) { if (K8sStore.Get(cid) is { } c) OpenK8sTab(c); return; }
+        if (e.K8sClusterId is { } cid) { if (K8sStore.Get(cid) is { } c) OpenK8sTab(c, interactiveUi); return; }
         if (e.HostId is not { } id) { OpenLocalTerminal(); return; }
-        if (_hosts.FirstOrDefault(h => h.Id == id) is { } host) Connect(host, e.UsePublic);
+        if (_hosts.FirstOrDefault(h => h.Id == id) is not { } host) return;
+        if (interactiveUi) { Connect(host, e.UsePublic); return; }
+        try { ConnectCore(host, e.UsePublic); }
+        catch (Exception ex) when (ex is not McpToolException) { throw new McpToolException($"탭을 열지 못했습니다: {ex.Message}"); }
     }
 
     /// <summary>SSH 탭의 SFTP 패널에서 편집기로 열어 둔(저장하면 자동 업로드되는) 파일 수</summary>

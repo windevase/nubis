@@ -249,10 +249,15 @@ public sealed class HostEntry : INotifyPropertyChanged
     {
         var c = WithDefaults(p);
         var addr = (usePublic ?? UsePublicIp) && HasPublicIp ? PublicIp! : PrimaryAddress;
-        if (addr == c.Address) return c;
+        var changeUsePublic = usePublic.HasValue && c.UsePublicIp != usePublic.Value;
+        if (addr == c.Address && !changeUsePublic) return c;
         if (ReferenceEquals(c, this)) c = Clone();
-        c.OriginalAddress = c.Address;   // 형제 주소 호스트키 비교(SshAuth.CheckSiblingKeys)가 바뀌기 전 주소도 후보로 쓴다
-        c.Address = addr;
+        if (addr != c.Address)
+        {
+            c.OriginalAddress = c.Address;   // 형제 주소 호스트키 비교(SshAuth.CheckSiblingKeys)가 바뀌기 전 주소도 후보로 쓴다
+            c.Address = addr;
+        }
+        if (changeUsePublic) c.UsePublicIp = usePublic!.Value;
         return c;
     }
 

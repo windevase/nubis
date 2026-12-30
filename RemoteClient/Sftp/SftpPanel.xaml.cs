@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
@@ -77,8 +78,25 @@ public partial class SftpPanel : UserControl
     private SftpClient? _client;
     private SftpClient? _retiringClient;
 
-    internal static bool IsReusableClient(SftpClient? ready, SftpClient? retiring) =>
-        ready is { IsConnected: true } && !ReferenceEquals(ready, retiring);
+    private sealed record ClientIdentity(string AuthUser, string? RunAs);
+    private static readonly ConditionalWeakTable<SftpClient, ClientIdentity> ClientIdentities = new();
+
+    private static void BindClientIdentity(SftpClient client, string? authUser, string? runAs) =>
+        ClientIdentities.AddOrUpdate(client, new ClientIdentity(authUser ?? "", runAs));
+
+    private static ClientIdentity? GetClientIdentity(SftpClient? client) =>
+        client != null && ClientIdentities.TryGetValue(client, out var id) ? id : null;
+
+    private static bool ClientMatchesIdentity(SftpClient? client, string? expectedAuthUser, string? expectedRunAs) =>
+        client != null &&
+        ClientIdentities.TryGetValue(client, out var id) &&
+        string.Equals(id.AuthUser, expectedAuthUser ?? "", StringComparison.Ordinal) &&
+        string.Equals(id.RunAs, expectedRunAs, StringComparison.Ordinal);
+
+    internal static bool IsReusableClient(SftpClient? ready, SftpClient? retiring, string? expectedAuthUser, string? expectedRunAs) =>
+        ready is { IsConnected: true } &&
+        !ReferenceEquals(ready, retiring) &&
+        ClientMatchesIdentity(ready, expectedAuthUser, expectedRunAs);
     private string _cwd = "";
     private string _home = "/";
     private CancellationTokenSource? _cts;
@@ -196,7 +214,7 @@ public partial class SftpPanel : UserControl
     // 목록 읽기(NavigateAsync)도 같은 잠금 안에서 해, 사용자 전환(RunAsAsync)이 쓰는 중인 연결을 닫지 않게 한다
     private readonly SemaphoreSlim _clientLock = new(1, 1);
     /// <summary>패널이 닫힘 (탭 닫힘) — 이후 연 연결은 바로 닫는다</summary>
-    private bool _closed;
+    private volatile bool _closed;
     /// <summary>별도 연결의 인증이 거부·취소됨 — 터미널이 다시 연결될 때(ResetRunAs)까지 다시 시도하지 않는다 (OTP 창 반복·계정 잠금 방지)</summary>
     private string? _separateAuthFailed;
     /// <summary>터미널 세션 세대 번호 — ResetRunAs 때마다 증가해 진행 중이던 열기 작업이 옛 상태를 되살리지 않게 막는다</summary>
@@ -204,7 +222,7 @@ public partial class SftpPanel : UserControl
 
     private async Task<SftpClient> ClientAsync()
     {
-        if (IsReusableClient(_client, Volatile.Read(ref _retiringClient))) return _client!;
+        if (IsReusableClient(_client, Volatile.Read(ref _retiringClient), _getAuth()?.User, _runAs)) return _client!;
         await _clientLock.WaitAsync();
         try { return await ClientCoreAsync(); }
         finally { _clientLock.Release(); }
@@ -216,7 +234,7 @@ public partial class SftpPanel : UserControl
         if (_closed) throw new OperationCanceledException();
         var effectiveRunAs = useTargetRunAs ? targetRunAs : _runAs;
         var switchingRunAs = useTargetRunAs && !string.Equals(targetRunAs, _runAs, StringComparison.Ordinal);
-        if (!switchingRunAs && IsReusableClient(_client, Volatile.Read(ref _retiringClient))) return _client!;   // 기다리는 동안 다른 쪽이 열었음
+        if (!switchingRunAs && IsReusableClient(_client, Volatile.Read(ref _retiringClient), _getAuth()?.User, _runAs)) return _client!;   // 기다리는 동안 다른 쪽이 열었음
         var auth = _getAuth() ?? throw new InvalidOperationException(L.T("터미널 로그인이 끝난 뒤 사용할 수 있습니다.\n잠시 후 새로고침을 누르세요."));
         // 터미널이 끊겨 있거나 다시 연결하는 중이면 기다린다 — 그 사이 새로고침·편집 저장이 별도 로그인(OTP 창)을 띄우지 않게
         if (_getShell != null && _getShell() is not { IsConnected: true })
@@ -250,6 +268,20 @@ public partial class SftpPanel : UserControl
     /// <summary>SFTP 요청 하나의 응답 대기 한도 — 터미널 공유·sudo·별도 연결 모두 같은 값</summary>
     private static readonly TimeSpan SftpOperationTimeout = TimeSpan.FromSeconds(60);
 
+    private T? PromptOnUiIfActive<T>(int gen, Func<T?> prompt) where T : class
+    {
+        if (_closed || gen != Volatile.Read(ref _sessionGen)) return null;
+        if (Dispatcher.CheckAccess())
+            return (_closed || gen != Volatile.Read(ref _sessionGen)) ? null : prompt();
+        SessionPromptGate.Gate.Wait();
+        try
+        {
+            if (_closed || gen != Volatile.Read(ref _sessionGen)) return null;
+            return Dispatcher.Invoke(() => (_closed || gen != Volatile.Read(ref _sessionGen)) ? null : prompt());
+        }
+        finally { SessionPromptGate.Gate.Release(); }
+    }
+
     private async Task<(SftpClient Client, string? UsedRunAs)> OpenClientAsync((HostEntry Host, string User, string Password) auth, string? targetRunAs, bool throwOnRunAsFailure)
     {
         var gen = Volatile.Read(ref _sessionGen);
@@ -262,6 +294,7 @@ public partial class SftpPanel : UserControl
                 throw new OperationCanceledException();
             }
             runAs.OperationTimeout = SftpOperationTimeout;   // 멈춘 채널에서 무한정 기다리지 않게 (별도 연결과 같은 값)
+            BindClientIdentity(runAs, auth.User, targetRunAs);
             return (runAs, targetRunAs);
         }
         if (_closed || gen != Volatile.Read(ref _sessionGen)) throw new OperationCanceledException();
@@ -283,6 +316,7 @@ public partial class SftpPanel : UserControl
                     }
                     shared.OperationTimeout = SftpOperationTimeout;
                     _home = shared.WorkingDirectory;
+                    BindClientIdentity(shared, auth.User, null);
                     return (shared, null);
                 }
                 break;   // 공유할 수 없음 (지원 안 됨 · 끊김)
@@ -308,7 +342,7 @@ public partial class SftpPanel : UserControl
         if (_separateAuthFailed != null)
             throw new InvalidOperationException(L.F("별도 SFTP 연결의 인증에 실패했습니다: {0}\n터미널이 다시 연결될 때까지 다시 시도하지 않습니다.", _separateAuthFailed));
         var target = $"SFTP · {auth.User}@{auth.Host.DisplayName} ({auth.Host.Address})";
-        var prompter = new AuthPrompter(req => Dispatcher.Invoke(() => AuthPromptDialog.Ask(Window.GetWindow(this), target, req)));
+        var prompter = new AuthPrompter(req => PromptOnUiIfActive(gen, () => AuthPromptDialog.Ask(Window.GetWindow(this), target, req)));
         var buildInfo = new AuthBuildInfo();
         var client = new SftpClient(SshAuth.Build(auth.Host, auth.User, auth.Password, prompter: prompter, info: buildInfo))
         {
@@ -343,6 +377,7 @@ public partial class SftpPanel : UserControl
             throw new OperationCanceledException();
         }
         _home = client.WorkingDirectory;
+        BindClientIdentity(client, auth.User, null);
         return (client, null);
     }
 
@@ -394,7 +429,7 @@ public partial class SftpPanel : UserControl
                 var c = await ClientCoreAsync();
                 path = NormalizeNavigateTarget(path, _cwd, _home);
                 _navTarget = path;
-                files = await Task.Run(() => c.ListDirectory(path).Where(f => f.Name is not "." and not "..").ToList());
+                files = await Task.Run(() => c.ListDirectory(path).Where(f => SftpRaw.IsSafeRemoteEntryName(f.Name)).ToList());
                 if (seq != _navSeq) return;
                 // 심볼릭 링크가 폴더인지는 링크마다 서버에 물어야 한다 — 차례로 물으면 /etc·/usr/lib 처럼 링크가 많은 폴더가 느려 병렬로
                 await Task.Run(() => Parallel.ForEach(files.Where(f => f.IsSymbolicLink), new ParallelOptions { MaxDegreeOfParallelism = 8 }, (f, state) =>
@@ -402,7 +437,8 @@ public partial class SftpPanel : UserControl
                     // 더 나중 이동이 들어왔거나 탭이 닫힘 — 남은 링크는 묻지 않는다. 링크가 수천 개인 폴더(/usr/lib/x86_64-linux-gnu 등)에서
                     // 쓸모없어진 목록 때문에 연결 잠금을 수십 초 잡아 다음 이동·전송이 기다리지 않게
                     if (Volatile.Read(ref _navSeq) != seq || _closed) { state.Stop(); return; }
-                    try { linkTarget[f.FullName] = c.GetAttributes(f.FullName); } catch { }
+                    var linkPath = SftpRaw.ChildPath(path, f.Name);
+                    try { linkTarget[linkPath] = c.GetAttributes(linkPath); } catch { }
                 }));
             }
             finally { _clientLock.Release(); }
@@ -411,7 +447,7 @@ public partial class SftpPanel : UserControl
             var items = await Task.Run(() => files.Select(f =>
             {
                 var logicalPath = Combine(path, f.Name);
-                var t = f.IsSymbolicLink && linkTarget.TryGetValue(f.FullName, out var a) ? a : null;
+                var t = f.IsSymbolicLink && linkTarget.TryGetValue(logicalPath, out var a) ? a : null;
                 return new SftpItem
                 {
                     Name = f.Name, FullName = logicalPath, IsLink = f.IsSymbolicLink,
@@ -634,6 +670,7 @@ public partial class SftpPanel : UserControl
     {
         // 두 번 불려도(탭 닫기 + 창 닫기 등) 같은 정리를 기다리게 — 두 번째가 바로 끝나 SSH 연결을 먼저 닫지 않게
         if (_closeTask != null) return _closeTask;
+        var retiring = Volatile.Read(ref _retiringClient);
         _closed = true;   // 지금 연결 중인 ClientCoreAsync 는 연결이 끝나면 스스로 닫는다
         // 여기서 예외가 나가면 부르는 쪽(CloseSession)의 SSH 정리가 통째로 빠진다 — 동기 부분은 무엇도 던지지 않게
         List<EditSession> sessions = [];
@@ -716,6 +753,7 @@ public partial class SftpPanel : UserControl
                 if (locked)
                 {
                     // 잠금 획득 뒤 최신 연결·전환 상태를 다시 읽는다 (Close 동기 시점과 잠금 획득 사이에 바뀐 경우)
+                    var latestRetiring = Volatile.Read(ref _retiringClient);
                     if (_client != null)
                     {
                         if (c != null && !ReferenceEquals(c, _client)) SshAuth.DisposeClient(c);
@@ -726,21 +764,27 @@ public partial class SftpPanel : UserControl
                     _sudoLoginPasswordUsed = null;
                     runAs = _runAs;
                     runAsFailed = new HashSet<string>(_runAsFailed, StringComparer.Ordinal);
+                    (runAs, sudoPw) = NormalizeCloseReopen(runAs, auth?.User, loginPw, sudoPw, sudoLoginPwUsed, runAsFailed);
+                    if (c != null && (ReferenceEquals(c, retiring) || ReferenceEquals(c, latestRetiring) || !ClientMatchesIdentity(c, auth?.User, runAs)))
+                    {
+                        SshAuth.DisposeClient(c);
+                        c = null;
+                    }
                 }
                 SftpClient? reopened = null;
                 try
                 {
+                    var authUser = auth?.User;
                     if (locked && c is not { IsConnected: true } && shell is { IsConnected: true } && !budget.IsCancellationRequested)
                     {
                         var hasDirty = sessions.Any(s =>
                         {
+                            if (HasEditPrivilegeChanged(s.OpenedAuthUser, s.OpenedRunAs, authUser, runAs)) return false;
                             try { return ReadEditFile(s.Local) is { } read && read.Hash != s.Hash; }
                             catch { return false; }
                         });
                         if (hasDirty)
                         {
-                            var authUser = auth?.User;
-                            (runAs, sudoPw) = NormalizeCloseReopen(runAs, authUser, loginPw, sudoPw, sudoLoginPwUsed, runAsFailed);
                             var capturedRunAs = runAs;
                             var capturedHasAuth = auth != null;
                             var capturedLoginPw = loginPw;
@@ -756,7 +800,11 @@ public partial class SftpPanel : UserControl
                                         var nc = capturedRunAs != null && capturedHasAuth
                                             ? SudoSftp.Open(shell, capturedRunAs, capturedLoginPw, capturedSudoPw, _ => null).Client
                                             : SharedSftpClient.TryOpen(shell);
-                                        if (nc != null) nc.OperationTimeout = SftpOperationTimeout;
+                                        if (nc != null)
+                                        {
+                                            nc.OperationTimeout = SftpOperationTimeout;
+                                            BindClientIdentity(nc, authUser, capturedRunAs);
+                                        }
                                         return nc;
                                     }
                                     finally
@@ -773,8 +821,10 @@ public partial class SftpPanel : UserControl
                         }
                     }
                     var flushClient = locked ? (reopened ?? c) : null;
+                    var flushAuthUser = authUser;
+                    var flushRunAs = runAs;
                     foreach (var s in sessions)
-                        if (await FlushEditOnCloseAsync(flushClient, s, locked, budget.Token) is { } err) failures.Add(err);
+                        if (await FlushEditOnCloseAsync(flushClient, s, locked, budget.Token, flushAuthUser, flushRunAs) is { } err) failures.Add(err);
                 }
                 finally
                 {

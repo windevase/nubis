@@ -115,10 +115,10 @@ public class Audit22UiSessionsTests
         Assert.Contains("if (_osc7ForeignHost) return;", sftpSrc);
         Assert.Contains("if (_osc7ForeignHost) return null;", sftpSrc);
         Assert.Contains("if (_osc7ForeignHost || !_watchingPrompt || _sftp == null) return;", sftpSrc);
-        Assert.Contains("ResolvePromptFollowUser(screen, _authUser, ref _loginPromptHost, _osc7ForeignHost)", sftpSrc);
+        Assert.Contains("ResolvePromptFollowUser(screen, _authUser, ref _loginPromptHost, _osc7ForeignHost, allowCaptureLoginHost: _loginPromptCaptureOpen)", sftpSrc);
 
         var infoSrc = File.ReadAllText(RepoFile("RemoteClient", "Sessions", "SshSessionView.Info.cs"));
         Assert.Contains("onCursor && !_osc7ForeignHost ? TerminalCwd.PromptUser(screen) : null", infoSrc);
-        Assert.Contains("else if (_osc7ForeignHost) { cwd = null; how = \"\"; }", infoSrc);
+        Assert.Contains("else if (foreignPrompt) { cwd = null; how = \"\"; }", infoSrc);
     }
 }

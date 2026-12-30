@@ -12,11 +12,12 @@
             MouseLeftButtonDown="OnDrag">
         <Grid>
             <Grid.RowDefinitions>
-                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="*"/>
                 <RowDefinition Height="Auto"/>
             </Grid.RowDefinitions>
 
-            <Grid Margin="{StaticResource PadDialog}">
+            <ScrollViewer Grid.Row="0" VerticalScrollBarVisibility="Auto" Focusable="False">
+                <Grid Margin="{StaticResource PadDialog}">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto"/>
                     <ColumnDefinition Width="*"/>
@@ -42,7 +43,8 @@
                          Background="{StaticResource Layer3Bg}" BorderBrush="{StaticResource Stroke}" Foreground="{StaticResource TextSecondary}"
                          Padding="10,8" FontFamily="{StaticResource MonoFont}" FontSize="12" TextWrapping="Wrap"
                          VerticalScrollBarVisibility="Auto" VerticalContentAlignment="Top" Visibility="Collapsed"/>
-            </Grid>
+                </Grid>
+            </ScrollViewer>
 
             <!-- 버튼 띠: 본문보다 한 단계 어두운 바탕, 오른쪽 정렬 (주 동작이 맨 오른쪽) -->
             <Border Grid.Row="1" Background="{StaticResource Layer2Bg}" BorderBrush="{StaticResource StrokeSubtle}" BorderThickness="0,1,0,0"

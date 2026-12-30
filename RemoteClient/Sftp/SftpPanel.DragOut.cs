@@ -227,18 +227,23 @@ public partial class SftpPanel
         SftpFileAttributes? Attributes);
 
     private static void Plan(SftpClient c, string remote, bool isDir, string local,
-        List<(string, string, long)> files, List<string> dirs, List<string> skipped, CancellationToken ct, SftpFileAttributes? known = null, int depth = 0) =>
+        List<(string, string, long)> files, List<string> dirs, List<string> skipped, CancellationToken ct, SftpFileAttributes? known = null, int depth = 0, bool allowRootSymlink = true) =>
         PlanCore(
             dir => c.ListDirectory(dir).Select(f => new PlanEntry(f.Name, f.FullName, f.IsSymbolicLink, f.IsDirectory, f.IsSocket, f.IsNamedPipe, f.IsCharacterDevice, f.IsBlockDevice, f.Attributes)),
             c.GetAttributes,
-            remote, isDir, local, files, dirs, skipped, ct, known, depth);
+            remote, isDir, local, files, dirs, skipped, ct, known, depth,
+            lstatAttributes: SftpRaw.LStatSupported ? path => path.StartsWith('/') ? TryLStatAttributes(c, path) : null : null,
+            allowRootSymlink: allowRootSymlink);
 
     internal static void PlanCore(
         Func<string, IEnumerable<PlanEntry>> listDirectory,
         Func<string, SftpFileAttributes> getAttributes,
         string remote, bool isDir, string local,
         List<(string, string, long)> files, List<string> dirs, List<string> skipped,
-        CancellationToken ct, SftpFileAttributes? known = null, int depth = 0)
+        CancellationToken ct, SftpFileAttributes? known = null, int depth = 0,
+        Func<string, SftpFileAttributes?>? lstatAttributes = null,
+        string? canon = null,
+        bool allowRootSymlink = true)
     {
         ct.ThrowIfCancellationRequested();
         if (depth > MaxPlanDepth)
@@ -253,10 +258,57 @@ public partial class SftpPanel
             files.Add((remote, local, a.Size));
             return;
         }
+        var checkDirIdentity = (depth > 0 || !allowRootSymlink) && lstatAttributes != null && remote.StartsWith('/');
+        if (checkDirIdentity)
+        {
+            var cur = lstatAttributes!(remote);
+            if (cur is not { IsSymbolicLink: false, IsDirectory: true })
+            {
+                skipped.Add(remote);
+                return;
+            }
+        }
         dirs.Add(local);
         var entries = listDirectory(remote).Where(f => f.Name is not "." and not "..").ToList();
+        if (checkDirIdentity)
+        {
+            var afterList = lstatAttributes!(remote);
+            if (afterList is not { IsSymbolicLink: false, IsDirectory: true })
+                throw new SftpRaw.TreeChangedException(L.F("폴더 목록을 읽는 사이 폴더가 바뀌어(없어짐 · 링크로 바뀜) 중단했습니다: {0}", remote.Replace('\n', ' ').Replace('\r', ' ')), remote);
+        }
+        var validated = new List<(PlanEntry Entry, string ChildRemote)>(entries.Count);
+        var expectedParent = canon;
+        foreach (var f in entries)
+        {
+            var childRemote = SftpRaw.ChildPath(remote, f.Name);
+            if (!string.IsNullOrEmpty(f.FullName))
+            {
+                if (expectedParent != null)
+                {
+                    if (!SftpRaw.ListingEntryMatches(expectedParent, f.FullName, f.Name))
+                        throw new SftpRaw.TreeChangedException(L.F("폴더 목록이 요청한 폴더가 아닌 곳의 것이라 중단했습니다: {0}", remote.Replace('\n', ' ').Replace('\r', ' ')), remote);
+                }
+                else
+                {
+                    var normalizedRemote = SftpRaw.NormalizeCanon(remote);
+                    if (SftpRaw.ListingEntryMatches(normalizedRemote, f.FullName, f.Name))
+                    {
+                        expectedParent = normalizedRemote;
+                    }
+                    else
+                    {
+                        var cut = f.FullName.LastIndexOf('/');
+                        var entryParent = cut <= 0 ? "/" : f.FullName[..cut];
+                        if (!SftpRaw.ListingEntryMatches(entryParent, f.FullName, f.Name))
+                            throw new SftpRaw.TreeChangedException(L.F("폴더 목록이 요청한 폴더가 아닌 곳의 것이라 중단했습니다: {0}", remote.Replace('\n', ' ').Replace('\r', ' ')), remote);
+                        expectedParent = entryParent;
+                    }
+                }
+            }
+            validated.Add((f, childRemote));
+        }
         var linkAttrs = new ConcurrentDictionary<string, SftpFileAttributes>(StringComparer.Ordinal);
-        var symlinks = entries.Where(f => f.IsSymbolicLink).Select(f => f.FullName).Distinct(StringComparer.Ordinal).ToList();
+        var symlinks = validated.Where(v => v.Entry.IsSymbolicLink).Select(v => v.ChildRemote).Distinct(StringComparer.Ordinal).ToList();
         if (symlinks.Count > 1)
         {
             Parallel.ForEach(symlinks, new ParallelOptions { MaxDegreeOfParallelism = 8, CancellationToken = ct }, path =>
@@ -264,31 +316,33 @@ public partial class SftpPanel
                 try { linkAttrs[path] = getAttributes(path); } catch { /* 끊긴 링크 */ }
             });
         }
-        var children = new List<(string Name, string Remote, bool IsDir, SftpFileAttributes? Attr)>(entries.Count);
-        foreach (var f in entries)
+        var children = new List<(string Name, string Remote, bool IsDir, SftpFileAttributes? Attr)>(validated.Count);
+        foreach (var (f, childRemote) in validated)
         {
             ct.ThrowIfCancellationRequested();
             if (f.IsSymbolicLink)
             {
                 SftpFileAttributes? target = null;
                 if (symlinks.Count > 1)
-                    linkAttrs.TryGetValue(f.FullName, out target);
+                    linkAttrs.TryGetValue(childRemote, out target);
                 else
-                    try { target = getAttributes(f.FullName); } catch { /* 끊긴 링크 */ }
+                    try { target = getAttributes(childRemote); } catch { /* 끊긴 링크 */ }
                 if (target is { IsSymbolicLink: false, IsDirectory: false } &&
                     !IsSpecialFile(target.IsSocket, target.IsNamedPipe, target.IsCharacterDevice, target.IsBlockDevice))
-                    children.Add((f.Name, f.FullName, false, target));
-                else skipped.Add(f.FullName);
+                    children.Add((f.Name, childRemote, false, target));
+                else skipped.Add(childRemote);
             }
-            else if (f.IsDirectory) children.Add((f.Name, f.FullName, true, null));
+            else if (f.IsDirectory) children.Add((f.Name, childRemote, true, null));
             // 소켓·FIFO·장치 파일로 "명시된" 것만 건너뛴다 — 권한 비트(파일 종류)를 안 보내는 서버에서는
             // IsRegularFile·IsDirectory 가 모두 거짓이라, 일반 파일까지 건너뛰지 않게 나머지는 파일로 받는다
-            else if (IsSpecialFile(f.IsSocket, f.IsNamedPipe, f.IsCharacterDevice, f.IsBlockDevice)) skipped.Add(f.FullName);
-            else children.Add((f.Name, f.FullName, false, f.Attributes));
+            else if (IsSpecialFile(f.IsSocket, f.IsNamedPipe, f.IsCharacterDevice, f.IsBlockDevice)) skipped.Add(childRemote);
+            else children.Add((f.Name, childRemote, false, f.Attributes));
         }
         var targets = UniqueTargets(children.Select(ch => (ch.Name, ch.IsDir)), local);
         for (var i = 0; i < children.Count; i++)
-            PlanCore(listDirectory, getAttributes, children[i].Remote, children[i].IsDir, targets[i], files, dirs, skipped, ct, known: children[i].Attr, depth: depth + 1);
+            PlanCore(listDirectory, getAttributes, children[i].Remote, children[i].IsDir, targets[i], files, dirs, skipped, ct,
+                known: children[i].Attr, depth: depth + 1, lstatAttributes: lstatAttributes,
+                canon: expectedParent == null ? null : Combine(expectedParent, children[i].Name));
     }
 
     /// <summary>받지 않을 특수 파일인가 — 서버가 소켓·FIFO·문자/블록 장치로 명시한 것만 (종류를 모르면 일반 파일로 본다)</summary>

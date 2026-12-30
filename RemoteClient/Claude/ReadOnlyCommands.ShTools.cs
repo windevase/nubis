@@ -130,9 +130,81 @@ public static partial class ReadOnlyCommands
         @"(?<![\w.])env(?!\w)|\$\s*ENV|\$\s|input_filename|__loc__|__prog|(?<![\w.])(?:import|include|modulemeta)(?!\w)",
         RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
-    /// <summary>jq: --rawfile · --slurpfile · --argfile · --run-tests · -f/--from-file · -L/--library-path 는 임의 파일을 읽는다. 프로그램에 환경 변수·모듈 접근이 없어야 한다</summary>
+    /// <summary>jq 프로그램 안의 input · inputs 내장 호출 (필드 .input / 객체 키 {input: 1} / input_filename 제외)</summary>
+    private static readonly Regex JqStdinBuiltinRx = new(
+        @"(?<![.\w])(?!(?<=\{\s*)inputs?\s*:)inputs?(?!\w)",
+        RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
+    private static readonly HashSet<string> JqLongFlags = new(StringComparer.Ordinal)
+    {
+        "null-input", "raw-input", "raw-output", "raw-output0", "slurp", "compact-output",
+        "join-output", "ascii-output", "sort-keys", "color-output", "monochrome-output",
+        "tab", "unbuffered", "stream", "stream-errors", "seq", "exit-status", "binary",
+        "version", "build-configuration", "help",
+    };
+
+    private const string JqShortFlags = "rRnscjaSCMebVh";
+
+    /// <summary>
+    /// jq 인자를 엄격하게 해석한다 (허용 목록 기반).
+    /// 필터 뒤의 옵션, 알 수 없는 짧은/긴 옵션, --opt=val 형태, 파일/모듈 읽기 옵션(-f, -L, --rawfile 등)은 거부한다.
+    /// </summary>
+    private static bool TryParseJqArgs(List<string> a, out bool nullInput, out string? filter, out List<string> files)
+    {
+        nullInput = false;
+        filter = null;
+        files = new List<string>();
+        var endOpts = false;
+        for (var i = 0; i < a.Count; i++)
+        {
+            var x = a[i];
+            if (!endOpts && x == "--")
+            {
+                endOpts = true;
+                continue;
+            }
+            if (!endOpts && x.Length >= 2 && x[0] == '-')
+            {
+                if (filter != null) return false;
+                if (x[1] == '-')
+                {
+                    var name = x[2..];
+                    if (name.Contains('=')) return false;
+                    if (JqLongFlags.Contains(name))
+                    {
+                        if (name == "null-input") nullInput = true;
+                        continue;
+                    }
+                    if (name == "indent")
+                    {
+                        if (i + 1 >= a.Count || !IntAtMost(a[++i], 7)) return false;
+                        continue;
+                    }
+                    if (name is "arg" or "argjson")
+                    {
+                        if (i + 2 >= a.Count) return false;
+                        i += 2;
+                        continue;
+                    }
+                    return false;
+                }
+                for (var k = 1; k < x.Length; k++)
+                {
+                    var c = x[k];
+                    if (JqShortFlags.IndexOf(c) < 0) return false;
+                    if (c == 'n') nullInput = true;
+                }
+                continue;
+            }
+            if (filter == null) filter = x;
+            else files.Add(x);
+        }
+        return true;
+    }
+
+    /// <summary>jq: 허용된 옵션만 통과시키고 필터에 환경 변수·모듈 접근이 없어야 한다</summary>
     private static bool ShJqOk(List<string> a) =>
-        !a.Any(x => LongPrefix(x, "rawfile", "slurpfile", "argfile", "run-tests", "from-file", "library-path", "args", "jsonargs") || ShortHas(x, "fL") || JqUnsafeRx.IsMatch(x));
+        TryParseJqArgs(a, out _, out var filter, out _) && (filter == null || !JqUnsafeRx.IsMatch(filter));
 
     private static readonly HashSet<string> PsLongFlags = new(StringComparer.Ordinal)
     {

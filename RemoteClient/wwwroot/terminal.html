@@ -235,11 +235,43 @@
     while (out.length && out[out.length - 1] === '') out.pop();
     return out.join('\n');
   }
+  function visibleLineString(line, trimRight) {
+    const cell = scratchCell();
+    let text = '';
+    for (let x = 0; x < line.length; x++) {
+      if (!line.getCell(x, cell)) break;
+      if (cell.getWidth() === 0) continue;   // 넓은 글자의 뒤 칸
+      const camouflaged = (term.options.minimumContrastRatio === 1) && isLowContrastCell(cell);
+      text += (cell.isInvisible() || camouflaged) ? ' ' : (cell.getChars() || ' ');
+    }
+    return trimRight ? text.replace(/\s+$/, '') : text;
+  }
+  function readPromptLines(b, start, end) {
+    let s = Math.max(0, start);
+    let steps = 0;
+    while (s > 0 && steps < LINK_MAX_ROWS) {
+      const l = b.getLine(s);
+      if (!l || !l.isWrapped) break;
+      s--;
+      steps++;
+    }
+    const out = [];
+    for (let y = s; y <= end; y++) {
+      const line = b.getLine(y);
+      if (!line) continue;
+      const next = y < end ? b.getLine(y + 1) : null;
+      let str = visibleLineString(line, !(next && next.isWrapped));
+      if (y === s && line.isWrapped && str.length) str = ' ' + str;
+      if (line.isWrapped && y > s && out.length) out[out.length - 1] += str;
+      else out.push(str);
+    }
+    return out;
+  }
   function readPromptScreen(lines) {
     if (writesInFlight > 0 || osc7Pending !== null || term.buffer.active.type !== 'normal') return '';
     const b = term.buffer.active;
     const e = b.baseY + b.cursorY;
-    return readLines(b, Math.max(0, e - lines + 1), e).join('\n');
+    return readPromptLines(b, Math.max(0, e - lines + 1), e).join('\n');
   }
   // start ~ end 줄을 읽되 화면 폭을 넘어 접힌 줄(isWrapped)은 앞줄에 이어 붙인다 (readBuffer · 프롬프트 감시 공용)
   function readLines(b, start, end) {
@@ -811,11 +843,12 @@
     watchQueued = false;
     if (!watchMark) return;
     if (watchMark.isDisposed || performance.now() > watchUntil) { stopWatch(); return; }
+    if (writesInFlight > 0 || osc7Pending !== null || term.buffer.active.type !== 'normal') return;
     const b = term.buffer.active;
     const cur = b.baseY + b.cursorY;
     if (cur <= watchMark.line) return;   // 아직 Enter 줄에 머무름
     // 접힌 긴 프롬프트도 한 줄로 (마지막 줄 = 커서 줄. 비어 있으면 아직 새 프롬프트가 아니다 — 앱이 판단)
-    const out = readLines(b, Math.max(watchMark.line, cur - 50), cur);
+    const out = readPromptLines(b, Math.max(watchMark.line, cur - 50), cur);
     post({ t: 'screen', d: out.join('\n') });
   }
   function stopWatch() { if (watchMark) watchMark.dispose(); watchMark = null; }

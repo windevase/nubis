@@ -38,6 +38,7 @@ public static class SftpRaw
     private static readonly MethodInfo? FStatMethod = SessionType?.GetMethod("RequestFStat", new[] { typeof(byte[]) });
     private static readonly MethodInfo? FSetStatMethod = SessionType?.GetMethod("RequestFSetStat", new[] { typeof(byte[]), typeof(Renci.SshNet.Sftp.SftpFileAttributes) });
     private static readonly MethodInfo? RmDirMethod = SessionType?.GetMethod("RequestRmDir", new[] { typeof(string) });
+    private static readonly MethodInfo? MkDirMethod = SessionType?.GetMethod("RequestMkDir", new[] { typeof(string) });
     private static readonly Type? FileStreamType = typeof(SftpClient).Assembly.GetType("Renci.SshNet.Sftp.SftpFileStream");
     private static readonly MethodInfo? FileStreamOpenMethod =
         SessionType != null && FileStreamType != null
@@ -491,6 +492,20 @@ public static class SftpRaw
     /// <summary>RemoveDirectory 를 쓸 수 있는가 (없으면 MCP 폴더 삭제는 거부 — DeleteDirectory 는 REALPATH 로 링크를 따라간다)</summary>
     public static bool RmDirSupported => (SessionProperty?.GetMethod != null || SessionField != null) && RmDirMethod != null;
 
+    /// <summary>CreateDirectory(SSH_FXP_MKDIR) 를 쓸 수 있는가</summary>
+    public static bool MkDirSupported => (SessionProperty?.GetMethod != null || SessionField != null) && MkDirMethod != null;
+
+    /// <summary>
+    /// 경로를 그대로 SSH_FXP_MKDIR — SftpClient.CreateDirectory 는 먼저 REALPATH 로 경로를 풀어,
+    /// 부모/대상이 심볼릭 링크로 바뀌면 의도치 않은 위치에 폴더를 만들 수 있다
+    /// </summary>
+    public static void CreateDirectory(SftpClient client, string path)
+    {
+        RequireAbsolute(path);
+        if (!MkDirSupported) throw new NotSupportedException("SSH_FXP_MKDIR is not available in this SSH.NET version.");
+        Invoke(MkDirMethod, Session(client), path);
+    }
+
     /// <summary>
     /// 경로를 그대로 SSH_FXP_RMDIR — SftpClient.DeleteDirectory 는 먼저 REALPATH 로 경로를 풀어,
     /// 목록을 읽은 뒤 폴더가 (빈 폴더를 가리키는) 링크로 바뀌었으면 링크가 가리키는 다른 폴더를 지운다. 링크면 서버가 거부한다(ENOTDIR)
@@ -628,14 +643,22 @@ public static class SftpRaw
         public string Path { get; } = path;
     }
 
+    /// <summary>서버가 돌려준 디렉터리 항목 이름이 하위 경로로 안전한가</summary>
+    internal static bool IsSafeRemoteEntryName(string? name) =>
+        !string.IsNullOrEmpty(name) &&
+        name is not "." and not ".." &&
+        !name.Contains('/') &&
+        !name.Contains('\0');
+
     /// <summary>
     /// 목록 항목의 경로 — 요청 경로 아래로 직접 만든다. SftpFile.FullName 은 서버가 REALPATH 로 푼 폴더 기준이라
-    /// 목록을 읽는 사이 폴더가 링크로 바뀌면 링크 너머(/etc 등)의 경로가 된다. '/' 가 든 이름은 거부
+    /// 목록을 읽는 사이 폴더가 링크로 바뀌면 링크 너머(/etc 등)의 경로가 된다. 빈 이름 · "." · ".." · '/' · '\0' 는 거부
     /// </summary>
-    public static string ChildPath(string dir, string name)
+    public static string ChildPath(string dir, string? name)
     {
-        if (name.Contains('/')) throw new UnsafeNameException(L.F("서버가 '/' 가 든 이름을 돌려줘 중단했습니다: {0}", name.Replace('\n', ' ').Replace('\r', ' ')), name);
-        return SftpPanel.Combine(dir, name);
+        if (name != null && name.Contains('/')) throw new UnsafeNameException(L.F("서버가 '/' 가 든 이름을 돌려줘 중단했습니다: {0}", name.Replace('\n', ' ').Replace('\r', ' ').Replace('\0', ' ')), name);
+        if (!IsSafeRemoteEntryName(name)) throw new UnsafeNameException(L.F("서버가 허용되지 않는 이름을 돌려줘 중단했습니다: {0}", (name ?? "").Replace('\n', ' ').Replace('\r', ' ').Replace('\0', ' ')), name ?? "");
+        return SftpPanel.Combine(dir, name!);
     }
 
     /// <summary>트리 삭제 중 폴더를 몇 개 지울 때마다 다시 LSTAT 으로 확인하는가 (항목 수 기준)</summary>

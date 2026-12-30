@@ -12,7 +12,12 @@ public partial class MessageDialog : Window
 
     public MessageBoxResult Result { get; private set; } = MessageBoxResult.None;
 
-    private MessageDialog() => InitializeComponent();
+    private MessageDialog()
+    {
+        InitializeComponent();
+        SourceInitialized += (_, _) => Dialog.ClampToWorkArea(this);
+        Loaded += (_, _) => Dialog.ClampToWorkArea(this);
+    }
 
     /// <summary>
     /// 버튼 문구를 직접 정하는 선택 창. 0 = primary, 1 = secondary, 2 = extra, -1 = 닫기(Esc).
@@ -68,6 +73,7 @@ public partial class MessageDialog : Window
             dlg.ShowInTaskbar = true;
             dlg.Loaded += (_, _) => { dlg.Activate(); dlg.Topmost = true; dlg.Topmost = false; };
         }
+        Dialog.ClampToWorkArea(dlg);
         // Ctrl+C: 제목·내용·상세를 클립보드로 (Windows 메시지 상자와 같음). 상세 칸에서 글자를 고른 경우는 그 선택을 복사
         dlg.PreviewKeyDown += (_, e) =>
         {
@@ -187,6 +193,42 @@ public static class Dialog
     public static MessageBoxResult Show(string message, string title = "Nubis",
         MessageBoxButton buttons = MessageBoxButton.OK, MessageBoxImage icon = MessageBoxImage.None) =>
         MessageDialog.Show(Application.Current?.MainWindow, message, title, buttons, icon, null);
+
+    /// <summary>대화상자 높이를 현재 모니터 작업 영역 안으로 제한해 버튼 띠가 화면 밖으로 잘리지 않게 한다</summary>
+    internal static void ClampToWorkArea(Window w)
+    {
+        try
+        {
+            var workAreaHeight = SystemParameters.WorkArea.Height;
+            var workAreaTop = SystemParameters.WorkArea.Top;
+            var workAreaBottom = SystemParameters.WorkArea.Bottom;
+            var hwnd = new System.Windows.Interop.WindowInteropHelper(w).Handle;
+            var sourceVisual = (System.Windows.Media.Visual)w;
+            if (hwnd == System.IntPtr.Zero && w.Owner != null)
+            {
+                hwnd = new System.Windows.Interop.WindowInteropHelper(w.Owner).Handle;
+                sourceVisual = w.Owner;
+            }
+            if (hwnd != System.IntPtr.Zero)
+            {
+                var screen = System.Windows.Forms.Screen.FromHandle(hwnd).WorkingArea;
+                var m22 = System.Windows.PresentationSource.FromVisual(sourceVisual)?.CompositionTarget?.TransformToDevice.M22 ?? 1.0;
+                if (m22 > 0)
+                {
+                    workAreaTop = screen.Top / m22;
+                    workAreaBottom = screen.Bottom / m22;
+                    workAreaHeight = screen.Height / m22;
+                }
+            }
+            w.MaxHeight = System.Math.Max(220, workAreaHeight - 24);
+            if (w.IsLoaded)
+            {
+                if (w.Top + w.ActualHeight > workAreaBottom) w.Top = workAreaBottom - w.ActualHeight;
+                if (w.Top < workAreaTop) w.Top = workAreaTop;
+            }
+        }
+        catch { }
+    }
 
     /// <summary>최소화된 창을 이전 상태로 되돌린다 (최대화였으면 최대화로 — WindowState = Normal 은 최대화를 잃는다)</summary>
     public static void RestoreIfMinimized(Window? w)

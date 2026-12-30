@@ -310,8 +310,9 @@ public partial class KubeconfigImportDialog : Window
         var lines = risky.Select(r => $"{McpHelpers.VisibleControlChars(r.Context.Name)}: {string.Join(", ", r.TransportRisks.Select(McpHelpers.VisibleControlChars))}");
         return Dialog.Show(this,
             L.T("⚠ 전송 보안·라우팅 설정이 있는 클러스터가 포함되어 있습니다 (프록시·TLS 검증 생략·SNI 덮어쓰기):") +
-            "\n\n" + string.Join("\n", lines) + "\n\n" + L.T("이대로 가져올까요?"),
-            "Kubernetes", MessageBoxButton.YesNo, MessageBoxImage.Warning) == MessageBoxResult.Yes;
+            "\n\n" + L.T("이대로 가져올까요?"),
+            "Kubernetes", MessageBoxButton.YesNo, MessageBoxImage.Warning,
+            detail: string.Join("\n", lines)) == MessageBoxResult.Yes;
     }
 
     /// <summary>exec 인증 명령 확인 (MCP import_k8s_clusters 승인 창과 같은 내용). 계속하면 true</summary>
@@ -320,14 +321,17 @@ public partial class KubeconfigImportDialog : Window
         var detail = execs.Select(r => McpK8sRules.AuthConfirmText(doc, r.Context.Name, r.ExecCommand, r.AuthProvider)).ToList();
         return Dialog.Show(this,
             McpK8sRules.AuthConfirmHeader(execs.Any(r => r.ExecCommand != null), execs.Any(r => r.AuthProvider != null)) +
-            "\n\n" + L.T("실행될 exec 명령 (환경 변수는 이름만):") + "\n" + string.Join("\n", detail) + "\n\n" + L.T("이대로 가져올까요?"),
-            "Kubernetes", MessageBoxButton.YesNo, MessageBoxImage.Warning) == MessageBoxResult.Yes;
+            "\n\n" + L.T("실행될 exec 명령 (환경 변수는 이름만):") + "\n\n" + L.T("이대로 가져올까요?"),
+            "Kubernetes", MessageBoxButton.YesNo, MessageBoxImage.Warning,
+            detail: string.Join("\n", detail)) == MessageBoxResult.Yes;
     }
 
     /// <summary>로컬 파일 참조 확인 (MCP import_k8s_clusters 승인 창과 같은 문구, KubeFileGuard). 계속하면 true</summary>
     private bool ConfirmFileRefs(List<KubeFileRef> refs) =>
-        Dialog.Show(this, KubeFileGuard.ConfirmText(refs) + "\n\n" + L.T("이대로 가져올까요?"),
-            "Kubernetes", MessageBoxButton.YesNo, MessageBoxImage.Warning) == MessageBoxResult.Yes;
+        Dialog.Show(this,
+            L.T("로컬 파일을 참조하는 클러스터가 포함되어 있습니다.") + "\n\n" + L.T("이대로 가져올까요?"),
+            "Kubernetes", MessageBoxButton.YesNo, MessageBoxImage.Warning,
+            detail: KubeFileGuard.ConfirmText(refs)) == MessageBoxResult.Yes;
 
     private void ShowError(string msg)
     {

@@ -63,11 +63,11 @@ public class Audit21RemoteSftpTests : IDisposable
         using var c1 = new SftpClient("127.0.0.1", 22, "u", "p");
         using var c2 = new SftpClient("127.0.0.1", 22, "u", "p");
 
-        Assert.False(SftpPanel.IsReusableClient(null, null));
-        Assert.False(SftpPanel.IsReusableClient(null, c1));
-        Assert.False(SftpPanel.IsReusableClient(c1, null));
-        Assert.False(SftpPanel.IsReusableClient(c1, c1));
-        Assert.False(SftpPanel.IsReusableClient(c1, c2));
+        Assert.False(SftpPanel.IsReusableClient(null, null, "u", null));
+        Assert.False(SftpPanel.IsReusableClient(null, c1, "u", null));
+        Assert.False(SftpPanel.IsReusableClient(c1, null, "u", null));
+        Assert.False(SftpPanel.IsReusableClient(c1, c1, "u", null));
+        Assert.False(SftpPanel.IsReusableClient(c1, c2, "u", null));
     }
 
     [Fact]
@@ -96,7 +96,7 @@ public class Audit21RemoteSftpTests : IDisposable
     public void ClientAsync_And_ClientCoreAsync_UseIsReusableClient()
     {
         var xamlSource = File.ReadAllText(FindRepoFile("RemoteClient", "Sftp", "SftpPanel.xaml.cs"));
-        Assert.Contains("if (IsReusableClient(_client, Volatile.Read(ref _retiringClient))) return _client!;", xamlSource);
+        Assert.Contains("if (IsReusableClient(_client, Volatile.Read(ref _retiringClient), _getAuth()?.User, _runAs)) return _client!;", xamlSource);
         Assert.Contains("DisposeAfterTransfer(old);", xamlSource);
         Assert.Contains("Interlocked.CompareExchange(ref _retiringClient, null, old);", xamlSource);
     }

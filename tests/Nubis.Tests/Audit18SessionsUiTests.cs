@@ -146,7 +146,7 @@ public class Audit18SessionsUiTests
         const string prompt = "ubuntu@web01:~$ ";
         Assert.True(SshSessionView.CanAutoApprovePromptScreen(prompt, "ubuntu", "web01", null, false, "/home/ubuntu"));
         Assert.True(SshSessionView.CanAutoApprovePromptScreen(prompt, "ubuntu", "WEB01", null, false, null));
-        Assert.True(SshSessionView.CanAutoApprovePromptScreen(prompt, "ubuntu", null, null, false, "/var/log"));
+        Assert.False(SshSessionView.CanAutoApprovePromptScreen(prompt, "ubuntu", null, null, false, "/var/log"));
         Assert.False(SshSessionView.CanAutoApprovePromptScreen(prompt, "ubuntu", "other-host", null, false, "/home/ubuntu"));
         Assert.False(SshSessionView.CanAutoApprovePromptScreen(prompt, "root", "web01", null, false, "/home/ubuntu"));
         Assert.False(SshSessionView.CanAutoApprovePromptScreen(prompt, "ubuntu", "web01", "root", false, "/home/ubuntu"));

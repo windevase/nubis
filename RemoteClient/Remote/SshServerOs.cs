@@ -73,9 +73,19 @@ public static class SshServerOs
         ServerOsKind.ShouldStore(h.OsDistro, distro, fromOsRelease) && SameEndpoint(h, address, port);
 
     /// <summary>판별한 연결(주소 · 포트)이 지금 호스트 설정의 서버인가 — 읽는 사이에 주소나 포트를 바꿨으면 그 결과는 다른 서버의 것일 수 있다</summary>
-    public static bool SameEndpoint(HostEntry h, string address, int port) =>
-        h.Port == port &&
-        (string.Equals(h.Address, address, StringComparison.OrdinalIgnoreCase) || h.AddressCandidates().Contains(address, StringComparer.OrdinalIgnoreCase));
+    public static bool SameEndpoint(HostEntry h, string address, int port)
+    {
+        if (h.Port != port) return false;
+        var target = SshAuth.CanonicalHost(address);
+        if (target.Length == 0) return false;
+        foreach (var candidate in new[] { h.Address, h.OriginalAddress, h.PrivateIp, h.PublicIp })
+        {
+            if (string.IsNullOrWhiteSpace(candidate)) continue;
+            if (string.Equals(SshAuth.CanonicalHost(candidate), target, StringComparison.Ordinal))
+                return true;
+        }
+        return false;
+    }
 
     /// <summary>
     /// 이 호스트의 "이번 실행에서 읽어 봄" 기록을 지운다 — 저장된 배포판을 지운 경우(클라우드에서 OS 재설치를 알아챔)
@@ -114,7 +124,12 @@ public static class SshServerOs
     private static readonly ConcurrentDictionary<(Guid, string, int), byte> Probed = new();
 
     /// <summary>이번 실행에서 처음 읽는 호스트·주소·포트면 기록하고 true</summary>
-    internal static bool MarkProbed(Guid hostId, string address, int port) => Probed.TryAdd((hostId, address.ToLowerInvariant(), port), 0);
+    internal static bool MarkProbed(Guid hostId, string address, int port)
+    {
+        var canon = SshAuth.CanonicalHost(address);
+        var key = canon.Length > 0 ? canon : (address ?? "").Trim().ToLowerInvariant();
+        return Probed.TryAdd((hostId, key, port), 0);
+    }
 
     /// <summary>
     /// 배포판을 읽어 볼 서버인가 — 배너가 OpenSSH · Dropbear 인 Unix 서버만. Windows 와 네트워크 장비(Cisco · HUAWEI 등,

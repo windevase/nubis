@@ -36,6 +36,8 @@ public partial class ApprovalDialog : Window
     private ApprovalDialog()
     {
         InitializeComponent();
+        SourceInitialized += (_, _) => Dialog.ClampToWorkArea(this);
+        Loaded += (_, _) => Dialog.ClampToWorkArea(this);
         // 창이 뜨자마자 반사적으로/겹친 클릭으로 승인되지 않도록 잠시 실행 버튼을 잠근다.
         // 잠금은 창이 활성화될 때마다 다시 건다 — 다른 프로그램에서 입력 중일 때 활성화 없이(ShowActivated=false) 맨 위에 뜬 창을
         // 무심코 클릭하면, 그 클릭이 창을 활성화하는 순간 잠금이 시작돼 같은 클릭으로 승인되지 않는다
@@ -134,7 +136,8 @@ public partial class ApprovalDialog : Window
         string? tool = null, int waiting = 0, Action<ApprovalDialog>? opened = null)
     {
         var dlg = new ApprovalDialog { Owner = owner };
-        dlg.TitleText.Text = title;
+        Dialog.ClampToWorkArea(dlg);
+        dlg.TitleText.Text = ShowSeparators(McpHelpers.VisibleControlChars(title)).Replace("\n", "\\n");
         if (!string.IsNullOrEmpty(tool))
         {
             dlg.ToolText.Text = tool;
@@ -142,7 +145,7 @@ public partial class ApprovalDialog : Window
         }
         dlg.SetWaiting(waiting);
         // 설명에도 제어·양방향 문자를 드러낸다 (줄바꿈·탭은 그대로 — 설명은 여러 줄)
-        dlg.DescText.Text = McpHelpers.VisibleControlChars(description);
+        dlg.DescText.Text = ShowSeparators(McpHelpers.VisibleControlChars(description));
         dlg.TargetsLabel.Text = L.F("대상 {0}개", targets.Count);
         dlg.TargetsText.Text = TargetsDisplay(targets);
         // 보이지 않는 제어 문자(Ctrl-U·ESC 시퀀스 등)는 \xNN 으로 드러낸다 — 화면에 보이는 명령과 실제로 실행되는 명령이 달라지는 것을 사용자가 알아보게

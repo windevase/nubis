@@ -44,6 +44,9 @@ public partial class App : Application
 
         try
         {
+            if (SecureTempFile.HasReparsePoint(AppPaths.RootDir))
+                throw new IOException("Refusing to use a data directory that is or traverses a reparse point.");
+
             // 같은 데이터 폴더에는 한 인스턴스만 — 두 개가 각자 들고 있는 목록으로 저장하면 서로의 변경을 덮어쓴다.
             // 이미 실행 중이면 명령줄(--connect · --claude)을 그쪽에 넘기고(창을 앞으로) 종료
             var restarted = Array.Exists(e.Args, a => a.Equals(WaitPreviousArg, StringComparison.OrdinalIgnoreCase));
@@ -99,8 +102,19 @@ public partial class App : Application
                 SettingsStore.UpdateGlobal(s => s.Login.OwnerKey = signedIn);
                 cfg = SettingsStore.Global.Login;
             }
+            if (!cfg.Enabled)
+            {
+                if ((Profiles.IsValidKey(cfg.OwnerKey) || Profiles.IsValidKey(cfg.PreviousOwnerKey)) && SecureTempFile.HasReparsePoint(AppPaths.UsersDir))
+                    throw new IOException("Refusing to use a profile root directory that is or traverses a reparse point.");
+                if (Profiles.IsValidKey(cfg.OwnerKey) && SecureTempFile.HasReparsePoint(Profiles.Dir(cfg.OwnerKey)))
+                    throw new IOException("Refusing to use a profile directory that is or traverses a reparse point.");
+                if (!(Profiles.IsValidKey(cfg.OwnerKey) && Profiles.Exists(cfg.OwnerKey)) && Profiles.IsValidKey(cfg.PreviousOwnerKey) && SecureTempFile.HasReparsePoint(Profiles.Dir(cfg.PreviousOwnerKey)))
+                    throw new IOException("Refusing to use a profile directory that is or traverses a reparse point.");
+            }
             if (Profiles.Choose(cfg, signedIn, Profiles.Exists) is { } key)
             {
+                if (SecureTempFile.HasReparsePoint(AppPaths.UsersDir))
+                    throw new IOException("Refusing to use a profile root directory that is or traverses a reparse point.");
                 Profiles.ActiveKey = key;
                 // 로그인이 꺼진 상태에서 OwnerKey 가 비어 있거나 잘못돼 PreviousOwnerKey 로 들어왔으면 소유자 설정을 복구한다
                 if (!cfg.Enabled && !Profiles.IsValidKey(cfg.OwnerKey))
@@ -109,11 +123,15 @@ public partial class App : Application
                     cfg = SettingsStore.Global.Login;
                 }
                 var dir = Profiles.Dir(key);
+                if (SecureTempFile.HasReparsePoint(dir))
+                    throw new IOException("Refusing to use a profile directory that is or traverses a reparse point.");
                 var owner = string.Equals(key, cfg.OwnerKey, StringComparison.OrdinalIgnoreCase);
                 // 예전 소유자 프로필을 옮기지 못했으면 이번 실행은 예전 폴더를 그대로 쓴다 (빈 새 폴더로 시작해 데이터가 가려지지 않게).
                 // PreviousOwnerKey 가 남아 있어 다음 실행 때 다시 옮긴다
                 if (owner && !Profiles.ClaimOwner(cfg, dir, AppPaths.RootDir, AppPaths.UsersDir))
                     dir = Profiles.DirForRun(cfg, dir, AppPaths.UsersDir, claimed: false);
+                if (SecureTempFile.HasReparsePoint(dir))
+                    throw new IOException("Refusing to use a profile directory that is or traverses a reparse point.");
                 AppPaths.UseDataDir(dir);
                 SettingsStore.UseProfile(inheritGlobal: owner);
                 // 클라우드 인증 경로는 계정별 설정(CloudPaths)이다 — 위 처음 적용은 공통 설정 기준이라 프로필 설정으로 다시 적용

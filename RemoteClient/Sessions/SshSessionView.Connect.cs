@@ -35,15 +35,23 @@ public sealed partial class SshSessionView
         lock (_decodeLock) _utf8.Reset();
         _osc7Host = null;   // 새 로그인 — 처음 오는 OSC 7 의 호스트를 다시 기억한다
         _osc7ForeignHost = false;
+        _loginPromptHost = null;
+        _lastCwd = null;
+        _promptCwd = null;
+        _watchingPrompt = false;
+        _lastPromptScreen = null;
         _switchingUser = false;
         _deferredPromptScreen = null;
+        _loginPromptCaptureOpen = false;
 
         // 새 연결 시도는 항상 원래(사설) 주소부터 — 지난번에 공인 IP 로 넘어갔어도 VPN 이 돌아왔으면 사설로 붙는다.
         // 공인 IP 재시도(바로 아래 catch 가 예약)일 때만 바꿔 둔 주소를 그대로 쓴다
+        var wasPublicRetry = _publicRetryPending;
         if (_publicRetryPending) _publicRetryPending = false;
         else
         {
             _host.Address = _originalAddress;
+            _dialedAddress = _host.Address;
             _triedPublic = false;
         }
 
@@ -59,6 +67,21 @@ public sealed partial class SshSessionView
             _connecting = false;
             SetStatus(SessionStatus.Disconnected);
             return;
+        }
+        // 재연결 시 저장된 호스트에서 공인 IP 가 지워지거나 다른 IP 로 바뀌었으면 예전 공인 IP 로 자동 우회하지 않도록 비운다
+        if (_source != null && !ShouldKeepPublicIp(fresh, _host.PublicIp))
+        {
+            _host.PublicIp = null;
+            if (wasPublicRetry)
+            {
+                _host.Address = _originalAddress;
+                _dialedAddress = _host.Address;
+                _triedPublic = false;
+                promptDone?.TrySetResult();
+                _connecting = false;
+                SetStatus(SessionStatus.Disconnected);
+                return;
+            }
         }
         // 포워딩 규칙도 저장된 호스트의 최신 값으로 (이 탭에서 바꾼 켜기/끄기·임시 규칙은 유지)
         if (fresh != null) _forwards.SetSavedRules(fresh.PortForwards);
@@ -298,6 +321,7 @@ public sealed partial class SshSessionView
             _switchingUser = false;
             _deferredPromptScreen = null;
             _loginPromptHost = null;   // 새 로그인 — 첫 프롬프트의 호스트를 다시 읽는다
+            _loginPromptCaptureOpen = true;
             _ = CaptureLoginPromptHostAsync(gen);
             // 패널이 sudo 사용자(RunAs)였으면 그 폴더(/root 등)는 로그인 계정으로 못 열 수 있다 — 다시 연결 뒤 홈으로
             var sftpWasRunAs = _sftp?.RunAs != null;
@@ -414,6 +438,7 @@ public sealed partial class SshSessionView
             _term.Info(L.F("연결 실패: {0}", ex.Message.Split('\n')[0]), "31");
             _term.Info(L.F("공인 IP {0} 로 다시 시도합니다...", _host.PublicIp));
             _host.Address = _host.PublicIp!;
+            _dialedAddress = _host.Address;
             _ = ConnectAsync();
             return;
         }
@@ -509,6 +534,31 @@ public sealed partial class SshSessionView
     private bool _askCredentials, _hostKeyAccepted, _hostKeyRejected, _retriedAfterHostKey, _triedPublic, _publicRetryPending;
     /// <summary>탭을 열 때의 접속 주소 (공인 IP 로 넘어갔다가도 다음 연결은 이 주소부터)</summary>
     private readonly string _originalAddress;
+    private volatile string _dialedAddress;
+    /// <summary>이 탭이 현재 연결/시도 중인 실제 다이얼 주소</summary>
+    internal string DialedAddress => _dialedAddress;
+
+    /// <summary>재연결 시 캐시된 PublicIp 를 유지해도 되는지 (저장된 호스트의 PublicIp 가 같을 때만 유지)</summary>
+    internal static bool ShouldKeepPublicIp(HostEntry? fresh, string? currentPublicIp)
+    {
+        static string Norm(string? h)
+        {
+            var n = PortForwards.NormalizeHost(h);
+            if (!n.Contains('[') && !n.Contains(']') && n.Contains(':')
+                && System.Net.IPAddress.TryParse(n, out var ip)
+                && ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6)
+                return ip.ToString();
+            if (n.EndsWith('.'))
+            {
+                var stripped = n[..^1];
+                if (!System.Net.IPAddress.TryParse(stripped, out _)) n = stripped;
+            }
+            return n;
+        }
+        return fresh is { HasPublicIp: true }
+            && !string.IsNullOrWhiteSpace(currentPublicIp)
+            && string.Equals(Norm(fresh.PublicIp), Norm(currentPublicIp), StringComparison.OrdinalIgnoreCase);
+    }
     private int _autoAttempts;
     private const int MaxAutoAttempts = 5;
 

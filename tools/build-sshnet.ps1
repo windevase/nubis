@@ -25,12 +25,12 @@ if ($ExpectedSha -notmatch '^[0-9a-fA-F]{40}$') { throw "SHA 형식이 올바르
 $root = Split-Path -Parent $PSScriptRoot
 $patch = Join-Path $root 'third_party\SSH.NET\nubis-sftp-exec.patch'
 $outDir = Join-Path $root 'third_party\SSH.NET\packages'
-$work = Join-Path ([IO.Path]::GetTempPath()) "nubis-sshnet-$Tag"
+$work = Join-Path ([IO.Path]::GetTempPath()) "nubis-sshnet-$Tag-$([guid]::NewGuid().ToString('N'))"
 
 $dotnet = Join-Path $env:LOCALAPPDATA 'Microsoft\dotnet\dotnet.exe'
 if (-not (Test-Path $dotnet)) { $dotnet = 'dotnet' } else { $env:DOTNET_ROOT = Split-Path $dotnet }
 
-if (Test-Path $work) { Remove-Item $work -Recurse -Force }
+if (Test-Path -LiteralPath $work) { throw "임시 작업 폴더가 이미 있습니다: $work" }
 try {
     # 테스트 폴더에 긴 경로가 있어 core.longpaths 없이는 체크아웃이 실패한다
     git -c core.longpaths=true clone --quiet --depth 1 --branch $Tag https://github.com/sshnet/SSH.NET.git $work
@@ -58,5 +58,7 @@ try {
     # 같은 버전으로 다시 만들었으면 NuGet 캐시의 예전 것을 지워야 반영된다
     Write-Host "같은 버전을 다시 만든 경우: Remove-Item -Recurse `"$env:USERPROFILE\.nuget\packages\ssh.net\$($Version.ToLower())`""
 } finally {
-    if (Test-Path $work) { Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue }
+    if ((Test-Path -LiteralPath $work) -and -not ((Get-Item -LiteralPath $work -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
+    }
 }

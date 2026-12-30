@@ -245,7 +245,7 @@ public partial class MainWindow
             {
                 if (!CanReopenClosedTab) return "다시 열 수 있는 닫은 탭이 없습니다.";
                 var before = _tabs.Count;
-                ReopenClosedTab();
+                ReopenClosedTab(interactiveUi: false);
                 var tab = _tabs.Count > before ? _tabs[^1] : null;
                 if (tab == null) return "닫은 탭을 다시 열지 못했습니다.";
                 AuditLog.Write("reopen_closed_tab", new[] { SessionAuditTarget(tab) }, $"(닫은 탭 다시 열기: session {tab.Id})", "실행");

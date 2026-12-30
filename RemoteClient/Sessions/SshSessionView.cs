@@ -75,6 +75,7 @@ public sealed partial class SshSessionView : UserControl, ISessionView
     {
         _host = host;
         _originalAddress = host.Address;
+        _dialedAddress = host.Address;
         _saveCredentials = saveCredentials;
         _source = source;
         InitForwards();
@@ -193,6 +194,7 @@ public sealed partial class SshSessionView : UserControl, ISessionView
     {
         if (_shell != null && _status == SessionStatus.Connected)
         {
+            _loginPromptCaptureOpen = false;
             SendRaw(d);
             if (d.Contains('\r')) OnCommandEntered();
         }
@@ -316,6 +318,8 @@ public sealed partial class SshSessionView : UserControl, ISessionView
             _status = SessionStatus.Disconnected;
         }
         Dispatcher.BeginInvoke(NotifyStatusChanged);
+        _loginPromptCaptureOpen = false;
+        _watchingPrompt = false;
         _forwards.Detach();   // 셸만 닫혀(exit) 연결이 남아 있어도 포워딩은 닫는다 — 다시 연결되면 다시 연다
         _term.Write("\r\n");
         if (reason != null) _term.Info(L.F("오류: {0}", reason), "31");
@@ -365,7 +369,9 @@ public sealed partial class SshSessionView : UserControl, ISessionView
     public bool SendText(string text)
     {
         if (_shell == null || _status != SessionStatus.Connected) return false;
+        _loginPromptCaptureOpen = false;
         SendRaw(text);
+        if (text.Contains('\r') || text.Contains('\n')) OnCommandEntered();
         return true;
     }
 
@@ -375,6 +381,7 @@ public sealed partial class SshSessionView : UserControl, ISessionView
     public Task CloseSessionAsync()
     {
         _closed = true;
+        _loginPromptCaptureOpen = false;
         _deferredPromptScreen = null;
         CloseMonitor();
         // 포워딩은 바로 닫는다 — 아래 SFTP 정리(최대 2분)를 기다리는 동안 이 PC 의 포트가 열려 있지 않게.

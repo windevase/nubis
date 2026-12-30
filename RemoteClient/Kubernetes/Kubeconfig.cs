@@ -328,7 +328,7 @@ public static partial class Kubeconfig
         var user = Named(root, "users", userName) is { } ui ? Map(ui, "user") : null;
         var kind = AuthOfUser(user);
         var cmd = user != null && Map(user, "exec") is { } exec ? Str(exec, "command") : null;
-        if (cmd != null && baseDir != null && IsRelativeWithSeparator(cmd))
+        if (cmd != null && baseDir != null && cmd == cmd.Trim() && !cmd.Contains('"') && !cmd.Contains('\'') && IsRelativeWithSeparator(cmd))
         {
             try { cmd = Path.GetFullPath(Path.Combine(baseDir, cmd.Trim())); }
             catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { }
@@ -535,7 +535,7 @@ public static partial class Kubeconfig
     {
         baseDir = string.IsNullOrWhiteSpace(baseDir) ? null : baseDir;
         if (Map(user, "exec") is not { } exec || Str(exec, "command") is not { } cmd) return;
-        if (cmd.Any(char.IsControl))
+        if (cmd.Any(char.IsControl) || cmd != cmd.Trim() || cmd.Contains('"') || cmd.Contains('\''))
         {
             if (required) throw new FormatException(L.T("exec 명령 경로를 해석할 수 없습니다. 읽지 않습니다."));
             return;
@@ -659,7 +659,7 @@ public static partial class Kubeconfig
         if (Map(user, "auth-provider") is not { } ap || Map(ap, "config") is not { } cfg) return;
         if (Str(cfg, "cmd-path") is { } cmdPath)
         {
-            if (cmdPath.Any(char.IsControl))
+            if (cmdPath.Any(char.IsControl) || cmdPath != cmdPath.Trim() || cmdPath.Contains('"') || cmdPath.Contains('\''))
                 throw new FormatException(L.T("exec 명령 경로를 해석할 수 없습니다. 읽지 않습니다."));
             var t = cmdPath.Trim();
             if (McpK8sRules.IsUncDeviceOrFileUrl(t))
@@ -861,7 +861,7 @@ public static class KubeconfigImport
         }
         if (execCmd != null)
         {
-            if (execCmd.Any(char.IsControl) || (baseDir != null && Kubeconfig.IsRelativeWithSeparator(execCmd)))
+            if (execCmd.Any(char.IsControl) || execCmd != execCmd.Trim() || (baseDir != null && Kubeconfig.IsRelativeWithSeparator(execCmd)))
                 return L.T("exec 명령 경로를 해석할 수 없습니다. 읽지 않습니다.");
             var t = execCmd.Trim();
             if (Kubeconfig.IsPathLikeCommand(t) && !Path.IsPathFullyQualified(t))
@@ -872,7 +872,7 @@ public static class KubeconfigImport
             foreach (var (key, val) in ap.Config)
             {
                 if (key != "cmd-path" || val == null) continue;
-                if (val.Any(char.IsControl))
+                if (val.Any(char.IsControl) || val != val.Trim())
                     return L.T("exec 명령 경로를 해석할 수 없습니다. 읽지 않습니다.");
                 var t = val.Trim();
                 if (Kubeconfig.IsPathLikeCommand(t) && !Path.IsPathFullyQualified(t))

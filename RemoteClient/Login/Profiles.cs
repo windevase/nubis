@@ -118,6 +118,12 @@ public static class Profiles
     /// </param>
     public static int ClaimLegacy(string rootDir, string profileDir, Action<string>? warn = null)
     {
+        if (SecureTempFile.HasReparsePoint(rootDir) || SecureTempFile.HasReparsePoint(profileDir))
+        {
+            warn?.Invoke(L.F("로그인 전 데이터 일부를 프로필로 옮기지 못했습니다:\n{0}\n{1}\n→ {2}\n\n다른 프로그램이 파일을 쓰고 있지 않은지 확인한 뒤 Nubis 를 다시 시작하면 다시 옮깁니다. 그 전에 같은 데이터를 새로 만들면 자동으로 옮기지 않으니 직접 옮기세요.",
+                "reparse point", rootDir, profileDir));
+            return 0;
+        }
         Directory.CreateDirectory(profileDir);
         var moved = 0;
         var failed = new System.Collections.Generic.List<string>();
@@ -125,6 +131,11 @@ public static class Profiles
         {
             var src = Path.Combine(rootDir, f);
             var dst = Path.Combine(profileDir, f);
+            if (SecureTempFile.HasReparsePoint(src) || SecureTempFile.HasReparsePoint(dst))
+            {
+                failed.Add($"{f} (reparse point)");
+                continue;
+            }
             var movedThis = false;
             if (File.Exists(src) && !File.Exists(dst))
             {
@@ -137,6 +148,11 @@ public static class Profiles
         {
             var src = Path.Combine(rootDir, d);
             var dst = Path.Combine(profileDir, d);
+            if (SecureTempFile.HasReparsePoint(src) || SecureTempFile.HasReparsePoint(dst))
+            {
+                failed.Add($"{d}\\ (reparse point)");
+                continue;
+            }
             if (!Directory.Exists(src) || Directory.Exists(dst)) continue;
             try { Directory.Move(src, dst); moved++; }
             catch (Exception ex) { failed.Add($"{d}\\ ({ex.Message.Split('\n')[0]})"); }
@@ -156,6 +172,12 @@ public static class Profiles
     {
         var srcBak = SafeFile.BackupPath(src);
         var dstBak = SafeFile.BackupPath(dst);
+        if (SecureTempFile.HasReparsePoint(srcBak) || SecureTempFile.HasReparsePoint(dstBak))
+        {
+            failed.Add($"{Path.GetFileName(srcBak)} (reparse point)");
+            return;
+        }
+        if (SecureTempFile.HasReparsePoint(src) || SecureTempFile.HasReparsePoint(dst)) return;
         if (!File.Exists(srcBak) || File.Exists(src)) return;
         try
         {
@@ -192,7 +214,19 @@ public static class Profiles
 
     private static bool ClaimOwnerCore(LoginConfig cfg, string dir, string rootDir, string usersDir, Action<string>? warn)
     {
+        if (SecureTempFile.HasReparsePoint(rootDir) || SecureTempFile.HasReparsePoint(usersDir) || SecureTempFile.HasReparsePoint(dir))
+        {
+            warn?.Invoke(L.F("예전 소유자 프로필을 새 프로필로 옮기지 못했습니다: {0}\n{1}\n→ {2}\n\n다른 프로그램(탐색기·다른 Nubis 등)이 폴더를 쓰고 있지 않은지 확인한 뒤 Nubis 를 다시 시작하면 다시 옮깁니다.",
+                "reparse point", usersDir, dir));
+            return false;
+        }
         var prev = SafeChildDir(usersDir, cfg.PreviousOwnerKey);
+        if (prev != null && SecureTempFile.HasReparsePoint(prev))
+        {
+            warn?.Invoke(L.F("예전 소유자 프로필을 새 프로필로 옮기지 못했습니다: {0}\n{1}\n→ {2}\n\n다른 프로그램(탐색기·다른 Nubis 등)이 폴더를 쓰고 있지 않은지 확인한 뒤 Nubis 를 다시 시작하면 다시 옮깁니다.",
+                "reparse point", prev, dir));
+            return false;
+        }
         if (prev != null && Directory.Exists(prev) && !SamePath(prev, dir) && !(HasUserData(dir) && !HasUserData(prev)))
         {
             if (HasUserData(dir))
@@ -236,18 +270,20 @@ public static class Profiles
     /// </summary>
     public static string DirForRun(LoginConfig cfg, string dir, string usersDir, bool claimed)
     {
-        if (claimed || HasUserData(dir) || cfg.PreviousOwnerKey.Length == 0) return dir;
+        if (claimed || SecureTempFile.HasReparsePoint(usersDir) || SecureTempFile.HasReparsePoint(dir) || HasUserData(dir) || cfg.PreviousOwnerKey.Length == 0) return dir;
         var prev = SafeChildDir(usersDir, cfg.PreviousOwnerKey);
-        return prev != null && Directory.Exists(prev) && !SamePath(prev, dir) ? prev : dir;
+        return prev != null && !SecureTempFile.HasReparsePoint(prev) && Directory.Exists(prev) && !SamePath(prev, dir) ? prev : dir;
     }
 
     /// <summary>호스트·Vault·클라우드 프로필·Kubernetes 클러스터 파일(또는 그 .bak) 중 하나라도 있는지 (빈 폴더·설정 파일만 있는 폴더는 데이터 없음으로 본다)</summary>
     internal static bool HasUserData(string dir) =>
-        Directory.Exists(dir) && new[] { "hosts.json", "vault.json", "cloud_profiles.json", "k8s_clusters.json" }
+        !SecureTempFile.HasReparsePoint(dir) && Directory.Exists(dir) && new[] { "hosts.json", "vault.json", "cloud_profiles.json", "k8s_clusters.json" }
             .Any(f =>
             {
                 var p = Path.Combine(dir, f);
-                return File.Exists(p) || File.Exists(SafeFile.BackupPath(p));
+                var bak = SafeFile.BackupPath(p);
+                return (!SecureTempFile.HasReparsePoint(p) && File.Exists(p))
+                    || (!SecureTempFile.HasReparsePoint(bak) && File.Exists(bak));
             });
 
     private static bool SamePath(string a, string b) =>
@@ -264,9 +300,11 @@ public static class Profiles
     public static bool Exists(string key) => ExistsIn(Dir(key));
 
     internal static bool ExistsIn(string dir) =>
-        Directory.Exists(dir) && (DataFiles.Any(f =>
+        !SecureTempFile.HasReparsePoint(dir) && Directory.Exists(dir) && (DataFiles.Any(f =>
         {
             var p = Path.Combine(dir, f);
-            return File.Exists(p) || File.Exists(SafeFile.BackupPath(p));
-        }) || File.Exists(Path.Combine(dir, "settings.json")));
+            var bak = SafeFile.BackupPath(p);
+            return File.Exists(p) || SecureTempFile.HasReparsePoint(p)
+                || File.Exists(bak) || SecureTempFile.HasReparsePoint(bak);
+        }) || File.Exists(Path.Combine(dir, "settings.json")) || SecureTempFile.HasReparsePoint(Path.Combine(dir, "settings.json")));
 }

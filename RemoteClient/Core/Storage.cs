@@ -47,7 +47,11 @@ public static class AppPaths
     public static string HostsFile => Path.Combine(DataDir, "hosts.json");
     public static string KnownHostsFile => Path.Combine(DataDir, "known_hosts.json");
 
-    private static string Ensure(string dir) { Directory.CreateDirectory(dir); return dir; }
+    private static string Ensure(string dir)
+    {
+        if (!SecureTempFile.HasReparsePoint(dir)) Directory.CreateDirectory(dir);
+        return dir;
+    }
 
     /// <summary>
     /// %APPDATA%\RemoteClient → %APPDATA%\Nubis 이전. 폴더째 옮기고, 옮기지 못했으면(사용 중 등)
@@ -58,6 +62,7 @@ public static class AppPaths
         var baseDir = Environment.GetFolderPath(root);
         var dir = Path.Combine(baseDir, AppName);
         var legacy = Path.Combine(baseDir, LegacyName);
+        if (SecureTempFile.HasReparsePoint(legacy) || SecureTempFile.HasReparsePoint(dir)) return dir;
         try
         {
             if (!Directory.Exists(dir) && Directory.Exists(legacy)) Directory.Move(legacy, dir);
@@ -77,10 +82,12 @@ public static class AppPaths
     /// </summary>
     internal static void MigrateFiles(string legacy, string dir)
     {
+        if (SecureTempFile.HasReparsePoint(legacy) || SecureTempFile.HasReparsePoint(dir)) return;
         Directory.CreateDirectory(dir);
         foreach (var f in Directory.GetFiles(legacy))
         {
             var target = Path.Combine(dir, Path.GetFileName(f));
+            if (SecureTempFile.HasReparsePoint(f) || SecureTempFile.HasReparsePoint(target)) continue;
             try
             {
                 // login.json(과 .bak)은 복사·암호화하지 않고 예전 파일만 지운다 — 평문 로그인 파일을 새 폴더에서 암호화하면
@@ -116,10 +123,12 @@ public static class AppPaths
     internal static List<string> FindPlaintextLeftovers(string legacyDir)
     {
         var found = new List<string>();
+        if (SecureTempFile.HasReparsePoint(legacyDir)) return found;
         foreach (var name in MigratedSecretFiles)
             foreach (var f in new[] { name, name + ".bak" })
             {
                 var path = Path.Combine(legacyDir, f);
+                if (SecureTempFile.HasReparsePoint(path)) continue;
                 try
                 {
                     if (File.Exists(path) && !SafeFile.IsProtected(File.ReadAllBytes(path))) found.Add(path);
@@ -150,6 +159,7 @@ public static class AppPaths
     /// </summary>
     internal static void RemoveMigratedPlaintext(string legacyFile, string target)
     {
+        if (SecureTempFile.HasReparsePoint(legacyFile) || SecureTempFile.HasReparsePoint(target)) return;
         // 직전 저장본(.bak) 평문도 같은 방식으로 (hosts.json.bak 등 — 서버 목록·계정 이름이 그대로 들어 있다)
         var legacyName = Path.GetFileName(legacyFile).ToLowerInvariant();
         if (legacyName.EndsWith(".bak", StringComparison.Ordinal)) legacyName = legacyName[..^4];
@@ -973,7 +983,8 @@ public sealed class AppSettings
         KubectlPath ??= "";
         Login ??= new();
         Login.ClientId ??= "";
-        Login.Tenant ??= "organizations";
+        Login.Tenant = string.IsNullOrWhiteSpace(Login.Tenant) ? "organizations" : Login.Tenant.Trim();
+        Language = string.IsNullOrWhiteSpace(Language) ? null : Language.Trim().ToLowerInvariant();
         Login.AllowedAccounts ??= new();
         Login.AllowedAccounts.RemoveAll(string.IsNullOrWhiteSpace);
         Login.GitHubOrg ??= "";
@@ -1046,7 +1057,7 @@ public static class SettingsStore
     public static void UseProfile(bool inheritGlobal)
     {
         if (!AppPaths.UsingProfile) { Current = Global; return; }
-        if (File.Exists(FilePath)) { Current = Load(FilePath); StripGlobalOnly(Current); return; }   // 예전에 복사된 로그인 사본은 다음 저장 때 빠진다
+        if (File.Exists(FilePath) || SecureTempFile.HasReparsePoint(FilePath)) { Current = Load(FilePath); StripGlobalOnly(Current); return; }   // 예전에 복사된 로그인 사본은 다음 저장 때 빠진다
         Current = inheritGlobal
             ? (JsonSerializer.Deserialize<AppSettings>(JsonSerializer.Serialize(Global)) ?? new AppSettings()).Normalize()
             : new AppSettings();

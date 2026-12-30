@@ -80,7 +80,8 @@ public partial class MainWindow
         Protocol boundProto, int boundPort, string boundPrimary, string boundConnAddr,
         Protocol curProto, int curPort, string curPrimary, string curConnAddr,
         Guid? boundJumpHostId = null, Guid? curJumpHostId = null,
-        string? boundRdpGateway = null, string? curRdpGateway = null)
+        string? boundRdpGateway = null, string? curRdpGateway = null,
+        string? activeDialedAddr = null, string? curPublicIp = null)
     {
         static string Norm(string? h)
         {
@@ -96,10 +97,19 @@ public partial class MainWindow
             }
             return n;
         }
-        return IsSameSessionTarget(inHosts, boundProto, boundPort, Norm(boundPrimary), Norm(boundConnAddr),
+        var targetOk = IsSameSessionTarget(inHosts, boundProto, boundPort, Norm(boundPrimary), Norm(boundConnAddr),
                 curProto, curPort, Norm(curPrimary), Norm(curConnAddr),
                 boundJumpHostId, curJumpHostId, boundRdpGateway, curRdpGateway)
             && string.Equals(Norm(curConnAddr), Norm(boundConnAddr), StringComparison.OrdinalIgnoreCase);
+        if (!targetOk) return false;
+        if (!string.IsNullOrEmpty(activeDialedAddr))
+        {
+            var normDialed = Norm(activeDialedAddr);
+            if (!string.Equals(normDialed, Norm(boundConnAddr), StringComparison.OrdinalIgnoreCase))
+                return !string.IsNullOrWhiteSpace(curPublicIp)
+                    && string.Equals(Norm(curPublicIp), normDialed, StringComparison.OrdinalIgnoreCase);
+        }
+        return true;
     }
 
     /// <summary>탭 열기 본체 — 실패하면 예외를 던진다 (<see cref="Connect"/> 가 Vault 실패를 알리고 삼킨다)</summary>
@@ -122,9 +132,11 @@ public partial class MainWindow
             host.Jump is { IsMissingJump: false } bj
                 ? (bj.Id, bj.Port, bj.PrimaryAddress, bj.Address, bj.JumpHostId)
                 : null;
+        FrameworkElement? view = null;
         bool IsSameTarget()
         {
             var curConnAddr = (usePublic ?? saved.UsePublicIp) && saved.HasPublicIp ? saved.PublicIp! : saved.PrimaryAddress;
+            var activeDialed = view is SshSessionView sv ? sv.DialedAddress : boundConnAddr;
             var jumpOk = boundJump is not { } bJump || (
                 _hosts.FirstOrDefault(x => x.Id == bJump.Id && x.Protocol == Protocol.Ssh && !ReferenceEquals(x, saved)) is { } js
                 && IsSameBoundSession(true, Protocol.Ssh, bJump.Port, bJump.PrimaryAddress, bJump.ConnAddr,
@@ -132,7 +144,8 @@ public partial class MainWindow
                     bJump.NestedJumpId, js.JumpHostId));
             return jumpOk && IsSameBoundSession(_hosts.Contains(saved), boundProto, boundPort, boundPrimary, boundConnAddr,
                 saved.Protocol, saved.Port, saved.PrimaryAddress, curConnAddr,
-                boundJumpHostId, saved.JumpHostId, boundRdpGateway, saved.RdpGateway);
+                boundJumpHostId, saved.JumpHostId, boundRdpGateway, saved.RdpGateway,
+                activeDialedAddr: activeDialed, curPublicIp: saved.HasPublicIp ? saved.PublicIp : null);
         }
         // 접속 때 입력한 계정 저장 (목록에 있는 호스트만. 빠른 접속은 저장 안 함)
         Action<string, string>? save = _hosts.Contains(saved) ? (u, p) => { if (IsSameTarget()) SaveEnteredCredentials(saved, u, p); } : null;
@@ -167,7 +180,7 @@ public partial class MainWindow
                         SaveEnteredCredentials(jumpSaved, u, p);
                 })
             : null;
-        FrameworkElement view = host.Protocol == Protocol.Ssh ? new SshSessionView(host, save, source) : new RdpSessionView(host, save, source);
+        view = host.Protocol == Protocol.Ssh ? new SshSessionView(host, save, source) : new RdpSessionView(host, save, source);
         var title = host.Protocol == Protocol.Ssh && !string.IsNullOrWhiteSpace(host.Username) && string.IsNullOrWhiteSpace(host.Label)
             ? $"{host.Username}@{host.Address}"
             : host.DisplayName;

@@ -20,8 +20,20 @@ public sealed partial class SshSessionView
         if (_status != SessionStatus.Connected) return string.Join("\n", lines);
 
         var screen = await _term.ReadPromptScreenAsync(8);
+        if (_status != SessionStatus.Connected) return string.Join("\n", lines);
+        if (_loginPromptCaptureOpen && _loginPromptHost == null && MatchingLoginPromptHost(screen, _authUser) is { } matched)
+        {
+            _loginPromptHost = matched;
+            RevalidateOsc7AgainstLoginPrompt();
+        }
         var onCursor = TerminalCwd.CursorLineHasText(screen);
         var promptUser = onCursor && !_osc7ForeignHost ? TerminalCwd.PromptUser(screen) : null;
+        var promptHost = onCursor && !_osc7ForeignHost ? TerminalCwd.PromptHost(screen) : null;
+        var promptHostMatches = !string.IsNullOrEmpty(_loginPromptHost)
+            && promptHost != null
+            && string.Equals(promptHost, _loginPromptHost, System.StringComparison.OrdinalIgnoreCase);
+        var foreignPrompt = _osc7ForeignHost || (onCursor && promptHost != null && !promptHostMatches);
+        if (foreignPrompt) promptUser = null;
         lines.Add($"로그인 계정: {_authUser ?? _host.Username}");
         if (promptUser != null && promptUser != _authUser) lines.Add($"현재 셸 사용자: {promptUser} (sudo su - 등으로 전환됨)");
 
@@ -29,11 +41,11 @@ public sealed partial class SshSessionView
         var home = _sftp is { IsOpen: true } ? _sftp.Home : null;
         string? cwd;
         string how;
-        if (_lastCwd != null) { cwd = _lastCwd; how = "셸이 알려준 값 (OSC 7)"; }
-        else if (_osc7ForeignHost) { cwd = null; how = ""; }
+        if (!foreignPrompt && _lastCwd != null) { cwd = _lastCwd; how = "셸이 알려준 값 (OSC 7)"; }
+        else if (foreignPrompt) { cwd = null; how = ""; }
         else
         {
-            cwd = (onCursor ? TerminalCwd.Resolve(screen, home ?? "~", _promptCwd ?? home) : null) ?? _promptCwd;
+            cwd = (onCursor && promptHostMatches ? TerminalCwd.Resolve(screen, home ?? "~", _promptCwd ?? home) : null) ?? _promptCwd;
             how = cwd == null ? "" : "프롬프트에서 읽은 값";
         }
         lines.Add(cwd != null ? $"현재 폴더: {cwd} ({how})" : "현재 폴더: 알 수 없음 (프롬프트에 경로가 없고 셸이 알려주지 않음 — read_terminal 로 화면을 보거나 사용자 승인 후 pwd)");
@@ -68,7 +80,7 @@ public sealed partial class SshSessionView
         var resolvedCwd = TerminalCwd.CursorLineHasText(screen) ? TerminalCwd.Resolve(screen, "~", knownCwd ?? "~") : null;
         if (IsDevPath(knownCwd) || resolvedCwd == null || IsDevPath(resolvedCwd)) return false;
         if (MatchingLoginPromptHost(screen, authUser) is not { } promptHost) return false;
-        return loginPromptHost == null || string.Equals(loginPromptHost, promptHost, System.StringComparison.OrdinalIgnoreCase);
+        return loginPromptHost != null && string.Equals(loginPromptHost, promptHost, System.StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>send_to_terminal 의 읽기 전용 자동 승인 조건 (IsAtPromptAsync 보다 엄격)</summary>
@@ -79,7 +91,7 @@ public sealed partial class SshSessionView
         if (!_term.IsReady || _term.HasUnrenderedOutput) return false;
         var screen = await _term.ReadPromptScreenAsync(4);
         if (_status != SessionStatus.Connected || !_term.IsReady || _term.HasUnrenderedOutput) return false;
-        if (_loginPromptHost == null && MatchingLoginPromptHost(screen, _authUser) is { } matched)
+        if (_loginPromptCaptureOpen && _loginPromptHost == null && MatchingLoginPromptHost(screen, _authUser) is { } matched)
         {
             _loginPromptHost = matched;
             RevalidateOsc7AgainstLoginPrompt();

@@ -113,7 +113,7 @@ public sealed class XtermView : UserControl
         {
             var line = lines[i].TrimEnd();
             if (line.Length == 0) continue;
-            var m = System.Text.RegularExpressions.Regex.Match(line, @"^(?:\([^)]*\)\s*)?[^@\s]+@[^:\s]+:(?<p>~[^\s]*|/[^\s]*)\s*[$#]$");
+            var m = System.Text.RegularExpressions.Regex.Match(line, @"^(?:\([^)]*\)\s*)?[^@\s\[]+@[^:\s]+:(?<p>~[^\s]*|/[^\s]*)\s*[$#]$");
             if (!m.Success) return null;
             var p = m.Groups["p"].Value;
             if (p == "~") return home;
@@ -1068,223 +1068,824 @@ public sealed class XtermView : UserControl
         @"(?:\x1b\[|\u009b)[0-9:;?<=>]*[ -/]*[@-~]|(?:\x1b\]|\u009d)[^\x07\x1b\u009c]*(?:\x07|\x1b\\|\u009c)?|(?:\x1b[PX^_]|[\u0090\u0098\u009e\u009f])[^\x1b\u009c]*(?:\x1b\\|\u009c)?|\x1b[()][0-9A-Za-z]|\x1b[=>78]|\r",
         System.Text.RegularExpressions.RegexOptions.Compiled | System.Text.RegularExpressions.RegexOptions.NonBacktracking);
 
-    private static readonly System.Text.RegularExpressions.Regex AnsiStripKeepCrRegex = new(
-        @"(?:\x1b\[|\u009b)[0-9:;?<=>]*[ -/]*[@-~]|(?:\x1b\]|\u009d)[^\x07\x1b\u009c]*(?:\x07|\x1b\\|\u009c)?|(?:\x1b[PX^_]|[\u0090\u0098\u009e\u009f])[^\x1b\u009c]*(?:\x1b\\|\u009c)?|\x1b[()][0-9A-Za-z]|\x1b[=>78]",
-        System.Text.RegularExpressions.RegexOptions.Compiled | System.Text.RegularExpressions.RegexOptions.NonBacktracking);
-
-    private static readonly System.Text.RegularExpressions.Regex ControlStringStripRegex = new(
-        @"(?:\x1b\]|\u009d)[^\x07\x1b\u009c]*(?:\x07|\x1b\\|\u009c)?|(?:\x1b[PX^_]|[\u0090\u0098\u009e\u009f])[^\x1b\u009c]*(?:\x1b\\|\u009c)?",
-        System.Text.RegularExpressions.RegexOptions.Compiled | System.Text.RegularExpressions.RegexOptions.NonBacktracking);
-
     private const int MaxCsiParam = 10000;
     private const int MaxCursorCol = 4096;
+    private const int MaxLineCells = 65_536;
+    private const int MaxCsiParams = 32;
+    private const int MaxCsiSubParams = 32;
 
-    private static int ParseCsiInt(string s, int start, int end, int index, int defaultVal)
+    private enum VtState : byte
     {
-        if (start < end && s[start] is '?' or '<' or '=' or '>') return -1;
-        var curIndex = 0;
-        var val = 0;
-        var hasDigit = false;
-        var inSub = false;
-        for (var k = start; k < end; k++)
+        Ground,
+        Esc,
+        EscInter,
+        CsiEntry,
+        CsiParam,
+        CsiInter,
+        CsiIgnore,
+        Osc,
+        DcsEntry,
+        DcsParam,
+        DcsInter,
+        DcsIgnore,
+        DcsPass,
+        SosPmApc
+    }
+
+    private struct VtScanner
+    {
+        public bool Hidden;
+        public bool SavedHidden;
+        public bool AltSavedHidden;
+        public bool InAlt;
+        public readonly bool UntrustedPending => _untrustedPending;
+        public readonly int NewlineCount => _newlineCount;
+
+        private readonly bool _trackLines;
+        private readonly int _maxLines;
+        private readonly int _startTrackNewline;
+        private VtState _state;
+        private readonly int[] _params;
+        private readonly bool[] _hasSub;
+        private int _paramCount;
+        private bool _paramOverflow;
+        private int _subCount;
+        private bool _inSub;
+        private char _csiPrefix;
+        private char _csiInter;
+        private bool _hasCsiInter;
+        private int _csiInterCount;
+        private char _escInter;
+        private bool _hasEscInter;
+        private bool _pendingHighSurrogate;
+        private char _highSurrogate;
+        private int _pos;
+        private int _savedPos;
+        private int _altSavedPos;
+        private bool _untrustedPending;
+        private int _newlineCount;
+        private int _lineLen;
+        private readonly System.Collections.Generic.List<System.Text.Rune>? _cur;
+        private bool _curTruncated;
+        private string[]? _lines;
+        private int _lineHead;
+        private int _lineCount;
+
+        private readonly bool TrackingCurrentLine => _trackLines && _cur != null && _newlineCount >= _startTrackNewline;
+
+        public VtScanner(bool trackLines, int maxLines = 1, bool hidden = false, bool savedHidden = false, bool altSavedHidden = false, bool inAlt = false, int startTrackNewline = 0)
         {
-            var c = s[k];
+            Hidden = hidden;
+            SavedHidden = savedHidden;
+            AltSavedHidden = altSavedHidden;
+            InAlt = inAlt;
+            _trackLines = trackLines;
+            _maxLines = Math.Max(1, maxLines);
+            _startTrackNewline = Math.Max(0, startTrackNewline);
+            _state = VtState.Ground;
+            _params = new int[MaxCsiParams];
+            _hasSub = new bool[MaxCsiParams];
+            _params[0] = -1;
+            _paramCount = 0;
+            _paramOverflow = false;
+            _subCount = 0;
+            _inSub = false;
+            _csiPrefix = '\0';
+            _csiInter = '\0';
+            _hasCsiInter = false;
+            _csiInterCount = 0;
+            _escInter = '\0';
+            _hasEscInter = false;
+            _pendingHighSurrogate = false;
+            _highSurrogate = '\0';
+            _pos = 0;
+            _savedPos = 0;
+            _altSavedPos = 0;
+            _untrustedPending = false;
+            _newlineCount = 0;
+            _lineLen = 0;
+            _cur = trackLines ? new System.Collections.Generic.List<System.Text.Rune>(128) : null;
+            _curTruncated = false;
+            _lines = null;
+            _lineHead = 0;
+            _lineCount = 0;
+        }
+
+        private void ResetSeq()
+        {
+            _paramCount = 0;
+            _paramOverflow = false;
+            _params[0] = -1;
+            _hasSub[0] = false;
+            _subCount = 0;
+            _inSub = false;
+            _csiPrefix = '\0';
+            _csiInter = '\0';
+            _hasCsiInter = false;
+            _csiInterCount = 0;
+            _escInter = '\0';
+            _hasEscInter = false;
+        }
+
+        private void PushCsiParamChar(int c)
+        {
             if (c == ';')
             {
-                if (curIndex == index) return hasDigit ? val : defaultVal;
-                curIndex++;
-                val = 0;
-                hasDigit = false;
-                inSub = false;
+                _inSub = false;
+                if (_paramCount < MaxCsiParams - 1)
+                {
+                    _paramCount++;
+                    _params[_paramCount] = -1;
+                    _hasSub[_paramCount] = false;
+                }
+                else
+                {
+                    _paramOverflow = true;
+                }
             }
             else if (c == ':')
             {
-                inSub = true;
-            }
-            else if (c is >= '0' and <= '9')
-            {
-                if (!inSub)
+                _inSub = true;
+                if (_subCount < MaxCsiSubParams)
                 {
-                    hasDigit = true;
-                    val = val >= MaxCsiParam ? MaxCsiParam : Math.Min(MaxCsiParam, val * 10 + (c - '0'));
+                    _subCount++;
+                    if (!_paramOverflow) _hasSub[_paramCount] = true;
                 }
             }
-            else
+            else if (c is >= '0' and <= '9' && !_inSub && !_paramOverflow)
             {
-                return -1;
+                var prev = _params[_paramCount];
+                var digit = c - '0';
+                if (prev < 0) _params[_paramCount] = digit;
+                else _params[_paramCount] = prev >= MaxCsiParam ? MaxCsiParam : Math.Min(MaxCsiParam, prev * 10 + digit);
             }
         }
-        if (curIndex == index) return hasDigit ? val : defaultVal;
-        return defaultVal;
+
+        private void WriteRune(System.Text.Rune rune)
+        {
+            if (InAlt)
+            {
+                _pos = Math.Min(MaxLineCells, _pos + 1);
+                return;
+            }
+            if (_pos >= MaxLineCells)
+            {
+                _lineLen = MaxLineCells;
+                if (TrackingCurrentLine)
+                {
+                    _cur!.Clear();
+                    _curTruncated = true;
+                }
+                return;
+            }
+            if (_pos + 1 > _lineLen) _lineLen = _pos + 1;
+            if (!TrackingCurrentLine || _curTruncated)
+            {
+                _pos++;
+                return;
+            }
+            var outRune = Hidden ? new System.Text.Rune(' ') : rune;
+            var space = new System.Text.Rune(' ');
+            while (_cur!.Count < _pos) _cur.Add(space);
+            if (_pos < _cur.Count) _cur[_pos] = outRune;
+            else _cur.Add(outRune);
+            _pos++;
+        }
+
+        private void ClearStoredLines()
+        {
+            _lineHead = 0;
+            _lineCount = 0;
+        }
+
+        private void ClearAllLines(bool resetPos)
+        {
+            ClearStoredLines();
+            if (_cur != null) _cur.Clear();
+            _curTruncated = false;
+            _lineLen = 0;
+            if (resetPos) _pos = 0;
+        }
+
+        private void NewLine()
+        {
+            if (InAlt)
+            {
+                _pos = 0;
+                return;
+            }
+            if (TrackingCurrentLine)
+            {
+                if (_maxLines > 1)
+                {
+                    var cap = _maxLines - 1;
+                    _lines ??= new string[cap];
+                    var text = CurLineToString();
+                    if (_lineCount < cap)
+                    {
+                        _lines[(_lineHead + _lineCount) % cap] = text;
+                        _lineCount++;
+                    }
+                    else
+                    {
+                        _lines[_lineHead] = text;
+                        _lineHead = (_lineHead + 1) % cap;
+                    }
+                }
+                _cur!.Clear();
+                _curTruncated = false;
+            }
+            _newlineCount++;
+            _lineLen = 0;
+            _pos = 0;
+        }
+
+        private void HandleMotionC0(char c)
+        {
+            switch (c)
+            {
+                case '\r':
+                    _pos = 0;
+                    break;
+                case '\b':
+                    if (_pos > 0) _pos--;
+                    break;
+                case '\t':
+                {
+                    var target = Math.Min(MaxCursorCol, (_pos / 8 + 1) * 8);
+                    _pos = Math.Max(_pos, target);
+                    break;
+                }
+                case '\n':
+                case '\v':
+                case '\f':
+                    NewLine();
+                    break;
+            }
+        }
+
+        private void DispatchSgr(int count)
+        {
+            if (count == 1 && _params[0] < 0 && !_hasSub[0])
+            {
+                Hidden = false;
+                return;
+            }
+            var skip = 0;
+            var prevVal = -1;
+            for (var k = 0; k < count; k++)
+            {
+                var code = _params[k] >= 0 ? _params[k] : 0;
+                var hasSub = _hasSub[k];
+                if (skip > 0)
+                {
+                    skip = hasSub ? 0 : skip - 1;
+                }
+                else if (prevVal is 38 or 48 or 58)
+                {
+                    prevVal = -1;
+                    if (hasSub) skip = 0;
+                    else skip = code == 5 ? 1 : code == 2 ? 3 : code == 0 ? 5 : 4;
+                }
+                else
+                {
+                    if (code is 0 or 28) Hidden = false;
+                    else if (code == 8) Hidden = true;
+                    prevVal = !hasSub && code is 38 or 48 or 58 ? code : -1;
+                }
+            }
+        }
+
+        private void DispatchDecPrivateModes(int count, bool set)
+        {
+            for (var k = 0; k < count; k++)
+            {
+                var val = _params[k];
+                if (val < 0) continue;
+                if (set)
+                {
+                    if (val == 1048)
+                    {
+                        if (InAlt) { AltSavedHidden = Hidden; _altSavedPos = _pos; }
+                        else { SavedHidden = Hidden; _savedPos = _pos; }
+                    }
+                    else if (val == 1049)
+                    {
+                        if (InAlt) { AltSavedHidden = Hidden; _altSavedPos = _pos; }
+                        else { SavedHidden = Hidden; _savedPos = _pos; }
+                        InAlt = true;
+                    }
+                    else if (val is 47 or 1047)
+                    {
+                        InAlt = true;
+                    }
+                }
+                else
+                {
+                    if (val == 1048)
+                    {
+                        Hidden = InAlt ? AltSavedHidden : SavedHidden;
+                        _pos = InAlt ? _altSavedPos : _savedPos;
+                    }
+                    else if (val == 1049)
+                    {
+                        InAlt = false;
+                        Hidden = SavedHidden;
+                        _pos = _savedPos;
+                    }
+                    else if (val is 47 or 1047)
+                    {
+                        InAlt = false;
+                    }
+                }
+            }
+        }
+
+        private void DispatchCsi(int cmd)
+        {
+            var count = _paramOverflow ? MaxCsiParams : _paramCount + 1;
+
+            if (!_hasCsiInter)
+            {
+                if (_csiPrefix == '\0')
+                {
+                    if (cmd == 'm') { DispatchSgr(count); return; }
+                    if (cmd == 's')
+                    {
+                        if (InAlt) { AltSavedHidden = Hidden; _altSavedPos = _pos; }
+                        else { SavedHidden = Hidden; _savedPos = _pos; }
+                        return;
+                    }
+                    if (cmd == 'u')
+                    {
+                        Hidden = InAlt ? AltSavedHidden : SavedHidden;
+                        _pos = InAlt ? _altSavedPos : _savedPos;
+                        return;
+                    }
+                    if (cmd is 'G' or '`')
+                    {
+                        var n = _params[0] >= 0 ? _params[0] : 1;
+                        _pos = Math.Min(Math.Max(MaxCursorCol, _lineLen), Math.Max(1, n) - 1);
+                        return;
+                    }
+                    if (cmd == 'D')
+                    {
+                        var n = _params[0] >= 0 ? _params[0] : 1;
+                        _pos = Math.Max(0, _pos - Math.Max(1, n));
+                        return;
+                    }
+                    if (cmd == 'C')
+                    {
+                        var n = _params[0] >= 0 ? _params[0] : 1;
+                        var target = Math.Min(MaxCursorCol, _pos + Math.Max(1, n));
+                        _pos = Math.Max(_pos, target);
+                        return;
+                    }
+                    if (cmd is 'H' or 'f')
+                    {
+                        var col = count >= 2 && _params[1] >= 0 ? _params[1] : 1;
+                        _pos = Math.Min(Math.Max(MaxCursorCol, _lineLen), Math.Max(1, col) - 1);
+                        return;
+                    }
+                    if (!InAlt)
+                    {
+                        if (cmd is '@' or 'a' or 'I' or 'Z' or 'b')
+                        {
+                            _untrustedPending = true;
+                            return;
+                        }
+                        if (cmd == 'h')
+                        {
+                            for (var k = 0; k < count; k++)
+                            {
+                                if (_params[k] == 4)
+                                {
+                                    _untrustedPending = true;
+                                    return;
+                                }
+                            }
+                            return;
+                        }
+                    }
+                }
+                else if (_csiPrefix == '?' && cmd is 'h' or 'l')
+                {
+                    DispatchDecPrivateModes(count, cmd == 'h');
+                    return;
+                }
+
+                if (InAlt) return;
+
+                if (cmd == 'K' && _csiPrefix is '\0' or '?')
+                {
+                    var p = _params[0] >= 0 ? _params[0] : 0;
+                    if (p == 0)
+                    {
+                        if (_pos < _lineLen) _lineLen = _pos;
+                        if (TrackingCurrentLine && _pos < _cur!.Count) _cur.RemoveRange(_pos, _cur.Count - _pos);
+                    }
+                    else if (p == 1)
+                    {
+                        if (TrackingCurrentLine)
+                        {
+                            var end = Math.Min(_pos + 1, _cur!.Count);
+                            var space = new System.Text.Rune(' ');
+                            for (var k = 0; k < end; k++) _cur[k] = space;
+                        }
+                    }
+                    else if (p == 2)
+                    {
+                        _lineLen = 0;
+                        if (TrackingCurrentLine)
+                        {
+                            _cur!.Clear();
+                            _curTruncated = false;
+                        }
+                    }
+                }
+                else if (cmd == 'J' && _csiPrefix is '\0' or '?')
+                {
+                    var p = _params[0] >= 0 ? _params[0] : 0;
+                    if (p == 0)
+                    {
+                        if (_pos < _lineLen) _lineLen = _pos;
+                        if (TrackingCurrentLine && _pos < _cur!.Count) _cur.RemoveRange(_pos, _cur.Count - _pos);
+                    }
+                    else if (p == 1)
+                    {
+                        if (TrackingCurrentLine)
+                        {
+                            ClearStoredLines();
+                            var end = Math.Min(_pos + 1, _cur!.Count);
+                            var space = new System.Text.Rune(' ');
+                            for (var k = 0; k < end; k++) _cur[k] = space;
+                        }
+                    }
+                    else if (p == 2)
+                    {
+                        ClearAllLines(resetPos: false);
+                    }
+                }
+                else if (_csiPrefix == '\0')
+                {
+                    if (cmd == 'P')
+                    {
+                        var n = _params[0] >= 0 ? _params[0] : 1;
+                        if (_pos < _lineLen) _lineLen = Math.Max(_pos, _lineLen - Math.Max(1, n));
+                        if (TrackingCurrentLine && _pos < _cur!.Count)
+                            _cur.RemoveRange(_pos, Math.Min(Math.Max(1, n), _cur.Count - _pos));
+                    }
+                    else if (cmd == 'X')
+                    {
+                        var n = _params[0] >= 0 ? _params[0] : 1;
+                        if (TrackingCurrentLine && _pos < _cur!.Count)
+                        {
+                            var end = Math.Min(_cur.Count, _pos + Math.Max(1, n));
+                            var space = new System.Text.Rune(' ');
+                            for (var k = _pos; k < end; k++) _cur[k] = space;
+                        }
+                    }
+                }
+            }
+            else if (_csiInterCount == 1 && _csiPrefix == '\0')
+            {
+                if (_csiInter == '!' && cmd == 'p')
+                {
+                    Hidden = false;
+                    if (InAlt) { AltSavedHidden = false; _altSavedPos = 0; }
+                    else { SavedHidden = false; _savedPos = 0; }
+                }
+                else if (!InAlt && _csiInter == '"' && cmd == 'q')
+                {
+                    _untrustedPending = true;
+                }
+                else if (!InAlt && _csiInter == ' ' && cmd is '@' or 'A')
+                {
+                    _untrustedPending = true;
+                }
+                else if (!InAlt && _csiInter == '\'' && cmd is '}' or '~')
+                {
+                    _untrustedPending = true;
+                }
+            }
+        }
+
+        public void Feed(ReadOnlySpan<char> span)
+        {
+            for (var i = 0; i < span.Length; i++)
+            {
+                var c = span[i];
+                if (c == '\uFEFF') continue;
+                if (_pendingHighSurrogate)
+                {
+                    _pendingHighSurrogate = false;
+                    if (char.IsLowSurrogate(c))
+                    {
+                        FeedCodePoint(char.ConvertToUtf32(_highSurrogate, c));
+                        continue;
+                    }
+                    FeedCodePoint(_highSurrogate);
+                }
+                if (char.IsHighSurrogate(c))
+                {
+                    _pendingHighSurrogate = true;
+                    _highSurrogate = c;
+                    continue;
+                }
+                FeedCodePoint(c);
+            }
+        }
+
+        private void FeedCodePoint(int cp)
+        {
+            // Global VT500 transitions (every state)
+            if (cp == 0x1B)
+            {
+                ResetSeq();
+                _state = VtState.Esc;
+                return;
+            }
+            if (cp is 0x18 or 0x1A)
+            {
+                ResetSeq();
+                _state = VtState.Ground;
+                return;
+            }
+            if (cp is >= 0x80 and <= 0x9F)
+            {
+                if (cp == 0x84) { NewLine(); _state = VtState.Ground; }
+                else if (cp == 0x85) { _pos = 0; NewLine(); _state = VtState.Ground; }
+                else if (cp == 0x90) { ResetSeq(); _state = VtState.DcsEntry; }
+                else if (cp == 0x9B) { ResetSeq(); _state = VtState.CsiEntry; }
+                else if (cp == 0x9D) { _state = VtState.Osc; }
+                else if (cp is 0x98 or 0x9E or 0x9F) { _state = VtState.SosPmApc; }
+                else { _state = VtState.Ground; }
+                return;
+            }
+            if (cp == 0x7F) return;
+
+            if (cp < 0x20)
+            {
+                if (_state == VtState.Osc)
+                {
+                    if (cp == 0x07) _state = VtState.Ground;
+                    return;
+                }
+                if (_state is VtState.DcsEntry or VtState.DcsParam or VtState.DcsInter or VtState.DcsIgnore or VtState.DcsPass or VtState.SosPmApc)
+                    return;
+                if (cp is '\b' or '\t' or '\n' or '\v' or '\f' or '\r')
+                    HandleMotionC0((char)cp);
+                return;
+            }
+
+            switch (_state)
+            {
+                case VtState.Ground:
+                    WriteRune(System.Text.Rune.TryCreate(cp, out var r) ? r : System.Text.Rune.ReplacementChar);
+                    return;
+
+                case VtState.Esc:
+                    if (cp is >= ' ' and <= '/')
+                    {
+                        _escInter = (char)cp;
+                        _hasEscInter = true;
+                        _state = VtState.EscInter;
+                    }
+                    else if (cp == '[') { ResetSeq(); _state = VtState.CsiEntry; }
+                    else if (cp == ']') { _state = VtState.Osc; }
+                    else if (cp == 'P') { ResetSeq(); _state = VtState.DcsEntry; }
+                    else if (cp is 'X' or '^' or '_') { _state = VtState.SosPmApc; }
+                    else if (cp == '7')
+                    {
+                        if (InAlt) { AltSavedHidden = Hidden; _altSavedPos = _pos; }
+                        else { SavedHidden = Hidden; _savedPos = _pos; }
+                        _state = VtState.Ground;
+                    }
+                    else if (cp == '8')
+                    {
+                        Hidden = InAlt ? AltSavedHidden : SavedHidden;
+                        _pos = InAlt ? _altSavedPos : _savedPos;
+                        _state = VtState.Ground;
+                    }
+                    else if (cp == 'c')
+                    {
+                        Hidden = false;
+                        SavedHidden = false;
+                        AltSavedHidden = false;
+                        InAlt = false;
+                        _savedPos = 0;
+                        _altSavedPos = 0;
+                        _untrustedPending = false;
+                        ClearAllLines(resetPos: true);
+                        _state = VtState.Ground;
+                    }
+                    else if (cp == 'D')
+                    {
+                        NewLine();
+                        _state = VtState.Ground;
+                    }
+                    else if (cp == 'E')
+                    {
+                        _pos = 0;
+                        NewLine();
+                        _state = VtState.Ground;
+                    }
+                    else if (cp is >= '0' and <= '~')
+                    {
+                        _state = VtState.Ground;
+                    }
+                    else if (cp >= 0xA0)
+                    {
+                        _state = VtState.Ground;
+                    }
+                    return;
+
+                case VtState.EscInter:
+                    if (cp is >= ' ' and <= '/') return;
+                    if (cp is >= '0' and <= '~')
+                    {
+                        if (!InAlt && _hasEscInter && _escInter == '#' && cp == '8')
+                            _untrustedPending = true;
+                        _state = VtState.Ground;
+                        return;
+                    }
+                    if (cp >= 0xA0) { _state = VtState.Ground; return; }
+                    return;
+
+                case VtState.CsiEntry:
+                    if (cp is >= '<' and <= '?')
+                    {
+                        _csiPrefix = (char)cp;
+                        _state = VtState.CsiParam;
+                    }
+                    else if (cp is >= '0' and <= '9' || cp is ';' or ':')
+                    {
+                        _state = VtState.CsiParam;
+                        PushCsiParamChar(cp);
+                    }
+                    else if (cp is >= ' ' and <= '/')
+                    {
+                        _csiInter = (char)cp;
+                        _hasCsiInter = true;
+                        _csiInterCount = 1;
+                        _state = VtState.CsiInter;
+                    }
+                    else if (cp is >= '@' and <= '~')
+                    {
+                        DispatchCsi(cp);
+                        _state = VtState.Ground;
+                    }
+                    else if (cp >= 0xA0)
+                    {
+                        _state = VtState.Ground;
+                    }
+                    return;
+
+                case VtState.CsiParam:
+                    if (cp is >= '0' and <= '9' || cp is ';' or ':')
+                    {
+                        PushCsiParamChar(cp);
+                    }
+                    else if (cp is >= '<' and <= '?')
+                    {
+                        _state = VtState.CsiIgnore;
+                    }
+                    else if (cp is >= ' ' and <= '/')
+                    {
+                        _csiInter = (char)cp;
+                        _hasCsiInter = true;
+                        _csiInterCount = 1;
+                        _state = VtState.CsiInter;
+                    }
+                    else if (cp is >= '@' and <= '~')
+                    {
+                        DispatchCsi(cp);
+                        _state = VtState.Ground;
+                    }
+                    else if (cp >= 0xA0)
+                    {
+                        _state = VtState.Ground;
+                    }
+                    return;
+
+                case VtState.CsiInter:
+                    if (cp is >= ' ' and <= '/')
+                    {
+                        _csiInterCount++;
+                    }
+                    else if (cp is >= '0' and <= '?')
+                    {
+                        _state = VtState.CsiIgnore;
+                    }
+                    else if (cp is >= '@' and <= '~')
+                    {
+                        DispatchCsi(cp);
+                        _state = VtState.Ground;
+                    }
+                    else if (cp >= 0xA0)
+                    {
+                        _state = VtState.Ground;
+                    }
+                    return;
+
+                case VtState.CsiIgnore:
+                    if (cp is >= '@' and <= '~') { _state = VtState.Ground; return; }
+                    return;
+
+                case VtState.Osc:
+                case VtState.DcsPass:
+                case VtState.DcsIgnore:
+                    return;
+
+                case VtState.SosPmApc:
+                    if (cp >= 0xA0) { _state = VtState.Ground; return; }
+                    return;
+
+                case VtState.DcsEntry:
+                    if (cp is >= ' ' and <= '/') { _state = VtState.DcsInter; return; }
+                    if (cp is >= '0' and <= '?') { _state = VtState.DcsParam; return; }
+                    if (cp is >= '@' and <= '~') { _state = VtState.DcsPass; return; }
+                    if (cp >= 0xA0) { _state = VtState.Ground; return; }
+                    return;
+
+                case VtState.DcsParam:
+                    if (cp is >= '0' and <= ';') return;
+                    if (cp is >= '<' and <= '?') { _state = VtState.DcsIgnore; return; }
+                    if (cp is >= ' ' and <= '/') { _state = VtState.DcsInter; return; }
+                    if (cp is >= '@' and <= '~') { _state = VtState.DcsPass; return; }
+                    if (cp >= 0xA0) { _state = VtState.Ground; return; }
+                    return;
+
+                case VtState.DcsInter:
+                    if (cp is >= ' ' and <= '/') return;
+                    if (cp is >= '0' and <= '?') { _state = VtState.DcsIgnore; return; }
+                    if (cp is >= '@' and <= '~') { _state = VtState.DcsPass; return; }
+                    if (cp >= 0xA0) { _state = VtState.Ground; return; }
+                    return;
+            }
+        }
+
+        private readonly string CurLineToString()
+        {
+            if (_curTruncated) return "\ufffd";
+            if (_cur == null || _cur.Count == 0) return string.Empty;
+            var sb = new System.Text.StringBuilder(_cur.Count);
+            Span<char> tmp = stackalloc char[2];
+            for (var i = 0; i < _cur.Count; i++)
+            {
+                var written = _cur[i].EncodeToUtf16(tmp);
+                sb.Append(tmp[..written]);
+            }
+            return sb.ToString();
+        }
+
+        public string GetResult()
+        {
+            if (!_trackLines) return string.Empty;
+            var curText = CurLineToString();
+            if (_lineCount == 0 || _lines == null) return curText;
+            var sb = new System.Text.StringBuilder(curText.Length + _lineCount * 32);
+            var cap = _lines.Length;
+            for (var i = 0; i < _lineCount; i++)
+            {
+                sb.Append(_lines[(_lineHead + i) % cap]);
+                sb.Append('\n');
+            }
+            sb.Append(curText);
+            return sb.ToString();
+        }
     }
 
     internal static string CollapseCarriageReturns(string line)
     {
-        if (line.IndexOfAny(['\r', '\b', '\x1b', '\u009b', '\u009d', '\u0090', '\u0098', '\u009e', '\u009f']) < 0) return line;
-        var buf = new System.Collections.Generic.List<System.Text.Rune>(line.Length);
-        var pos = 0;
-        var i = 0;
-        while (i < line.Length)
-        {
-            var ch = line[i];
-            if (ch == '\r')
-            {
-                pos = 0;
-                i++;
-                continue;
-            }
-            if (ch == '\b')
-            {
-                if (pos > 0) pos--;
-                i++;
-                continue;
-            }
-            if (ch == '\x1b' || ch == '\u009b' || ch == '\u009d' || ch is '\u0090' or '\u0098' or '\u009e' or '\u009f')
-            {
-                var isCsi = ch == '\u009b' || (ch == '\x1b' && i + 1 < line.Length && line[i + 1] == '[');
-                if (isCsi)
-                {
-                    var pStart = ch == '\u009b' ? i + 1 : i + 2;
-                    var j = pStart;
-                    while (j < line.Length && line[j] is >= '0' and <= '?') j++;
-                    var pEnd = j;
-                    while (j < line.Length && line[j] is >= ' ' and <= '/') j++;
-                    if (j < line.Length && line[j] is >= '@' and <= '~')
-                    {
-                        var cmd = line[j];
-                        if (pEnd == j)
-                        {
-                            if (cmd is 'K' or 'J')
-                            {
-                                var param = ParseCsiInt(line, pStart, pEnd, 0, 0);
-                                if (cmd == 'K')
-                                {
-                                    if (param == 0)
-                                    {
-                                        if (pos < buf.Count) buf.RemoveRange(pos, buf.Count - pos);
-                                    }
-                                    else if (param == 1)
-                                    {
-                                        var end = Math.Min(pos + 1, buf.Count);
-                                        var space = new System.Text.Rune(' ');
-                                        for (var k = 0; k < end; k++) buf[k] = space;
-                                    }
-                                    else if (param == 2)
-                                    {
-                                        buf.Clear();
-                                        pos = 0;
-                                    }
-                                }
-                                else // 'J'
-                                {
-                                    if (param == 0)
-                                    {
-                                        if (pos < buf.Count) buf.RemoveRange(pos, buf.Count - pos);
-                                    }
-                                    else if (param == 1)
-                                    {
-                                        var end = Math.Min(pos + 1, buf.Count);
-                                        var space = new System.Text.Rune(' ');
-                                        for (var k = 0; k < end; k++) buf[k] = space;
-                                    }
-                                    else if (param == 2)
-                                    {
-                                        buf.Clear();
-                                        pos = 0;
-                                    }
-                                }
-                            }
-                            else if (cmd is 'G' or '`')
-                            {
-                                var n = ParseCsiInt(line, pStart, pEnd, 0, 1);
-                                if (n >= 0) pos = Math.Min(MaxCursorCol, Math.Max(1, n) - 1);
-                            }
-                            else if (cmd == 'D')
-                            {
-                                var n = ParseCsiInt(line, pStart, pEnd, 0, 1);
-                                if (n >= 0) pos = Math.Max(0, pos - Math.Max(1, n));
-                            }
-                            else if (cmd == 'C')
-                            {
-                                var n = ParseCsiInt(line, pStart, pEnd, 0, 1);
-                                if (n >= 0) pos = Math.Min(MaxCursorCol, pos + Math.Max(1, n));
-                            }
-                            else if (cmd == 'P')
-                            {
-                                var n = ParseCsiInt(line, pStart, pEnd, 0, 1);
-                                if (n >= 0 && pos < buf.Count)
-                                    buf.RemoveRange(pos, Math.Min(Math.Max(1, n), buf.Count - pos));
-                            }
-                            else if (cmd == 'X')
-                            {
-                                var n = ParseCsiInt(line, pStart, pEnd, 0, 1);
-                                if (n >= 0 && pos < buf.Count)
-                                {
-                                    var end = Math.Min(buf.Count, pos + Math.Max(1, n));
-                                    var space = new System.Text.Rune(' ');
-                                    for (var k = pos; k < end; k++) buf[k] = space;
-                                }
-                            }
-                            else if (cmd is 'H' or 'f')
-                            {
-                                var col = ParseCsiInt(line, pStart, pEnd, 1, 1);
-                                if (col >= 0) pos = Math.Min(MaxCursorCol, Math.Max(1, col) - 1);
-                            }
-                        }
-                        i = j + 1;
-                        continue;
-                    }
-                }
-                else if (ch == '\u009d' || (ch == '\x1b' && i + 1 < line.Length && line[i + 1] == ']'))
-                {
-                    var j = ch == '\u009d' ? i + 1 : i + 2;
-                    while (j < line.Length)
-                    {
-                        if (line[j] == '\x07' || line[j] == '\u009c') { j++; break; }
-                        if (line[j] == '\x1b') { if (j + 1 < line.Length && line[j + 1] == '\\') j += 2; break; }
-                        j++;
-                    }
-                    i = j;
-                    continue;
-                }
-                else if (ch is '\u0090' or '\u0098' or '\u009e' or '\u009f' || (ch == '\x1b' && i + 1 < line.Length && line[i + 1] is 'P' or 'X' or '^' or '_'))
-                {
-                    var j = ch == '\x1b' ? i + 2 : i + 1;
-                    while (j < line.Length)
-                    {
-                        if (line[j] == '\u009c') { j++; break; }
-                        if (line[j] == '\x1b') { if (j + 1 < line.Length && line[j + 1] == '\\') j += 2; break; }
-                        j++;
-                    }
-                    i = j;
-                    continue;
-                }
-                else if (i + 1 < line.Length && (line[i + 1] == '(' || line[i + 1] == ')') && i + 2 < line.Length)
-                {
-                    i += 3;
-                    continue;
-                }
-                else if (i + 1 < line.Length && line[i + 1] is '=' or '>' or '7' or '8')
-                {
-                    i += 2;
-                    continue;
-                }
-                i++;
-                continue;
-            }
-            var status = System.Text.Rune.DecodeFromUtf16(line.AsSpan(i), out var rune, out var consumed);
-            if (status != System.Buffers.OperationStatus.Done)
-                rune = System.Text.Rune.ReplacementChar;
-            if (consumed <= 0) consumed = 1;
-            while (buf.Count < pos) buf.Add(new System.Text.Rune(' '));
-            if (pos < buf.Count) buf[pos] = rune;
-            else buf.Add(rune);
-            pos++;
-            i += consumed;
-        }
-        var sb = new System.Text.StringBuilder(line.Length);
-        foreach (var r in buf) sb.Append(r.ToString());
-        return sb.ToString();
+        var hidden = false;
+        var savedHidden = false;
+        return CollapseCarriageReturns(line, ref hidden, ref savedHidden);
+    }
+
+    internal static string CollapseCarriageReturns(string line, ref bool hidden)
+    {
+        var savedHidden = false;
+        return CollapseCarriageReturns(line, ref hidden, ref savedHidden);
+    }
+
+    internal static string CollapseCarriageReturns(string line, ref bool hidden, ref bool savedHidden)
+    {
+        var altSavedHidden = false;
+        var inAlt = false;
+        return CollapseCarriageReturns(line, ref hidden, ref savedHidden, ref altSavedHidden, ref inAlt);
+    }
+
+    internal static string CollapseCarriageReturns(string line, ref bool hidden, ref bool savedHidden, ref bool altSavedHidden, ref bool inAlt)
+    {
+        if (string.IsNullOrEmpty(line)) return line;
+        var scanner = new VtScanner(trackLines: true, maxLines: 500, hidden, savedHidden, altSavedHidden, inAlt);
+        scanner.Feed(line.AsSpan());
+        hidden = scanner.Hidden;
+        savedHidden = scanner.SavedHidden;
+        altSavedHidden = scanner.AltSavedHidden;
+        inAlt = scanner.InAlt;
+        return scanner.GetResult();
     }
 
     /// <summary>
@@ -1345,121 +1946,43 @@ public sealed class XtermView : UserControl
         return string.Join("\n", all[Math.Max(0, all.Length - lines)..]).TrimEnd();
     }
 
-    private static char CharAt(System.Text.StringBuilder pending, System.Text.StringBuilder outBuf, int index) =>
-        index < pending.Length ? pending[index] : outBuf[index - pending.Length];
-
     /// <summary>
     /// 화면 준비 전 대기 버퍼(pending + outBuf)에서 마지막 대체 화면(alternate screen) 전환 시퀀스가
     /// 활성화(h)로 끝나는지 확인한다 (?1049h/l, ?1047h/l, ?47h/l 및 복합 DECSET ?1;1049h 등).
     /// </summary>
     internal static bool IsPendingAlternateScreen(System.Text.StringBuilder pending, System.Text.StringBuilder outBuf)
     {
-        var total = pending.Length + outBuf.Length;
-        if (total < 5) return false;
-        for (var i = total - 1; i >= 0; i--)
-        {
-            var last = CharAt(pending, outBuf, i);
-            if (last != 'h' && last != 'l') continue;
-            var j = i - 1;
-            while (j >= 0)
-            {
-                var ch = CharAt(pending, outBuf, j);
-                if ((ch >= '0' && ch <= '9') || ch == ';' || ch == ':') j--;
-                else break;
-            }
-            if (j >= 1 && CharAt(pending, outBuf, j) == '?')
-            {
-                var prev = CharAt(pending, outBuf, j - 1);
-                var isCsi = prev == '\u009b' || (prev == '[' && j >= 2 && CharAt(pending, outBuf, j - 2) == '\x1b');
-                if (isCsi)
-                {
-                    var val = 0;
-                    var inSub = false;
-                    for (var k = j + 1; k < i; k++)
-                    {
-                        var d = CharAt(pending, outBuf, k);
-                        if (d == ';')
-                        {
-                            if (val is 47 or 1047 or 1049) return last == 'h';
-                            val = 0;
-                            inSub = false;
-                        }
-                        else if (d == ':')
-                        {
-                            inSub = true;
-                        }
-                        else if (!inSub)
-                        {
-                            val = val > 10000 ? 10001 : val * 10 + (d - '0');
-                        }
-                    }
-                    if (val is 47 or 1047 or 1049) return last == 'h';
-                }
-            }
-            i = j + 1;
-        }
-        return false;
+        if (pending.Length + outBuf.Length == 0) return false;
+        var scanner = new VtScanner(trackLines: false);
+        foreach (var chunk in pending.GetChunks())
+            scanner.Feed(chunk.Span);
+        foreach (var chunk in outBuf.GetChunks())
+            scanner.Feed(chunk.Span);
+        return scanner.InAlt;
     }
 
     /// <summary>
     /// 프롬프트 감지용 대기 버퍼 읽기: 대체 화면이 켜져 있으면 빈 문자열,
-    /// 그렇지 않으면 마지막 N 줄을 ANSI 제거 후 "\n" 으로 이어 돌려준다 (끝의 빈 커서 줄 "\n" 을 지우지 않는다).
+    /// 그렇지 않으면 마지막 N 줄을 VT500 상태 기계로 해석해 "\n" 으로 이어 돌려준다 (끝의 빈 커서 줄 "\n" 을 지우지 않는다).
     /// </summary>
     internal static string ReadPendingPromptLines(System.Text.StringBuilder pending, System.Text.StringBuilder outBuf, int lines)
     {
         lines = Math.Clamp(lines, 1, 500);
-        var pLen = pending.Length;
-        var oLen = outBuf.Length;
-        var total = pLen + oLen;
-        if (total == 0) return "";
-        if (IsPendingAlternateScreen(pending, outBuf)) return "";
-
-        var newlines = 0;
-        var lineStart = 0;
-        for (var i = oLen - 1; i >= 0; i--)
-        {
-            if (outBuf[i] == '\n' && ++newlines > lines)
-            {
-                lineStart = pLen + i + 1;
-                break;
-            }
-        }
-        if (newlines <= lines)
-        {
-            for (var i = pLen - 1; i >= 0; i--)
-            {
-                if (pending[i] == '\n' && ++newlines > lines)
-                {
-                    lineStart = i + 1;
-                    break;
-                }
-            }
-        }
-
-        var extractStart = Math.Max(0, lineStart - 256);
-        string slice;
-        if (extractStart < pLen && oLen > 0)
-        {
-            var tail = new System.Text.StringBuilder(total - extractStart);
-            tail.Append(pending, extractStart, pLen - extractStart);
-            tail.Append(outBuf);
-            slice = tail.ToString();
-        }
-        else if (extractStart < pLen)
-        {
-            slice = pending.ToString(extractStart, pLen - extractStart);
-        }
-        else
-        {
-            slice = outBuf.ToString(extractStart - pLen, total - extractStart);
-        }
-
-        slice = ControlStringStripRegex.Replace(slice, "");
-        var all = slice.Replace("\r\n", "\n").Split('\n');
-        var tailLines = all[Math.Max(0, all.Length - lines)..];
-        for (var i = 0; i < tailLines.Length; i++)
-            tailLines[i] = AnsiStripKeepCrRegex.Replace(CollapseCarriageReturns(tailLines[i]), "");
-        return string.Join("\n", tailLines);
+        if (pending.Length + outBuf.Length == 0) return "";
+        var pre = new VtScanner(trackLines: false, maxLines: 0);
+        foreach (var chunk in pending.GetChunks())
+            pre.Feed(chunk.Span);
+        foreach (var chunk in outBuf.GetChunks())
+            pre.Feed(chunk.Span);
+        if (pre.InAlt || pre.UntrustedPending) return "";
+        var startTrackNewline = Math.Max(0, pre.NewlineCount - (lines - 1));
+        var scanner = new VtScanner(trackLines: true, maxLines: lines, startTrackNewline: startTrackNewline);
+        foreach (var chunk in pending.GetChunks())
+            scanner.Feed(chunk.Span);
+        foreach (var chunk in outBuf.GetChunks())
+            scanner.Feed(chunk.Span);
+        if (scanner.InAlt || scanner.UntrustedPending) return "";
+        return scanner.GetResult();
     }
 
     /// <summary>

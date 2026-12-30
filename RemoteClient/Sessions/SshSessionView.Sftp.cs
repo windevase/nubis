@@ -67,6 +67,9 @@ public sealed partial class SshSessionView
         if (_sftp is not { IsOpen: true }) return _promptCwd;   // 홈 폴더를 아직 모름
         var screen = await _term.ReadPromptScreenAsync(8);
         if (!TerminalCwd.CursorLineHasText(screen)) return _promptCwd;
+        if (TerminalCwd.PromptHost(screen) is not { } ph) return _promptCwd;
+        if (string.IsNullOrEmpty(_loginPromptHost) || !string.Equals(ph, _loginPromptHost, StringComparison.OrdinalIgnoreCase))
+            return null;
         return TerminalCwd.Resolve(screen, _sftp.Home, _promptCwd ?? _sftp.Home) ?? _promptCwd;
     }
 
@@ -88,13 +91,13 @@ public sealed partial class SshSessionView
         !string.IsNullOrEmpty(authUser) && TerminalCwd.CursorLineHasText(screen) && TerminalCwd.PromptUser(screen) == authUser
             ? TerminalCwd.PromptHost(screen) : null;
 
-    internal static string? ResolvePromptFollowUser(string screen, string? authUser, ref string? loginPromptHost, bool osc7ForeignHost)
+    internal static string? ResolvePromptFollowUser(string screen, string? authUser, ref string? loginPromptHost, bool osc7ForeignHost, bool allowCaptureLoginHost = false)
     {
-        if (osc7ForeignHost || authUser == null || TerminalCwd.PromptUser(screen) is not { } user) return null;
+        if (osc7ForeignHost || authUser == null || !TerminalCwd.CursorLineHasText(screen) || TerminalCwd.PromptUser(screen) is not { } user) return null;
         // 로그인한 서버의 프롬프트일 때만 — 터미널에서 ssh 로 다른 서버에, docker exec 로 컨테이너에 들어간 프롬프트(root@abc123)를
         // 이 서버의 사용자 전환으로 보고 sudo -u 를 시도하지 않게. 로그인 직후 프롬프트의 호스트를 아직 모르면 따라가지 않는다
         var host = TerminalCwd.PromptHost(screen);
-        if (loginPromptHost == null && MatchingLoginPromptHost(screen, authUser) is { } matched) loginPromptHost = matched;
+        if (allowCaptureLoginHost && loginPromptHost == null && MatchingLoginPromptHost(screen, authUser) is { } matched) loginPromptHost = matched;
         if (loginPromptHost == null || !string.Equals(host, loginPromptHost, StringComparison.OrdinalIgnoreCase)) return null;
         return user;
     }
@@ -103,7 +106,7 @@ public sealed partial class SshSessionView
     {
         if (_osc7ForeignHost || _sftp == null || _authUser == null) return false;
         var hadLoginHost = _loginPromptHost != null;
-        var resolved = ResolvePromptFollowUser(screen, _authUser, ref _loginPromptHost, _osc7ForeignHost);
+        var resolved = ResolvePromptFollowUser(screen, _authUser, ref _loginPromptHost, _osc7ForeignHost, allowCaptureLoginHost: _loginPromptCaptureOpen);
         if (!hadLoginHost && _loginPromptHost != null) RevalidateOsc7AgainstLoginPrompt();
         if (_osc7ForeignHost || resolved is not { } user) return false;
         var want = user == _authUser ? null : user;
@@ -123,22 +126,31 @@ public sealed partial class SshSessionView
 
     /// <summary>로그인 직후 첫 프롬프트의 호스트 이름 (사용자 전환을 이 서버 안에서만 따라가기 위해). 다시 연결하면 새로 읽는다</summary>
     private string? _loginPromptHost;
+    /// <summary>첫 셸 입력 전·캡처 창 동안에만 _loginPromptHost 를 확정할 수 있다 (중첩 SSH/컨테이너 프롬프트의 늦은 고정 방지)</summary>
+    private volatile bool _loginPromptCaptureOpen;
 
     /// <summary>연결 직후 첫 프롬프트가 그려지길 기다려 그 호스트 이름을 기억한다 (최대 약 15초)</summary>
     private async Task CaptureLoginPromptHostAsync(int gen)
     {
-        for (var i = 0; i < 30 && _loginPromptHost == null; i++)
+        try
         {
-            await Task.Delay(500);
-            if (_closed || gen != _gen || _status != SessionStatus.Connected) return;
-            string screen;
-            try { screen = await _term.ReadPromptScreenAsync(4); }
-            catch { return; }
-            if (_loginPromptHost == null && MatchingLoginPromptHost(screen, _authUser) is { } host)
+            for (var i = 0; i < 39 && _loginPromptCaptureOpen && _loginPromptHost == null; i++)
             {
-                _loginPromptHost = host;
-                RevalidateOsc7AgainstLoginPrompt();
+                await Task.Delay(i < 10 ? 50 : 500);
+                if (_closed || gen != _gen || _status != SessionStatus.Connected || !_loginPromptCaptureOpen) return;
+                string screen;
+                try { screen = await _term.ReadPromptScreenAsync(4); }
+                catch { return; }
+                if (_loginPromptCaptureOpen && _loginPromptHost == null && MatchingLoginPromptHost(screen, _authUser) is { } host)
+                {
+                    _loginPromptHost = host;
+                    RevalidateOsc7AgainstLoginPrompt();
+                }
             }
+        }
+        finally
+        {
+            if (gen == _gen) _loginPromptCaptureOpen = false;
         }
     }
 
@@ -190,6 +202,7 @@ public sealed partial class SshSessionView
     /// </summary>
     private void OnPromptScreen(string screen)
     {
+        if (_status != SessionStatus.Connected) return;
         if (_osc7ForeignHost || !_watchingPrompt || _sftp == null) return;
         if (_switchingUser)
         {
@@ -202,6 +215,9 @@ public sealed partial class SshSessionView
         // 커서가 빈 줄(명령 출력 뒤)이면 아직 새 프롬프트가 아니다 — 출력에 섞인 "root@db:~#" 를 사용자 전환·폴더 이동으로 오해하지 않게
         if (!TerminalCwd.CursorLineHasText(screen)) return;
         if (FollowPromptUser(screen)) return;
+        if (string.IsNullOrEmpty(_loginPromptHost) || TerminalCwd.PromptHost(screen) is not { } ph
+            || !string.Equals(ph, _loginPromptHost, StringComparison.OrdinalIgnoreCase))
+            return;
         if (_lastCwd != null) return;   // 셸이 OSC 7 로 폴더를 알려줌 — 프롬프트로 계산하지 않는다
         if (TerminalCwd.Resolve(screen, _sftp.Home, _promptCwd ?? _sftp.Home) is not { } cwd) return;   // 아직 명령 실행 중
         if (cwd == _promptCwd) return;   // 폴더 그대로 (패널에서 직접 옮겨 둔 위치는 건드리지 않음)

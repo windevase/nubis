@@ -93,7 +93,7 @@ public partial class SftpPanel
         try
         {
             var (client, home, password) = await Task.Run(() =>
-                SudoSftp.Open(shell, user, loginPassword, cachedPassword, reason => Dispatcher.Invoke(() => AskSudoPassword(auth, user, reason))));
+                SudoSftp.Open(shell, user, loginPassword, cachedPassword, reason => PromptOnUiIfActive(gen, () => AskSudoPassword(auth, user, reason))));
             if (_closed || gen != System.Threading.Volatile.Read(ref _sessionGen))
             {
                 DisposeLater(client);

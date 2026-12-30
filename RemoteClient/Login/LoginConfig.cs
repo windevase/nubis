@@ -70,6 +70,13 @@ public sealed class LoginConfig
         text.Split(new[] { ',', ';', '\n', '\r', ' ' }, StringSplitOptions.RemoveEmptyEntries)
             .Select(s => s.Trim()).Where(s => s.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
 
+    internal static string CanonicalMicrosoftTenant(string? tenant)
+    {
+        var t = (tenant ?? "").Trim();
+        if (t.Length == 0) return "organizations";
+        return Guid.TryParse(t, out var g) ? g.ToString("D") : t;
+    }
+
     internal static bool IsMicrosoftMultiTenant(string? tenant)
     {
         var t = (tenant ?? "").Trim();
@@ -244,9 +251,9 @@ public sealed class LoginState
         };
     }
 
-    /// <summary>기록·비교에 쓰는 테넌트 값: Microsoft 만 (앞뒤 공백 제거), 다른 제공자는 빈 값</summary>
+    /// <summary>기록·비교에 쓰는 테넌트 값: Microsoft 만 (정규화된 테넌트 값), 다른 제공자는 빈 값</summary>
     private static string TenantOf(LoginConfig cfg) =>
-        cfg.Provider == LoginProviderKind.Microsoft ? (cfg.Tenant ?? "").Trim() : "";
+        cfg.Provider == LoginProviderKind.Microsoft ? LoginConfig.CanonicalMicrosoftTenant(cfg.Tenant) : "";
 
     public static void Clear()
     {
@@ -288,7 +295,7 @@ public sealed class LoginState
     public bool Within(LoginConfig cfg, TimeSpan span, DateTime nowUtc) =>
         span > TimeSpan.Zero && Provider == cfg.Provider && string.Equals(ClientId.Trim(), cfg.ClientId.Trim(), StringComparison.Ordinal) && Account.Length > 0 &&
         (cfg.Provider != LoginProviderKind.Microsoft ||
-         (TenantOf(cfg).Length > 0 && string.Equals((Tenant ?? "").Trim(), TenantOf(cfg), StringComparison.OrdinalIgnoreCase))) &&
+         (!string.IsNullOrWhiteSpace(Tenant) && string.Equals(LoginConfig.CanonicalMicrosoftTenant(Tenant), TenantOf(cfg), StringComparison.OrdinalIgnoreCase))) &&
         LastSuccessUtc <= nowUtc && nowUtc - LastSuccessUtc <= span;
 
     /// <summary>

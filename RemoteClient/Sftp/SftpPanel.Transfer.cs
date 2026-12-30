@@ -166,7 +166,8 @@ public partial class SftpPanel
                     {
                         continue;
                     }
-                    c.CreateDirectory(d);
+                    if (SftpRaw.MkDirSupported && d.StartsWith('/')) SftpRaw.CreateDirectory(c, d);
+                    else c.CreateDirectory(d);
                     names?.Created(d);
                 }
             }, ct);
@@ -440,7 +441,7 @@ public partial class SftpPanel
                         try { known[f] = c.GetAttributes(f); } catch { }
                     });
                 foreach (var (i, local) in plan)
-                    Plan(c, i.FullName, i.IsDir, local, files, dirs, skipped, ct, known.GetValueOrDefault(i.FullName));
+                    Plan(c, i.FullName, i.IsDir, local, files, dirs, skipped, ct, known.GetValueOrDefault(i.FullName), allowRootSymlink: i.IsLink);
 
                 // 원격 이름에서 만든 경로가 선택한 폴더 밖으로 나가지 않는지 확인
                 var root = Path.GetFullPath(localDir).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;

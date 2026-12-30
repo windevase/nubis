@@ -162,6 +162,8 @@ public sealed class RdpAxHost : AxHost
         try { ocx.UserName = ""; } catch (Exception ex) { first ??= ex; }
         try { ocx.Domain = ""; } catch (Exception ex) { first ??= ex; }
         try { ocx.AdvancedSettings9.ClearTextPassword = ""; } catch (Exception ex) { first ??= ex; }
+        try { ocx.AdvancedSettings9.RedirectClipboard = false; } catch (Exception ex) { first ??= ex; }
+        try { ocx.AdvancedSettings9.EnableAutoReconnect = false; } catch (Exception ex) { first ??= ex; }
         try { NonScriptable?.ResetPassword(); } catch (Exception ex) { first ??= ex; }
         if (first != null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(first).Throw();
     }
@@ -310,8 +312,42 @@ public sealed class RdpAxHost : AxHost
         private readonly RdpAxHost _owner;
         public EventSink(RdpAxHost owner) => _owner = owner;
         public void OnConnecting() { if (_owner._sessionActive) _owner.Connecting?.Invoke(); }
-        public void OnConnected() { if (_owner._sessionActive) _owner.Connected?.Invoke(); }
-        public void OnLoginComplete() { if (_owner._sessionActive) _owner.LoginComplete?.Invoke(); }
+        public void OnConnected()
+        {
+            if (!_owner._sessionActive)
+            {
+                try
+                {
+                    if (_owner.GetOcx() is { } ocx && (int)((dynamic)ocx).Connected != 0)
+                    {
+                        _owner._staleDisconnectPending = true;
+                        _owner._releasedAt = DateTime.UtcNow;
+                        ((dynamic)ocx).Disconnect();
+                    }
+                }
+                catch { _owner.Faulted = true; }
+                return;
+            }
+            _owner.Connected?.Invoke();
+        }
+        public void OnLoginComplete()
+        {
+            if (!_owner._sessionActive)
+            {
+                try
+                {
+                    if (_owner.GetOcx() is { } ocx && (int)((dynamic)ocx).Connected != 0)
+                    {
+                        _owner._staleDisconnectPending = true;
+                        _owner._releasedAt = DateTime.UtcNow;
+                        ((dynamic)ocx).Disconnect();
+                    }
+                }
+                catch { _owner.Faulted = true; }
+                return;
+            }
+            _owner.LoginComplete?.Invoke();
+        }
         public void OnDisconnected(int discReason)
         {
             if (!_owner._sessionActive)
@@ -326,12 +362,31 @@ public sealed class RdpAxHost : AxHost
         }
         public void OnAutoReconnecting(int disconnectReason, int attemptCount, out int pArcContinueStatus)
         {
+            if (!_owner._sessionActive)
+            {
+                pArcContinueStatus = 1;   // autoReconnectContinueStop — 반납된 컨트롤은 자동 재연결하지 않는다
+                return;
+            }
             pArcContinueStatus = 0;   // autoReconnectContinueAutomatic — 컨트롤이 알아서 계속 시도 (기존 동작 그대로)
-            if (_owner._sessionActive) _owner.AutoReconnecting?.Invoke(disconnectReason, attemptCount);
+            _owner.AutoReconnecting?.Invoke(disconnectReason, attemptCount);
         }
         public void OnAutoReconnected()
         {
-            if (_owner._sessionActive) _owner.AutoReconnected?.Invoke();
+            if (!_owner._sessionActive)
+            {
+                try
+                {
+                    if (_owner.GetOcx() is { } ocx && (int)((dynamic)ocx).Connected != 0)
+                    {
+                        _owner._staleDisconnectPending = true;
+                        _owner._releasedAt = DateTime.UtcNow;
+                        ((dynamic)ocx).Disconnect();
+                    }
+                }
+                catch { _owner.Faulted = true; }
+                return;
+            }
+            _owner.AutoReconnected?.Invoke();
         }
         public void OnFatalError(int errorCode)
         {

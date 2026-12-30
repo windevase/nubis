@@ -12,11 +12,13 @@
             MouseLeftButtonDown="OnDrag">
         <Grid>
             <Grid.RowDefinitions>
+                <RowDefinition Height="*"/>
                 <RowDefinition Height="Auto"/>
                 <RowDefinition Height="Auto"/>
             </Grid.RowDefinitions>
 
-            <StackPanel Margin="{StaticResource PadDialog}">
+            <ScrollViewer Grid.Row="0" VerticalScrollBarVisibility="Auto" Focusable="False">
+                <StackPanel Margin="{StaticResource PadDialog}">
                 <!-- 제목 줄: 경고 타일 + 제목, 그 아래 도구 이름 배지 · 대기 건수 알약 -->
                 <Grid>
                     <Grid.ColumnDefinitions>
@@ -71,23 +73,25 @@
                          FontFamily="{StaticResource MonoFont}" FontSize="12.5" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto"
                          VerticalContentAlignment="Top" AcceptsReturn="True"/>
 
-                <!-- 경고 띠 (위험 명령 · 보이지 않는 제어 문자) -->
-                <Border x:Name="WarnBox" Background="{StaticResource DangerSubtle}" CornerRadius="{StaticResource RadiusLg}" Padding="12,10"
-                        Margin="0,12,0,0" Visibility="Collapsed">
-                    <Grid>
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="Auto"/>
-                            <ColumnDefinition Width="*"/>
-                        </Grid.ColumnDefinitions>
-                        <TextBlock Text="&#xEA39;" FontFamily="{StaticResource IconFont}" FontSize="14" Foreground="{StaticResource Danger}"
-                                   VerticalAlignment="Top" Margin="0,2,10,0"/>
-                        <TextBlock x:Name="WarnText" Grid.Column="1" Foreground="{StaticResource DangerHover}" TextWrapping="Wrap" LineHeight="19"/>
-                    </Grid>
-                </Border>
-            </StackPanel>
+                </StackPanel>
+            </ScrollViewer>
+
+            <!-- 경고 띠 (위험 명령 · 보이지 않는 제어 문자) — 스크롤 영역 밖에 고정해 항상 보이게 -->
+            <Border x:Name="WarnBox" Grid.Row="1" Background="{StaticResource DangerSubtle}" CornerRadius="{StaticResource RadiusLg}" Padding="12,10"
+                    Margin="24,0,24,16" Visibility="Collapsed">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Text="&#xEA39;" FontFamily="{StaticResource IconFont}" FontSize="14" Foreground="{StaticResource Danger}"
+                               VerticalAlignment="Top" Margin="0,2,10,0"/>
+                    <TextBlock x:Name="WarnText" Grid.Column="1" Foreground="{StaticResource DangerHover}" TextWrapping="Wrap" LineHeight="19"/>
+                </Grid>
+            </Border>
 
             <!-- 버튼 띠: 거부(Esc) = 보조, 실행 = 주 동작 (창이 뜨거나 활성화될 때마다 1.5초 잠김) -->
-            <Border Grid.Row="1" Background="{StaticResource Layer2Bg}" BorderBrush="{StaticResource StrokeSubtle}" BorderThickness="0,1,0,0"
+            <Border Grid.Row="2" Background="{StaticResource Layer2Bg}" BorderBrush="{StaticResource StrokeSubtle}" BorderThickness="0,1,0,0"
                     CornerRadius="0,0,11,11" Padding="24,14,24,14">
                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
                     <Button Content="{l:Tr '거부'}" Style="{StaticResource GhostButton}" Margin="0,0,8,0" IsCancel="True" MinWidth="100"/>

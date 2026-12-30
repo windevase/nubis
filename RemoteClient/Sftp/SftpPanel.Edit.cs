@@ -168,11 +168,22 @@ public partial class SftpPanel
         return EditConflictKind.None;
     }
 
+    internal static bool HasEditPrivilegeChanged(string? openedAuthUser, string? openedRunAs, string? currentAuthUser, string? currentRunAs) =>
+        !string.Equals(openedAuthUser ?? "", currentAuthUser ?? "", StringComparison.Ordinal) ||
+        !string.Equals(openedRunAs, currentRunAs, StringComparison.Ordinal);
+
+    internal static string FormatEditIdentity(string? authUser, string? runAs) =>
+        !string.IsNullOrEmpty(runAs)
+            ? (string.IsNullOrEmpty(authUser) ? runAs : $"{runAs} (sudo from {authUser})")
+            : (string.IsNullOrEmpty(authUser) ? "?" : authUser);
+
     private sealed class EditSession : IDisposable
     {
         public required string Remote { get; init; }
         public required string Local { get; init; }
         public bool OpenedAsLink { get; set; }
+        public string? OpenedAuthUser { get; set; }
+        public string? OpenedRunAs { get; set; }
         public string? ExpectedCanon { get; set; }
         public string? ExpectedParentCanon { get; set; }
         public DateTime RemoteMtime { get; set; }
@@ -288,11 +299,13 @@ public partial class SftpPanel
             return;
         }
         var capturedGen = Volatile.Read(ref _sessionGen);
+        var capturedAuthUser = _getAuth()?.User;
         var capturedRunAs = _runAs;
         if (item.Size > EditConfirmBytes &&
             Dialog.Show(Window.GetWindow(this)!, L.F("{0} 파일입니다. 받아서 편집할까요?", HumanSize(item.Size)), L.T("편집"),
                 MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
-        if (!CanExecuteConfirmedAction(_closed, capturedGen, Volatile.Read(ref _sessionGen), capturedRunAs, _runAs))
+        if (!CanExecuteConfirmedAction(_closed, capturedGen, Volatile.Read(ref _sessionGen), capturedRunAs, _runAs) ||
+            !string.Equals(capturedAuthUser ?? "", _getAuth()?.User ?? "", StringComparison.Ordinal))
         {
             if (!_closed) ShowStatus(L.T("세션이나 권한이 바뀌어 편집 열기를 중단했습니다."), kind: ToastKind.Warning);
             return;
@@ -306,12 +319,14 @@ public partial class SftpPanel
         try
         {
             var c = await ClientAsync();
-            if (!CanExecuteConfirmedAction(_closed, capturedGen, Volatile.Read(ref _sessionGen), capturedRunAs, _runAs))
+            if (!CanExecuteConfirmedAction(_closed, capturedGen, Volatile.Read(ref _sessionGen), capturedRunAs, _runAs) ||
+                !string.Equals(capturedAuthUser ?? "", _getAuth()?.User ?? "", StringComparison.Ordinal))
             {
                 EndTransfer(_closed ? null : L.T("세션이나 권한이 바뀌어 편집 열기를 중단했습니다."), ToastKind.Warning);
                 return;
             }
             var innerGen = Volatile.Read(ref _sessionGen);
+            var innerAuthUser = _getAuth()?.User;
             var innerRunAs = _runAs;
             // 충돌 확인 기준(시각·크기)은 받기 "전"에 잡는다 — 받는 동안 서버 파일이 바뀌면 첫 저장 때 충돌로 묻게
             // (받은 뒤에 잡으면 받은 내용보다 새 서버 파일을 기준으로 삼아, 그 변경을 말없이 덮어쓴다)
@@ -334,7 +349,9 @@ public partial class SftpPanel
                         MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes;
                 });
                 if (!ok || _closed) throw new OperationCanceledException();
-                if (!CanExecuteConfirmedAction(_closed, innerGen, Volatile.Read(ref _sessionGen), innerRunAs, _runAs) || !ReferenceEquals(_client, c))
+                if (!CanExecuteConfirmedAction(_closed, innerGen, Volatile.Read(ref _sessionGen), innerRunAs, _runAs) ||
+                    !string.Equals(innerAuthUser ?? "", _getAuth()?.User ?? "", StringComparison.Ordinal) ||
+                    !ReferenceEquals(_client, c))
                     throw new IOException(L.T("세션이나 권한이 바뀌어 편집 열기를 중단했습니다."));
                 openedAsLink = await Task.Run(() => SftpRaw.LStatSupported && item.FullName.StartsWith('/') ? TryLStatAttributes(c, item.FullName)?.IsSymbolicLink == true : item.IsLink, ct);
                 if (openedAsLink != initialOpenedAsLink)
@@ -379,11 +396,14 @@ public partial class SftpPanel
             File.Move(part, local);
             MarkFromInternet(local);
 
+            var clientIdentity = GetClientIdentity(c);
             var s = new EditSession
             {
                 Remote = item.FullName,
                 Local = local,
                 OpenedAsLink = openedAsLink,
+                OpenedAuthUser = clientIdentity?.AuthUser ?? capturedAuthUser,
+                OpenedRunAs = clientIdentity != null ? clientIdentity.RunAs : capturedRunAs,
                 ExpectedCanon = expectedCanon,
                 ExpectedParentCanon = expectedParentCanon,
                 RemoteMtime = attr.LastWriteTimeUtc,
@@ -487,11 +507,13 @@ public partial class SftpPanel
 
             // 1) 충돌 확인 — 연결 잠금은 서버에 묻는 동안만 잡는다 (확인 창을 띄운 채로 잡고 있지 않게)
             var capturedGen = 0;
+            string? capturedAuthUser = null;
             string? capturedRunAs = null;
             SftpClient? capturedClient = null;
             var (nowIsLink, attr, actualCanon, actualParentCanon) = await WithClientLockAsync(c =>
             {
                 capturedGen = Volatile.Read(ref _sessionGen);
+                capturedAuthUser = _getAuth()?.User;
                 capturedRunAs = _runAs;
                 capturedClient = c;
                 return Task.Run(() =>
@@ -535,6 +557,27 @@ public partial class SftpPanel
                 throw new IOException(L.F("편집 대상의 실제 경로가 바뀌어 중단했습니다: {0}", s.Remote));
             if (conflict == EditConflictKind.BrokenSymlink)
                 throw new IOException(L.F("업로드 대상이 끊긴 심볼릭 링크라 중단했습니다: {0}", s.Remote));
+            var privilegeChanged = HasEditPrivilegeChanged(s.OpenedAuthUser, s.OpenedRunAs, capturedAuthUser, capturedRunAs);
+            if (privilegeChanged)
+            {
+                var openedId = FormatEditIdentity(s.OpenedAuthUser, s.OpenedRunAs);
+                var currentId = FormatEditIdentity(capturedAuthUser, capturedRunAs);
+                var msg = L.F("편집을 열었을 때({0})와 현재 SFTP 권한({1})이 달라졌습니다.\n\n{2}\n\n현재 권한({1})으로 서버에 올릴까요? (아니요를 누르면 로컬 편집본은 그대로 두고 올리지 않습니다)",
+                    openedId, currentId, s.Remote);
+                var answer = Dialog.Show(Window.GetWindow(this)!, msg, L.T("편집 권한 변경"), MessageBoxButton.YesNo, MessageBoxImage.Warning);
+                if (s.Disposed || _closed) return;
+                if (!CanExecuteConfirmedAction(_closed, capturedGen, Volatile.Read(ref _sessionGen), capturedRunAs, _runAs) ||
+                    !string.Equals(_getAuth()?.User ?? "", capturedAuthUser ?? "", StringComparison.Ordinal))
+                {
+                    ShowStatus(L.T("세션이나 권한이 바뀌어 업로드를 중단했습니다."), keepIfBusy: true, kind: ToastKind.Warning);
+                    return;
+                }
+                if (answer != MessageBoxResult.Yes)
+                {
+                    ShowStatus(L.F("올리지 않음: {0} (권한이 바뀌어 로컬 편집본을 그대로 둠)", name), keepIfBusy: true, kind: ToastKind.Warning);
+                    return;
+                }
+            }
             if (conflict == EditConflictKind.RemoteMissing)
             {
                 var msg = s.OpenedAsLink
@@ -542,7 +585,8 @@ public partial class SftpPanel
                     : L.F("편집을 시작한 뒤 서버의 파일이 사라졌습니다.\n\n{0}\n\n다시 올릴까요? (아니요를 누르면 이번 저장은 올리지 않습니다)", s.Remote);
                 var answer = Dialog.Show(Window.GetWindow(this)!, msg, L.T("편집 충돌"), MessageBoxButton.YesNo, MessageBoxImage.Warning);
                 if (s.Disposed || _closed) return;
-                if (!CanExecuteConfirmedAction(_closed, capturedGen, Volatile.Read(ref _sessionGen), capturedRunAs, _runAs))
+                if (!CanExecuteConfirmedAction(_closed, capturedGen, Volatile.Read(ref _sessionGen), capturedRunAs, _runAs) ||
+                    !string.Equals(capturedAuthUser ?? "", _getAuth()?.User ?? "", StringComparison.Ordinal))
                 {
                     ShowStatus(L.T("세션이나 권한이 바뀌어 업로드를 중단했습니다."), keepIfBusy: true, kind: ToastKind.Warning);
                     return;
@@ -564,7 +608,8 @@ public partial class SftpPanel
                         s.Remote, attr!.LastWriteTime, HumanSize(attr.Size));
                 var answer = Dialog.Show(Window.GetWindow(this)!, msg, L.T("편집 충돌"), MessageBoxButton.YesNo, MessageBoxImage.Warning);
                 if (s.Disposed || _closed) return;
-                if (!CanExecuteConfirmedAction(_closed, capturedGen, Volatile.Read(ref _sessionGen), capturedRunAs, _runAs))
+                if (!CanExecuteConfirmedAction(_closed, capturedGen, Volatile.Read(ref _sessionGen), capturedRunAs, _runAs) ||
+                    !string.Equals(capturedAuthUser ?? "", _getAuth()?.User ?? "", StringComparison.Ordinal))
                 {
                     ShowStatus(L.T("세션이나 권한이 바뀌어 업로드를 중단했습니다."), keepIfBusy: true, kind: ToastKind.Warning);
                     return;
@@ -583,7 +628,9 @@ public partial class SftpPanel
             uint lostSpecial = 0;   // 원래 파일의 특수 권한(setuid·setgid·sticky)을 새 파일에 못 건 경우
             var uploaded = await WithClientLockAsync(async c =>
             {
-                if (s.Disposed || !CanExecuteConfirmedAction(_closed, capturedGen, Volatile.Read(ref _sessionGen), capturedRunAs, _runAs) || !ReferenceEquals(capturedClient, c))
+                if (s.Disposed || !CanExecuteConfirmedAction(_closed, capturedGen, Volatile.Read(ref _sessionGen), capturedRunAs, _runAs) ||
+                    !string.Equals(_getAuth()?.User ?? "", capturedAuthUser ?? "", StringComparison.Ordinal) ||
+                    !ReferenceEquals(capturedClient, c))
                     return false;
                 var uploadPath = s.Remote;
                 var uploadNoFollow = !nowIsLink;
@@ -647,6 +694,8 @@ public partial class SftpPanel
                 });
                 // 기준값은 잠금을 놓기 전에 바꾼다 — 그 사이 탭을 닫으면 Close 가 옛 기준으로 "서버 파일이 바뀜"이라 잘못 판단하지 않게
                 s.OpenedAsLink = nowIsLink;
+                s.OpenedAuthUser = capturedAuthUser;
+                s.OpenedRunAs = capturedRunAs;
                 s.RemoteMtime = a.LastWriteTimeUtc;
                 s.RemoteSize = a.Size;
                 s.RemoteUserId = a.UserId;
@@ -681,7 +730,7 @@ public partial class SftpPanel
     /// </summary>
     /// <param name="locked">연결 잠금을 잡았음 — 못 잡았으면(다른 업로드가 멈춰 있음) 같은 연결에 겹쳐 쓰지 않고 올리지 못한 것으로 알린다</param>
     /// <param name="ct">닫기 전체 시간 제한 (CloseBudget) — 지나면 남은 것은 올리지 않고 알린다</param>
-    private static async Task<string?> FlushEditOnCloseAsync(SftpClient? c, EditSession s, bool locked, CancellationToken ct)
+    private static async Task<string?> FlushEditOnCloseAsync(SftpClient? c, EditSession s, bool locked, CancellationToken ct, string? effectiveAuthUser, string? effectiveRunAs)
     {
         try
         {
@@ -690,6 +739,9 @@ public partial class SftpPanel
             if (hash == s.Hash) return null;   // 이미 올렸거나 바뀐 것 없음
             if (!locked || ct.IsCancellationRequested)
                 return L.F("{0}\n→ 시간 안에 올리지 못했습니다. ({1})", s.Remote, s.Local);
+            if (HasEditPrivilegeChanged(s.OpenedAuthUser, s.OpenedRunAs, effectiveAuthUser, effectiveRunAs))
+                return L.F("{0}\n→ 편집을 열었을 때({1})와 현재 SFTP 권한({2})이 달라 닫을 때 올리지 않았습니다. 로컬 파일은 그대로 남아 있습니다. ({3})",
+                    s.Remote, FormatEditIdentity(s.OpenedAuthUser, s.OpenedRunAs), FormatEditIdentity(effectiveAuthUser, effectiveRunAs), s.Local);
             if (c is not { IsConnected: true })
                 return L.F("{0}\n→ 연결이 끊겨 올리지 못했습니다. ({1})", s.Remote, s.Local);
             // GetAttributes 는 취소를 모른다(응답 대기 최대 60초) — 기다리기만 멈추고, 연결은 Close 가 곧 닫는다

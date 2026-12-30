@@ -191,10 +191,16 @@ public static partial class ReadOnlyCommands
     {
         if (!ShStdinFilters.Contains(cmd)) return false;
         if (cmd == "tr") return true;   // tr 은 파일을 받지 않는다
-        if (cmd == "jq" && a.Any(x => ShortHas(x, "n") || LongPrefix(x, "null-input"))) return false;
+        if (cmd == "jq")
+        {
+            if (!TryParseJqArgs(a, out var nullInput, out var filter, out var jqFiles)) return true;
+            if (jqFiles.Contains("-")) return true;
+            if (nullInput && (filter == null || !JqStdinBuiltinRx.IsMatch(filter))) return false;
+            return jqFiles.Count == 0;
+        }
         var stdinOnlySpecs = new Dictionary<string, ReadSpec>(StringComparer.Ordinal)
         {
-            ["wc"] = new() { LongPath = S("files0-from"), LongFlag = S("bytes chars lines max-line-length words") },
+            ["wc"] = new() { LongValue = S("total"), LongPath = S("files0-from"), LongFlag = S("bytes chars lines max-line-length words") },
             ["numfmt"] = new()
             {
                 ShortValue = "d",
@@ -205,12 +211,14 @@ public static partial class ReadOnlyCommands
             {
                 ShortValue = "al",
                 LongValue = S("algorithm length"),
-                LongFlag = S("untagged text binary base64 raw zero strict quiet status warn help version"),
+                LongFlag = S("tag untagged text binary base64 raw zero strict quiet status warn help version"),
             },
         };
         List<string> operands;
         if (ShReadSpecs.TryGetValue(cmd, out var sp) || stdinOnlySpecs.TryGetValue(cmd, out sp))
-            _ = ShReadOperands(sp, a, out _, out operands);
+        {
+            if (ShReadOperands(sp, a, out _, out operands).Contains(AmbiguousOptionMarker)) return true;
+        }
         else
             operands = a.Where(x => !x.StartsWith('-') || x == "-").ToList();
         if (cmd is "awk" or "gawk" or "mawk" && operands.Count == 0 && AwkBeginOnly(a)) return false;

@@ -471,7 +471,8 @@ internal static class McpK8sRules
         var e = ExecFull(doc, context);
         if (e.Command != null)
         {
-            if (e.Command.Any(char.IsControl))
+            if (e.Command.Any(char.IsControl) || e.Command != e.Command.Trim() ||
+                e.Command.Contains('"') || e.Command.Contains('\''))
                 return L.T("exec 명령 경로를 해석할 수 없습니다. 읽지 않습니다.");
             string resolvedCmd;
             try { resolvedCmd = Kubeconfig.ContextAuth(doc, context, baseDir).Command ?? e.Command; }
@@ -529,7 +530,9 @@ internal static class McpK8sRules
                         return L.F("auth-provider 설정 {0} 의 값이 네트워크 경로(UNC)·장치 경로·file:// 입니다. 읽지 않습니다.", OneLine(key));
                     if (key == "cmd-path")
                     {
-                        if (rawVal.Any(char.IsControl) || IsUnsafeNonQualifiedCommandPath(rawVal))
+                        if (rawVal.Any(char.IsControl) || rawVal != rawVal.Trim() ||
+                            rawVal.Contains('"') || rawVal.Contains('\'') ||
+                            IsUnsafeNonQualifiedCommandPath(rawVal))
                             return L.T("exec 명령 경로를 해석할 수 없습니다. 읽지 않습니다.");
                         var unquotedApCmd = UnquoteToken(rawVal);
                         if (Kubeconfig.IsPathLikeCommand(unquotedApCmd))

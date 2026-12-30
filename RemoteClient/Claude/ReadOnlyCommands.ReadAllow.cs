@@ -200,8 +200,8 @@ public static partial class ReadOnlyCommands
         {
             FirstIsPattern = true, ShortValue = "L", ShortPathPattern = "f",
             LongValue = S("indent library-path"), LongValue2 = S("arg argjson"), LongPath2 = S("slurpfile rawfile argfile"), LongPathPattern = S("from-file"),
-            LongFlag = S("null-input raw-input slurp compact-output raw-output join-output ascii-output sort-keys color-output monochrome-output tab seq stream " +
-                         "unbuffered exit-status args jsonargs help version"),
+            LongFlag = S("null-input raw-input slurp compact-output raw-output raw-output0 join-output ascii-output sort-keys color-output monochrome-output tab seq stream stream-errors " +
+                         "unbuffered exit-status binary args jsonargs help version build-configuration"),
         },
         // 허용 목록에는 없지만 (CheckSh 가 먼저 거른다) 이 목록이 파일을 읽는 명령의 전체 모음이라 옵션을 모르는 채로 엄격하게 본다
         ["less"] = new(), ["more"] = new(), ["strings"] = new(), ["od"] = new(), ["xxd"] = new(), ["hexdump"] = new(), ["sed"] = new() { FirstIsPattern = true },

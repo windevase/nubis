@@ -1,0 +1,8 @@
+{
+  "편집 권한 변경": "Edit Privilege Changed",
+  "편집을 열었을 때({0})와 현재 SFTP 권한({1})이 달라졌습니다.\n\n{2}\n\n현재 권한({1})으로 서버에 올릴까요? (아니요를 누르면 로컬 편집본은 그대로 두고 올리지 않습니다)": "The SFTP privilege has changed since opening this file for editing ({0} → {1}).\n\n{2}\n\nUpload to the server using the current privilege ({1})? (Choose No to keep your local copy without uploading.)",
+  "올리지 않음: {0} (권한이 바뀌어 로컬 편집본을 그대로 둠)": "Not uploaded: {0} (privilege changed; local copy preserved)",
+  "{0}\n→ 편집을 열었을 때({1})와 현재 SFTP 권한({2})이 달라 닫을 때 올리지 않았습니다. 로컬 파일은 그대로 남아 있습니다. ({3})": "{0}\n→ Not uploaded on close because the SFTP privilege changed since opening ({1} → {2}). Your local copy is preserved. ({3})",
+  "서버가 허용되지 않는 이름을 돌려줘 중단했습니다: {0}": "Aborted because the server returned a disallowed entry name: {0}",
+  "폴더 목록을 읽는 사이 폴더가 바뀌어(없어짐 · 링크로 바뀜) 중단했습니다: {0}": "Aborted because the folder changed while listing (removed or replaced with a link): {0}"
+}

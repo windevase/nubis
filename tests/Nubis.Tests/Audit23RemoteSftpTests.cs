@@ -142,7 +142,13 @@ public class Audit23RemoteSftpTests
         var fileOps = File.ReadAllText(FindRepoFile("RemoteClient", "Sftp", "SftpPanel.FileOps.cs"));
 
         Assert.Contains("CanExecuteConfirmedAction(_closed, capturedGen, Volatile.Read(ref _sessionGen), capturedRunAs, _runAs)", edit);
-        Assert.Contains("CanExecuteConfirmedAction(_closed, innerGen, Volatile.Read(ref _sessionGen), innerRunAs, _runAs) || !ReferenceEquals(_client, c)", edit);
+        var innerCheckIdx = edit.IndexOf("CanExecuteConfirmedAction(_closed, innerGen, Volatile.Read(ref _sessionGen), innerRunAs, _runAs) ||", StringComparison.Ordinal);
+        var innerAuthCheckIdx = innerCheckIdx >= 0 ? edit.IndexOf("!string.Equals(innerAuthUser ?? \"\", _getAuth()?.User ?? \"\", StringComparison.Ordinal) ||", innerCheckIdx, StringComparison.Ordinal) : -1;
+        var innerRefCheckIdx = innerAuthCheckIdx >= 0 ? edit.IndexOf("!ReferenceEquals(_client, c)", innerAuthCheckIdx, StringComparison.Ordinal) : -1;
+        Assert.Contains("CanExecuteConfirmedAction(_closed, innerGen, Volatile.Read(ref _sessionGen), innerRunAs, _runAs) ||", edit);
+        Assert.Contains("!string.Equals(innerAuthUser ?? \"\", _getAuth()?.User ?? \"\", StringComparison.Ordinal) ||", edit);
+        Assert.Contains("!ReferenceEquals(_client, c)", edit);
+        Assert.True(innerCheckIdx >= 0 && innerAuthCheckIdx > innerCheckIdx && innerAuthCheckIdx - innerCheckIdx < 160 && innerRefCheckIdx > innerAuthCheckIdx && innerRefCheckIdx - innerAuthCheckIdx < 140);
         Assert.Contains("!ReferenceEquals(capturedClient, c)", edit);
         Assert.Contains("CanExecuteConfirmedAction(_closed, capturedGen, Volatile.Read(ref _sessionGen), capturedRunAs, _runAs) || !ReferenceEquals(_client, c)", transfer);
         Assert.Contains("CanExecuteConfirmedAction(_closed, capturedGen, Volatile.Read(ref _sessionGen), capturedRunAs, _runAs) ||\r\n            !string.Equals(_cwd, target, StringComparison.Ordinal)", transfer);
