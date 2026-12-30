@@ -39,7 +39,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="AWSSDK.EC2" Version="4.1.102" />
+    <PackageReference Include="AWSSDK.EC2" Version="4.1.103" />
     <!-- EKS 클러스터 목록 (Kubernetes 페이지 · 클라우드에서 찾기). AWSSDK.Core 는 4.1.x 전이 의존성으로 함께 해석됨 -->
     <PackageReference Include="AWSSDK.EKS" Version="4.1.100.1" />
     <PackageReference Include="AWSSDK.SSO" Version="4.1.100.1" />
