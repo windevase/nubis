@@ -19,9 +19,13 @@ public sealed partial class SshSessionView
         };
         if (_status != SessionStatus.Connected) return string.Join("\n", lines);
 
-        var screen = await _term.ReadPromptScreenAsync(8);
+        _term.FlushIfUnthrottled();
+        var termReady = _term.IsReady && !_term.HasUnrenderedOutput;
+        var screen = termReady ? await _term.ReadPromptScreenAsync(8) : "";
         if (_status != SessionStatus.Connected) return string.Join("\n", lines);
-        if (_loginPromptCaptureOpen && _loginPromptHost == null && MatchingLoginPromptHost(screen, _authUser) is { } matched)
+        termReady = termReady && _term.IsReady && !_term.HasUnrenderedOutput;
+        if (!termReady) screen = "";
+        if (termReady && _loginPromptCaptureOpen && _loginPromptHost == null && MatchingLoginPromptHost(screen, _authUser) is { } matched)
         {
             _loginPromptHost = matched;
             RevalidateOsc7AgainstLoginPrompt();
@@ -61,7 +65,10 @@ public sealed partial class SshSessionView
     public async Task<bool> IsAtPromptAsync()
     {
         if (_status != SessionStatus.Connected) return false;
+        _term.FlushIfUnthrottled();
+        if (!_term.IsReady || _term.HasUnrenderedOutput) return false;
         var screen = await _term.ReadPromptScreenAsync(4);
+        if (_status != SessionStatus.Connected || !_term.IsReady || _term.HasUnrenderedOutput) return false;
         return TerminalCwd.IsRemoteShellPrompt(screen);
     }
 

@@ -1042,6 +1042,87 @@ public static class McpHelpers
     }
 
     /// <summary>
+    /// 확장 길이 접두어(\\?\X:\..., \\?\UNC\srv\share\...)를 일반 경로로 정규화한다. 그 외 경로는 그대로 반환.
+    /// </summary>
+    internal static string StripExtendedPrefix(string path)
+    {
+        if (path.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase))
+            return @"\\" + path[8..];
+        if (path.Length >= 6 && path.StartsWith(@"\\?\", StringComparison.Ordinal) &&
+            char.IsAsciiLetter(path[4]) && path[5] == ':')
+            return path[4..];
+        return path;
+    }
+
+    /// <summary>
+    /// LongPathsEnabled == 0 환경에서도 CreateFileW 가 248자 이상 경로를 열 수 있도록 확장 길이 접두어(\\?\, \\?\UNC\)를 붙인다.
+    /// 248자 미만이거나 이미 장치 접두어(\\?\, \\.\)가 있으면 그대로 반환한다.
+    /// </summary>
+    internal static string ToExtendedPathForWin32(string fullPath)
+    {
+        if (fullPath.Length < 248 || IsDevicePathPrefix(fullPath))
+            return fullPath;
+        if (fullPath.StartsWith(@"\\", StringComparison.Ordinal))
+            return @"\\?\UNC\" + fullPath[2..];
+        if (fullPath.Length >= 3 && fullPath[1] == ':' && fullPath[2] == '\\')
+            return @"\\?\" + fullPath;
+        return fullPath;
+    }
+
+    /// <summary>
+    /// FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT 로 연 핸들이 심볼릭 링크·마운트 포인트(정션 포함, \??\Volume{GUID}\ 포함)인지 확인한다.
+    /// 리파스 포인트가 아니거나 OneDrive 클라우드 파일(TryParseReparseTarget 가 target == null 로 성공)이면 false.
+    /// 속성·ioctl·파싱 실패는 fail-closed 로 true.
+    /// </summary>
+    internal static bool IsLinkHandle(Microsoft.Win32.SafeHandles.SafeFileHandle h, out bool isDirectory)
+    {
+        isDirectory = false;
+        if (!GetFileInformationByHandle(h, out var info)) return true;
+        isDirectory = (info.FileAttributes & 0x10 /* FILE_ATTRIBUTE_DIRECTORY */) != 0;
+        if ((info.FileAttributes & (uint)FileAttributes.ReparsePoint) == 0) return false;
+
+        var buf = new byte[MAXIMUM_REPARSE_DATA_BUFFER_SIZE];
+        if (!DeviceIoControl(h, FSCTL_GET_REPARSE_POINT, IntPtr.Zero, 0, buf, (uint)buf.Length, out var returned, IntPtr.Zero))
+        {
+            var err = System.Runtime.InteropServices.Marshal.GetLastWin32Error();
+            return err != ERROR_NOT_A_REPARSE_POINT;
+        }
+        if (!TryParseReparseTarget(buf.AsSpan(0, (int)returned), out var target, out _))
+            return true;
+        return target != null;
+    }
+
+    /// <summary>
+    /// 경로를 FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT 로 열어 링크(심볼릭 링크·정션·마운트 포인트)가 아님을 확인하고 최종 경로를 돌려준다.
+    /// </summary>
+    internal static bool TryOpenNonLinkPath(string fullPath, bool requireDirectory, out string? finalPath, out bool isLink)
+    {
+        finalPath = null;
+        isLink = false;
+        if (string.IsNullOrWhiteSpace(fullPath)) return false;
+        try
+        {
+            var normalized = IsDevicePathPrefix(fullPath) ? fullPath : Path.GetFullPath(fullPath);
+            var win32Path = ToExtendedPathForWin32(normalized);
+            using var h = CreateFileW(win32Path, 0, FILE_SHARE_ALL, IntPtr.Zero, OPEN_EXISTING,
+                FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, IntPtr.Zero);
+            if (h.IsInvalid) return false;
+            if (IsLinkHandle(h, out var isDirectory))
+            {
+                isLink = true;
+                return false;
+            }
+            if (requireDirectory && !isDirectory) return false;
+            finalPath = FinalPathOfHandle(h);
+            return !string.IsNullOrEmpty(finalPath);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
     /// 열린 업로드 파일 핸들에서 얻은 정보로 거부 사유 판단 (화면·파일과 무관, 테스트 대상).
     /// 폴더면 거부, 최종 경로가 차단 대상이면 거부, 하드 링크가 2개 이상이면 거부 —
     /// 하드 링크는 최종 경로가 링크 자신의 경로로 나와 ~/.ssh/id_rsa 같은 원본을 알아볼 수 없다.

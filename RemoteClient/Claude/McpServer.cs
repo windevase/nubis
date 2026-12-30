@@ -124,38 +124,76 @@ public sealed class McpServer : IDisposable
     }
 
     /// <summary>claude --mcp-config 에 넘길 설정 JSON 파일을 쓰고 경로를 반환</summary>
-    public string WriteClientConfig(string path)
+    public string WriteClientConfig(string path) => WriteClientConfigFile(path, Url, Token);
+
+    /// <summary>상속을 끊은 ACL 과 재분석 지점 검사를 적용해 MCP 설정 파일을 원자적으로 기록한다</summary>
+    internal static string WriteClientConfigFile(string path, string url, string token)
     {
+        var fullPath = Path.GetFullPath(path);
+        var dir = Path.GetDirectoryName(fullPath);
+        if (string.IsNullOrEmpty(dir))
+            throw new IOException("Invalid MCP config directory.");
+        if (Directory.Exists(dir) && SecureTempFile.HasReparsePoint(dir))
+            throw new IOException("MCP config directory cannot be a reparse point.");
+        Directory.CreateDirectory(dir);
+        if (SecureTempFile.HasReparsePoint(dir))
+            throw new IOException("MCP config directory cannot be a reparse point.");
+        if (SecureTempFile.HasReparsePoint(fullPath))
+            throw new IOException("MCP config file cannot be a reparse point.");
+
         var cfg = new Dictionary<string, object>
         {
             ["mcpServers"] = new Dictionary<string, object>
             {
-                [ServerName] = new { type = "http", url = Url, headers = new Dictionary<string, string> { ["Authorization"] = $"Bearer {Token}" } },
+                [ServerName] = new { type = "http", url, headers = new Dictionary<string, string> { ["Authorization"] = $"Bearer {token}" } },
             },
         };
-        File.WriteAllText(path, JsonSerializer.Serialize(cfg, new JsonSerializerOptions { WriteIndented = true }));
+        var bytes = new UTF8Encoding(false).GetBytes(JsonSerializer.Serialize(cfg, new JsonSerializerOptions { WriteIndented = true }));
+
+        var security = new System.Security.AccessControl.FileSecurity();
+        security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+        using (var id = System.Security.Principal.WindowsIdentity.GetCurrent())
+        {
+            var user = id.User ?? throw new InvalidOperationException("current user SID");
+            security.AddAccessRule(new System.Security.AccessControl.FileSystemAccessRule(
+                user, System.Security.AccessControl.FileSystemRights.FullControl, System.Security.AccessControl.AccessControlType.Allow));
+        }
+        var system = new System.Security.Principal.SecurityIdentifier(System.Security.Principal.WellKnownSidType.LocalSystemSid, null);
+        security.AddAccessRule(new System.Security.AccessControl.FileSystemAccessRule(
+            system, System.Security.AccessControl.FileSystemRights.FullControl, System.Security.AccessControl.AccessControlType.Allow));
+
+        var tmp = Path.Combine(dir, $".{Path.GetFileName(fullPath)}.{Guid.NewGuid():N}.tmp");
         try
         {
-            var fi = new FileInfo(path);
-            var sec = fi.GetAccessControl();
-            sec.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
-            var user = System.Security.Principal.WindowsIdentity.GetCurrent().User;
-            if (user != null)
-                sec.AddAccessRule(new System.Security.AccessControl.FileSystemAccessRule(
-                    user, System.Security.AccessControl.FileSystemRights.FullControl, System.Security.AccessControl.AccessControlType.Allow));
-            var system = new System.Security.Principal.SecurityIdentifier(System.Security.Principal.WellKnownSidType.LocalSystemSid, null);
-            sec.AddAccessRule(new System.Security.AccessControl.FileSystemAccessRule(
-                system, System.Security.AccessControl.FileSystemRights.FullControl, System.Security.AccessControl.AccessControlType.Allow));
-            fi.SetAccessControl(sec);
+            using (var fs = new FileInfo(tmp).Create(FileMode.CreateNew, System.Security.AccessControl.FileSystemRights.FullControl,
+                FileShare.None, 4096, FileOptions.None, security))
+            {
+                fs.Write(bytes, 0, bytes.Length);
+                fs.Flush(flushToDisk: true);
+            }
+            if (SecureTempFile.HasReparsePoint(dir) || SecureTempFile.HasReparsePoint(fullPath))
+                throw new IOException("MCP config path cannot be a reparse point.");
+            File.Move(tmp, fullPath, overwrite: true);
         }
-        catch { }
+        catch
+        {
+            try { if (File.Exists(tmp) && !SecureTempFile.HasReparsePoint(tmp)) File.Delete(tmp); } catch { }
+            throw;
+        }
         return path;
     }
 
     /// <summary>앱 종료 때 토큰이 든 클라이언트 설정 파일을 지운다 (서버가 닫힌 뒤에는 쓸모없는 비밀 값)</summary>
     public static void DeleteClientConfig(string path)
     {
-        try { if (File.Exists(path)) File.Delete(path); } catch { }
+        try
+        {
+            var full = Path.GetFullPath(path);
+            var dir = Path.GetDirectoryName(full);
+            if (string.IsNullOrEmpty(dir) || SecureTempFile.HasReparsePoint(dir)) return;
+            if (File.Exists(full)) File.Delete(full);
+        }
+        catch { }
     }
 
     private async Task AcceptLoop()

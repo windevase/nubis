@@ -238,20 +238,22 @@ public static class Profiles
                 return false;
             }
             string? aside = null;
+            var movedAside = false;
             try
             {
                 Directory.CreateDirectory(usersDir);
                 if (Directory.Exists(dir))
                 {
                     // 데이터 없는 새 폴더(예전에 옮기기를 실패한 뒤 만들어진 것 등)는 지우지 않고 옆으로 비켜 둔다
-                    aside = dir + ".empty-" + DateTime.Now.ToString("yyyyMMddHHmmss");
+                    aside = UniqueAsidePath(dir, DateTime.Now.ToString("yyyyMMddHHmmss"));
                     Directory.Move(dir, aside);
+                    movedAside = true;
                 }
                 Directory.Move(prev, dir);
             }
             catch (Exception ex)
             {
-                if (aside != null && !Directory.Exists(dir)) { try { Directory.Move(aside, dir); } catch { } }
+                if (movedAside && aside != null && !Directory.Exists(dir) && !SecureTempFile.HasReparsePoint(aside)) { try { Directory.Move(aside, dir); } catch { } }
                 // 빈 새 폴더를 만들지 않는다 (ClaimLegacy 도 건너뜀) — PreviousOwnerKey 가 남아 있어 다음 실행 때 다시 옮긴다
                 warn?.Invoke(L.F("예전 소유자 프로필을 새 프로필로 옮기지 못했습니다: {0}\n{1}\n→ {2}\n\n다른 프로그램(탐색기·다른 Nubis 등)이 폴더를 쓰고 있지 않은지 확인한 뒤 Nubis 를 다시 시작하면 다시 옮깁니다.",
                     ex.Message, prev, dir));
@@ -285,6 +287,15 @@ public static class Profiles
                 return (!SecureTempFile.HasReparsePoint(p) && File.Exists(p))
                     || (!SecureTempFile.HasReparsePoint(bak) && File.Exists(bak));
             });
+
+    internal static string UniqueAsidePath(string dir, string stamp)
+    {
+        var basePath = dir + ".empty-" + stamp;
+        var candidate = basePath;
+        for (var n = 2; File.Exists(candidate) || Directory.Exists(candidate) || SecureTempFile.HasReparsePoint(candidate); n++)
+            candidate = $"{basePath}-{n}";
+        return candidate;
+    }
 
     private static bool SamePath(string a, string b) =>
         string.Equals(Path.GetFullPath(a).TrimEnd(Path.DirectorySeparatorChar), Path.GetFullPath(b).TrimEnd(Path.DirectorySeparatorChar), StringComparison.OrdinalIgnoreCase);

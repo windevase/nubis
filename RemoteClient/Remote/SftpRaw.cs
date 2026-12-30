@@ -129,7 +129,7 @@ public static class SftpRaw
             {
                 var initAttr = InvokeFStat(session, handle);
                 var initMode = ModeOf(initAttr);
-                SetModeOf(initAttr, (initMode & ~SftpPanel.ModeRwxMask) | 0x180u);
+                SetModeOf(initAttr, (initMode & ~SftpPanel.ModeAllMask) | 0x180u);
                 InvokeFSetStat(session, handle, initAttr);
             }
             catch { }
@@ -155,7 +155,8 @@ public static class SftpRaw
                         catch { }
                         a = InvokeFStat(session, handle);
                     }
-                    ownerMatched = canSwap(old.UserId, old.GroupId, a.UserId, a.GroupId);
+                    ownerMatched = canSwap(old.UserId, old.GroupId, a.UserId, a.GroupId) &&
+                                   !SftpPanel.HasExcessGroupOtherAccess(ModeOf(old), ModeOf(a));
                 }
             }
             catch (SftpException)
@@ -719,6 +720,14 @@ public static class SftpRaw
         Action? beforeDelete = null, Action? deleted = null, string? expectedCanon = null, string? expectedParentCanon = null) =>
         DeleteTreeCore(c, path, null, isDir, isLink, ct, beforeDelete, deleted, 0, expectedCanon, expectedParentCanon);
 
+    internal static List<(T Entry, string Child)> ValidateListingChildren<T>(string path, IEnumerable<T> entries, Func<T, string> nameOf)
+    {
+        var list = new List<(T Entry, string Child)>();
+        foreach (var e in entries)
+            list.Add((e, ChildPath(path, nameOf(e))));
+        return list;
+    }
+
     // canon: 이 폴더의 서버 쪽 실제 경로. 맨 위 폴더는 사전 REALPATH(없으면 첫 항목의 FullName)에서 알아낸다 (요청 경로의 앞쪽에 링크가 있어도 정상이므로 요청 경로와 직접 비교하지 않는다)
     private static void DeleteTreeCore(SftpClient c, string path, string? canon, bool isDir, bool isLink, System.Threading.CancellationToken ct,
         Action? beforeDelete, Action? deleted, int depth, string? expectedCanon = null, string? expectedParentCanon = null)
@@ -763,19 +772,20 @@ public static class SftpRaw
         }
         var entries = c.ListDirectory(path).Where(f => f.Name is not "." and not "..").ToList();
         RequirePlainDirectory(c, path, canon);   // 목록을 읽는 사이 링크로 바뀌었거나 실제 경로가 바뀌었으면 그 목록은 다른 곳의 것
-        if (canon == null && entries.Count > 0)
+        var validated = ValidateListingChildren(path, entries, f => f.Name);
+        if (canon == null && validated.Count > 0)
         {
-            var fn = entries[0].FullName;
+            var fn = validated[0].Entry.FullName;
             var cut = fn.LastIndexOf('/');
             canon = cut <= 0 ? "/" : fn[..cut];
         }
         var processed = 0;
-        foreach (var f in entries)
+        foreach (var v in validated)
         {
-            if (canon != null && !ListingEntryMatches(canon, f.FullName, f.Name))
+            if (canon != null && !ListingEntryMatches(canon, v.Entry.FullName, v.Entry.Name))
                 throw new TreeChangedException(L.F("폴더 목록이 요청한 폴더가 아닌 곳의 것이라 중단했습니다: {0}", path.Replace('\n', ' ').Replace('\r', ' ')), path);
-            DeleteTreeCore(c, ChildPath(path, f.Name), canon == null ? null : SftpPanel.Combine(canon, f.Name),
-                f.IsDirectory && !f.IsSymbolicLink, f.IsSymbolicLink, ct, beforeDelete, deleted, depth + 1);
+            DeleteTreeCore(c, v.Child, canon == null ? null : SftpPanel.Combine(canon, v.Entry.Name),
+                v.Entry.IsDirectory && !v.Entry.IsSymbolicLink, v.Entry.IsSymbolicLink, ct, beforeDelete, deleted, depth + 1);
             if (RecheckDue(++processed)) RequirePlainDirectory(c, path, canon);
         }
         ct.ThrowIfCancellationRequested();

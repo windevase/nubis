@@ -203,6 +203,43 @@ internal static class McpK8sRules
     }
 
     /// <summary>
+    /// FileStream 을 Kubeconfig.MaxChars 한도로 스트리밍 읽기 + BOM/UTF-8 디코딩한다.
+    /// (단일 열린 핸들로 크기 확인·읽기를 수행해 TOCTOU 를 막는다)
+    /// </summary>
+    internal static bool TryReadCappedStream(FileStream fs, out string text, out string? err)
+    {
+        text = "";
+        err = null;
+        if (fs.Length > Kubeconfig.MaxChars)
+        {
+            err = L.T("kubeconfig 가 너무 큽니다 (1MB 이하).");
+            return false;
+        }
+        using var ms = new MemoryStream((int)Math.Min(fs.Length, Kubeconfig.MaxChars));
+        var buf = new byte[16 * 1024];
+        int n;
+        while ((n = fs.Read(buf, 0, buf.Length)) > 0)
+        {
+            if (ms.Length + n > Kubeconfig.MaxChars)
+            {
+                err = L.T("kubeconfig 가 너무 큽니다 (1MB 이하).");
+                return false;
+            }
+            ms.Write(buf, 0, n);
+        }
+        var bytes = ms.ToArray();
+        if (bytes.Length >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE) text = Encoding.Unicode.GetString(bytes, 2, bytes.Length - 2);
+        else if (bytes.Length >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF) text = Encoding.BigEndianUnicode.GetString(bytes, 2, bytes.Length - 2);
+        else if (bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF) text = Encoding.UTF8.GetString(bytes, 3, bytes.Length - 3);
+        else
+        {
+            try { text = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true).GetString(bytes); }
+            catch (DecoderFallbackException) { text = Encoding.Default.GetString(bytes); }
+        }
+        return true;
+    }
+
+    /// <summary>
     /// MCP import_k8s_clusters 용 안전한 kubeconfig 파일 읽기: 경로 차단 검사 + 하드 링크 거부 핸들 +
     /// 최종 경로 재검증 + 크기 제한 + 개인키 차단. 실패 시 Error 가 채워진 Source 반환.
     /// </summary>
@@ -226,27 +263,8 @@ internal static class McpK8sRules
                 return new("", null, "실제 경로를 확인할 수 없습니다.");
             if (BlockedSourcePath(final, dataDir, rootDir, sshDir) is { } finalWhy)
                 return new("", null, finalWhy);
-            if (fs.Length > Kubeconfig.MaxChars)
-                return new("", null, L.T("kubeconfig 가 너무 큽니다 (1MB 이하)."));
-            using var ms = new MemoryStream((int)Math.Min(fs.Length, Kubeconfig.MaxChars));
-            var buf = new byte[16 * 1024];
-            int n;
-            while ((n = fs.Read(buf, 0, buf.Length)) > 0)
-            {
-                if (ms.Length + n > Kubeconfig.MaxChars)
-                    return new("", null, L.T("kubeconfig 가 너무 큽니다 (1MB 이하)."));
-                ms.Write(buf, 0, n);
-            }
-            var bytes = ms.ToArray();
-            string text;
-            if (bytes.Length >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE) text = Encoding.Unicode.GetString(bytes, 2, bytes.Length - 2);
-            else if (bytes.Length >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF) text = Encoding.BigEndianUnicode.GetString(bytes, 2, bytes.Length - 2);
-            else if (bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF) text = Encoding.UTF8.GetString(bytes, 3, bytes.Length - 3);
-            else
-            {
-                try { text = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true).GetString(bytes); }
-                catch (DecoderFallbackException) { text = Encoding.Default.GetString(bytes); }
-            }
+            if (!TryReadCappedStream(fs, out var text, out var readErr))
+                return new("", null, readErr);
             if (McpImport.LooksLikePrivateKey(text))
                 return new("", null, "개인키가 들어 있는 파일은 읽을 수 없습니다.");
             return new(text, Path.GetDirectoryName(final), null);
@@ -259,6 +277,45 @@ internal static class McpK8sRules
         {
             return new("", null, $"{full}: {ex.Message}");
         }
+    }
+
+    /// <summary>
+    /// MCP import_k8s_clusters 용 안전한 기본 kubeconfig(KUBECONFIG 다중 파일 또는 ~/.kube/config) 읽기.
+    /// 존재 확인 전에 모든 경로를 BlockedSourcePath 로 검사해 없는 UNC/장치 경로로 SMB 가 나가지 않게 막고,
+    /// 각 파일은 ReadSafeSource 로만 읽는다 (다중 파일 중 없는 파일은 kubectl 처럼 건너뜀).
+    /// </summary>
+    internal static KubeconfigImport.Source ReadSafeDefault(IReadOnlyList<string> paths, string dataDir, string? rootDir, string sshDir)
+    {
+        if (paths.Count == 0)
+            return new("", null, L.T("KUBECONFIG 가 가리키는 파일이 하나도 없습니다."));
+        foreach (var p in paths)
+        {
+            if (BlockedSourcePath(p, dataDir, rootDir, sshDir) is { } why)
+                return new("", null, why);
+        }
+        if (paths.Count == 1)
+            return ReadSafeSource(paths[0], dataDir, rootDir, sshDir);
+        var parts = new List<(string, string?)>();
+        var dirs = new List<string>();
+        foreach (var p in paths)
+        {
+            string full;
+            try { full = Path.GetFullPath(p.Trim()); }
+            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+            {
+                return new("", null, "잘못된 경로입니다.");
+            }
+            if (!File.Exists(full) && !Directory.Exists(full)) continue;
+            var src = ReadSafeSource(full, dataDir, rootDir, sshDir);
+            if (src.Error != null) return src;
+            parts.Add((src.Yaml, src.BaseDir));
+            if (!string.IsNullOrEmpty(src.BaseDir) && !dirs.Contains(src.BaseDir, StringComparer.OrdinalIgnoreCase))
+                dirs.Add(src.BaseDir);
+        }
+        if (parts.Count == 0)
+            return new("", null, L.T("KUBECONFIG 가 가리키는 파일이 하나도 없습니다."));
+        try { return new(Kubeconfig.Merge(parts), null, null, dirs); }
+        catch (FormatException ex) { return new("", null, ex.Message); }
     }
 
     /// <summary>

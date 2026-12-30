@@ -13,9 +13,9 @@ namespace Nubis;
 public partial class SftpPanel
 {
     /// <summary>SFTP 를 여는 사용자 (null 이면 로그인 계정)</summary>
-    private string? _runAs;
+    private volatile string? _runAs;
     /// <summary>확인된 sudo 비밀번호 — 같은 패널에서 다시 열 때 묻지 않게 (메모리에만)</summary>
-    private string? _sudoPassword;
+    private volatile string? _sudoPassword;
     private string? _sudoLoginPasswordUsed;
     private readonly HashSet<string> _runAsFailed = [];
     /// <summary>전송 중이라 상태줄에 못 띄운 알림 — 전송이 끝날 때 결과 문구에 붙인다</summary>

@@ -86,10 +86,13 @@ public static partial class ReadOnlyCommands
                 // podman 의 전역 옵션은 하위 명령 뒤에도 쓸 수 있다 (podman ps --url ssh://사용자@다른서버 → 이 서버의 키로 접속,
                 // --identity 키 파일 지정, --root·--runroot·--tmpdir 등은 그 경로에 저장소를 만든다)
                 if (a.Any(x => LongPrefix(x, "url", "identity", "remote", "root", "runroot", "tmpdir", "storage-driver", "storage-opt",
-                                   "hooks-dir", "module", "config", "conmon", "network-cmd-path", "volumepath", "imagestore",
-                                   "out", "runtime", "cpu-profile", "events-backend", "static-dir"))) return false;   // --out 은 출력을 파일로, --runtime 은 실행 파일 지정
+                                   "hooks-dir", "module", "config", "conmon", "network-cmd-path", "network-config-dir", "cdi-spec-dir", "volumepath", "imagestore",
+                                   "out", "runtime", "cpu-profile", "memory-profile", "events-backend", "events-logfile-path",
+                                   "static-dir", "syslog", "trace", "cgroup-manager", "transient-store"))) return false;   // --out 은 출력을 파일로, --runtime 은 실행 파일 지정
+                if (cmd == "podman" && a.Any(x => ShortHas(x, "r") || ShortHas(x, "c") || LongPrefix(x, "connection"))) return false;   // podman -r/--remote · -c/--connection 원격 연결 차단
                 if (!SubStart(a, out var i, new[] { "-D", "--debug" }, new[] { "--context", "-c", "--connection" })) return false;
                 var sub = At(a, i);
+                if (sub == "compose" && a.Skip(i + 1).Any(x => ShortHas(x, "fp") || LongPrefix(x, "file", "env-file", "project-directory", "project-name", "profile", "ansi", "progress"))) return false;
                 // inspect 는 컨테이너·이미지의 환경 변수(Config.Env — 비밀번호·토큰이 흔히 들어 있다)를 그대로 보여 준다 → 자동 승인하지 않는다.
                 // network · volume 의 inspect 는 환경 변수가 없어 허용
                 if (sub == "inspect" || (sub is "container" or "image" && At(a, i + 1) == "inspect")) return false;
@@ -338,9 +341,15 @@ public static partial class ReadOnlyCommands
             case "ifconfig":
                 return a.Count <= 1 || (a.Count == 2 && a[0] == "-a");
             case "find":
-                return !a.Any(x => x is "-delete" or "-exec" or "-execdir" or "-ok" or "-okdir" or "-fprint" or "-fprint0" or "-fprintf" or "-fls");
+                return !a.Any(x => x is "-delete" or "-exec" or "-execdir" or "-ok" or "-okdir" or "-fprint" or "-fprint0" or "-fprintf" or "-fls"
+                                   || x.StartsWith("-files0", StringComparison.Ordinal));
             case "sort":
-                return !a.Any(x => ShortHas(x, "o") || LongPrefix(x, "output", "compress-program"));
+                return !a.Any(x => ShortHas(x, "o") || LongPrefix(x, "output", "compress-program")
+                                   || x.StartsWith("--fi", StringComparison.Ordinal));   // --files0-from 및 getopt_long 접두어 차단
+            case "wc":
+                return !a.Any(x => x.StartsWith("--f", StringComparison.Ordinal));   // --files0-from 및 접두어 차단
+            case "du":
+                return !a.Any(x => ShortHas(x, "X") || x.StartsWith("--f", StringComparison.Ordinal) || IsDuExcludeFrom(x));   // -X · --files0-from · --exclude-from 차단
             case "awk":
             case "gawk":
             case "mawk":
@@ -370,7 +379,7 @@ public static partial class ReadOnlyCommands
             case "xzcat":
                 return ShDecompCatOk(a);
             case "base64":
-                return !a.Any(x => ShortHas(x, "o") || LongPrefix(x, "output"));   // macOS base64 -o 파일 쓰기
+                return ShBase64Ok(a);   // macOS/BSD -i · -b · -o 충돌 우회 방지 (허용 목록)
             case "mount":
                 // 목록 조회만: mount, mount -l, mount [-l] -t 형식
                 return a.Count == 0 || (a.Count == 1 && a[0] == "-l") || (a.Count == 2 && a[0] == "-t" && !a[1].StartsWith('-')) ||
@@ -420,6 +429,77 @@ public static partial class ReadOnlyCommands
             default:
                 return true;
         }
+    }
+
+    private static bool IsDuExcludeFrom(string x)
+    {
+        if (!x.StartsWith("--", StringComparison.Ordinal)) return false;
+        var eq = x.IndexOf('=');
+        var name = eq < 0 ? x[2..] : x[2..eq];
+        if (name == "exclude") return false;
+        return name.StartsWith("exclude-", StringComparison.Ordinal)
+               || (name.Length >= 1 && "exclude-from".StartsWith(name, StringComparison.Ordinal));
+    }
+
+    /// <summary>base64 옵션 허용 목록: --decode, --ignore-garbage, --wrap(=숫자|숫자), -d/-D/-i, -w숫자/-w 숫자. 위치 인자는 1개 이하, 인자 뒤 옵션 거부</summary>
+    private static bool ShBase64Ok(List<string> a)
+    {
+        var seenPositional = false;
+        var endOpts = false;
+        var operands = 0;
+        static bool AllDigits(string s) => s.Length > 0 && s.All(char.IsAsciiDigit);
+        for (var i = 0; i < a.Count; i++)
+        {
+            var x = a[i];
+            if (!endOpts && x == "--")
+            {
+                if (seenPositional) return false;
+                endOpts = true;
+                continue;
+            }
+            if (!endOpts && x.Length >= 2 && x[0] == '-')
+            {
+                if (seenPositional) return false;
+                if (x[1] == '-')
+                {
+                    if (x is "--decode" or "--ignore-garbage") continue;
+                    if (x == "--wrap")
+                    {
+                        if (i + 1 >= a.Count || !AllDigits(a[++i])) return false;
+                        continue;
+                    }
+                    if (x.StartsWith("--wrap=", StringComparison.Ordinal))
+                    {
+                        if (!AllDigits(x["--wrap=".Length..])) return false;
+                        continue;
+                    }
+                    return false;
+                }
+                for (var k = 1; k < x.Length; k++)
+                {
+                    var c = x[k];
+                    if (c is 'd' or 'D') continue;
+                    if (c == 'i')
+                    {
+                        if (k + 1 != x.Length) return false;   // -id, -iw0 등 뒤에 붙은 문자를 macOS/BSD -i 가 파일명으로 소비하지 않게 차단
+                        if (i + 1 < a.Count && a[i + 1] != "-" && a[i + 1].StartsWith('-')) return false;   // -i -d, -i --decode 등 다음 플래그를 파일명으로 소비하지 않게 차단
+                        continue;
+                    }
+                    if (c == 'w')
+                    {
+                        if (k + 1 < x.Length) { if (!AllDigits(x[(k + 1)..])) return false; }
+                        else { if (i + 1 >= a.Count || !AllDigits(a[++i])) return false; }
+                        break;
+                    }
+                    return false;
+                }
+                continue;
+            }
+            seenPositional = true;
+            operands++;
+            if (operands > 1) return false;
+        }
+        return true;
     }
 
     private static bool ShUniqOk(List<string> a)

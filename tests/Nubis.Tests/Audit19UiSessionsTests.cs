@@ -249,10 +249,10 @@ public class Audit19UiSessionsTests
         Assert.Equal("user@host:~$ ", XtermView.ReadPendingPromptLines(new StringBuilder("user@host:~$ garbage\ruser@host:~$ \x1b[0K"), new StringBuilder(), 4));
         Assert.Equal("", XtermView.ReadPendingPromptLines(new StringBuilder("ubuntu@web01:~$ \x1b[2K"), new StringBuilder(), 4));
         Assert.Equal("abX", XtermView.ReadPendingPromptLines(new StringBuilder("abc\bX"), new StringBuilder(), 4));
-        // UTF-16 surrogate pair (emoji) must not be split on \r overwrite
-        Assert.Equal("😀!", XtermView.ReadPendingPromptLines(new StringBuilder("a😀\r😀!"), new StringBuilder(), 4));
-        Assert.Equal("X", XtermView.ReadPendingPromptLines(new StringBuilder("😀\rX"), new StringBuilder(), 4));
-        Assert.Equal("a😀", XtermView.ReadPendingPromptLines(new StringBuilder("a😀b\b\x1b[K"), new StringBuilder(), 4));
+        // Wide/non-ASCII glyph with backward cursor motion/erase fails closed ("") so cell-width mismatch cannot spoof prompts
+        Assert.Equal("", XtermView.ReadPendingPromptLines(new StringBuilder("a😀\r😀!"), new StringBuilder(), 4));
+        Assert.Equal("", XtermView.ReadPendingPromptLines(new StringBuilder("😀\rX"), new StringBuilder(), 4));
+        Assert.Equal("", XtermView.ReadPendingPromptLines(new StringBuilder("a😀b\b\x1b[K"), new StringBuilder(), 4));
     }
 
     [Fact]

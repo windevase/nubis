@@ -17,10 +17,11 @@ public partial class SftpPanel
         var cwd = _cwd;
         if (cwd.Length == 0) return;
         var capturedGen = Volatile.Read(ref _sessionGen);
+        var capturedAuthUser = _getAuth()?.User;
         var capturedRunAs = _runAs;
         var name = PromptDialog.Ask(Window.GetWindow(this), L.T("새 폴더"), L.F("{0} 에 만들 폴더 이름", cwd));
         if (string.IsNullOrEmpty(name)) return;
-        if (!CanExecuteConfirmedAction(_closed, capturedGen, Volatile.Read(ref _sessionGen), capturedRunAs, _runAs))
+        if (!CanExecuteConfirmedAction(_closed, capturedGen, Volatile.Read(ref _sessionGen), capturedAuthUser, _getAuth()?.User, capturedRunAs, _runAs))
         {
             if (!_closed) ShowStatus(L.T("세션이나 권한이 바뀌어 새 폴더 만들기를 중단했습니다."), kind: ToastKind.Warning);
             return;
@@ -31,7 +32,8 @@ public partial class SftpPanel
             var path = Combine(cwd, name);
             var created = await WithClientLockAsync(async c =>
             {
-                if (!CanExecuteConfirmedAction(_closed, capturedGen, Volatile.Read(ref _sessionGen), capturedRunAs, _runAs))
+                if (!CanExecuteConfirmedAction(_closed, capturedGen, Volatile.Read(ref _sessionGen), capturedAuthUser, _getAuth()?.User, capturedRunAs, _runAs) ||
+                    !ClientMatchesIdentity(c, capturedAuthUser, capturedRunAs))
                     return false;
                 await Task.Run(() =>
                 {
@@ -55,10 +57,11 @@ public partial class SftpPanel
         if (FileList.SelectedItem is not SftpItem item) return;
         var cwd = _cwd;
         var capturedGen = Volatile.Read(ref _sessionGen);
+        var capturedAuthUser = _getAuth()?.User;
         var capturedRunAs = _runAs;
         var name = PromptDialog.Ask(Window.GetWindow(this), L.T("이름 변경"), item.FullName, item.Name);
         if (string.IsNullOrEmpty(name) || name == item.Name) return;
-        if (!CanExecuteConfirmedAction(_closed, capturedGen, Volatile.Read(ref _sessionGen), capturedRunAs, _runAs))
+        if (!CanExecuteConfirmedAction(_closed, capturedGen, Volatile.Read(ref _sessionGen), capturedAuthUser, _getAuth()?.User, capturedRunAs, _runAs))
         {
             if (!_closed) ShowStatus(L.T("세션이나 권한이 바뀌어 이름 변경을 중단했습니다."), kind: ToastKind.Warning);
             return;
@@ -72,7 +75,8 @@ public partial class SftpPanel
             // 링크 아닌 항목도 SftpRaw 를 쓸 수 있으면 항상 그쪽으로 (못 쓰는 버전의 링크는 SftpRaw 가 거부)
             var renamed = await WithClientLockAsync(async c =>
             {
-                if (!CanExecuteConfirmedAction(_closed, capturedGen, Volatile.Read(ref _sessionGen), capturedRunAs, _runAs))
+                if (!CanExecuteConfirmedAction(_closed, capturedGen, Volatile.Read(ref _sessionGen), capturedAuthUser, _getAuth()?.User, capturedRunAs, _runAs) ||
+                    !ClientMatchesIdentity(c, capturedAuthUser, capturedRunAs))
                     return false;
                 await Task.Run(() =>
                 {
@@ -98,8 +102,15 @@ public partial class SftpPanel
     internal static bool CanExecuteConfirmedAction(bool closed, int capturedGen, int currentGen, string? capturedRunAs, string? currentRunAs) =>
         !closed && capturedGen == currentGen && string.Equals(capturedRunAs, currentRunAs, StringComparison.Ordinal);
 
+    internal static bool CanExecuteConfirmedAction(bool closed, int capturedGen, int currentGen, string? capturedAuthUser, string? currentAuthUser, string? capturedRunAs, string? currentRunAs) =>
+        string.Equals(capturedAuthUser ?? "", currentAuthUser ?? "", StringComparison.Ordinal) &&
+        CanExecuteConfirmedAction(closed, capturedGen, currentGen, capturedRunAs, currentRunAs);
+
     internal static bool CanExecuteConfirmedDelete(bool closed, bool busy, int capturedGen, int currentGen, string? capturedRunAs, string? currentRunAs) =>
         !busy && CanExecuteConfirmedAction(closed, capturedGen, currentGen, capturedRunAs, currentRunAs);
+
+    internal static bool CanExecuteConfirmedDelete(bool closed, bool busy, int capturedGen, int currentGen, string? capturedAuthUser, string? currentAuthUser, string? capturedRunAs, string? currentRunAs) =>
+        !busy && CanExecuteConfirmedAction(closed, capturedGen, currentGen, capturedAuthUser, currentAuthUser, capturedRunAs, currentRunAs);
 
     internal readonly record struct DeleteTarget<T>(T Item, bool IsPlainDir, bool IsLink, string? ExpectedCanon, string? ExpectedParentCanon);
 
@@ -157,6 +168,7 @@ public partial class SftpPanel
         // 확인 창을 띄우기 전에 각 대상(폴더) 또는 상위 폴더(파일·링크)의 실제 경로를 잡아, 창이 열린 사이 경로가 바뀐 경우 중단한다
         System.Collections.Generic.List<DeleteTarget<SftpItem>> targets;
         var capturedGen = 0;
+        string? capturedAuthUser = null;
         string? capturedRunAs = null;
         _preparingDelete = true;
         try
@@ -166,6 +178,7 @@ public partial class SftpPanel
                 targets = await WithClientLockAsync(c =>
                 {
                     capturedGen = Volatile.Read(ref _sessionGen);
+                    capturedAuthUser = _getAuth()?.User;
                     capturedRunAs = _runAs;
                     return Task.Run(() =>
                     {
@@ -205,7 +218,7 @@ public partial class SftpPanel
             if (Dialog.Show(Window.GetWindow(this)!, msg, L.T("삭제 확인"), MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return;
             if (_closed) return;
             if (_busy) { ShowBusyHint(); return; }   // 확인 창을 띄운 사이 다른 전송이 시작됨
-            if (!CanExecuteConfirmedDelete(_closed, _busy, capturedGen, Volatile.Read(ref _sessionGen), capturedRunAs, _runAs))
+            if (!CanExecuteConfirmedDelete(_closed, _busy, capturedGen, Volatile.Read(ref _sessionGen), capturedAuthUser, _getAuth()?.User, capturedRunAs, _runAs))
             {
                 ShowStatus(L.T("세션이나 권한이 바뀌어 삭제를 중단했습니다."), kind: ToastKind.Warning);
                 return;
@@ -224,7 +237,8 @@ public partial class SftpPanel
             try
             {
                 var c = await ClientAsync();
-                if (!CanExecuteConfirmedDelete(_closed, busy: false, capturedGen, Volatile.Read(ref _sessionGen), capturedRunAs, _runAs))
+                if (!CanExecuteConfirmedDelete(_closed, busy: false, capturedGen, Volatile.Read(ref _sessionGen), capturedAuthUser, _getAuth()?.User, capturedRunAs, _runAs) ||
+                    !ClientMatchesIdentity(c, capturedAuthUser, capturedRunAs))
                 {
                     result = L.T("세션이나 권한이 바뀌어 삭제를 중단했습니다.");
                     kind = ToastKind.Warning;

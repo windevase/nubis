@@ -141,30 +141,30 @@ public class Audit23RemoteSftpTests
         var transfer = File.ReadAllText(FindRepoFile("RemoteClient", "Sftp", "SftpPanel.Transfer.cs"));
         var fileOps = File.ReadAllText(FindRepoFile("RemoteClient", "Sftp", "SftpPanel.FileOps.cs"));
 
-        Assert.Contains("CanExecuteConfirmedAction(_closed, capturedGen, Volatile.Read(ref _sessionGen), capturedRunAs, _runAs)", edit);
-        var innerCheckIdx = edit.IndexOf("CanExecuteConfirmedAction(_closed, innerGen, Volatile.Read(ref _sessionGen), innerRunAs, _runAs) ||", StringComparison.Ordinal);
-        var innerAuthCheckIdx = innerCheckIdx >= 0 ? edit.IndexOf("!string.Equals(innerAuthUser ?? \"\", _getAuth()?.User ?? \"\", StringComparison.Ordinal) ||", innerCheckIdx, StringComparison.Ordinal) : -1;
-        var innerRefCheckIdx = innerAuthCheckIdx >= 0 ? edit.IndexOf("!ReferenceEquals(_client, c)", innerAuthCheckIdx, StringComparison.Ordinal) : -1;
-        Assert.Contains("CanExecuteConfirmedAction(_closed, innerGen, Volatile.Read(ref _sessionGen), innerRunAs, _runAs) ||", edit);
-        Assert.Contains("!string.Equals(innerAuthUser ?? \"\", _getAuth()?.User ?? \"\", StringComparison.Ordinal) ||", edit);
+        const string capturedCheck = "CanExecuteConfirmedAction(_closed, capturedGen, Volatile.Read(ref _sessionGen), capturedAuthUser, _getAuth()?.User, capturedRunAs, _runAs)";
+        const string innerCheck = "CanExecuteConfirmedAction(_closed, innerGen, Volatile.Read(ref _sessionGen), innerAuthUser, _getAuth()?.User, innerRunAs, _runAs) ||";
+        Assert.Contains(capturedCheck, edit);
+        var innerCheckIdx = edit.IndexOf(innerCheck, StringComparison.Ordinal);
+        var innerRefCheckIdx = innerCheckIdx >= 0 ? edit.IndexOf("!ReferenceEquals(_client, c)", innerCheckIdx, StringComparison.Ordinal) : -1;
+        Assert.Contains(innerCheck, edit);
         Assert.Contains("!ReferenceEquals(_client, c)", edit);
-        Assert.True(innerCheckIdx >= 0 && innerAuthCheckIdx > innerCheckIdx && innerAuthCheckIdx - innerCheckIdx < 160 && innerRefCheckIdx > innerAuthCheckIdx && innerRefCheckIdx - innerAuthCheckIdx < 140);
+        Assert.True(innerCheckIdx >= 0 && innerRefCheckIdx > innerCheckIdx && innerRefCheckIdx - innerCheckIdx < 200);
         Assert.Contains("!ReferenceEquals(capturedClient, c)", edit);
-        Assert.Contains("CanExecuteConfirmedAction(_closed, capturedGen, Volatile.Read(ref _sessionGen), capturedRunAs, _runAs) || !ReferenceEquals(_client, c)", transfer);
-        Assert.Contains("CanExecuteConfirmedAction(_closed, capturedGen, Volatile.Read(ref _sessionGen), capturedRunAs, _runAs) ||\r\n            !string.Equals(_cwd, target, StringComparison.Ordinal)", transfer);
+        Assert.Contains(capturedCheck + " ||\r\n                !ReferenceEquals(_client, c)", transfer);
+        Assert.Contains(capturedCheck + " ||\r\n            !string.Equals(_cwd, target, StringComparison.Ordinal)", transfer);
         Assert.Contains("await UploadAsync(dlg.FileNames, target);", transfer);
         Assert.Contains("internal static bool CanExecuteConfirmedAction(", fileOps);
         // EditFileAsync revalidates immediately after ClientAsync() before overwriting innerGen/innerRunAs
         var clientAsyncIdx = edit.IndexOf("var c = await ClientAsync();", StringComparison.Ordinal);
         var innerGenIdx = edit.IndexOf("var innerGen = Volatile.Read(ref _sessionGen);", StringComparison.Ordinal);
-        var postClientCheckIdx = edit.IndexOf("CanExecuteConfirmedAction(_closed, capturedGen, Volatile.Read(ref _sessionGen), capturedRunAs, _runAs)", clientAsyncIdx, StringComparison.Ordinal);
+        var postClientCheckIdx = edit.IndexOf(capturedCheck, clientAsyncIdx, StringComparison.Ordinal);
         Assert.True(clientAsyncIdx >= 0 && postClientCheckIdx > clientAsyncIdx && postClientCheckIdx < innerGenIdx);
         // OnDownloadClick and OpenFileAsync also revalidate after dialogs
         var dlClickIdx = transfer.IndexOf("private async void OnDownloadClick", StringComparison.Ordinal);
         var openFileIdx = transfer.IndexOf("private async Task OpenFileAsync", StringComparison.Ordinal);
-        Assert.Contains("CanExecuteConfirmedAction(_closed, capturedGen, Volatile.Read(ref _sessionGen), capturedRunAs, _runAs)", transfer[dlClickIdx..openFileIdx]);
+        Assert.Contains(capturedCheck, transfer[dlClickIdx..openFileIdx]);
         var dlAsyncIdx = transfer.IndexOf("private async Task DownloadAsync", StringComparison.Ordinal);
-        Assert.Contains("CanExecuteConfirmedAction(_closed, capturedGen, Volatile.Read(ref _sessionGen), capturedRunAs, _runAs)", transfer[openFileIdx..dlAsyncIdx]);
+        Assert.Contains(capturedCheck, transfer[openFileIdx..dlAsyncIdx]);
         // UploadAsync and DownloadCoreAsync capture sessionGen/runAs before RunTrackedTransferAsync and revalidate right after ClientAsync()
         var uploadStart = transfer.IndexOf("private async Task UploadAsync", StringComparison.Ordinal);
         var uploadTracked = transfer.IndexOf("await RunTrackedTransferAsync(", uploadStart, StringComparison.Ordinal);
@@ -173,16 +173,16 @@ public class Audit23RemoteSftpTests
         Assert.Contains("var capturedGen = Volatile.Read(ref _sessionGen);", transfer[uploadStart..uploadTracked]);
         Assert.Contains("var capturedRunAs = _runAs;", transfer[uploadStart..uploadTracked]);
         Assert.DoesNotContain("var capturedGen = Volatile.Read(ref _sessionGen);", transfer[uploadClient..uploadPlan]);
-        Assert.Contains("CanExecuteConfirmedAction(_closed, capturedGen, Volatile.Read(ref _sessionGen), capturedRunAs, _runAs) || !ReferenceEquals(_client, c)", transfer[uploadClient..uploadPlan]);
+        Assert.Contains(capturedCheck + " ||\r\n                !ReferenceEquals(_client, c)", transfer[uploadClient..uploadPlan]);
         Assert.Contains("EndTransfer(_closed ? null : L.T(\"세션이나 권한이 바뀌어 업로드를 중단했습니다.\"), ToastKind.Warning);", transfer[uploadClient..uploadPlan]);
 
         var dlCoreStart = transfer.IndexOf("private Task<List<string>?> DownloadCoreAsync", StringComparison.Ordinal);
         var dlCoreTracked = transfer.IndexOf("return RunTrackedTransferAsync<List<string>?>(", dlCoreStart, StringComparison.Ordinal);
         var dlCoreClient = transfer.IndexOf("var c = await ClientAsync();", dlCoreTracked, StringComparison.Ordinal);
         var dlCoreFiles = transfer.IndexOf("var files = new List<", dlCoreClient, StringComparison.Ordinal);
-        Assert.Contains("var capturedGen = Volatile.Read(ref _sessionGen);", transfer[dlCoreStart..dlCoreTracked]);
-        Assert.Contains("var capturedRunAs = _runAs;", transfer[dlCoreStart..dlCoreTracked]);
-        Assert.Contains("CanExecuteConfirmedAction(_closed, capturedGen, Volatile.Read(ref _sessionGen), capturedRunAs, _runAs) || !ReferenceEquals(_client, c)", transfer[dlCoreClient..dlCoreFiles]);
+        Assert.Contains("var capturedGen = expectedGen ?? Volatile.Read(ref _sessionGen);", transfer[dlCoreStart..dlCoreTracked]);
+        Assert.Contains("var capturedRunAs = expectedGen.HasValue ? expectedRunAs : _runAs;", transfer[dlCoreStart..dlCoreTracked]);
+        Assert.Contains("CanExecuteConfirmedAction(_closed, capturedGen, Volatile.Read(ref _sessionGen), capturedAuthUser, _getAuth()?.User, capturedRunAs, _runAs)", transfer[dlCoreClient..dlCoreFiles]);
         Assert.Contains("EndTransfer(_closed ? null : L.T(\"세션이나 권한이 바뀌어 다운로드를 중단했습니다.\"), ToastKind.Warning);", transfer[dlCoreClient..dlCoreFiles]);
 
         var enJson = File.ReadAllText(FindRepoFile("RemoteClient", "Lang", "en", "audit23-remote.json"));

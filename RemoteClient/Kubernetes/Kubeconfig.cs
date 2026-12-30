@@ -777,13 +777,30 @@ public static class KubeconfigImport
     {
         text = "";
         err = null;
+        if (string.IsNullOrWhiteSpace(path) || McpHelpers.IsDevicePathPrefix(path.Trim()))
+        {
+            err = L.T("잘못된 경로입니다.");
+            return null;
+        }
         try
         {
-            var info = new FileInfo(path);
-            if (!info.Exists) return null;
-            if (info.Length > Kubeconfig.MaxChars) { err = L.T("kubeconfig 가 너무 큽니다 (1MB 이하)."); return null; }
-            text = File.ReadAllText(info.FullName);
-            return info.DirectoryName ?? "";
+            var full = Path.GetFullPath(path.Trim());
+            if (McpHelpers.IsDevicePathPrefix(full))
+            {
+                err = L.T("잘못된 경로입니다.");
+                return null;
+            }
+            using var fs = new FileStream(full, FileMode.Open, FileAccess.Read, FileShare.Read);
+            if (!McpK8sRules.TryReadCappedStream(fs, out text, out err)) return null;
+            var final = McpHelpers.FinalPathOfHandle(fs.SafeFileHandle);
+            var baseDir = !string.IsNullOrEmpty(final) && !McpImport.IsUncLike(final) && !McpHelpers.IsDevicePathPrefix(final)
+                ? Path.GetDirectoryName(final)
+                : Path.GetDirectoryName(full);
+            return baseDir ?? "";
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return null;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
         {

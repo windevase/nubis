@@ -1,0 +1,3 @@
+{
+  "업로드 도중 로컬 경로가 심볼릭 링크/정션으로 바뀌어 중단했습니다: {0}": "Aborted because a local path changed into a symbolic link or junction during upload: {0}"
+}

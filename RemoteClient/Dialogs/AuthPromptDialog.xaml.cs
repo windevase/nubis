@@ -15,8 +15,10 @@ public partial class AuthPromptDialog : Window
     private AuthPromptDialog(string target, AuthPromptRequest req)
     {
         InitializeComponent();
-        TitleText.Text = req.Title;
-        TargetText.Text = target;
+        SourceInitialized += (_, _) => Dialog.ClampToWorkArea(this);
+        Loaded += (_, _) => Dialog.ClampToWorkArea(this);
+        TitleText.Text = ApprovalDialog.ShowSeparators(McpHelpers.VisibleControlChars(req.Title)).Replace("\n", "\\n");
+        TargetText.Text = ApprovalDialog.ShowSeparators(McpHelpers.VisibleControlChars(target)).Replace("\n", "\\n");
         InstructionText.Text = req.Instruction;
         InstructionScroll.Visibility = string.IsNullOrWhiteSpace(req.Instruction) ? Visibility.Collapsed : Visibility.Visible;
 
@@ -73,6 +75,7 @@ public partial class AuthPromptDialog : Window
         if (owner != null && owner.IsLoaded) dlg.Owner = owner;
         else dlg.WindowStartupLocation = WindowStartupLocation.CenterScreen;
         Dialog.RestoreIfMinimized(dlg.Owner);
+        Dialog.ClampToWorkArea(dlg);
         if (dlg.ShowDialog() != true) return null;
         for (var i = 0; i < dlg._remember.Count && i < req.Remember.Length; i++)
             req.Remember[i] = dlg._remember[i] is { IsChecked: true, IsEnabled: true };

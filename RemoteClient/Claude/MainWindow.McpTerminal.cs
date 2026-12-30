@@ -33,6 +33,24 @@ public partial class MainWindow
         }
     }
 
+    internal static bool MatchesCapturedSession(
+        long capturedGen,
+        long currentGen,
+        (string Address, int Port, Guid? JumpHostId, string? InitialBannerOs, string? InitialOs)? capturedEndpoint,
+        (string Address, int Port, Guid? JumpHostId, string? InitialBannerOs, string? InitialOs)? currentEndpoint)
+    {
+        if (capturedGen != currentGen) return false;
+        if (capturedEndpoint.HasValue != currentEndpoint.HasValue) return false;
+        if (!capturedEndpoint.HasValue) return true;
+        var a = capturedEndpoint.Value;
+        var b = currentEndpoint!.Value;
+        return string.Equals(a.Address, b.Address, StringComparison.Ordinal)
+            && a.Port == b.Port
+            && a.JumpHostId == b.JumpHostId
+            && string.Equals(a.InitialBannerOs, b.InitialBannerOs, StringComparison.Ordinal)
+            && string.Equals(a.InitialOs, b.InitialOs, StringComparison.Ordinal);
+    }
+
     /// <summary>터미널 읽기 도구 (read_terminal, get_terminal_info, get_server_stats, get_selection) — BuildTools 에서 open_session 다음에 yield</summary>
     private IEnumerable<McpTool> TerminalReadTools()
     {
@@ -163,8 +181,17 @@ public partial class MainWindow
                     // 감사 로그에는 제어 문자를 \xNN 으로 드러낸 형태로 남긴다 (승인 창 표시와 같은 형태)
                     // 탭도 \t 로 드러낸다 — 대화형 셸에서 탭은 자동 완성이라 보이는 글자와 실제 실행이 달라질 수 있다
                     var logged = McpHelpers.VisibleControlChars(text, showTabs: true);
+                    var capturedView = tab.View;
+                    var capturedGen = tab.Session.ConnectionGeneration;
+                    var capturedEndpoint = (tab.View as SshSessionView)?.ConnectedEndpoint;
                     var atPromptBefore = await tab.Session.IsAtPromptAsync();
                     var canAutoPrompt = await tab.Session.CanAutoApproveAtPromptAsync();
+                    if (!_tabs.Contains(tab) || tab.Status != SessionStatus.Connected
+                        || !ReferenceEquals(tab.View, capturedView)
+                        || !MatchesCapturedSession(capturedGen, tab.Session.ConnectionGeneration, capturedEndpoint, (tab.View as SshSessionView)?.ConnectedEndpoint))
+                    {
+                        throw new McpToolException("상태를 확인하는 동안 세션이 끊기거나 다시 연결되어 입력하지 않았습니다. 현재 상태를 확인한 뒤 다시 요청하세요.");
+                    }
                     // 읽기 전용 자동 승인: 설정을 켰고 + 원격(SSH) 탭이고 + 셸 프롬프트가 보이고(비밀번호 질문·vim 등에 들어가지 않게) + 한 줄 읽기 전용 명령 + Enter
                     // + 제어 문자 없음(Ctrl-U 등으로 줄을 지우고 바꾸지 못하게).
                     // 로컬 탭은 gc ~\.ssh\id_rsa 같은 '읽기 전용' 명령으로 이 PC 의 비밀 파일을 화면에 띄워 read_terminal 로 읽을 수 있어 제외
@@ -203,7 +230,20 @@ public partial class MainWindow
                         if (!auto) AuditLog.Write("send_to_terminal", new[] { target }, logged, "승인 후 취소 (대기 중 연결 끊김)");
                         throw new McpToolException("승인을 기다리는 동안 연결이 끊겨 입력하지 않았습니다.");
                     }
+                    if (!ReferenceEquals(tab.View, capturedView)
+                        || !MatchesCapturedSession(capturedGen, tab.Session.ConnectionGeneration, capturedEndpoint, (tab.View as SshSessionView)?.ConnectedEndpoint))
+                    {
+                        if (!auto) AuditLog.Write("send_to_terminal", new[] { target }, logged, "승인 후 취소 (대기 중 다시 연결됨)");
+                        throw new McpToolException("승인을 기다리는 동안 세션이 다시 연결되어 입력하지 않았습니다. 현재 상태를 확인한 뒤 다시 요청하세요.");
+                    }
                     var before = await tab.Session.ReadTerminalAsync(200) ?? "";
+                    if (!_tabs.Contains(tab) || tab.Status != SessionStatus.Connected
+                        || !ReferenceEquals(tab.View, capturedView)
+                        || !MatchesCapturedSession(capturedGen, tab.Session.ConnectionGeneration, capturedEndpoint, (tab.View as SshSessionView)?.ConnectedEndpoint))
+                    {
+                        if (!auto) AuditLog.Write("send_to_terminal", new[] { target }, logged, "승인 후 취소 (대기 중 다시 연결됨)");
+                        throw new McpToolException("승인을 기다리는 동안 세션이 다시 연결되어 입력하지 않았습니다. 현재 상태를 확인한 뒤 다시 요청하세요.");
+                    }
                     // 자동 승인은 끝 줄바꿈을 뗀 줄만 판정했다 → 그 줄만 보내고 Enter 는 한 번 (원문 + \r 이면 Enter 두 번)
                     var ok = tab.Session.SendText((auto ? McpHelpers.StripOneTrailingNewline(text) : text) + (enter ? "\r" : ""));
                     AuditLog.Write("send_to_terminal", new[] { target }, logged,

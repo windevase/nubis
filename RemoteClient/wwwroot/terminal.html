@@ -135,7 +135,14 @@
   let cellBuf = null;
   const scratchCell = () => cellBuf || (cellBuf = term.buffer.active.getNullCell());
 
-  term.onData(d => post({ t: 'in', d }));
+  let pendingUserInput = false;
+  const hasUserInputHook = !!(term._core && term._core.coreService && term._core.coreService.onUserInput);
+  if (hasUserInputHook) term._core.coreService.onUserInput(() => { pendingUserInput = true; });
+  term.onData(d => {
+    const u = hasUserInputHook ? pendingUserInput : true;
+    pendingUserInput = false;
+    post({ t: 'in', d, u });
+  });
   // 셸이 알려주는 현재 폴더 (OSC 7: ESC ] 7 ; file://host/path BEL) → SFTP 패널이 따라감
   // 서버가 마음대로 보내는 값이라 4096자 넘는 값은 버리고, 초당 최대 4회로 제한한다 (마지막 값은 지연 전송)
   let osc7Last = 0, osc7Timer = 0, osc7Pending = null;
@@ -275,15 +282,23 @@
   }
   // start ~ end 줄을 읽되 화면 폭을 넘어 접힌 줄(isWrapped)은 앞줄에 이어 붙인다 (readBuffer · 프롬프트 감시 공용)
   function readLines(b, start, end) {
+    let s = Math.max(0, start);
+    let steps = 0;
+    while (s > 0 && steps < LINK_MAX_ROWS) {
+      const l = b.getLine(s);
+      if (!l || !l.isWrapped) break;
+      s--;
+      steps++;
+    }
     const out = [];
-    for (let y = start; y <= end; y++) {
+    for (let y = s; y <= end; y++) {
       const line = b.getLine(y);
       if (!line) continue;
       const next = y < end ? b.getLine(y + 1) : null;
       // 다음 줄로 이어지는 줄은 끝 공백도 내용이라 자르지 않는다
-      const s = line.translateToString(!(next && next.isWrapped));
-      if (line.isWrapped && y > start && out.length) out[out.length - 1] += s;
-      else out.push(s);
+      const str = visibleLineString(line, !(next && next.isWrapped));
+      if (line.isWrapped && y > s && out.length) out[out.length - 1] += str;
+      else out.push(str);
     }
     return out;
   }
@@ -350,7 +365,18 @@
     return { fg, bg, ansi };
   }
   let themeRgb = buildThemeRgb(term.options.theme);
+  function liveColorRgb(c, fallback) {
+    if (c && typeof c.rgba === 'number') {
+      return [(c.rgba >>> 24) & 255, (c.rgba >>> 16) & 255, (c.rgba >>> 8) & 255];
+    }
+    return fallback;
+  }
+  function liveThemeColors() {
+    return (term._core && term._core._themeService && term._core._themeService.colors) || null;
+  }
   function paletteRgb(idx) {
+    const cs = liveThemeColors();
+    if (cs && cs.ansi && cs.ansi[idx]) return liveColorRgb(cs.ansi[idx], themeRgb.ansi[idx] || themeRgb.fg);
     if (idx < 16) return themeRgb.ansi[idx] || themeRgb.fg;
     if (idx < 232) {
       const c = idx - 16;
@@ -371,11 +397,22 @@
     return 0.2126 * lin(rgb[0]) + 0.7152 * lin(rgb[1]) + 0.0722 * lin(rgb[2]);
   }
   function isLowContrastCell(cell) {
-    let fgMode = cell.isFgDefault() ? 0 : cell.isFgPalette() ? 1 : cell.isFgRGB() ? 2 : 0;
-    let fgVal = fgMode === 0 ? 0 : cell.getFgColor();
-    let bgMode = cell.isBgDefault() ? 0 : cell.isBgPalette() ? 1 : cell.isBgRGB() ? 2 : 0;
-    let bgVal = bgMode === 0 ? 0 : cell.getBgColor();
+    const cs = liveThemeColors();
+    const defFg = liveColorRgb(cs && cs.foreground, themeRgb.fg);
+    const defBg = liveColorRgb(cs && cs.background, themeRgb.bg);
+    const isDefFg = cell.isFgDefault();
+    const isDefBg = cell.isBgDefault();
     const inv = !!cell.isInverse();
+    const dim = !!cell.isDim();
+    if (isDefFg && isDefBg && !inv && !dim) {
+      const lf0 = relLuminance(defFg);
+      const lb0 = relLuminance(defBg);
+      return ((Math.max(lf0, lb0) + 0.05) / (Math.min(lf0, lb0) + 0.05)) < 1.8;
+    }
+    let fgMode = isDefFg ? 0 : cell.isFgPalette() ? 1 : cell.isFgRGB() ? 2 : 0;
+    let fgVal = fgMode === 0 ? 0 : cell.getFgColor();
+    let bgMode = isDefBg ? 0 : cell.isBgPalette() ? 1 : cell.isBgRGB() ? 2 : 0;
+    let bgVal = bgMode === 0 ? 0 : cell.getBgColor();
     if (inv) {
       const tm = fgMode, tv = fgVal;
       fgMode = bgMode; fgVal = bgVal;
@@ -384,9 +421,9 @@
     if (fgMode === 1 && fgVal < 8 && cell.isBold() && term.options.drawBoldTextInBrightColors !== false) {
       fgVal += 8;
     }
-    let fg = fgMode === 0 ? (inv ? themeRgb.bg : themeRgb.fg) : fgMode === 1 ? paletteRgb(fgVal) : unpackRgb(fgVal);
-    const bg = bgMode === 0 ? (inv ? themeRgb.fg : themeRgb.bg) : bgMode === 1 ? paletteRgb(bgVal) : unpackRgb(bgVal);
-    if (cell.isDim()) {
+    let fg = fgMode === 0 ? (inv ? defBg : defFg) : fgMode === 1 ? paletteRgb(fgVal) : unpackRgb(fgVal);
+    const bg = bgMode === 0 ? (inv ? defFg : defBg) : bgMode === 1 ? paletteRgb(bgVal) : unpackRgb(bgVal);
+    if (dim) {
       fg = [
         Math.round((fg[0] + bg[0]) * 0.5),
         Math.round((fg[1] + bg[1]) * 0.5),

@@ -43,6 +43,8 @@ public interface ISessionView
     System.Threading.Tasks.Task<bool> IsAtPromptAsync() => System.Threading.Tasks.Task.FromResult(false);
     /// <summary>로그인 계정과 같은 호스트의 일반 셸 프롬프트에서 읽기 전용 자동 승인을 허용할 수 있는가. 기본 false. UI 스레드에서 호출</summary>
     System.Threading.Tasks.Task<bool> CanAutoApproveAtPromptAsync() => System.Threading.Tasks.Task.FromResult(false);
+    /// <summary>연결 세대 번호 (재연결·재시작마다 증가). 승인 대기 중 다른 연결로 바뀌었는지 감지한다</summary>
+    long ConnectionGeneration => 0;
 }
 
 public sealed class SessionTab : INotifyPropertyChanged

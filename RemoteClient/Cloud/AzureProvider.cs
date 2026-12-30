@@ -320,14 +320,32 @@ public sealed class AzureProvider : ICloudProvider
     /// <summary>AKS 목록 한 항목에서 꺼낸 값</summary>
     internal sealed record AksInfo(string Id, string Name, string Location, string Fqdn, string Version, string State, bool Aad, string? ServerAppId = null);
 
-    /// <summary>ARM 리소스 ID 검증 (Bearer 토큰을 보내기 전 경로 조작·임의 URL 차단)</summary>
-    internal static bool IsValidAksResourceId(string id) =>
-        !string.IsNullOrWhiteSpace(id)
-        && id.StartsWith("/subscriptions/", StringComparison.OrdinalIgnoreCase)
-        && !id.Contains("..", StringComparison.Ordinal)
-        && !id.Contains('?')
-        && !id.Contains('#')
-        && !id.Contains('\\');
+    /// <summary>ARM 리소스 ID 검증 (Bearer 토큰을 보내기 전 경로 조작·임의 URL·교차 구독 POST 차단)</summary>
+    internal static bool IsValidAksResourceId(string id, string? expectedSubscriptionId = null)
+    {
+        if (string.IsNullOrEmpty(id)) return false;
+        foreach (var ch in id)
+        {
+            if (char.IsControl(ch) || char.IsWhiteSpace(ch) || ch is '%' or '?' or '#' or '\\')
+                return false;
+        }
+        if (!id.StartsWith('/') || id.EndsWith('/') || id.Contains("..", StringComparison.Ordinal))
+            return false;
+        var seg = id[1..].Split('/');
+        if (seg.Length != 8) return false;
+        foreach (var s in seg)
+            if (s.Length == 0 || s is "." or "..") return false;
+        if (!seg[0].Equals("subscriptions", StringComparison.OrdinalIgnoreCase)
+            || !seg[2].Equals("resourceGroups", StringComparison.OrdinalIgnoreCase)
+            || !seg[4].Equals("providers", StringComparison.OrdinalIgnoreCase)
+            || !seg[5].Equals("Microsoft.ContainerService", StringComparison.OrdinalIgnoreCase)
+            || !seg[6].Equals("managedClusters", StringComparison.OrdinalIgnoreCase))
+            return false;
+        if (!string.IsNullOrWhiteSpace(expectedSubscriptionId)
+            && !seg[1].Equals(expectedSubscriptionId.Trim(), StringComparison.OrdinalIgnoreCase))
+            return false;
+        return true;
+    }
 
     /// <summary>
     /// 구독의 AKS 클러스터. 목록에는 CA 인증서가 없어 클러스터마다 listClusterUserCredential(자격 증명을 읽는 POST, 리소스는 바뀌지 않음)로
@@ -372,10 +390,12 @@ public sealed class AzureProvider : ICloudProvider
         {
             try
             {
-                if (!IsValidAksResourceId(a.Id))
+                if (!IsValidAksResourceId(a.Id, p.Name))
                     throw new InvalidOperationException("Azure AKS: invalid resource ID");
                 var credUrl = $"{Arm}{a.Id}/listClusterUserCredential?api-version={AksApi}";
-                if (!IsTrustedArmUrl(credUrl))
+                if (!Uri.TryCreate(credUrl, UriKind.Absolute, out var credUri)
+                    || !IsTrustedArmUrl(credUrl)
+                    || !HasExpectedAksCredentialPath(credUri, a.Id))
                     throw new InvalidOperationException("Azure AKS: untrusted credential URL");
                 var cred = await CloudProviders.SendJsonAsync(HttpMethod.Post, credUrl, token, null, ct);
                 var yaml = CredentialKubeconfig(cred) ?? throw new InvalidOperationException("listClusterUserCredential returned no kubeconfig");
@@ -399,6 +419,14 @@ public sealed class AzureProvider : ICloudProvider
 
     /// <summary>AKS 리소스 ID → CloudCluster.Id (ARM ID 는 대소문자 구분이 없어 소문자로)</summary>
     internal static string AksClusterId(string resourceId) => "aks:" + resourceId.ToLowerInvariant();
+
+    /// <summary>credUri 의 경로가 유니코드 리소스 그룹을 포함해도 a.Id/listClusterUserCredential 과 정확히 일치하는지 확인</summary>
+    internal static bool HasExpectedAksCredentialPath(Uri credUri, string resourceId)
+    {
+        var path = credUri.GetComponents(UriComponents.Path, UriFormat.Unescaped);
+        if (!path.StartsWith('/')) path = "/" + path;
+        return string.Equals(path, $"{resourceId}/listClusterUserCredential", StringComparison.Ordinal);
+    }
 
     /// <summary>managedClusters 목록 한 항목 → 값 (화면 무관)</summary>
     internal static AksInfo ParseAks(JsonElement c)

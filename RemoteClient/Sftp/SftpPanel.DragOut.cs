@@ -68,7 +68,10 @@ public partial class SftpPanel
 
         CleanupDragTemp();
         var dir = Path.Combine(DragTempRoot, Guid.NewGuid().ToString("N")[..12]);
-        var data = new SftpDragData(this, items, UniqueTargets(items.Select(i => (i.Name, i.IsDir)), dir), dir);
+        var capturedGen = Volatile.Read(ref _sessionGen);
+        var capturedAuthUser = _getAuth()?.User;
+        var capturedRunAs = _runAs;
+        var data = new SftpDragData(this, items, UniqueTargets(items.Select(i => (i.Name, i.IsDir)), dir), dir, capturedGen, capturedAuthUser, capturedRunAs);
         try { DragDrop.DoDragDrop(FileList, data, DragDropEffects.Copy | DragDropEffects.Move); }
         catch (System.Runtime.InteropServices.COMException) { }
         // 탐색기 등 놓은 쪽이 COM IDataObject 를 끌기가 끝난 뒤에도 붙잡고 있을 수 있다 — 패널·항목 목록을 끊어 패널(탭)이 그 때문에 남지 않게
@@ -100,13 +103,20 @@ public partial class SftpPanel
     /// 놓는 순간 호출: 임시 폴더로 받는 동안 메시지를 돌려 진행률 표시·취소 버튼이 동작하게 한다.
     /// 성공하면 true (모든 대상 경로가 만들어짐).
     /// </summary>
-    internal bool DownloadForDrag(List<SftpItem> items, List<string> targets, string dir)
+    internal bool DownloadForDrag(List<SftpItem> items, List<string> targets, string dir,
+        int capturedGen, string? capturedAuthUser, string? capturedRunAs)
     {
         if (IsTransferBusy || _closed) return false;
+        if (!CanExecuteConfirmedAction(_closed, capturedGen, Volatile.Read(ref _sessionGen), capturedAuthUser, _getAuth()?.User, capturedRunAs, _runAs))
+        {
+            ShowStatus(L.T("세션이나 권한이 바뀌어 다운로드를 중단했습니다."), kind: ToastKind.Warning);
+            return false;
+        }
         try { EnsureProtectedTempRoot(dir); }
         catch (Exception ex) { ShowStatus(L.F("다운로드 실패: {0}", ex.Message), kind: ToastKind.Error); return false; }
         TrackTempDir(dir);
-        var task = DownloadCoreAsync(items.Zip(targets, (i, t) => (i, t)).ToList(), dir, L.T("끌어다 놓은 위치"));
+        var task = DownloadCoreAsync(items.Zip(targets, (i, t) => (i, t)).ToList(), dir, L.T("끌어다 놓은 위치"),
+            capturedGen, capturedAuthUser, capturedRunAs);
         var frame = new DispatcherFrame();
         task.ContinueWith(_ => Dispatcher.BeginInvoke(() => frame.Continue = false), TaskScheduler.Default);
         Dispatcher.PushFrame(frame);
@@ -145,13 +155,18 @@ public partial class SftpPanel
         private readonly List<string> _targets;
         private readonly string _dir;
         private readonly string _panelId;
+        private readonly int _capturedGen;
+        private readonly string? _capturedAuthUser;
+        private readonly string? _capturedRunAs;
         private readonly Dictionary<string, object> _extra = new(StringComparer.OrdinalIgnoreCase);
         private string[]? _result;
         private bool _done, _downloading;
 
-        public SftpDragData(SftpPanel panel, List<SftpItem> items, List<string> targets, string dir)
+        public SftpDragData(SftpPanel panel, List<SftpItem> items, List<string> targets, string dir,
+            int capturedGen, string? capturedAuthUser, string? capturedRunAs)
         {
             _panel = panel; _items = items; _targets = targets; _dir = dir; _panelId = panel._panelId;
+            _capturedGen = capturedGen; _capturedAuthUser = capturedAuthUser; _capturedRunAs = capturedRunAs;
         }
 
         /// <summary>끌기가 끝남 — 이후 요청에는 받은 결과(없으면 null)만 돌려주고, 패널·항목 참조와 놓은 쪽이 써 넣은 값은 놓는다</summary>
@@ -175,7 +190,7 @@ public partial class SftpPanel
             try
             {
                 // 받지 않고 건너뛴 항목(특수 파일 등)은 경로가 없다 — 실제로 만들어진 것만 넘긴다
-                _result = panel.DownloadForDrag(_items, _targets, _dir)
+                _result = panel.DownloadForDrag(_items, _targets, _dir, _capturedGen, _capturedAuthUser, _capturedRunAs)
                     ? _targets.Where(p => File.Exists(p) || Directory.Exists(p)).ToArray() : null;
                 if (_result is { Length: 0 }) _result = null;
             }

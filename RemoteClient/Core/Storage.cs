@@ -754,10 +754,12 @@ public static class SafeFile
         var bak = BackupPath(path);
         if (restoreBackup)
         {
+            if (SecureTempFile.HasReparsePoint(bak))
+                return Unreadable(bak, new IOException("Refusing to read through a reparse point."), fallback, out failed, blockPath: path);
             var bakRead = false;
             try
             {
-                if (File.Exists(bak) && !SecureTempFile.HasReparsePoint(bak))
+                if (File.Exists(bak))
                 {
                     bakRead = true;
                     var bakBytes = ReadAllBytesRetry(bak);

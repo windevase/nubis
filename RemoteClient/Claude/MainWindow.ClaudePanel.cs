@@ -26,9 +26,19 @@ public partial class MainWindow
         get
         {
             var dir = Path.Combine(AppPaths.DataDir, "claude");
+            if (SecureTempFile.HasReparsePoint(dir))
+                throw new IOException("Claude working directory cannot be a reparse point.");
             Directory.CreateDirectory(dir);
+            if (SecureTempFile.HasReparsePoint(dir))
+                throw new IOException("Claude working directory cannot be a reparse point.");
             return dir;
         }
+    }
+
+    private static void EnsureNotReparsePoint(string path)
+    {
+        if (SecureTempFile.HasReparsePoint(path))
+            throw new IOException($"Path cannot be a reparse point: {path}");
     }
 
     // =================== 패널 ===================
@@ -140,8 +150,22 @@ public partial class MainWindow
 
     private void OnOpenAuditLog(object sender, RoutedEventArgs e)
     {
-        if (!File.Exists(AuditLog.FilePath)) File.WriteAllText(AuditLog.FilePath, "");
-        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(AuditLog.FilePath) { UseShellExecute = true });
+        var path = AuditLog.FilePath;
+        var dir = Path.GetDirectoryName(path);
+        if ((!string.IsNullOrEmpty(dir) && SecureTempFile.HasReparsePoint(dir)) || SecureTempFile.HasReparsePoint(path))
+        {
+            Dialog.Show(this, L.T("감사 로그 경로에 심볼릭 링크(재분석 지점)가 있어 열지 않았습니다."), "Nubis", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+        try
+        {
+            if (!File.Exists(path)) File.WriteAllText(path, "", new UTF8Encoding(false));
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(path) { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            Dialog.Show(this, L.F("감사 로그 파일을 열지 못했습니다: {0}", ex.Message), "Nubis", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
     }
 
     private void OnRestartClaude(object sender, RoutedEventArgs e)
@@ -172,10 +196,13 @@ public partial class MainWindow
         string configPath, guardPath;
         try
         {
+            EnsureNotReparsePoint(McpConfigPath);
             configPath = _mcp.WriteClientConfig(McpConfigPath);
             WriteClaudeMd();
             // 저장된 계정 파일 접근 차단 규칙 (실행할 때마다 다시 써서 수정돼도 원래대로)
             guardPath = Path.Combine(ClaudeWorkDir, ClaudeGuard.FileName);
+            EnsureNotReparsePoint(guardPath);
+            EnsureNotReparsePoint(ActiveContextPath);
             _lastActiveContext = null;
             UpdateActiveContext();
             File.WriteAllText(guardPath, ClaudeGuard.BuildSettingsJson(AppPaths.DataDir, ActiveContextPath, AppPaths.RootDir, ClaudeGuard.LegacyDataDir), new UTF8Encoding(false));
@@ -189,13 +216,13 @@ public partial class MainWindow
 
         _claudeView = new LocalTerminalView(() =>
         {
-            // Enter 로 다시 시작할 때도 MCP 설정과 권한 거부 규칙 파일을 최신 상태로 복원한다
-            try
-            {
-                if (_mcp != null) _mcp.WriteClientConfig(McpConfigPath);
-                File.WriteAllText(guardPath, ClaudeGuard.BuildSettingsJson(AppPaths.DataDir, ActiveContextPath, AppPaths.RootDir, ClaudeGuard.LegacyDataDir), new UTF8Encoding(false));
-            }
-            catch { }
+            // Enter 로 다시 시작할 때도 MCP 설정과 권한 거부 규칙 파일을 최신 상태로 복원한다 (실패 시 claude 를 띄우지 않는다)
+            var mcp = _mcp ?? throw new InvalidOperationException("MCP server is not initialized.");
+            EnsureNotReparsePoint(McpConfigPath);
+            mcp.WriteClientConfig(McpConfigPath);
+            EnsureNotReparsePoint(guardPath);
+            EnsureNotReparsePoint(ActiveContextPath);
+            File.WriteAllText(guardPath, ClaudeGuard.BuildSettingsJson(AppPaths.DataDir, ActiveContextPath, AppPaths.RootDir, ClaudeGuard.LegacyDataDir), new UTF8Encoding(false));
             var exe = FindClaude();
             if (exe == null)
                 // /c 로 바로 끝내면 패널이 "Enter 키를 누르면 다시 시작" 을 보여 주고, Enter 때 다시 찾는다 (설치 후 앱 재시작 불필요)
@@ -243,7 +270,9 @@ public partial class MainWindow
         if (text == _lastActiveContext) return;
         try
         {
-            File.WriteAllText(ActiveContextPath, text, new UTF8Encoding(false));
+            var path = ActiveContextPath;
+            EnsureNotReparsePoint(path);
+            File.WriteAllText(path, text, new UTF8Encoding(false));
             _lastActiveContext = text;
         }
         catch { }
@@ -405,6 +434,7 @@ public partial class MainWindow
     private static void WriteClaudeMd()
     {
         var path = Path.Combine(ClaudeWorkDir, "CLAUDE.md");
+        EnsureNotReparsePoint(path);
         if (File.Exists(path)) return;   // 사용자가 수정했을 수 있으므로 덮어쓰지 않음
         File.WriteAllText(path,
             "# Nubis 의 Claude 패널\n\n" +

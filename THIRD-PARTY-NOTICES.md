@@ -64,7 +64,7 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-## Microsoft.Web.WebView2 SDK 1.0.4314.35
+## Microsoft.Web.WebView2 SDK 1.0.4402.50
 
 ```
 Copyright (C) Microsoft Corporation. All rights reserved.
@@ -101,7 +101,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 | 패키지 | 라이선스 | 출처 |
 |---|---|---|
 | AWSSDK.Core / AWSSDK.EC2 / AWSSDK.SSO / AWSSDK.SSOOIDC | Apache-2.0 | https://github.com/aws/aws-sdk-net |
-| AWSSDK.EKS 4.0.108.3 (EKS 클러스터 조회) | Apache-2.0 | https://github.com/aws/aws-sdk-net |
+| AWSSDK.EKS 4.1.100.1 (EKS 클러스터 조회) | Apache-2.0 | https://github.com/aws/aws-sdk-net |
 | Azure.Identity, Azure.Core | MIT | https://github.com/Azure/azure-sdk-for-net |
 | System.ClientModel (Azure.Core 의존성) | MIT | https://github.com/Azure/azure-sdk-for-net |
 | Microsoft.Identity.Client, Microsoft.Identity.Client.Extensions.Msal (MSAL, Azure.Identity 의존성) | MIT | https://github.com/AzureAD/microsoft-authentication-library-for-dotnet |

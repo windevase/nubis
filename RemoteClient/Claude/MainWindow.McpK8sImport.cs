@@ -32,7 +32,7 @@ public partial class MainWindow
             {
                 // UI 가져오기 창의 기본 원본과 같다: KUBECONFIG 의 파일들 (없으면 ~/.kube/config). 사용자의 환경 변수라 Claude 가 정할 수 없다
                 var paths = KubeconfigImport.DefaultPaths;
-                return (string.Join("; ", paths), KubeconfigImport.ReadDefault(paths));
+                return (string.Join("; ", paths), McpK8sRules.ReadSafeDefault(paths, AppPaths.DataDir, AppPaths.RootDir, sshDir));
             }
             if (McpK8sRules.BlockedSourcePath(source, AppPaths.DataDir, AppPaths.RootDir, sshDir) is { } why) throw new McpToolException(why);
             var full = Path.GetFullPath(source);

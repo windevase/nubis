@@ -1,0 +1,4 @@
+{
+  "감사 로그 경로에 심볼릭 링크(재분석 지점)가 있어 열지 않았습니다.": "The audit log path contains a symbolic link (reparse point) and was not opened.",
+  "감사 로그 파일을 열지 못했습니다: {0}": "Failed to open the audit log file: {0}"
+}

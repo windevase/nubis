@@ -108,7 +108,10 @@ public partial class App : Application
                     throw new IOException("Refusing to use a profile root directory that is or traverses a reparse point.");
                 if (Profiles.IsValidKey(cfg.OwnerKey) && SecureTempFile.HasReparsePoint(Profiles.Dir(cfg.OwnerKey)))
                     throw new IOException("Refusing to use a profile directory that is or traverses a reparse point.");
-                if (!(Profiles.IsValidKey(cfg.OwnerKey) && Profiles.Exists(cfg.OwnerKey)) && Profiles.IsValidKey(cfg.PreviousOwnerKey) && SecureTempFile.HasReparsePoint(Profiles.Dir(cfg.PreviousOwnerKey)))
+                if (Profiles.IsValidKey(cfg.PreviousOwnerKey)
+                    && (!Profiles.IsValidKey(cfg.OwnerKey) || !string.Equals(cfg.PreviousOwnerKey, cfg.OwnerKey, StringComparison.OrdinalIgnoreCase))
+                    && (!Profiles.IsValidKey(cfg.OwnerKey) || !Profiles.HasUserData(Profiles.Dir(cfg.OwnerKey)))
+                    && SecureTempFile.HasReparsePoint(Profiles.Dir(cfg.PreviousOwnerKey)))
                     throw new IOException("Refusing to use a profile directory that is or traverses a reparse point.");
             }
             if (Profiles.Choose(cfg, signedIn, Profiles.Exists) is { } key)
@@ -126,6 +129,11 @@ public partial class App : Application
                 if (SecureTempFile.HasReparsePoint(dir))
                     throw new IOException("Refusing to use a profile directory that is or traverses a reparse point.");
                 var owner = string.Equals(key, cfg.OwnerKey, StringComparison.OrdinalIgnoreCase);
+                if (owner && Profiles.IsValidKey(cfg.PreviousOwnerKey)
+                    && !string.Equals(cfg.PreviousOwnerKey, key, StringComparison.OrdinalIgnoreCase)
+                    && !Profiles.HasUserData(dir)
+                    && SecureTempFile.HasReparsePoint(Profiles.Dir(cfg.PreviousOwnerKey)))
+                    throw new IOException("Refusing to use a profile directory that is or traverses a reparse point.");
                 // 예전 소유자 프로필을 옮기지 못했으면 이번 실행은 예전 폴더를 그대로 쓴다 (빈 새 폴더로 시작해 데이터가 가려지지 않게).
                 // PreviousOwnerKey 가 남아 있어 다음 실행 때 다시 옮긴다
                 if (owner && !Profiles.ClaimOwner(cfg, dir, AppPaths.RootDir, AppPaths.UsersDir))
@@ -306,12 +314,26 @@ internal static class SingleInstance
     private static System.Threading.Mutex? _mutex;   // 프로세스가 끝날 때까지 잡고 있는다 (끝나면 OS 가 풀어 준다)
     private const int MaxMessage = 64 * 1024;
 
-    /// <summary>폴더 경로 → 이름 (대소문자·끝 구분자 무시)</summary>
-    internal static string Id(string rootDir)
+    /// <summary>폴더 경로 → 이름 (대소문자·끝 구분자 무시, Windows 사용자 SID 포함)</summary>
+    internal static string Id(string rootDir) => Id(rootDir, null);
+
+    internal static string Id(string rootDir, string? userSid)
     {
         var norm = Path.GetFullPath(rootDir).TrimEnd('\\', '/').ToUpperInvariant();
-        var hash = System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(norm));
+        var sid = string.IsNullOrWhiteSpace(userSid) ? CurrentUserSid() : userSid.Trim().ToUpperInvariant();
+        var hash = System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes($"{sid}|{norm}"));
         return "Nubis-" + Convert.ToHexString(hash, 0, 12);
+    }
+
+    private static string CurrentUserSid()
+    {
+        try
+        {
+            var sid = System.Security.Principal.WindowsIdentity.GetCurrent().User?.Value;
+            if (!string.IsNullOrWhiteSpace(sid)) return sid.ToUpperInvariant();
+        }
+        catch { }
+        return $"{Environment.UserDomainName}\\{Environment.UserName}".ToUpperInvariant();
     }
 
     /// <summary>

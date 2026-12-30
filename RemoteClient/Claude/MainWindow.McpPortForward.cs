@@ -62,7 +62,10 @@ public partial class MainWindow
             a => OnUiAsync(async () =>
             {
                 var tab = RequireSession(a, allowCurrent: false);
-                if (tab.View is not SshSessionView) throw new McpToolException("SSH 탭이 아닙니다. 포트 포워딩은 SSH 탭에만 열 수 있습니다.");
+                if (tab.View is not SshSessionView capturedView) throw new McpToolException("SSH 탭이 아닙니다. 포트 포워딩은 SSH 탭에만 열 수 있습니다.");
+                if (tab.Status != SessionStatus.Connected) throw new McpToolException($"session {tab.Id} 은 연결되어 있지 않습니다.");
+                var capturedGen = capturedView.ConnectionGeneration;
+                var capturedEndpoint = capturedView.ConnectedEndpoint;
                 var host = Arg(a, "target_host");
                 if (host.Length > 0 && McpHelpers.HasInvisibleChars(host)) throw new McpToolException("target_host 에 보이지 않는 문자가 있습니다.");
                 var (rule, err) = PortForwards.Parse(IntArg(a, "local_port")?.ToString(System.Globalization.CultureInfo.InvariantCulture),
@@ -80,10 +83,16 @@ public partial class MainWindow
                     throw new McpToolException("사용자가 거부했습니다.");
                 }
                 // 승인 창을 보는 사이 탭이 닫혔을 수 있다
-                if (!_tabs.Contains(tab) || tab.View is not SshSessionView view)
+                if (!_tabs.Contains(tab) || tab.View is not SshSessionView view || !ReferenceEquals(view, capturedView))
                 {
                     AuditLog.Write("add_port_forward", new[] { target }, what, "승인 후 취소 (탭이 닫힘)");
                     throw new McpToolException($"session {tab.Id} 은 기다리는 사이 닫혔습니다.");
+                }
+                if (tab.Status != SessionStatus.Connected
+                    || !MatchesCapturedSession(capturedGen, view.ConnectionGeneration, capturedEndpoint, view.ConnectedEndpoint))
+                {
+                    AuditLog.Write("add_port_forward", new[] { target }, what, "승인 후 취소 (대기 중 다시 연결됨)");
+                    throw new McpToolException($"승인을 기다리는 동안 session {tab.Id} 이 끊기거나 다시 연결되어 포트 포워딩을 열지 않았습니다. 현재 상태를 확인한 뒤 다시 요청하세요.");
                 }
                 var (f, addErr) = view.Forwards.AddTemporary(rule);
                 if (f == null)

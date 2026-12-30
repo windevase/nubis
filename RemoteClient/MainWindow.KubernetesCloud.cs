@@ -41,6 +41,16 @@ public partial class MainWindow
             FlashHostStatus(L.T("이미 클라우드에서 클러스터를 찾는 중입니다. 끝난 뒤 다시 하세요."), ToastKind.Info);
             return;
         }
+        // 확인 창이 열려 있는 동안 프로필이나 클러스터가 바뀌었을 수 있으므로 현재 상태 기준으로 다시 거른다
+        plan = new K8sProfilePick.Plan(
+            plan.Fetch.Where(_profiles.Contains).ToList(),
+            plan.Disable.Where(_profiles.Contains).ToList(),
+            McpK8sRules.StillRemovable(plan.Remove, K8sStore.All(), choice.Selected));
+        if (plan.Fetch.Count == 0 && plan.Disable.Count == 0 && plan.Remove.Count == 0)
+        {
+            RefreshK8s();
+            return;
+        }
         if (ApplyUnselected(plan) is { } error)
             Dialog.Show(this, L.F("저장 실패: {0}", error), "Kubernetes", MessageBoxButton.OK, MessageBoxImage.Error);
         if (plan.Fetch.Count == 0)
@@ -105,6 +115,9 @@ public partial class MainWindow
     /// </summary>
     private async Task<K8sFindResult> FindClustersAsync(List<CloudProfile> profiles, CancellationToken ct)
     {
+        profiles = profiles.Where(_profiles.Contains).ToList();
+        if (profiles.Count == 0)
+            return new(0, 0, 0, new List<string>(), null, null);
         _k8sFinding = true;
         K8sCloudButton.IsEnabled = false;
         foreach (var p in profiles) _k8sFindBusy.Add(p.Id);
@@ -132,6 +145,8 @@ public partial class MainWindow
                     await gate.WaitAsync(cts.Token);
                     try
                     {
+                        if (!_profiles.Contains(p))
+                            return (p, r: (ClusterFetchResult?)null, err: (string?)null);
                         var provider = CloudProviders.Get(p.Provider);
                         var fetch = Task.Run(() => provider.FetchClustersAsync(p, cts.Token));
                         try { return (p, r: (ClusterFetchResult?)await fetch.WaitAsync(cts.Token), err: (string?)null); }

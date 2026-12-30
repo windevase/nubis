@@ -162,7 +162,7 @@ public static partial class ReadOnlyCommands
         },
         ["sort"] = new()
         {
-            ShortValue = "ktST", LongValue = S("key field-separator buffer-size temporary-directory parallel batch-size sort"),
+            ShortValue = "ktSTy", LongValue = S("key field-separator buffer-size temporary-directory parallel batch-size sort"),
             LongPath = S("files0-from random-source"),
             LongFlag = S("reverse numeric-sort unique ignore-case human-numeric-sort version-sort general-numeric-sort month-sort random-sort stable merge " +
                          "check dictionary-order ignore-leading-blanks ignore-nonprinting zero-terminated debug"),
@@ -176,9 +176,9 @@ public static partial class ReadOnlyCommands
         ["column"] = new()
         {
             // -n 은 util-linux 에서는 --table-name(값 받음), 구버전 BSD column 에서는 값 없는 플래그라 해석이 갈린다 → ShArgsOk 가 -n 을 거부한다
-            ShortValue = "cHlNoORsTW",
-            LongValue = S("output-width table-hide table-right table-name table-columns table-wrap table-order table-truncate output-separator separator table-limit tree-id tree-parent"),
-            LongFlag = S("table json fillrows keep-empty-lines table-noheadings table-noextreme tree help version"),
+            ShortValue = "cCEHilNoOprRsSTW",
+            LongValue = S("output-width table-hide table-right table-name table-column table-columns table-wrap table-order table-truncate output-separator separator table-limit table-noextreme tree tree-id tree-parent use-spaces columns input-separator table-columns-limit wrap-separator"),
+            LongFlag = S("table json fillrows keep-empty-lines table-noheadings table-empty-lines table-maxout table-header-repeat table-header-as-columns color help version"),
         },
         ["nl"] = new()
         {

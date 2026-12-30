@@ -184,7 +184,7 @@ public sealed partial class RdpSessionView : UserControl, ISessionView
             Margin = new Thickness(0, 20, 0, 0),
             MinWidth = 120,
         };
-        reconnect.Click += (_, _) => _ = ConnectAsync();
+        reconnect.Click += (_, _) => Reconnect();
 
         var panel = new StackPanel();
         panel.Children.Add(_overlayBadge);
@@ -263,7 +263,7 @@ public sealed partial class RdpSessionView : UserControl, ISessionView
 
     private async System.Threading.Tasks.Task ConnectAsync(System.Threading.Tasks.TaskCompletionSource? promptDone = null)
     {
-        if (_closed || _connecting) { promptDone?.TrySetResult(); return; }
+        if (_closed || _connecting || _rdp.SessionActive || _status == SessionStatus.Connected) { promptDone?.TrySetResult(); return; }
         _connecting = true;
         try
         {
@@ -274,7 +274,11 @@ public sealed partial class RdpSessionView : UserControl, ISessionView
             // Vault 파일을 읽지 못해 지정 계정을 확인할 수 없으면(VaultUnavailableException) 다른 계정으로 대신 접속하지 않고 멈춘다
             try
             {
-                if (_source?.Reload() is { } fresh && _host.RefreshCredentialsFrom(fresh)) { _user = null; _forcePrompt = false; _pendingSave = false; _credentialsVerified = false; }
+                if (_source?.Reload() is { } fresh)
+                {
+                    if (_host.RefreshCredentialsFrom(fresh)) { _user = null; _forcePrompt = false; _pendingSave = false; _credentialsVerified = false; }
+                    _host.RdpDisableNla = fresh.RdpDisableNla;
+                }
             }
             catch (Exception ex)
             {

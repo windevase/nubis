@@ -150,7 +150,8 @@ public class Audit20UiSessionsTests
         Assert.True(sw.Elapsed < TimeSpan.FromSeconds(2), $"ReadPendingLines took {sw.Elapsed}");
 
         var xtermSrc = File.ReadAllText(RepoFile("RemoteClient", "Sessions", "XtermView.cs"));
-        Assert.Contains("RegexOptions.NonBacktracking", xtermSrc);
+        Assert.DoesNotContain("AnsiStripRegex", xtermSrc);
+        Assert.Contains("new VtScanner", xtermSrc);
     }
 
     [Theory]

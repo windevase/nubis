@@ -168,19 +168,36 @@ public static partial class ReadOnlyCommands
         for (var i = 0; i < a.Count; i++)
         {
             var x = a[i];
+            if (x == "--")
+            {
+                if (i + 1 < a.Count) prog = a[i + 1];
+                break;
+            }
             if (x is "-F" or "-v") { i++; continue; }
             if (x.Length > 1 && x[0] == '-') continue;
             prog = x;
             break;
         }
-        if (prog == null || !Regex.IsMatch(prog, @"^\s*BEGIN\s*\{")) return false;
+        if (prog == null) return false;
+        var m = Regex.Match(prog, @"^\s*BEGIN\s*\{");
+        if (!m.Success) return false;
         var depth = 0;
-        for (var k = 0; k < prog.Length; k++)
+        var inStr = false;
+        for (var k = m.Index + m.Length - 1; k < prog.Length; k++)
         {
-            if (prog[k] == '{') depth++;
-            else if (prog[k] == '}' && --depth == 0 && prog[(k + 1)..].Trim(' ', '\t', ';').Length > 0) return false;   // 뒤에 다른 규칙(END · 패턴)이 있다
+            var c = prog[k];
+            if (inStr)
+            {
+                if (c == '\\') { k++; continue; }
+                if (c == '"') inStr = false;
+                continue;
+            }
+            if (c == '"') { inStr = true; continue; }
+            if (c is '#' or '/') return false;   // 주석·정규식 리터럴은 fail-closed
+            if (c == '{') depth++;
+            else if (c == '}' && --depth == 0) return prog[(k + 1)..].Trim(' ', '\t', ';').Length == 0;   // 뒤에 다른 규칙(END · 패턴)이 있다
         }
-        return depth == 0;
+        return false;
     }
 
     /// <summary>

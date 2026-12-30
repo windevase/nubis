@@ -84,8 +84,8 @@ public class Audit18SessionsUiTests
         Assert.Contains("fgVal += 8;", html);
         Assert.Contains("cell.isDim()", html);
         Assert.Contains("const inv = !!cell.isInverse();", html);
-        Assert.Contains("inv ? themeRgb.bg : themeRgb.fg", html);
-        Assert.Contains("inv ? themeRgb.fg : themeRgb.bg", html);
+        Assert.Contains("inv ? defBg : defFg", html);
+        Assert.Contains("inv ? defFg : defBg", html);
         var inverseIdx = html.IndexOf("const inv = !!cell.isInverse();", StringComparison.Ordinal);
         var boldBrightIdx = html.IndexOf("drawBoldTextInBrightColors", StringComparison.Ordinal);
         Assert.True(inverseIdx >= 0 && boldBrightIdx > inverseIdx);

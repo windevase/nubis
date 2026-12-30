@@ -10,7 +10,9 @@ public partial class CredentialDialog : Window
     private CredentialDialog(string target, string? user, bool canSave)
     {
         InitializeComponent();
-        TargetText.Text = target;
+        SourceInitialized += (_, _) => Dialog.ClampToWorkArea(this);
+        Loaded += (_, _) => Dialog.ClampToWorkArea(this);
+        TargetText.Text = ApprovalDialog.ShowSeparators(McpHelpers.VisibleControlChars(target)).Replace("\n", "\\n");
         UserBox.Text = user ?? "";
         SaveBox.Visibility = canSave ? Visibility.Visible : Visibility.Collapsed;
         if (!canSave) SaveBox.IsChecked = false;
@@ -32,6 +34,7 @@ public partial class CredentialDialog : Window
         if (owner != null && owner.IsLoaded) dlg.Owner = owner;
         else dlg.WindowStartupLocation = WindowStartupLocation.CenterScreen;
         Dialog.RestoreIfMinimized(dlg.Owner);
+        Dialog.ClampToWorkArea(dlg);
         return dlg.ShowDialog() == true ? (dlg.UserBox.Text.Trim(), dlg.PassBox.Password, canSave && dlg.SaveBox.IsChecked == true) : null;
     }
 

@@ -13,7 +13,9 @@ public sealed partial class SshSessionView
     /// <summary>패널을 연 뒤, 패널이 열리기 전에 알아낸 터미널 현재 폴더가 있으면 그리로</summary>
     private async System.Threading.Tasks.Task OpenSftpAsync(SftpPanel panel)
     {
+        var gen = _gen;
         await panel.OpenAsync();
+        if (_closed || gen != _gen) return;
         // 패널이 열리기 전에 터미널에서 Ctrl+클릭한 경로가 있으면 현재 폴더 대신 그 경로로
         if (_pendingReveal is { } reveal)
         {
@@ -23,8 +25,12 @@ public sealed partial class SshSessionView
         }
         if (!SettingsStore.Current.SftpFollowTerminal) return;
         if (_osc7ForeignHost) return;
+        if (_closed || gen != _gen || _status != SessionStatus.Connected) return;
+        _term.FlushIfUnthrottled();
+        if (!_term.IsReady || _term.HasUnrenderedOutput) return;
         // 터미널이 이미 다른 사용자(sudo su -)로 전환된 뒤에 패널을 연 경우
         var screen = await _term.ReadPromptScreenAsync(8);
+        if (_closed || gen != _gen || _status != SessionStatus.Connected || !_term.IsReady || _term.HasUnrenderedOutput) return;
         if (TerminalCwd.CursorLineHasText(screen) && FollowPromptUser(screen)) return;
         if ((_lastCwd ?? _promptCwd ?? await TerminalCwdAsync()) is { } cwd) await panel.FollowAsync(cwd);
     }
@@ -65,7 +71,10 @@ public sealed partial class SshSessionView
         if (_osc7ForeignHost) return null;
         if (_lastCwd != null) return _lastCwd;
         if (_sftp is not { IsOpen: true }) return _promptCwd;   // 홈 폴더를 아직 모름
+        _term.FlushIfUnthrottled();
+        if (!_term.IsReady || _term.HasUnrenderedOutput) return _promptCwd;
         var screen = await _term.ReadPromptScreenAsync(8);
+        if (!_term.IsReady || _term.HasUnrenderedOutput) return _promptCwd;
         if (!TerminalCwd.CursorLineHasText(screen)) return _promptCwd;
         if (TerminalCwd.PromptHost(screen) is not { } ph) return _promptCwd;
         if (string.IsNullOrEmpty(_loginPromptHost) || !string.Equals(ph, _loginPromptHost, StringComparison.OrdinalIgnoreCase))
@@ -104,7 +113,7 @@ public sealed partial class SshSessionView
 
     private bool FollowPromptUser(string screen)
     {
-        if (_osc7ForeignHost || _sftp == null || _authUser == null) return false;
+        if (_closed || _status != SessionStatus.Connected || _osc7ForeignHost || _sftp == null || _authUser == null) return false;
         var hadLoginHost = _loginPromptHost != null;
         var resolved = ResolvePromptFollowUser(screen, _authUser, ref _loginPromptHost, _osc7ForeignHost, allowCaptureLoginHost: _loginPromptCaptureOpen);
         if (!hadLoginHost && _loginPromptHost != null) RevalidateOsc7AgainstLoginPrompt();
@@ -138,9 +147,12 @@ public sealed partial class SshSessionView
             {
                 await Task.Delay(i < 10 ? 50 : 500);
                 if (_closed || gen != _gen || _status != SessionStatus.Connected || !_loginPromptCaptureOpen) return;
+                _term.FlushIfUnthrottled();
+                if (!_term.IsReady || _term.HasUnrenderedOutput) continue;
                 string screen;
                 try { screen = await _term.ReadPromptScreenAsync(4); }
                 catch { return; }
+                if (_closed || gen != _gen || _status != SessionStatus.Connected || !_term.IsReady || _term.HasUnrenderedOutput) continue;
                 if (_loginPromptCaptureOpen && _loginPromptHost == null && MatchingLoginPromptHost(screen, _authUser) is { } host)
                 {
                     _loginPromptHost = host;
@@ -285,13 +297,14 @@ public sealed partial class SshSessionView
         {
             if (_sftp == null)
             {
-                _sftp = new SftpPanel(() => _authUser != null ? (_host, _authUser, _authPassword ?? "") : null, TerminalCwdAsync, () => _client);
-                _sftp.SudoLoginPassword = () => SudoLoginPassword;
-                _sftp.SiblingAddresses = () => HostAddresses();
-                _sftp.CloseRequested += () => ToggleSftp(false);
-                _sftp.TransientChannels = TransientChannels;
-                Grid.SetColumn(_sftp, 1);
-                ((Grid)Content).Children.Add(_sftp);
+                var panel = new SftpPanel(() => _authUser != null ? (_host, _authUser, _authPassword ?? "") : null, TerminalCwdAsync, () => _client);
+                panel.SudoLoginPassword = () => SudoLoginPassword;
+                panel.SiblingAddresses = () => HostAddresses();
+                panel.CloseRequested += () => ToggleSftp(false);
+                panel.TransientChannels = TransientChannels;
+                Grid.SetColumn(panel, 1);
+                ((Grid)Content).Children.Add(panel);
+                System.Threading.Volatile.Write(ref _sftp, panel);
             }
             _sftp.Visibility = Visibility.Visible;
             _sftpColumn.MinWidth = 260;

@@ -62,11 +62,13 @@ public partial class MainWindow
         Protocol boundProto, int boundPort, string boundPrimary, string boundConnAddr,
         Protocol curProto, int curPort, string curPrimary, string curConnAddr,
         Guid? boundJumpHostId = null, Guid? curJumpHostId = null,
-        string? boundRdpGateway = null, string? curRdpGateway = null) =>
+        string? boundRdpGateway = null, string? curRdpGateway = null,
+        bool boundRdpDisableNla = false, bool curRdpDisableNla = false) =>
         inHosts
         && curProto == boundProto
         && curPort == boundPort
         && curJumpHostId == boundJumpHostId
+        && curRdpDisableNla == boundRdpDisableNla
         && string.Equals(curRdpGateway ?? "", boundRdpGateway ?? "", StringComparison.OrdinalIgnoreCase)
         && (string.Equals(curPrimary, boundPrimary, StringComparison.OrdinalIgnoreCase)
             || string.Equals(curConnAddr, boundConnAddr, StringComparison.OrdinalIgnoreCase));
@@ -81,7 +83,8 @@ public partial class MainWindow
         Protocol curProto, int curPort, string curPrimary, string curConnAddr,
         Guid? boundJumpHostId = null, Guid? curJumpHostId = null,
         string? boundRdpGateway = null, string? curRdpGateway = null,
-        string? activeDialedAddr = null, string? curPublicIp = null)
+        string? activeDialedAddr = null, string? curPublicIp = null,
+        bool boundRdpDisableNla = false, bool curRdpDisableNla = false)
     {
         static string Norm(string? h)
         {
@@ -99,7 +102,8 @@ public partial class MainWindow
         }
         var targetOk = IsSameSessionTarget(inHosts, boundProto, boundPort, Norm(boundPrimary), Norm(boundConnAddr),
                 curProto, curPort, Norm(curPrimary), Norm(curConnAddr),
-                boundJumpHostId, curJumpHostId, boundRdpGateway, curRdpGateway)
+                boundJumpHostId, curJumpHostId, boundRdpGateway, curRdpGateway,
+                boundRdpDisableNla, curRdpDisableNla)
             && string.Equals(Norm(curConnAddr), Norm(boundConnAddr), StringComparison.OrdinalIgnoreCase);
         if (!targetOk) return false;
         if (!string.IsNullOrEmpty(activeDialedAddr))
@@ -128,6 +132,7 @@ public partial class MainWindow
         var boundConnAddr = host.Address;
         var boundJumpHostId = saved.JumpHostId;
         var boundRdpGateway = saved.RdpGateway;
+        var boundRdpDisableNla = saved.RdpDisableNla;
         (Guid Id, int Port, string PrimaryAddress, string ConnAddr, Guid? NestedJumpId)? boundJump =
             host.Jump is { IsMissingJump: false } bj
                 ? (bj.Id, bj.Port, bj.PrimaryAddress, bj.Address, bj.JumpHostId)
@@ -145,7 +150,8 @@ public partial class MainWindow
             return jumpOk && IsSameBoundSession(_hosts.Contains(saved), boundProto, boundPort, boundPrimary, boundConnAddr,
                 saved.Protocol, saved.Port, saved.PrimaryAddress, curConnAddr,
                 boundJumpHostId, saved.JumpHostId, boundRdpGateway, saved.RdpGateway,
-                activeDialedAddr: activeDialed, curPublicIp: saved.HasPublicIp ? saved.PublicIp : null);
+                activeDialedAddr: activeDialed, curPublicIp: saved.HasPublicIp ? saved.PublicIp : null,
+                boundRdpDisableNla: boundRdpDisableNla, curRdpDisableNla: saved.RdpDisableNla);
         }
         // 접속 때 입력한 계정 저장 (목록에 있는 호스트만. 빠른 접속은 저장 안 함)
         Action<string, string>? save = _hosts.Contains(saved) ? (u, p) => { if (IsSameTarget()) SaveEnteredCredentials(saved, u, p); } : null;

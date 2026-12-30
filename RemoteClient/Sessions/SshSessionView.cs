@@ -17,7 +17,7 @@ public sealed partial class SshSessionView : UserControl, ISessionView
     private readonly object _decodeLock = new();
     private char[] _decodeBuf = Array.Empty<char>();
 
-    private SshClient? _client;
+    private volatile SshClient? _client;
     private ShellStream? _shell;
     // _closed 는 연결 스레드(Task.Run)에서도 읽는다
     private volatile bool _closed;
@@ -34,24 +34,26 @@ public sealed partial class SshSessionView : UserControl, ISessionView
     private string? _osc7Host;
     /// <summary>이 연결에서 다른 호스트의 OSC 7 을 받은 적이 있는가 (ssh 등으로 넘어간 뒤 프롬프트 기반 자동 승인 차단)</summary>
     private volatile bool _osc7ForeignHost;
-    private SessionStatus _status = SessionStatus.Connecting;
+    private volatile SessionStatus _status = SessionStatus.Connecting;
 
     public event Action<SessionStatus>? StatusChanged;
     public XtermView Terminal => _term;
     public SessionStatus Status => _status;
+    public long ConnectionGeneration => _gen;
 
     /// <summary>
     /// 이 탭의 로그인된 SSH 연결 (연결됨 상태일 때만) — MCP run_command 가 그 위에 명령 채널만 열어 다시 인증하지 않고 실행한다
     /// (OTP 서버에서도 Push 없이). 연결은 터미널의 것이라 쓰는 쪽에서 닫으면 안 된다. User 는 이 탭이 로그인한 계정
     /// </summary>
     public (SshClient Client, string User)? SharedConnection =>
-        _status == SessionStatus.Connected && !_closed && _client is { IsConnected: true } c && _authUser != null ? (c, _authUser) : null;
+        _status == SessionStatus.Connected && !_closed && _client is { IsConnected: true } c && _authUser is { } u ? (c, u) : null;
 
     private readonly Action<string, string>? _saveCredentials;
     private bool _started;
 
     // 로그인에 성공한 계정 (SFTP 패널이 같은 계정으로 연결)
-    private string? _authUser, _authPassword;
+    private volatile string? _authUser;
+    private string? _authPassword;
 
     // 레이아웃: [도구 막대] [SFTP 패널] [분할선] [모니터 띠 + 터미널]
     private readonly ColumnDefinition _sftpColumn = new() { Width = new GridLength(0) };
@@ -194,9 +196,10 @@ public sealed partial class SshSessionView : UserControl, ISessionView
     {
         if (_shell != null && _status == SessionStatus.Connected)
         {
-            _loginPromptCaptureOpen = false;
+            var isUserInput = _term.LastInputWasUser;
+            if (isUserInput) _loginPromptCaptureOpen = false;
             SendRaw(d);
-            if (d.Contains('\r')) OnCommandEntered();
+            if (isUserInput && d.Contains('\r')) OnCommandEntered();
         }
         else if (_status == SessionStatus.Disconnected && !_connecting && d.Contains('\r'))
             // 키 입력은 WebView2 의 WebMessageReceived 처리 중에 온다 — 계정 입력 창(모달)을 그 안에서 띄우지 않게 한 박자 늦춘다

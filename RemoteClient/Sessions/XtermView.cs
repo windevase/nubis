@@ -43,6 +43,8 @@ public sealed class XtermView : UserControl
     public event Action? Ready;
     /// <summary>사용자 키 입력 (UTF-16 문자열)</summary>
     public event Action<string>? Input;
+    /// <summary>마지막 Input 이벤트가 실제 사용자 입력인지 (xterm.js onUserInput). "u" 가 없거나 false 가 아니면 true (안전 쪽)</summary>
+    internal bool LastInputWasUser { get; private set; } = true;
     public event Action<uint, uint>? Resized;
     /// <summary>셸이 OSC 7 로 알려준 현재 폴더 (원격 경로, 호스트 — "file:///path" 처럼 호스트가 없으면 "")</summary>
     public event Action<string, string>? CwdChanged;
@@ -545,8 +547,14 @@ public sealed class XtermView : UserControl
                 break;
 
             case "in":
-                Input?.Invoke(m.GetProperty("d").GetString() ?? "");
+            {
+                var isUser = !m.TryGetProperty("u", out var uProp) || uProp.ValueKind != JsonValueKind.False;
+                var text = m.GetProperty("d").GetString() ?? "";
+                LastInputWasUser = isUser;
+                try { Input?.Invoke(text); }
+                finally { LastInputWasUser = true; }
                 break;
+            }
 
             case "copy":
                 try { Clipboard.SetText(m.GetProperty("d").GetString() ?? ""); } catch { }
@@ -1064,10 +1072,6 @@ public sealed class XtermView : UserControl
         Post(new { t = "focus" });
     }
 
-    private static readonly System.Text.RegularExpressions.Regex AnsiStripRegex = new(
-        @"(?:\x1b\[|\u009b)[0-9:;?<=>]*[ -/]*[@-~]|(?:\x1b\]|\u009d)[^\x07\x1b\u009c]*(?:\x07|\x1b\\|\u009c)?|(?:\x1b[PX^_]|[\u0090\u0098\u009e\u009f])[^\x1b\u009c]*(?:\x1b\\|\u009c)?|\x1b[()][0-9A-Za-z]|\x1b[=>78]|\r",
-        System.Text.RegularExpressions.RegexOptions.Compiled | System.Text.RegularExpressions.RegexOptions.NonBacktracking);
-
     private const int MaxCsiParam = 10000;
     private const int MaxCursorCol = 4096;
     private const int MaxLineCells = 65_536;
@@ -1098,12 +1102,13 @@ public sealed class XtermView : UserControl
         public bool SavedHidden;
         public bool AltSavedHidden;
         public bool InAlt;
-        public readonly bool UntrustedPending => _untrustedPending;
+        public readonly bool UntrustedPending => _untrustedPending || _awaitingFullClear;
         public readonly int NewlineCount => _newlineCount;
 
         private readonly bool _trackLines;
         private readonly int _maxLines;
         private readonly int _startTrackNewline;
+        private readonly int _wrapCols;
         private VtState _state;
         private readonly int[] _params;
         private readonly bool[] _hasSub;
@@ -1117,11 +1122,29 @@ public sealed class XtermView : UserControl
         private int _csiInterCount;
         private char _escInter;
         private bool _hasEscInter;
+        private int _escInterCount;
         private bool _pendingHighSurrogate;
         private char _highSurrogate;
         private int _pos;
+        private int _altPos;
         private int _savedPos;
         private int _altSavedPos;
+        private int _savedNewlineCount;
+        private int _altSavedNewlineCount;
+        private int _clearSeq;
+        private int _savedClearSeq;
+        private int _altSavedClearSeq;
+        private bool _screenBlank;
+        private bool _awaitingFullClear;
+        private bool _lineHasNonAscii1Cell;
+        private bool _lineWrappedRisk;
+        private bool _crOverwriteRisk;
+        private bool _bareLfColOffset;
+        private bool _noWrap;
+        private bool _insertMode;
+        private int _nonAsciiCharsetMask;
+        private int _gl;
+        private bool _protectedAttr;
         private bool _untrustedPending;
         private int _newlineCount;
         private int _lineLen;
@@ -1131,9 +1154,15 @@ public sealed class XtermView : UserControl
         private int _lineHead;
         private int _lineCount;
 
+        private int ActivePos
+        {
+            readonly get => InAlt ? _altPos : _pos;
+            set { if (InAlt) _altPos = value; else _pos = value; }
+        }
+
         private readonly bool TrackingCurrentLine => _trackLines && _cur != null && _newlineCount >= _startTrackNewline;
 
-        public VtScanner(bool trackLines, int maxLines = 1, bool hidden = false, bool savedHidden = false, bool altSavedHidden = false, bool inAlt = false, int startTrackNewline = 0)
+        public VtScanner(bool trackLines, int maxLines = 1, bool hidden = false, bool savedHidden = false, bool altSavedHidden = false, bool inAlt = false, int startTrackNewline = 0, int cols = 80)
         {
             Hidden = hidden;
             SavedHidden = savedHidden;
@@ -1142,6 +1171,7 @@ public sealed class XtermView : UserControl
             _trackLines = trackLines;
             _maxLines = Math.Max(1, maxLines);
             _startTrackNewline = Math.Max(0, startTrackNewline);
+            _wrapCols = Math.Clamp(cols, 1, MaxCursorCol);
             _state = VtState.Ground;
             _params = new int[MaxCsiParams];
             _hasSub = new bool[MaxCsiParams];
@@ -1156,11 +1186,29 @@ public sealed class XtermView : UserControl
             _csiInterCount = 0;
             _escInter = '\0';
             _hasEscInter = false;
+            _escInterCount = 0;
             _pendingHighSurrogate = false;
             _highSurrogate = '\0';
             _pos = 0;
+            _altPos = 0;
             _savedPos = 0;
             _altSavedPos = 0;
+            _savedNewlineCount = 0;
+            _altSavedNewlineCount = 0;
+            _clearSeq = 0;
+            _savedClearSeq = 0;
+            _altSavedClearSeq = 0;
+            _screenBlank = true;
+            _awaitingFullClear = false;
+            _lineHasNonAscii1Cell = false;
+            _lineWrappedRisk = false;
+            _crOverwriteRisk = false;
+            _bareLfColOffset = false;
+            _noWrap = false;
+            _insertMode = false;
+            _nonAsciiCharsetMask = 0;
+            _gl = 0;
+            _protectedAttr = false;
             _untrustedPending = false;
             _newlineCount = 0;
             _lineLen = 0;
@@ -1169,6 +1217,64 @@ public sealed class XtermView : UserControl
             _lines = null;
             _lineHead = 0;
             _lineCount = 0;
+        }
+
+        private void ConsumeAwaitingFullClear()
+        {
+            if (_awaitingFullClear && !InAlt)
+            {
+                _untrustedPending = true;
+                _awaitingFullClear = false;
+            }
+        }
+
+        private void MarkBackwardRisk()
+        {
+            if (!InAlt && (_lineHasNonAscii1Cell || _lineWrappedRisk))
+                _untrustedPending = true;
+        }
+
+        private void ConsumeCrOverwriteRisk()
+        {
+            if (_crOverwriteRisk && !InAlt)
+            {
+                _untrustedPending = true;
+                _crOverwriteRisk = false;
+            }
+        }
+
+        private void SaveCursor()
+        {
+            if (InAlt)
+            {
+                AltSavedHidden = Hidden;
+                _altSavedPos = _altPos;
+                _altSavedNewlineCount = _newlineCount;
+                _altSavedClearSeq = _clearSeq;
+            }
+            else
+            {
+                SavedHidden = Hidden;
+                _savedPos = _pos;
+                _savedNewlineCount = _newlineCount;
+                _savedClearSeq = _clearSeq;
+            }
+        }
+
+        private void RestoreCursor()
+        {
+            if (InAlt)
+            {
+                Hidden = AltSavedHidden;
+                _altPos = _altSavedPos;
+                return;
+            }
+            ConsumeCrOverwriteRisk();
+            MarkBackwardRisk();
+            if (_newlineCount != _savedNewlineCount || _clearSeq != _savedClearSeq)
+                _untrustedPending = true;
+            Hidden = SavedHidden;
+            _pos = _savedPos;
         }
 
         private void ResetSeq()
@@ -1185,6 +1291,7 @@ public sealed class XtermView : UserControl
             _csiInterCount = 0;
             _escInter = '\0';
             _hasEscInter = false;
+            _escInterCount = 0;
         }
 
         private void PushCsiParamChar(int c)
@@ -1225,12 +1332,27 @@ public sealed class XtermView : UserControl
         {
             if (InAlt)
             {
-                _pos = Math.Min(MaxLineCells, _pos + 1);
+                _altPos = Math.Min(MaxLineCells, _altPos + 1);
                 return;
             }
+            ConsumeAwaitingFullClear();
+            ConsumeCrOverwriteRisk();
+            _screenBlank = false;
+            var effLen = Math.Max(_pos, _lineLen);
+            var nonAscii = rune.Value is < 0x20 or > 0x7E;
+            var hasNonAscii = _lineHasNonAscii1Cell || nonAscii;
+            if (_insertMode || _protectedAttr || (_nonAsciiCharsetMask & (1 << _gl)) != 0)
+                _untrustedPending = true;
+            if (_noWrap && (_lineWrappedRisk || ((_lineHasNonAscii1Cell ? effLen * 2 : effLen) + (nonAscii ? 1 : 0)) >= _wrapCols))
+                _untrustedPending = true;
+            if (_pos < _lineLen && hasNonAscii)
+                _untrustedPending = true;
+            if (nonAscii)
+                _lineHasNonAscii1Cell = true;
             if (_pos >= MaxLineCells)
             {
                 _lineLen = MaxLineCells;
+                if ((_lineHasNonAscii1Cell ? _lineLen * 2 : _lineLen) >= _wrapCols) _lineWrappedRisk = true;
                 if (TrackingCurrentLine)
                 {
                     _cur!.Clear();
@@ -1238,7 +1360,9 @@ public sealed class XtermView : UserControl
                 }
                 return;
             }
-            if (_pos + 1 > _lineLen) _lineLen = _pos + 1;
+            if (_pos + 1 > _lineLen)
+                _lineLen = _pos + 1;
+            if ((_lineHasNonAscii1Cell ? _lineLen * 2 : _lineLen) >= _wrapCols) _lineWrappedRisk = true;
             if (!TrackingCurrentLine || _curTruncated)
             {
                 _pos++;
@@ -1260,20 +1384,34 @@ public sealed class XtermView : UserControl
 
         private void ClearAllLines(bool resetPos)
         {
+            var keepColDesyncRisk = !InAlt && !resetPos && !_awaitingFullClear && (_lineWrappedRisk || _bareLfColOffset || (_lineHasNonAscii1Cell && _pos > 0));
             ClearStoredLines();
             if (_cur != null) _cur.Clear();
             _curTruncated = false;
             _lineLen = 0;
-            if (resetPos) _pos = 0;
+            _lineHasNonAscii1Cell = false;
+            _lineWrappedRisk = keepColDesyncRisk;
+            _crOverwriteRisk = false;
+            _screenBlank = true;
+            _awaitingFullClear = false;
+            _clearSeq++;
+            if (resetPos)
+            {
+                _pos = 0;
+                _bareLfColOffset = false;
+            }
         }
 
         private void NewLine()
         {
             if (InAlt)
             {
-                _pos = 0;
+                _altPos = 0;
                 return;
             }
+            if (_pos > 0) _bareLfColOffset = true;
+            ConsumeAwaitingFullClear();
+            _screenBlank = false;
             if (TrackingCurrentLine)
             {
                 if (_maxLines > 1)
@@ -1297,23 +1435,38 @@ public sealed class XtermView : UserControl
             }
             _newlineCount++;
             _lineLen = 0;
+            _lineHasNonAscii1Cell = false;
+            _lineWrappedRisk = _bareLfColOffset;
+            _crOverwriteRisk = false;
             _pos = 0;
         }
 
         private void HandleMotionC0(char c)
         {
+            if (!InAlt) ConsumeAwaitingFullClear();
             switch (c)
             {
                 case '\r':
-                    _pos = 0;
+                    if (!InAlt)
+                    {
+                        if (_lineHasNonAscii1Cell || _lineWrappedRisk)
+                            _crOverwriteRisk = true;
+                        _bareLfColOffset = false;
+                    }
+                    ActivePos = 0;
                     break;
                 case '\b':
-                    if (_pos > 0) _pos--;
+                    ConsumeCrOverwriteRisk();
+                    MarkBackwardRisk();
+                    if (ActivePos > 0) ActivePos--;
                     break;
                 case '\t':
                 {
-                    var target = Math.Min(MaxCursorCol, (_pos / 8 + 1) * 8);
-                    _pos = Math.Max(_pos, target);
+                    ConsumeCrOverwriteRisk();
+                    var pos = ActivePos;
+                    var target = Math.Min(MaxCursorCol, (pos / 8 + 1) * 8);
+                    if (!InAlt && target >= _wrapCols) _lineWrappedRisk = true;
+                    ActivePos = Math.Max(pos, target);
                     break;
                 }
                 case '\n':
@@ -1362,36 +1515,47 @@ public sealed class XtermView : UserControl
             {
                 var val = _params[k];
                 if (val < 0) continue;
+                if (val == 6 && !InAlt)
+                {
+                    _untrustedPending = true;
+                    continue;
+                }
                 if (set)
                 {
-                    if (val == 1048)
+                    if (val == 7)
                     {
-                        if (InAlt) { AltSavedHidden = Hidden; _altSavedPos = _pos; }
-                        else { SavedHidden = Hidden; _savedPos = _pos; }
+                        _noWrap = false;
+                    }
+                    else if (val == 1048)
+                    {
+                        SaveCursor();
                     }
                     else if (val == 1049)
                     {
-                        if (InAlt) { AltSavedHidden = Hidden; _altSavedPos = _pos; }
-                        else { SavedHidden = Hidden; _savedPos = _pos; }
+                        SaveCursor();
+                        _altPos = _pos;
                         InAlt = true;
                     }
                     else if (val is 47 or 1047)
                     {
+                        _altPos = _pos;
                         InAlt = true;
                     }
                 }
                 else
                 {
-                    if (val == 1048)
+                    if (val == 7)
                     {
-                        Hidden = InAlt ? AltSavedHidden : SavedHidden;
-                        _pos = InAlt ? _altSavedPos : _savedPos;
+                        _noWrap = true;
+                    }
+                    else if (val == 1048)
+                    {
+                        RestoreCursor();
                     }
                     else if (val == 1049)
                     {
                         InAlt = false;
-                        Hidden = SavedHidden;
-                        _pos = _savedPos;
+                        RestoreCursor();
                     }
                     else if (val is 47 or 1047)
                     {
@@ -1404,66 +1568,110 @@ public sealed class XtermView : UserControl
         private void DispatchCsi(int cmd)
         {
             var count = _paramOverflow ? MaxCsiParams : _paramCount + 1;
+            var isEd2 = !_hasCsiInter && cmd == 'J' && _csiPrefix is '\0' or '?' && (_params[0] >= 0 ? _params[0] : 0) == 2;
+            if (!isEd2 && !InAlt) ConsumeAwaitingFullClear();
 
             if (!_hasCsiInter)
             {
                 if (_csiPrefix == '\0')
                 {
                     if (cmd == 'm') { DispatchSgr(count); return; }
-                    if (cmd == 's')
-                    {
-                        if (InAlt) { AltSavedHidden = Hidden; _altSavedPos = _pos; }
-                        else { SavedHidden = Hidden; _savedPos = _pos; }
-                        return;
-                    }
-                    if (cmd == 'u')
-                    {
-                        Hidden = InAlt ? AltSavedHidden : SavedHidden;
-                        _pos = InAlt ? _altSavedPos : _savedPos;
-                        return;
-                    }
+                    if (cmd == 's') { SaveCursor(); return; }
+                    if (cmd == 'u') { RestoreCursor(); return; }
                     if (cmd is 'G' or '`')
                     {
                         var n = _params[0] >= 0 ? _params[0] : 1;
-                        _pos = Math.Min(Math.Max(MaxCursorCol, _lineLen), Math.Max(1, n) - 1);
+                        var target = Math.Min(Math.Max(MaxCursorCol, _lineLen), Math.Max(1, n) - 1);
+                        if (!InAlt)
+                        {
+                            ConsumeCrOverwriteRisk();
+                            MarkBackwardRisk();
+                            if (target >= _wrapCols) _lineWrappedRisk = true;
+                            if (target == 0) _bareLfColOffset = false;
+                        }
+                        ActivePos = target;
                         return;
                     }
                     if (cmd == 'D')
                     {
                         var n = _params[0] >= 0 ? _params[0] : 1;
-                        _pos = Math.Max(0, _pos - Math.Max(1, n));
+                        ConsumeCrOverwriteRisk();
+                        MarkBackwardRisk();
+                        ActivePos = Math.Max(0, ActivePos - Math.Max(1, n));
                         return;
                     }
                     if (cmd == 'C')
                     {
                         var n = _params[0] >= 0 ? _params[0] : 1;
-                        var target = Math.Min(MaxCursorCol, _pos + Math.Max(1, n));
-                        _pos = Math.Max(_pos, target);
+                        ConsumeCrOverwriteRisk();
+                        var pos = ActivePos;
+                        var target = Math.Min(MaxCursorCol, pos + Math.Max(1, n));
+                        if (!InAlt && target >= _wrapCols) _lineWrappedRisk = true;
+                        ActivePos = Math.Max(pos, target);
                         return;
                     }
                     if (cmd is 'H' or 'f')
                     {
-                        var col = count >= 2 && _params[1] >= 0 ? _params[1] : 1;
-                        _pos = Math.Min(Math.Max(MaxCursorCol, _lineLen), Math.Max(1, col) - 1);
+                        var row = _params[0] >= 0 ? Math.Max(1, _params[0]) : 1;
+                        var col = count >= 2 && _params[1] >= 0 ? Math.Max(1, _params[1]) : 1;
+                        if (!InAlt)
+                        {
+                            if (row > 1)
+                            {
+                                _untrustedPending = true;
+                                return;
+                            }
+                            if (!_screenBlank && (_newlineCount > 0 || _lineHasNonAscii1Cell || _lineWrappedRisk))
+                            {
+                                if (col == 1)
+                                {
+                                    _awaitingFullClear = true;
+                                    _pos = 0;
+                                    _bareLfColOffset = false;
+                                    return;
+                                }
+                                _untrustedPending = true;
+                                return;
+                            }
+                        }
+                        var target = Math.Min(Math.Max(MaxCursorCol, _lineLen), col - 1);
+                        if (!InAlt)
+                        {
+                            ConsumeCrOverwriteRisk();
+                            MarkBackwardRisk();
+                            if (target >= _wrapCols) _lineWrappedRisk = true;
+                            if (target == 0) _bareLfColOffset = false;
+                        }
+                        ActivePos = target;
+                        return;
+                    }
+                    if (cmd == 'h')
+                    {
+                        for (var k = 0; k < count; k++)
+                        {
+                            if (_params[k] == 4)
+                            {
+                                _insertMode = true;
+                                if (!InAlt) _untrustedPending = true;
+                            }
+                        }
+                        return;
+                    }
+                    if (cmd == 'l')
+                    {
+                        for (var k = 0; k < count; k++)
+                        {
+                            if (_params[k] == 4)
+                                _insertMode = false;
+                        }
                         return;
                     }
                     if (!InAlt)
                     {
-                        if (cmd is '@' or 'a' or 'I' or 'Z' or 'b')
+                        if (cmd is '@' or 'a' or 'I' or 'Z' or 'b' or 'g'
+                            or 'A' or 'B' or 'E' or 'F' or 'd' or 'e' or 'L' or 'M' or 'S' or 'T' or 'r')
                         {
                             _untrustedPending = true;
-                            return;
-                        }
-                        if (cmd == 'h')
-                        {
-                            for (var k = 0; k < count; k++)
-                            {
-                                if (_params[k] == 4)
-                                {
-                                    _untrustedPending = true;
-                                    return;
-                                }
-                            }
                             return;
                         }
                     }
@@ -1481,11 +1689,14 @@ public sealed class XtermView : UserControl
                     var p = _params[0] >= 0 ? _params[0] : 0;
                     if (p == 0)
                     {
+                        ConsumeCrOverwriteRisk();
                         if (_pos < _lineLen) _lineLen = _pos;
                         if (TrackingCurrentLine && _pos < _cur!.Count) _cur.RemoveRange(_pos, _cur.Count - _pos);
                     }
                     else if (p == 1)
                     {
+                        ConsumeCrOverwriteRisk();
+                        MarkBackwardRisk();
                         if (TrackingCurrentLine)
                         {
                             var end = Math.Min(_pos + 1, _cur!.Count);
@@ -1495,7 +1706,12 @@ public sealed class XtermView : UserControl
                     }
                     else if (p == 2)
                     {
+                        if (_lineWrappedRisk || _crOverwriteRisk)
+                            MarkBackwardRisk();
+                        ConsumeCrOverwriteRisk();
+                        _lineWrappedRisk = (_lineHasNonAscii1Cell && _pos > 0) || _bareLfColOffset;
                         _lineLen = 0;
+                        _lineHasNonAscii1Cell = false;
                         if (TrackingCurrentLine)
                         {
                             _cur!.Clear();
@@ -1508,11 +1724,14 @@ public sealed class XtermView : UserControl
                     var p = _params[0] >= 0 ? _params[0] : 0;
                     if (p == 0)
                     {
+                        ConsumeCrOverwriteRisk();
                         if (_pos < _lineLen) _lineLen = _pos;
                         if (TrackingCurrentLine && _pos < _cur!.Count) _cur.RemoveRange(_pos, _cur.Count - _pos);
                     }
                     else if (p == 1)
                     {
+                        ConsumeCrOverwriteRisk();
+                        MarkBackwardRisk();
                         if (TrackingCurrentLine)
                         {
                             ClearStoredLines();
@@ -1530,6 +1749,8 @@ public sealed class XtermView : UserControl
                 {
                     if (cmd == 'P')
                     {
+                        ConsumeCrOverwriteRisk();
+                        MarkBackwardRisk();
                         var n = _params[0] >= 0 ? _params[0] : 1;
                         if (_pos < _lineLen) _lineLen = Math.Max(_pos, _lineLen - Math.Max(1, n));
                         if (TrackingCurrentLine && _pos < _cur!.Count)
@@ -1537,6 +1758,8 @@ public sealed class XtermView : UserControl
                     }
                     else if (cmd == 'X')
                     {
+                        ConsumeCrOverwriteRisk();
+                        MarkBackwardRisk();
                         var n = _params[0] >= 0 ? _params[0] : 1;
                         if (TrackingCurrentLine && _pos < _cur!.Count)
                         {
@@ -1552,12 +1775,32 @@ public sealed class XtermView : UserControl
                 if (_csiInter == '!' && cmd == 'p')
                 {
                     Hidden = false;
-                    if (InAlt) { AltSavedHidden = false; _altSavedPos = 0; }
-                    else { SavedHidden = false; _savedPos = 0; }
+                    _noWrap = false;
+                    _insertMode = false;
+                    _nonAsciiCharsetMask = 0;
+                    _gl = 0;
+                    _protectedAttr = false;
+                    if (InAlt)
+                    {
+                        AltSavedHidden = false;
+                        _altSavedPos = 0;
+                        _altSavedNewlineCount = _newlineCount;
+                        _altSavedClearSeq = _clearSeq;
+                    }
+                    else
+                    {
+                        SavedHidden = false;
+                        _savedPos = 0;
+                        _savedNewlineCount = _newlineCount == 0 && !_lineWrappedRisk ? 0 : -1;
+                        _savedClearSeq = _clearSeq;
+                    }
                 }
-                else if (!InAlt && _csiInter == '"' && cmd == 'q')
+                else if (_csiInter == '"' && cmd == 'q')
                 {
-                    _untrustedPending = true;
+                    var p = _params[0] >= 0 ? _params[0] : 0;
+                    if (p == 1) _protectedAttr = true;
+                    else if (p is 0 or 2) _protectedAttr = false;
+                    if (!InAlt) _untrustedPending = true;
                 }
                 else if (!InAlt && _csiInter == ' ' && cmd is '@' or 'A')
                 {
@@ -1613,8 +1856,9 @@ public sealed class XtermView : UserControl
             }
             if (cp is >= 0x80 and <= 0x9F)
             {
-                if (cp == 0x84) { NewLine(); _state = VtState.Ground; }
-                else if (cp == 0x85) { _pos = 0; NewLine(); _state = VtState.Ground; }
+                if (cp == 0x84) { if (!InAlt) ConsumeAwaitingFullClear(); NewLine(); _state = VtState.Ground; }
+                else if (cp == 0x85) { if (!InAlt) { ConsumeAwaitingFullClear(); _bareLfColOffset = false; } ActivePos = 0; NewLine(); _state = VtState.Ground; }
+                else if (cp is 0x88 or 0x8D or 0x8E or 0x8F) { if (!InAlt) _untrustedPending = true; _state = VtState.Ground; }
                 else if (cp == 0x90) { ResetSeq(); _state = VtState.DcsEntry; }
                 else if (cp == 0x9B) { ResetSeq(); _state = VtState.CsiEntry; }
                 else if (cp == 0x9D) { _state = VtState.Osc; }
@@ -1633,6 +1877,17 @@ public sealed class XtermView : UserControl
                 }
                 if (_state is VtState.DcsEntry or VtState.DcsParam or VtState.DcsInter or VtState.DcsIgnore or VtState.DcsPass or VtState.SosPmApc)
                     return;
+                if (cp == 0x0E)
+                {
+                    _gl = 1;
+                    if (!InAlt) _untrustedPending = true;
+                    return;
+                }
+                if (cp == 0x0F)
+                {
+                    _gl = 0;
+                    return;
+                }
                 if (cp is '\b' or '\t' or '\n' or '\v' or '\f' or '\r')
                     HandleMotionC0((char)cp);
                 return;
@@ -1649,6 +1904,7 @@ public sealed class XtermView : UserControl
                     {
                         _escInter = (char)cp;
                         _hasEscInter = true;
+                        _escInterCount = 1;
                         _state = VtState.EscInter;
                     }
                     else if (cp == '[') { ResetSeq(); _state = VtState.CsiEntry; }
@@ -1657,14 +1913,14 @@ public sealed class XtermView : UserControl
                     else if (cp is 'X' or '^' or '_') { _state = VtState.SosPmApc; }
                     else if (cp == '7')
                     {
-                        if (InAlt) { AltSavedHidden = Hidden; _altSavedPos = _pos; }
-                        else { SavedHidden = Hidden; _savedPos = _pos; }
+                        if (!InAlt) ConsumeAwaitingFullClear();
+                        SaveCursor();
                         _state = VtState.Ground;
                     }
                     else if (cp == '8')
                     {
-                        Hidden = InAlt ? AltSavedHidden : SavedHidden;
-                        _pos = InAlt ? _altSavedPos : _savedPos;
+                        if (!InAlt) ConsumeAwaitingFullClear();
+                        RestoreCursor();
                         _state = VtState.Ground;
                     }
                     else if (cp == 'c')
@@ -1673,21 +1929,47 @@ public sealed class XtermView : UserControl
                         SavedHidden = false;
                         AltSavedHidden = false;
                         InAlt = false;
+                        _pos = 0;
+                        _altPos = 0;
                         _savedPos = 0;
                         _altSavedPos = 0;
+                        _noWrap = false;
+                        _insertMode = false;
+                        _nonAsciiCharsetMask = 0;
+                        _gl = 0;
+                        _protectedAttr = false;
                         _untrustedPending = false;
                         ClearAllLines(resetPos: true);
+                        _savedNewlineCount = _newlineCount;
+                        _altSavedNewlineCount = _newlineCount;
+                        _savedClearSeq = _clearSeq;
+                        _altSavedClearSeq = _clearSeq;
                         _state = VtState.Ground;
                     }
                     else if (cp == 'D')
                     {
+                        if (!InAlt) ConsumeAwaitingFullClear();
                         NewLine();
                         _state = VtState.Ground;
                     }
                     else if (cp == 'E')
                     {
-                        _pos = 0;
+                        if (!InAlt) { ConsumeAwaitingFullClear(); _bareLfColOffset = false; }
+                        ActivePos = 0;
                         NewLine();
+                        _state = VtState.Ground;
+                    }
+                    else if (cp is 'N' or 'O')
+                    {
+                        _untrustedPending = true;
+                        _state = VtState.Ground;
+                    }
+                    else if (cp is 'H' or 'M' or 'n' or 'o' or '|' or '}' or '~')
+                    {
+                        if (cp == '~') _gl = 1;
+                        else if (cp is 'n' or '}') _gl = 2;
+                        else if (cp is 'o' or '|') _gl = 3;
+                        if (!InAlt) _untrustedPending = true;
                         _state = VtState.Ground;
                     }
                     else if (cp is >= '0' and <= '~')
@@ -1701,11 +1983,35 @@ public sealed class XtermView : UserControl
                     return;
 
                 case VtState.EscInter:
-                    if (cp is >= ' ' and <= '/') return;
+                    if (cp is >= ' ' and <= '/')
+                    {
+                        if (_escInterCount < 2) _escInterCount++;
+                        return;
+                    }
                     if (cp is >= '0' and <= '~')
                     {
-                        if (!InAlt && _hasEscInter && _escInter == '#' && cp == '8')
+                        if (!InAlt && _hasEscInter && _escInterCount == 1 && _escInter == '#' && cp == '8')
                             _untrustedPending = true;
+                        if (_hasEscInter && _escInterCount == 1 && _escInter is '(' or ')' or '*' or '+' or '-' or '.' or '/')
+                        {
+                            var slot = _escInter switch
+                            {
+                                '(' => 0,
+                                ')' or '-' => 1,
+                                '*' or '.' => 2,
+                                _ => 3,
+                            };
+                            var bit = 1 << slot;
+                            if (cp != 'B')
+                            {
+                                _nonAsciiCharsetMask |= bit;
+                                if (!InAlt) _untrustedPending = true;
+                            }
+                            else if (_escInter != '/')
+                            {
+                                _nonAsciiCharsetMask &= ~bit;
+                            }
+                        }
                         _state = VtState.Ground;
                         return;
                     }
@@ -1889,61 +2195,27 @@ public sealed class XtermView : UserControl
     }
 
     /// <summary>
-    /// 화면 준비 전 대기 버퍼(pending + outBuf)에서 마지막 N 줄만 뒤에서부터 찾아 잘라 낸 뒤 ANSI 제어문자를 제거한다.
-    /// 전체 2MB 버퍼에 정규식·Split 을 돌리지 않도록 이스케이프 접두 여유분(256자)만 포함해 추출한다
+    /// 화면 준비 전 대기 버퍼(pending + outBuf)에서 마지막 N 줄을 VT500 상태 기계로 해석해 돌려준다.
+    /// SGR 8 숨김·\r 덮어쓰기·긴 OSC/DCS/APC 건너뛰기를 적용하며, 대체 화면·비신뢰 시퀀스면 빈 문자열을 반환한다.
     /// </summary>
-    internal static string ReadPendingLines(System.Text.StringBuilder pending, System.Text.StringBuilder outBuf, int lines)
+    internal static string ReadPendingLines(System.Text.StringBuilder pending, System.Text.StringBuilder outBuf, int lines, int cols = 80)
     {
         lines = Math.Clamp(lines, 1, 5000);
-        var pLen = pending.Length;
-        var oLen = outBuf.Length;
-        var total = pLen + oLen;
-        if (total == 0) return "";
-
-        var newlines = 0;
-        var lineStart = 0;
-        for (var i = oLen - 1; i >= 0; i--)
-        {
-            if (outBuf[i] == '\n' && ++newlines > lines)
-            {
-                lineStart = pLen + i + 1;
-                break;
-            }
-        }
-        if (newlines <= lines)
-        {
-            for (var i = pLen - 1; i >= 0; i--)
-            {
-                if (pending[i] == '\n' && ++newlines > lines)
-                {
-                    lineStart = i + 1;
-                    break;
-                }
-            }
-        }
-
-        // 잘린 경계 앞의 ANSI 시퀀스 잔여를 온전히 제거하기 위한 여유분
-        var extractStart = Math.Max(0, lineStart - 256);
-        string slice;
-        if (extractStart < pLen && oLen > 0)
-        {
-            var tail = new System.Text.StringBuilder(total - extractStart);
-            tail.Append(pending, extractStart, pLen - extractStart);
-            tail.Append(outBuf);
-            slice = tail.ToString();
-        }
-        else if (extractStart < pLen)
-        {
-            slice = pending.ToString(extractStart, pLen - extractStart);
-        }
-        else
-        {
-            slice = outBuf.ToString(extractStart - pLen, total - extractStart);
-        }
-
-        var plain = AnsiStripRegex.Replace(slice, "");
-        var all = plain.Split('\n');
-        return string.Join("\n", all[Math.Max(0, all.Length - lines)..]).TrimEnd();
+        if (pending.Length + outBuf.Length == 0) return "";
+        var pre = new VtScanner(trackLines: false, maxLines: 1, cols: cols);
+        foreach (var chunk in pending.GetChunks())
+            pre.Feed(chunk.Span);
+        foreach (var chunk in outBuf.GetChunks())
+            pre.Feed(chunk.Span);
+        if (pre.InAlt || pre.UntrustedPending) return "";
+        var startTrackNewline = Math.Max(0, pre.NewlineCount - (lines - 1));
+        var scanner = new VtScanner(trackLines: true, maxLines: lines, startTrackNewline: startTrackNewline, cols: cols);
+        foreach (var chunk in pending.GetChunks())
+            scanner.Feed(chunk.Span);
+        foreach (var chunk in outBuf.GetChunks())
+            scanner.Feed(chunk.Span);
+        if (scanner.InAlt || scanner.UntrustedPending) return "";
+        return scanner.GetResult().TrimEnd();
     }
 
     /// <summary>
@@ -1965,18 +2237,18 @@ public sealed class XtermView : UserControl
     /// 프롬프트 감지용 대기 버퍼 읽기: 대체 화면이 켜져 있으면 빈 문자열,
     /// 그렇지 않으면 마지막 N 줄을 VT500 상태 기계로 해석해 "\n" 으로 이어 돌려준다 (끝의 빈 커서 줄 "\n" 을 지우지 않는다).
     /// </summary>
-    internal static string ReadPendingPromptLines(System.Text.StringBuilder pending, System.Text.StringBuilder outBuf, int lines)
+    internal static string ReadPendingPromptLines(System.Text.StringBuilder pending, System.Text.StringBuilder outBuf, int lines, int cols = 80)
     {
         lines = Math.Clamp(lines, 1, 500);
         if (pending.Length + outBuf.Length == 0) return "";
-        var pre = new VtScanner(trackLines: false, maxLines: 0);
+        var pre = new VtScanner(trackLines: false, maxLines: 1, cols: cols);
         foreach (var chunk in pending.GetChunks())
             pre.Feed(chunk.Span);
         foreach (var chunk in outBuf.GetChunks())
             pre.Feed(chunk.Span);
         if (pre.InAlt || pre.UntrustedPending) return "";
         var startTrackNewline = Math.Max(0, pre.NewlineCount - (lines - 1));
-        var scanner = new VtScanner(trackLines: true, maxLines: lines, startTrackNewline: startTrackNewline);
+        var scanner = new VtScanner(trackLines: true, maxLines: lines, startTrackNewline: startTrackNewline, cols: cols);
         foreach (var chunk in pending.GetChunks())
             scanner.Feed(chunk.Span);
         foreach (var chunk in outBuf.GetChunks())
@@ -1995,7 +2267,8 @@ public sealed class XtermView : UserControl
         lines = Math.Clamp(lines, 1, 500);
         if (_failed || !IsReady || _web.CoreWebView2 is not { } core)
         {
-            lock (_outLock) return Task.FromResult(ReadPendingPromptLines(_pending, _outBuf, lines));
+            var cols = Cols > 0 ? (int)Math.Min(Cols, int.MaxValue) : 80;
+            lock (_outLock) return Task.FromResult(ReadPendingPromptLines(_pending, _outBuf, lines, cols));
         }
         FlushIfUnthrottled();
         if (HasUnrenderedOutput) return Task.FromResult("");
@@ -2011,13 +2284,18 @@ public sealed class XtermView : UserControl
         lines = Math.Clamp(lines, 1, 5000);
         if (_failed || !IsReady || _web.CoreWebView2 is not { } core)
         {
+            var cols = Cols > 0 ? (int)Math.Min(Cols, int.MaxValue) : 80;
             // 화면 준비 전: 모아 둔 출력(_pending + _outBuf)에서 마지막 N 줄만 추출
-            lock (_outLock) return Task.FromResult(ReadPendingLines(_pending, _outBuf, lines));
+            lock (_outLock) return Task.FromResult(ReadPendingLines(_pending, _outBuf, lines, cols));
         }
         return SafeExecuteScriptStringAsync(
             () => core.ExecuteScriptAsync($"readBuffer({lines})"),
             () => _closed,
-            () => { lock (_outLock) return ReadPendingLines(_pending, _outBuf, lines); });
+            () =>
+            {
+                var cols = Cols > 0 ? (int)Math.Min(Cols, int.MaxValue) : 80;
+                lock (_outLock) return ReadPendingLines(_pending, _outBuf, lines, cols);
+            });
     }
 
     /// <summary>터미널에서 드래그로 선택한 텍스트 (UI 스레드에서 호출)</summary>

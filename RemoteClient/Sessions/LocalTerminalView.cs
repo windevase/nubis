@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Controls;
 
@@ -18,11 +19,13 @@ public sealed class LocalTerminalView : UserControl, ISessionView
     private readonly string? _description;
     private PseudoConsoleProcess? _pty;
     private bool _closed;
+    private long _gen;
     private SessionStatus _status = SessionStatus.Connecting;
 
     public event Action<SessionStatus>? StatusChanged;
     public XtermView Terminal => _term;
     public SessionStatus Status => _status;
+    public long ConnectionGeneration => Interlocked.Read(ref _gen);
 
     /// <param name="commandLine">실행할 명령줄 (재시작할 때마다 다시 계산)</param>
     /// <param name="killTreeOnClose">닫을 때 하위 프로세스 트리까지 끝낸다 (Claude 패널·쿠버네티스 파드 탭 — PowerShell 탭에서 띄운 GUI 앱은 남긴다)</param>
@@ -54,6 +57,7 @@ public sealed class LocalTerminalView : UserControl, ISessionView
     private void Start()
     {
         if (_closed) return;
+        Interlocked.Increment(ref _gen);
         _pty?.Dispose();
         // 화면이 못 따라갈 만큼 출력이 쏟아지면 읽기를 잠시 멈춘다 (XtermView 흐름 제어)
         var pty = new PseudoConsoleProcess { KillTreeOnClose = _killTreeOnClose, OutputGate = _term.WaitForRoom, ExtraEnvironment = _extraEnv };
@@ -127,6 +131,7 @@ public sealed class LocalTerminalView : UserControl, ISessionView
     {
         if (_closed) return;
         _closed = true;
+        Interlocked.Increment(ref _gen);
         // _term.Close() 를 먼저 호출해 출력 흐름 제어 게이트(_room)를 깨운 뒤 _pty.Dispose() 를 실행한다 (ClosePseudoConsole 교착 방지)
         try { _term.Close(); }
         catch { }

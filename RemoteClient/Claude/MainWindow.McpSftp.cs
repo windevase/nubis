@@ -104,28 +104,56 @@ public partial class MainWindow
         return list;
     }
 
+    internal static bool MatchesCapturedSftpPanel(
+        long capturedGen, long currentGen,
+        string? capturedRunAs, string? currentRunAs,
+        bool samePanel)
+        => samePanel
+           && capturedGen == currentGen
+           && string.Equals(capturedRunAs, currentRunAs, StringComparison.Ordinal);
+
     /// <summary>sftp_panel_navigate: 패널의 터미널 따라가기와 같은 경로(FollowAsync)로 이동 — 전송 중이면 끝난 뒤 이동</summary>
     private async Task<string> SftpPanelNavigateAsync(JsonElement a)
     {
         if (McpSftpRules.ValidateRemotePath(Arg(a, "path"), out var path) is { } why) throw new McpToolException($"path: {why}");
         var tab = RequireSession(a, allowCurrent: true);
         if (tab.View is not SshSessionView ssh) throw new McpToolException($"session {tab.Id} 은 SSH 탭이 아닙니다 (SFTP 패널은 SSH 탭에만 있음).");
+        if (tab.Status != SessionStatus.Connected) throw new McpToolException($"session {tab.Id} 은 연결되어 있지 않습니다.");
         var panel = FindSftpPanels(ssh).FirstOrDefault(p => p.Visibility == System.Windows.Visibility.Visible);
         if (panel == null || !panel.IsOpen)
             throw new McpToolException($"session {tab.Id} 의 SFTP 패널이 열려 있지 않습니다. toggle_sftp_panel 로 먼저 여세요.");
+        var capturedGen = ssh.ConnectionGeneration;
+        var capturedEndpoint = ssh.ConnectedEndpoint;
+        var runAsBefore = panel.RunAs;
         // 패널 목록은 capture_screen 으로 읽을 수 있으므로 sftp_list 와 같은 승인 규칙: 읽기 전용 자동 승인 설정이 꺼져 있거나,
         // 패널이 sudo 권한이거나, 비밀이 든 경로면 승인 창
         var command = $"(SFTP 패널 폴더 이동: {path})";
         var targets = new[] { SessionAuditTarget(tab) };
-        if (McpSftpRules.PanelNavigateNeedsApproval(SettingsStore.Current.AutoApproveReadOnly, panel.RunAs != null, McpHelpers.IsSensitiveRemotePath(path)))
+        if (McpSftpRules.PanelNavigateNeedsApproval(SettingsStore.Current.AutoApproveReadOnly, runAsBefore != null, McpHelpers.IsSensitiveRemotePath(path)))
         {
             var ok = await AskApprovalAsync("sftp_panel_navigate", L.T("Claude 가 SFTP 패널 폴더 이동을 요청합니다"),
                 L.T("승인하면 SFTP 패널이 아래 폴더의 목록을 보여 줍니다. 화면 캡처로 Claude 가 그 목록을 볼 수 있습니다.") +
-                (panel.RunAs is { } ra ? L.F("\n⚠ 이 탭의 SFTP 가 sudo 로 {0} 권한으로 열려 있어, 이 작업도 {0} 권한으로 실행됩니다.", McpHelpers.VisibleControlChars(ra)) : ""),
+                (runAsBefore is { } ra ? L.F("\n⚠ 이 탭의 SFTP 가 sudo 로 {0} 권한으로 열려 있어, 이 작업도 {0} 권한으로 실행됩니다.", McpHelpers.VisibleControlChars(ra)) : ""),
                 targets, command);
-            AuditLog.Write("sftp_panel_navigate", targets, command, ok ? "승인" : "거부");
-            if (!ok) throw new McpToolException("사용자가 거부했습니다.");
-            if (!_tabs.Contains(tab) || !panel.IsOpen) throw new McpToolException($"승인을 기다리는 사이 session {tab.Id} 탭이나 SFTP 패널이 닫혔습니다.");
+            if (!ok)
+            {
+                AuditLog.Write("sftp_panel_navigate", targets, command, "거부");
+                throw new McpToolException("사용자가 거부했습니다.");
+            }
+            if (!_tabs.Contains(tab) || !ReferenceEquals(tab.View, ssh) || !panel.IsOpen)
+            {
+                AuditLog.Write("sftp_panel_navigate", targets, command, "승인 후 취소 (대기 중 탭·패널 닫힘)");
+                throw new McpToolException($"승인을 기다리는 사이 session {tab.Id} 탭이나 SFTP 패널이 닫혔습니다.");
+            }
+            var samePanel = ReferenceEquals(FindSftpPanels(ssh).FirstOrDefault(p => p.Visibility == System.Windows.Visibility.Visible), panel);
+            if (tab.Status != SessionStatus.Connected
+                || !MatchesCapturedSession(capturedGen, ssh.ConnectionGeneration, capturedEndpoint, ssh.ConnectedEndpoint)
+                || !MatchesCapturedSftpPanel(capturedGen, ssh.ConnectionGeneration, runAsBefore, panel.RunAs, samePanel))
+            {
+                AuditLog.Write("sftp_panel_navigate", targets, command, "승인 후 취소 (대기 중 다시 연결됨·권한 변경)");
+                throw new McpToolException($"승인을 기다리는 동안 session {tab.Id} 의 연결 또는 SFTP 권한이 바뀌어 이동하지 않았습니다. 현재 상태를 확인한 뒤 다시 요청하세요.");
+            }
+            AuditLog.Write("sftp_panel_navigate", targets, command, "승인");
         }
         else AuditLog.Write("sftp_panel_navigate", targets, command, "자동 승인(읽기 전용)");
         // 패널이 sudo 로 다른 사용자(root 등)로 열려 있으면 이동 성공 여부도 알려 주지 않는다 —

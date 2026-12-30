@@ -191,8 +191,8 @@ public class Audit22RemoteSftpTests
         Assert.Contains("if (_busy || _preparingDelete) { ShowBusyHint(); return; }", fileOps);
         Assert.Contains("capturedGen = Volatile.Read(ref _sessionGen);", fileOps);
         Assert.Contains("capturedRunAs = _runAs;", fileOps);
-        Assert.Contains("CanExecuteConfirmedDelete(_closed, _busy, capturedGen, Volatile.Read(ref _sessionGen), capturedRunAs, _runAs)", fileOps);
-        Assert.Contains("CanExecuteConfirmedDelete(_closed, busy: false, capturedGen, Volatile.Read(ref _sessionGen), capturedRunAs, _runAs)", fileOps);
+        Assert.Contains("CanExecuteConfirmedDelete(_closed, _busy, capturedGen, Volatile.Read(ref _sessionGen), capturedAuthUser, _getAuth()?.User, capturedRunAs, _runAs)", fileOps);
+        Assert.Contains("CanExecuteConfirmedDelete(_closed, busy: false, capturedGen, Volatile.Read(ref _sessionGen), capturedAuthUser, _getAuth()?.User, capturedRunAs, _runAs)", fileOps);
 
         var runAs = File.ReadAllText(FindRepoFile("RemoteClient", "Sftp", "SftpPanel.RunAs.cs"));
         Assert.Contains("if (RunAsFailed(user) || IsTransferBusy) return false;", runAs);
@@ -202,7 +202,7 @@ public class Audit22RemoteSftpTests
         Assert.Contains("else if (IsTransferBusy && e.Data.GetDataPresent(DataFormats.FileDrop))", transfer);
         Assert.Contains("if (IsTransferBusy || target.Length == 0) return;", transfer);
         Assert.Contains("if (IsTransferBusy) return Task.FromResult<List<string>?>(null);", transfer);
-        Assert.Contains("if (dlg.ShowDialog(Window.GetWindow(this)) != true) return;\r\n        if (!CanExecuteConfirmedAction(_closed, capturedGen, Volatile.Read(ref _sessionGen), capturedRunAs, _runAs) ||", transfer.Replace("\r\n", "\n").Replace("\n", "\r\n"));
+        Assert.Contains("if (dlg.ShowDialog(Window.GetWindow(this)) != true) return;\r\n        if (!CanExecuteConfirmedAction(_closed, capturedGen, Volatile.Read(ref _sessionGen), capturedAuthUser, _getAuth()?.User, capturedRunAs, _runAs) ||", transfer.Replace("\r\n", "\n").Replace("\n", "\r\n"));
 
         var dragOut = File.ReadAllText(FindRepoFile("RemoteClient", "Sftp", "SftpPanel.DragOut.cs"));
         Assert.Contains("if (IsTransferBusy) { ShowBusyHint(); return; }", dragOut);

@@ -11,38 +11,40 @@
             MouseLeftButtonDown="OnDrag">
         <Grid>
             <Grid.RowDefinitions>
-                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="*"/>
                 <RowDefinition Height="Auto"/>
             </Grid.RowDefinitions>
-            <StackPanel Margin="{StaticResource PadDialog}">
-                <!-- 제목 줄: 열쇠 타일 + 서버가 보낸 제목 · 접속 대상 -->
-                <Grid>
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="Auto"/>
-                        <ColumnDefinition Width="*"/>
-                    </Grid.ColumnDefinitions>
-                    <Border Width="32" Height="32" CornerRadius="16" Background="{StaticResource InfoSubtle}" Margin="0,0,14,0" VerticalAlignment="Top">
-                        <TextBlock Text="&#xE8D7;" FontFamily="{StaticResource IconFont}" FontSize="15" Foreground="{StaticResource Info}"
-                                   HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            <ScrollViewer Grid.Row="0" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
+                <StackPanel Margin="{StaticResource PadDialog}">
+                    <!-- 제목 줄: 열쇠 타일 + 서버가 보낸 제목 · 접속 대상 -->
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <Border Width="32" Height="32" CornerRadius="16" Background="{StaticResource InfoSubtle}" Margin="0,0,14,0" VerticalAlignment="Top">
+                            <TextBlock Text="&#xE8D7;" FontFamily="{StaticResource IconFont}" FontSize="15" Foreground="{StaticResource Info}"
+                                       HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                            <TextBlock x:Name="TitleText" Style="{StaticResource TextSubtitle}" TextWrapping="Wrap"/>
+                            <TextBlock x:Name="TargetText" Style="{StaticResource TextCaption}" FontFamily="{StaticResource MonoFont}" Margin="0,3,0,0"
+                                       TextTrimming="CharacterEllipsis"/>
+                        </StackPanel>
+                    </Grid>
+                    <!-- 서버 안내문(배너 포함): 서버가 보낸 그대로라 안쪽 상자에 따로 두고, 길면 잘리지 않게 스크롤 -->
+                    <Border x:Name="InstructionScroll" Margin="0,16,0,0" Background="{StaticResource Layer3Bg}" BorderBrush="{StaticResource Stroke}"
+                            BorderThickness="1" CornerRadius="{StaticResource RadiusLg}">
+                        <ScrollViewer MaxHeight="200" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
+                            <TextBlock x:Name="InstructionText" Foreground="{StaticResource DialogText}" TextWrapping="Wrap" LineHeight="19" Margin="12,9"/>
+                        </ScrollViewer>
                     </Border>
-                    <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                        <TextBlock x:Name="TitleText" Style="{StaticResource TextSubtitle}" TextWrapping="Wrap"/>
-                        <TextBlock x:Name="TargetText" Style="{StaticResource TextCaption}" FontFamily="{StaticResource MonoFont}" Margin="0,3,0,0"
-                                   TextTrimming="CharacterEllipsis"/>
-                    </StackPanel>
-                </Grid>
-                <!-- 서버 안내문(배너 포함): 서버가 보낸 그대로라 안쪽 상자에 따로 두고, 길면 잘리지 않게 스크롤 -->
-                <Border x:Name="InstructionScroll" Margin="0,16,0,0" Background="{StaticResource Layer3Bg}" BorderBrush="{StaticResource Stroke}"
-                        BorderThickness="1" CornerRadius="{StaticResource RadiusLg}">
-                    <ScrollViewer MaxHeight="200" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
-                        <TextBlock x:Name="InstructionText" Foreground="{StaticResource DialogText}" TextWrapping="Wrap" LineHeight="19" Margin="12,9"/>
+                    <ScrollViewer MaxHeight="260" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
+                        <StackPanel x:Name="FieldsPanel" Margin="0,2,0,0"/>
                     </ScrollViewer>
-                </Border>
-                <ScrollViewer MaxHeight="260" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
-                    <StackPanel x:Name="FieldsPanel" Margin="0,2,0,0"/>
-                </ScrollViewer>
-                <TextBlock x:Name="HintText" Foreground="{StaticResource Warning}" Margin="0,12,0,0" TextWrapping="Wrap" Visibility="Collapsed"/>
-            </StackPanel>
+                    <TextBlock x:Name="HintText" Foreground="{StaticResource Warning}" Margin="0,12,0,0" TextWrapping="Wrap" Visibility="Collapsed"/>
+                </StackPanel>
+            </ScrollViewer>
             <Border Grid.Row="1" Background="{StaticResource Layer2Bg}" BorderBrush="{StaticResource StrokeSubtle}" BorderThickness="0,1,0,0"
                     CornerRadius="0,0,11,11" Padding="24,14,24,14">
                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">

@@ -304,8 +304,7 @@ public partial class SftpPanel
         if (item.Size > EditConfirmBytes &&
             Dialog.Show(Window.GetWindow(this)!, L.F("{0} 파일입니다. 받아서 편집할까요?", HumanSize(item.Size)), L.T("편집"),
                 MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
-        if (!CanExecuteConfirmedAction(_closed, capturedGen, Volatile.Read(ref _sessionGen), capturedRunAs, _runAs) ||
-            !string.Equals(capturedAuthUser ?? "", _getAuth()?.User ?? "", StringComparison.Ordinal))
+        if (!CanExecuteConfirmedAction(_closed, capturedGen, Volatile.Read(ref _sessionGen), capturedAuthUser, _getAuth()?.User, capturedRunAs, _runAs))
         {
             if (!_closed) ShowStatus(L.T("세션이나 권한이 바뀌어 편집 열기를 중단했습니다."), kind: ToastKind.Warning);
             return;
@@ -319,8 +318,8 @@ public partial class SftpPanel
         try
         {
             var c = await ClientAsync();
-            if (!CanExecuteConfirmedAction(_closed, capturedGen, Volatile.Read(ref _sessionGen), capturedRunAs, _runAs) ||
-                !string.Equals(capturedAuthUser ?? "", _getAuth()?.User ?? "", StringComparison.Ordinal))
+            if (!CanExecuteConfirmedAction(_closed, capturedGen, Volatile.Read(ref _sessionGen), capturedAuthUser, _getAuth()?.User, capturedRunAs, _runAs) ||
+                !ClientMatchesIdentity(c, capturedAuthUser, capturedRunAs))
             {
                 EndTransfer(_closed ? null : L.T("세션이나 권한이 바뀌어 편집 열기를 중단했습니다."), ToastKind.Warning);
                 return;
@@ -349,9 +348,8 @@ public partial class SftpPanel
                         MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes;
                 });
                 if (!ok || _closed) throw new OperationCanceledException();
-                if (!CanExecuteConfirmedAction(_closed, innerGen, Volatile.Read(ref _sessionGen), innerRunAs, _runAs) ||
-                    !string.Equals(innerAuthUser ?? "", _getAuth()?.User ?? "", StringComparison.Ordinal) ||
-                    !ReferenceEquals(_client, c))
+                if (!CanExecuteConfirmedAction(_closed, innerGen, Volatile.Read(ref _sessionGen), innerAuthUser, _getAuth()?.User, innerRunAs, _runAs) ||
+                    !ReferenceEquals(_client, c) || !ClientMatchesIdentity(c, innerAuthUser, innerRunAs))
                     throw new IOException(L.T("세션이나 권한이 바뀌어 편집 열기를 중단했습니다."));
                 openedAsLink = await Task.Run(() => SftpRaw.LStatSupported && item.FullName.StartsWith('/') ? TryLStatAttributes(c, item.FullName)?.IsSymbolicLink == true : item.IsLink, ct);
                 if (openedAsLink != initialOpenedAsLink)
@@ -566,8 +564,7 @@ public partial class SftpPanel
                     openedId, currentId, s.Remote);
                 var answer = Dialog.Show(Window.GetWindow(this)!, msg, L.T("편집 권한 변경"), MessageBoxButton.YesNo, MessageBoxImage.Warning);
                 if (s.Disposed || _closed) return;
-                if (!CanExecuteConfirmedAction(_closed, capturedGen, Volatile.Read(ref _sessionGen), capturedRunAs, _runAs) ||
-                    !string.Equals(_getAuth()?.User ?? "", capturedAuthUser ?? "", StringComparison.Ordinal))
+                if (!CanExecuteConfirmedAction(_closed, capturedGen, Volatile.Read(ref _sessionGen), capturedAuthUser, _getAuth()?.User, capturedRunAs, _runAs))
                 {
                     ShowStatus(L.T("세션이나 권한이 바뀌어 업로드를 중단했습니다."), keepIfBusy: true, kind: ToastKind.Warning);
                     return;
@@ -585,8 +582,7 @@ public partial class SftpPanel
                     : L.F("편집을 시작한 뒤 서버의 파일이 사라졌습니다.\n\n{0}\n\n다시 올릴까요? (아니요를 누르면 이번 저장은 올리지 않습니다)", s.Remote);
                 var answer = Dialog.Show(Window.GetWindow(this)!, msg, L.T("편집 충돌"), MessageBoxButton.YesNo, MessageBoxImage.Warning);
                 if (s.Disposed || _closed) return;
-                if (!CanExecuteConfirmedAction(_closed, capturedGen, Volatile.Read(ref _sessionGen), capturedRunAs, _runAs) ||
-                    !string.Equals(capturedAuthUser ?? "", _getAuth()?.User ?? "", StringComparison.Ordinal))
+                if (!CanExecuteConfirmedAction(_closed, capturedGen, Volatile.Read(ref _sessionGen), capturedAuthUser, _getAuth()?.User, capturedRunAs, _runAs))
                 {
                     ShowStatus(L.T("세션이나 권한이 바뀌어 업로드를 중단했습니다."), keepIfBusy: true, kind: ToastKind.Warning);
                     return;
@@ -608,8 +604,7 @@ public partial class SftpPanel
                         s.Remote, attr!.LastWriteTime, HumanSize(attr.Size));
                 var answer = Dialog.Show(Window.GetWindow(this)!, msg, L.T("편집 충돌"), MessageBoxButton.YesNo, MessageBoxImage.Warning);
                 if (s.Disposed || _closed) return;
-                if (!CanExecuteConfirmedAction(_closed, capturedGen, Volatile.Read(ref _sessionGen), capturedRunAs, _runAs) ||
-                    !string.Equals(capturedAuthUser ?? "", _getAuth()?.User ?? "", StringComparison.Ordinal))
+                if (!CanExecuteConfirmedAction(_closed, capturedGen, Volatile.Read(ref _sessionGen), capturedAuthUser, _getAuth()?.User, capturedRunAs, _runAs))
                 {
                     ShowStatus(L.T("세션이나 권한이 바뀌어 업로드를 중단했습니다."), keepIfBusy: true, kind: ToastKind.Warning);
                     return;
@@ -628,9 +623,8 @@ public partial class SftpPanel
             uint lostSpecial = 0;   // 원래 파일의 특수 권한(setuid·setgid·sticky)을 새 파일에 못 건 경우
             var uploaded = await WithClientLockAsync(async c =>
             {
-                if (s.Disposed || !CanExecuteConfirmedAction(_closed, capturedGen, Volatile.Read(ref _sessionGen), capturedRunAs, _runAs) ||
-                    !string.Equals(_getAuth()?.User ?? "", capturedAuthUser ?? "", StringComparison.Ordinal) ||
-                    !ReferenceEquals(capturedClient, c))
+                if (s.Disposed || !CanExecuteConfirmedAction(_closed, capturedGen, Volatile.Read(ref _sessionGen), capturedAuthUser, _getAuth()?.User, capturedRunAs, _runAs) ||
+                    !ReferenceEquals(capturedClient, c) || !ClientMatchesIdentity(c, capturedAuthUser, capturedRunAs))
                     return false;
                 var uploadPath = s.Remote;
                 var uploadNoFollow = !nowIsLink;

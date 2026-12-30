@@ -692,6 +692,28 @@ public static class Kubectl
         public bool Truncated { get; init; }
     }
 
+    /// <summary>로컬 실행 파일 후보가 안전하게 존재하는지 (UNC·장치 경로·UNC/장치로 이어지는 링크 거부)</summary>
+    internal static bool IsSafeLocalExecutableFile(string candidatePath)
+    {
+        if (string.IsNullOrWhiteSpace(candidatePath) || McpImport.IsUncLike(candidatePath) || McpHelpers.IsDevicePathPrefix(candidatePath))
+            return false;
+        try
+        {
+            if (!Path.IsPathFullyQualified(candidatePath)) return false;
+            var full = Path.GetFullPath(candidatePath);
+            if (McpImport.IsUncLike(full) || McpHelpers.IsDevicePathPrefix(full)) return false;
+            if (!McpHelpers.TryResolveLocalLinks(full, out var resolved, out var rawTarget) || rawTarget != null)
+                return false;
+            if (!File.Exists(resolved)) return false;
+            var final = McpHelpers.FinalPath(resolved);
+            return !McpImport.IsUncLike(final) && !McpHelpers.IsDevicePathPrefix(final);
+        }
+        catch (Exception ex) when (ex is ArgumentException or IOException or UnauthorizedAccessException or NotSupportedException)
+        {
+            return false;
+        }
+    }
+
     /// <summary>kubectl.exe 경로. 설정 → PATH → 흔한 설치 위치 순. 없으면 null</summary>
     public static string? Locate(string? configured = null)
     {
@@ -700,7 +722,7 @@ public static class Kubectl
             var p = Environment.ExpandEnvironmentVariables(configured.Trim().Trim('"').Trim()).Trim().Trim('"').Trim();
             if (p.Length == 0 || !Path.IsPathFullyQualified(p) || McpImport.IsUncLike(p) || McpHelpers.IsDevicePathPrefix(p) || p.StartsWith("file:", StringComparison.OrdinalIgnoreCase))
                 return null;
-            return File.Exists(p) ? p : null;
+            return IsSafeLocalExecutableFile(p) ? p : null;
         }
         foreach (var dir in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(';', StringSplitOptions.RemoveEmptyEntries))
         {
@@ -709,7 +731,7 @@ public static class Kubectl
                 if (!McpHelpers.IsSafeExecutableSearchDir(dir, out var d))
                     continue;
                 var p = Path.Combine(d, "kubectl.exe");
-                if (File.Exists(p)) return p;
+                if (IsSafeLocalExecutableFile(p)) return p;
             }
             catch { }
         }
@@ -724,7 +746,7 @@ public static class Kubectl
                      Path.Combine(home, "scoop", "shims", "kubectl.exe"),
                      @"C:\ProgramData\chocolatey\bin\kubectl.exe",
                  })
-            if (File.Exists(p)) return p;
+            if (IsSafeLocalExecutableFile(p)) return p;
         return null;
     }
 
@@ -807,13 +829,13 @@ public static class Kubectl
                 var full = Path.GetFullPath(command);
                 if (McpImport.IsUncLike(full) || McpHelpers.IsDevicePathPrefix(full)) return false;
                 if (!McpHelpers.TryResolveLocalLinks(full, out _, out var rawTarget) || rawTarget != null) return false;
-                if (File.Exists(command)) return true;
-                if (!Path.HasExtension(command))
+                if (IsSafeLocalExecutableFile(full)) return true;
+                if (!Path.HasExtension(full))
                 {
                     foreach (var ext in CommandExts)
                     {
-                        var cand = command + ext;
-                        if (McpHelpers.TryResolveLocalLinks(Path.GetFullPath(cand), out _, out var extTarget) && extTarget == null && File.Exists(cand))
+                        var cand = full + ext;
+                        if (McpHelpers.TryResolveLocalLinks(cand, out _, out var extTarget) && extTarget == null && IsSafeLocalExecutableFile(cand))
                             return true;
                     }
                 }
@@ -821,13 +843,14 @@ public static class Kubectl
             }
             catch { return false; }
         }
+        if (command.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0) return false;
         var exts = Path.HasExtension(command) ? new[] { "" } : CommandExts;
         foreach (var dir in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(';', StringSplitOptions.RemoveEmptyEntries))
         {
             if (!McpHelpers.IsSafeExecutableSearchDir(dir, out var d)) continue;
             foreach (var ext in exts)
             {
-                try { if (File.Exists(Path.Combine(d, command + ext))) return true; }
+                try { if (IsSafeLocalExecutableFile(Path.Combine(d, command + ext))) return true; }
                 catch { }
             }
         }
@@ -860,7 +883,7 @@ public static class Kubectl
         var key = (configured ?? "") + "|" + (Environment.GetEnvironmentVariable("PATH") ?? "");
         var now = Environment.TickCount64;
         lock (CacheLock)
-            if (_locateCache is { } c && c.Key == key && now - c.At < RunCacheMs && (c.Exe == null || File.Exists(c.Exe)))
+            if (_locateCache is { } c && c.Key == key && now - c.At < RunCacheMs && (c.Exe == null || IsSafeLocalExecutableFile(c.Exe)))
                 return c.Exe;
         var exe = Locate(configured);
         lock (CacheLock) _locateCache = (key, exe, now);

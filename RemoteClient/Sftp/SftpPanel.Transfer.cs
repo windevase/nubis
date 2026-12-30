@@ -63,10 +63,21 @@ public partial class SftpPanel
         if (IsTransferBusy) { ShowBusyHint(); return; }
         if (_cwd.Length == 0 || IsOwnDrag(e.Data)) return;
         var target = DropTarget(e);
+        var capturedGen = Volatile.Read(ref _sessionGen);
+        var capturedAuthUser = _getAuth()?.User;
+        var capturedRunAs = _runAs;
         // 다른 SFTP 패널에서 끌어온 경우 여기서 GetData 가 원본 서버에서 임시 폴더로 받아 온다 (서버 간 복사)
         try
         {
-            if (e.Data.GetData(DataFormats.FileDrop) is string[] paths && paths.Length > 0) await UploadAsync(paths, target);
+            if (e.Data.GetData(DataFormats.FileDrop) is string[] paths && paths.Length > 0)
+            {
+                if (IsTransferBusy || !CanExecuteConfirmedAction(_closed, capturedGen, Volatile.Read(ref _sessionGen), capturedAuthUser, _getAuth()?.User, capturedRunAs, _runAs))
+                {
+                    if (!_closed) ShowStatus(L.T("세션이나 권한이 바뀌어 업로드를 중단했습니다."), kind: ToastKind.Warning);
+                    return;
+                }
+                await UploadAsync(paths, target);
+            }
         }
         catch (System.Runtime.InteropServices.COMException ex)
         {
@@ -80,10 +91,11 @@ public partial class SftpPanel
         if (_cwd.Length == 0) return;   // 아직 목록을 못 열었음 — 파일을 다 고른 뒤 말없이 무시되지 않게 창을 띄우지 않는다
         var target = _cwd;
         var capturedGen = Volatile.Read(ref _sessionGen);
+        var capturedAuthUser = _getAuth()?.User;
         var capturedRunAs = _runAs;
         var dlg = new Microsoft.Win32.OpenFileDialog { Multiselect = true, Title = L.F("{0} 에 업로드할 파일", target) };
         if (dlg.ShowDialog(Window.GetWindow(this)) != true) return;
-        if (!CanExecuteConfirmedAction(_closed, capturedGen, Volatile.Read(ref _sessionGen), capturedRunAs, _runAs) ||
+        if (!CanExecuteConfirmedAction(_closed, capturedGen, Volatile.Read(ref _sessionGen), capturedAuthUser, _getAuth()?.User, capturedRunAs, _runAs) ||
             !string.Equals(_cwd, target, StringComparison.Ordinal)) return;
         if (IsTransferBusy) { ShowBusyHint(); return; }   // 고르는 사이 다른 전송이 시작됨
         await UploadAsync(dlg.FileNames, target);
@@ -93,6 +105,7 @@ public partial class SftpPanel
     {
         if (IsTransferBusy || target.Length == 0) return;
         var capturedGen = Volatile.Read(ref _sessionGen);
+        var capturedAuthUser = _getAuth()?.User;
         var capturedRunAs = _runAs;
         await RunTrackedTransferAsync(async () =>
         {
@@ -103,7 +116,8 @@ public partial class SftpPanel
         try
         {
             var c = await ClientAsync();
-            if (!CanExecuteConfirmedAction(_closed, capturedGen, Volatile.Read(ref _sessionGen), capturedRunAs, _runAs) || !ReferenceEquals(_client, c))
+            if (!CanExecuteConfirmedAction(_closed, capturedGen, Volatile.Read(ref _sessionGen), capturedAuthUser, _getAuth()?.User, capturedRunAs, _runAs) ||
+                !ReferenceEquals(_client, c) || !ClientMatchesIdentity(c, capturedAuthUser, capturedRunAs))
             {
                 EndTransfer(_closed ? null : L.T("세션이나 권한이 바뀌어 업로드를 중단했습니다."), ToastKind.Warning);
                 return;
@@ -134,7 +148,8 @@ public partial class SftpPanel
                     L.T("덮어쓰기"), L.T("건너뛰기"), L.T("취소"), MessageBoxImage.Question,
                     string.Join("\n", existing.Take(15)) + (existing.Count > 15 ? "\n..." : ""));
                 if (choice is -1 or 2) { EndTransfer(null); return; }
-                if (!CanExecuteConfirmedAction(_closed, capturedGen, Volatile.Read(ref _sessionGen), capturedRunAs, _runAs) || !ReferenceEquals(_client, c))
+                if (!CanExecuteConfirmedAction(_closed, capturedGen, Volatile.Read(ref _sessionGen), capturedAuthUser, _getAuth()?.User, capturedRunAs, _runAs) ||
+                    !ReferenceEquals(_client, c) || !ClientMatchesIdentity(c, capturedAuthUser, capturedRunAs))
                 {
                     EndTransfer(L.T("세션이나 권한이 바뀌어 업로드를 중단했습니다."), ToastKind.Warning);
                     return;
@@ -175,7 +190,7 @@ public partial class SftpPanel
             var modeNotes = new List<string>();   // 원래 파일의 특수 권한(setuid·setgid·sticky)을 새 파일에 못 건 경우
             for (var n = 0; n < files.Count; n++)
             {
-                var (local, remote, size) = files[n];
+                var (local, remote, size, selectedRoot) = files[n];
                 var label = L.F("업로드 {0}  [{1}/{2}]", Path.GetFileName(local), n + 1, files.Count);
                 TransferText.Text = $"{label}  ({meter.Detail(done)})";
                 var baseDone = done;
@@ -189,7 +204,7 @@ public partial class SftpPanel
                 });
                 // 승인한 기존 파일만 덮어쓰기를 허용하고, 파일 심볼릭 링크는 따라가지 않는다
                 var (knownMissing, allowFallbackOverwrite) = UploadOverwritePolicy(choice, existing.Contains(remote));
-                await UploadOneAsync(c, () => File.OpenRead(local), remote, progress, ct,
+                await UploadOneAsync(c, () => OpenLocalUploadStream(local, selectedRoot), remote, progress, ct,
                     knownMissing: knownMissing,
                     noFollowSymlink: true,
                     allowFallbackOverwrite: allowFallbackOverwrite,
@@ -219,9 +234,9 @@ public partial class SftpPanel
     /// 업로드 계획: 올릴 파일(로컬, 원격 경로, 크기)과 만들 폴더. 폴더는 하위까지 훑는다 (백그라운드 스레드에서).
     /// 폴더 안에서 읽을 수 없는 하위 폴더·파일과 링크(정션·심볼릭 링크) 폴더는 건너뛰고 개수를 Skipped 로 — 하나 때문에 전체가 실패하지 않게
     /// </summary>
-    internal static (List<(string Local, string Remote, long Size)> Files, List<string> Dirs, int Skipped) PlanUpload(string[] localPaths, string target, CancellationToken ct)
+    internal static (List<(string Local, string Remote, long Size, string Root)> Files, List<string> Dirs, int Skipped) PlanUpload(string[] localPaths, string target, CancellationToken ct)
     {
-        var files = new List<(string Local, string Remote, long Size)>();
+        var files = new List<(string Local, string Remote, long Size, string Root)>();
         var dirs = new List<string>();
         var skipped = 0;
         foreach (var p in localPaths)
@@ -245,16 +260,80 @@ public partial class SftpPanel
                 dirs.Add(root);
                 var scan = ScanLocalFolder(full, ct);
                 dirs.AddRange(scan.Dirs.Select(d => Combine(root, d)));
-                files.AddRange(scan.Files.Select(f => (f.Local, Combine(root, f.Rel), f.Size)));
+                files.AddRange(scan.Files.Select(f => (f.Local, Combine(root, f.Rel), f.Size, full)));
                 skipped += scan.Skipped;
             }
-            else if (File.Exists(full)) files.Add((full, Combine(target, name), new FileInfo(full).Length));
+            else if (File.Exists(full)) files.Add((full, Combine(target, name), new FileInfo(full).Length, full));
         }
         return (files, dirs, skipped);
     }
 
-    /// <summary>정션·심볼릭 링크(파일·폴더)인가 — OneDrive 클라우드 파일 같은 다른 재분석 지점은 LinkTarget 이 null 이라 링크가 아니다</summary>
-    internal static bool IsLocalLink(FileSystemInfo e) => (e.Attributes & FileAttributes.ReparsePoint) != 0 && e.LinkTarget != null;
+    internal static FileStream OpenLocalUploadStream(string local, string selectedRoot)
+    {
+        var fullLocal = Path.TrimEndingDirectorySeparator(McpHelpers.StripExtendedPrefix(Path.GetFullPath(local)));
+        var fullRoot = Path.TrimEndingDirectorySeparator(McpHelpers.StripExtendedPrefix(Path.GetFullPath(selectedRoot)));
+        var isRootFile = string.Equals(fullLocal, fullRoot, StringComparison.OrdinalIgnoreCase);
+        if (!isRootFile && !IsUnder(fullLocal, fullRoot))
+            throw new IOException(L.F("업로드 도중 로컬 경로가 심볼릭 링크/정션으로 바뀌어 중단했습니다: {0}", local));
+
+        if (!McpHelpers.TryOpenNonLinkPath(fullRoot, requireDirectory: !isRootFile, out var rootFinalRaw, out var rootIsLink) ||
+            rootIsLink || string.IsNullOrEmpty(rootFinalRaw))
+            throw new IOException(L.F("업로드 도중 로컬 경로가 심볼릭 링크/정션으로 바뀌어 중단했습니다: {0}", local));
+
+        if (isRootFile)
+        {
+            if (Directory.Exists(fullLocal))
+                throw new IOException(L.F("업로드 도중 로컬 경로가 심볼릭 링크/정션으로 바뀌어 중단했습니다: {0}", local));
+        }
+        else
+        {
+            var rel = Path.GetRelativePath(fullRoot, fullLocal);
+            var parts = rel.Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries);
+            var cur = fullRoot;
+            for (var i = 0; i < parts.Length; i++)
+            {
+                cur = Path.Combine(cur, parts[i]);
+                FileSystemInfo info = i < parts.Length - 1 ? new DirectoryInfo(cur) : new FileInfo(cur);
+                if (IsLocalLink(info))
+                    throw new IOException(L.F("업로드 도중 로컬 경로가 심볼릭 링크/정션으로 바뀌어 중단했습니다: {0}", local));
+            }
+        }
+
+        var rootFinal = Path.TrimEndingDirectorySeparator(McpHelpers.StripExtendedPrefix(rootFinalRaw));
+        var expectedFinal = isRootFile
+            ? rootFinal
+            : Path.TrimEndingDirectorySeparator(McpHelpers.StripExtendedPrefix(Path.GetFullPath(Path.Combine(rootFinal, Path.GetRelativePath(fullRoot, fullLocal)))));
+
+        // FILE_FLAG_OPEN_REPARSE_POINT 를 쓰지 않는다 — OneDrive 클라우드 파일(target == null)이 정상적으로 내려받아지게
+        var fs = new FileStream(fullLocal, FileMode.Open, FileAccess.Read, FileShare.Read);
+        try
+        {
+            if ((File.GetAttributes(fs.SafeFileHandle) & FileAttributes.Directory) != 0)
+                throw new IOException(L.F("업로드 도중 로컬 경로가 심볼릭 링크/정션으로 바뀌어 중단했습니다: {0}", local));
+            var actualFinalRaw = McpHelpers.FinalPathOfHandle(fs.SafeFileHandle);
+            if (actualFinalRaw == null)
+                throw new IOException(L.F("업로드 도중 로컬 경로가 심볼릭 링크/정션으로 바뀌어 중단했습니다: {0}", local));
+            var actualFinal = Path.TrimEndingDirectorySeparator(McpHelpers.StripExtendedPrefix(actualFinalRaw));
+            if (!string.Equals(actualFinal, expectedFinal, StringComparison.OrdinalIgnoreCase))
+                throw new IOException(L.F("업로드 도중 로컬 경로가 심볼릭 링크/정션으로 바뀌어 중단했습니다: {0}", local));
+            return fs;
+        }
+        catch
+        {
+            fs.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>정션·심볼릭 링크(파일·폴더)인가 — 핸들에 FILE_FLAG_OPEN_REPARSE_POINT 로 FSCTL_GET_REPARSE_POINT 를 읽어 \??\Volume{GUID}\ 마운트 포인트까지 잡고, OneDrive 클라우드 파일(target == null)은 링크가 아니다</summary>
+    internal static bool IsLocalLink(FileSystemInfo e)
+    {
+        FileAttributes attr;
+        try { attr = e.Attributes; }
+        catch { return false; }
+        if (attr == (FileAttributes)(-1) || (attr & FileAttributes.ReparsePoint) == 0) return false;
+        return !McpHelpers.TryOpenNonLinkPath(e.FullName, requireDirectory: false, out _, out _);
+    }
 
     /// <summary>훑기 한도에 이르렀는가 — 파일과 폴더를 합쳐 센다 (이미 모은 개수가 한도 이상이면 하나 더 담을 수 없다)</summary>
     internal static bool LocalScanLimitHit(int files, int dirs, int max) => (long)files + dirs >= max;
@@ -332,11 +411,12 @@ public partial class SftpPanel
         if (items.Count == 0) return;
         if (IsTransferBusy) { ShowBusyHint(); return; }
         var capturedGen = Volatile.Read(ref _sessionGen);
+        var capturedAuthUser = _getAuth()?.User;
         var capturedRunAs = _runAs;
         var downloads = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
         var dlg = new Microsoft.Win32.OpenFolderDialog { Title = L.T("다운로드할 폴더 선택"), InitialDirectory = downloads };
         if (dlg.ShowDialog(Window.GetWindow(this)) != true) return;
-        if (!CanExecuteConfirmedAction(_closed, capturedGen, Volatile.Read(ref _sessionGen), capturedRunAs, _runAs)) return;
+        if (!CanExecuteConfirmedAction(_closed, capturedGen, Volatile.Read(ref _sessionGen), capturedAuthUser, _getAuth()?.User, capturedRunAs, _runAs)) return;
         if (IsTransferBusy) { ShowBusyHint(); return; }
         await DownloadAsync(items, dlg.FolderName, openWhenDone: false);
     }
@@ -360,11 +440,12 @@ public partial class SftpPanel
     {
         if (IsTransferBusy) { ShowBusyHint(); return; }
         var capturedGen = Volatile.Read(ref _sessionGen);
+        var capturedAuthUser = _getAuth()?.User;
         var capturedRunAs = _runAs;
         if (item.Size > 200L * 1024 * 1024 &&
             Dialog.Show(Window.GetWindow(this)!, L.F("{0} 파일입니다. 받아서 열까요?", HumanSize(item.Size)), L.T("열기"),
                 MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
-        if (!CanExecuteConfirmedAction(_closed, capturedGen, Volatile.Read(ref _sessionGen), capturedRunAs, _runAs)) return;
+        if (!CanExecuteConfirmedAction(_closed, capturedGen, Volatile.Read(ref _sessionGen), capturedAuthUser, _getAuth()?.User, capturedRunAs, _runAs)) return;
         if (IsTransferBusy) { ShowBusyHint(); return; }
         string dir;
         try
@@ -407,11 +488,13 @@ public partial class SftpPanel
     /// (원격 항목, 받을 로컬 경로) 목록을 받는다. 폴더는 하위까지. 성공하면 받은 로컬 파일 목록, 실패·취소면 null.
     /// 모든 로컬 경로는 <paramref name="localDir"/> 안이어야 한다.
     /// </summary>
-    private Task<List<string>?> DownloadCoreAsync(List<(SftpItem Item, string Local)> plan, string localDir, string destLabel)
+    private Task<List<string>?> DownloadCoreAsync(List<(SftpItem Item, string Local)> plan, string localDir, string destLabel,
+        int? expectedGen = null, string? expectedAuthUser = null, string? expectedRunAs = null)
     {
         if (IsTransferBusy) return Task.FromResult<List<string>?>(null);
-        var capturedGen = Volatile.Read(ref _sessionGen);
-        var capturedRunAs = _runAs;
+        var capturedGen = expectedGen ?? Volatile.Read(ref _sessionGen);
+        var capturedAuthUser = expectedGen.HasValue ? expectedAuthUser : _getAuth()?.User;
+        var capturedRunAs = expectedGen.HasValue ? expectedRunAs : _runAs;
         return RunTrackedTransferAsync<List<string>?>(async () =>
         {
         // 연결을 기다리기 전에 전송 중으로 표시 — 그 사이 다른 전송이 끼어들어 서로의 상태(_busy·_cts)를 지우지 않게
@@ -420,7 +503,8 @@ public partial class SftpPanel
         try
         {
             var c = await ClientAsync();
-            if (!CanExecuteConfirmedAction(_closed, capturedGen, Volatile.Read(ref _sessionGen), capturedRunAs, _runAs) || !ReferenceEquals(_client, c))
+            if (!CanExecuteConfirmedAction(_closed, capturedGen, Volatile.Read(ref _sessionGen), capturedAuthUser, _getAuth()?.User, capturedRunAs, _runAs) ||
+                !ReferenceEquals(_client, c) || !ClientMatchesIdentity(c, capturedAuthUser, capturedRunAs))
             {
                 EndTransfer(_closed ? null : L.T("세션이나 권한이 바뀌어 다운로드를 중단했습니다."), ToastKind.Warning);
                 return null;

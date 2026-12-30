@@ -456,10 +456,16 @@ public static class SshAuth
     {
         if (string.IsNullOrEmpty(s)) return "";
         var sb = new System.Text.StringBuilder(Math.Min(s.Length, maxLen));
-        foreach (var ch in s)
+        for (var i = 0; i < s.Length; i++)
         {
             if (sb.Length >= maxLen) break;
-            if (ch is '\u200E' or '\u200F' or '\u061C' or (>= '\u202A' and <= '\u202E') or (>= '\u2066' and <= '\u2069'))
+            var ch = s[i];
+            if (ch is '\u2028' or '\u2029')
+            {
+                sb.Append(allowNewline ? '\n' : ' ');
+                continue;
+            }
+            if (McpHelpers.IsInvisibleFormatChar(s, i))
                 continue;
             if (char.IsControl(ch))
             {

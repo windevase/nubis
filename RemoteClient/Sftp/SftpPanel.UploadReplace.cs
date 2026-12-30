@@ -483,6 +483,9 @@ public partial class SftpPanel
         ((SftpRaw.ModeOf(nowTemp) & 0xF000u) == 0 || nowTemp.IsRegularFile) &&
         CanSwapReplace(oldUserId, oldGroupId, nowTemp.UserId, nowTemp.GroupId);
 
+    internal static bool HasExcessGroupOtherAccess(uint oldMode, uint tempMode) =>
+        (tempMode & 0x03Fu & ~oldMode) != 0;
+
     /// <summary>
     /// 빈 임시 파일의 그룹을 원래 파일에 맞춰 보고(내 파일이면 내가 속한 그룹으로는 바꿀 수 있다), 바꿔치기해도 되는지 돌려준다.
     /// 소유자는 바꾸려 하지 않는다 — 남의 파일이면 바로 덮어쓰기로 간다. 속성을 못 읽으면 false (안전하게 덮어쓰기)
@@ -498,7 +501,8 @@ public partial class SftpPanel
                 try { a.GroupId = old.GroupId; c.SetAttributes(temp, a); } catch { }
                 a = c.GetAttributes(temp);
             }
-            return CanSwapReplace(old.UserId, old.GroupId, a.UserId, a.GroupId);
+            return CanSwapReplace(old.UserId, old.GroupId, a.UserId, a.GroupId) &&
+                   !HasExcessGroupOtherAccess(SftpRaw.ModeOf(old), SftpRaw.ModeOf(a));
         }
         catch (SftpException) { return false; }
     }
